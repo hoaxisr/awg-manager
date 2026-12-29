@@ -26,9 +26,9 @@ export const titleOf = (t: TunnelConfig) =>
 function noteOf(t: TunnelConfig): string {
 	if (t.desync) return m.m_firc_desync_note();
 	const kinds = new Set(t.sources?.map((s) => s.kind));
-	if (kinds.size > 1) return m.m_firc_proxy_by_both();
-	if (kinds.has('link')) return m.m_firc_proxy_by_link();
-	return m.m_firc_proxy_by_sub();
+	if (kinds.size > 1) return m.m_proxy_by_both();
+	if (kinds.has('link')) return m.m_proxy_by_link();
+	return m.m_proxy_by_sub();
 }
 
 export const cardOf = (t: TunnelConfig) => ({ icon: t.desync ? 'shield' : 'layers', title: titleOf(t), note: noteOf(t) });
@@ -137,13 +137,21 @@ export function sitesView(keys: number | undefined, rows: DesyncRow[]) {
 	return { sites, rest: rest.filter(Boolean).join(', ') };
 }
 
-/** Запасной путь обхода: страна из названия и имя. */
-export function fallbackOf(t: TunnelConfig, ctx: TargetContext): { code: string | null; name: string } | null {
-	const ref = t.desyncFallback;
-	if (!ref) return null;
-	if (ref.startsWith('iface:')) return countryOf(ifaceName(ref.slice(6), ctx));
+/** Запасной путь по его записи: интерфейс роутера или туннель. */
+export function fallbackName(ref: string, ctx: TargetContext): string {
+	if (ref.startsWith('iface:')) return ifaceName(ref.slice(6), ctx);
 	const other = ctx.tunnels.find((x) => x.id === ref);
-	return countryOf(other ? other.description || other.device : ref);
+	return other ? other.description || other.device : ref;
+}
+
+/** Он же для карточки: страна из названия и имя. */
+export const fallbackOf = (t: TunnelConfig, ctx: TargetContext): { code: string | null; name: string } | null =>
+	t.desyncFallback ? countryOf(fallbackName(t.desyncFallback, ctx)) : null;
+
+/** Выключить занятый группами — с вопросом; `null` — спрашивать не о чем. */
+export function offQuestion(t: TunnelConfig, groups: Group[], off: () => void) {
+	const names = usedBy(t, groups).map((u) => u.title);
+	return names.length ? { name: titleOf(t), groups: names.join(', '), off } : null;
 }
 
 export const usedBy = (t: TunnelConfig, groups: Group[]): ProxyUse[] =>

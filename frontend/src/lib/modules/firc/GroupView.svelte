@@ -134,7 +134,7 @@
 		>
 			{#if !readonly}
 				<span class="side">
-					<Button variant="link" onclick={() => (open = 'name')}>{m.m_firc_name_icon()}</Button>
+					<Button variant="link" onclick={() => (open = 'name')}>{m.m_proxy_name_icon()}</Button>
 					<RowMenu ariaLabel={m.m_firc_group_actions()}>
 						{#snippet menu(close: () => void)}
 							<RowMenuItem

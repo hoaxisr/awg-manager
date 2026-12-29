@@ -13,7 +13,7 @@ mod feeds;
 mod install;
 mod workdir;
 
-const URL: &str = "https://repo.hoaxisr.ru/mipsel-k3.4/firc_0.10.0-1_entware_mipsel-3.4_kn.ipk";
+const URL: &str = "https://repo.hoaxisr.ru/mipsel-k3.4/firc_0.11.0-1_entware_mipsel-3.4_kn.ipk";
 
 /// Команды opkg до загрузки.
 const LOOKUP: [&str; 2] = ["opkg update", "opkg info firc"];

@@ -21,9 +21,9 @@ export const currentKey = (p: Proxy, answer: Answer | undefined) => answer?.now 
 
 export function noteOf(p: Proxy): string {
 	const kinds = new Set(p.sources.map((s) => s.kind));
-	if (kinds.size > 1) return m.m_firc_proxy_by_both();
-	if (kinds.has('links')) return m.m_firc_proxy_by_link();
-	if (kinds.has('subscription')) return m.m_firc_proxy_by_sub();
+	if (kinds.size > 1) return m.m_proxy_by_both();
+	if (kinds.has('links')) return m.m_proxy_by_link();
+	if (kinds.has('subscription')) return m.m_proxy_by_sub();
 	return m.m_proxy_no_sources();
 }
 

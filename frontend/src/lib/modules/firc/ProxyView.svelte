@@ -16,7 +16,7 @@
 	import RestartConfirm from './RestartConfirm.svelte';
 	import SelectCard from './SelectCard.svelte';
 	import TuneDrawer from './TuneDrawer.svelte';
-	import { badgeOf, cardOf, titleOf, usedBy } from './tunnelCards';
+	import { badgeOf, cardOf, offQuestion, titleOf } from './tunnelCards';
 	import { TunnelDraft } from './tunnelDraft.svelte';
 	import type { TunnelsStore } from './tunnels.svelte';
 	import type { TunnelConfig } from './tunnelTypes';
@@ -76,9 +76,8 @@
 
 	function turn(on: boolean) {
 		const go = () => void store.toggle(id, on);
-		const groups = !on && saved ? usedBy(saved, store.groups).map((u) => u.title) : [];
-		if (groups.length) turningOff = { name: titleOf(saved!), groups: groups.join(', '), off: go };
-		else go();
+		turningOff = !on && saved ? offQuestion(saved, store.groups, go) : null;
+		if (!turningOff) go();
 	}
 
 	function save(force = false) {
@@ -94,7 +93,7 @@
 		<EngineBar
 			{lead}
 			on={saved.enable}
-			title={saved.enable ? m.m_firc_proxy_on() : m.tunnel_state_off()}
+			title={saved.enable ? m.m_proxy_on() : m.tunnel_state_off()}
 			label={m.m_proxy_toggle({ name: titleOf(saved) })}
 			badge={badgeOf(saved, live)}
 			busy={store.pending.has('write')}

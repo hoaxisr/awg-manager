@@ -36,10 +36,10 @@
 
 <ProxyFrame {store} description={m.m_shoes_proxy_desc()}>
 	<div class="add">
-		<Button size="md" variant="primary" onclick={() => ((store.notice = ''), (adding = true))}>{m.m_firc_proxy_add()}</Button>
+		<Button size="md" variant="primary" onclick={() => ((store.notice = ''), (adding = true))}>{m.m_proxy_add()}</Button>
 	</div>
 	{#if list.length === 0}
-		<Plate>{m.m_firc_proxy_none()}</Plate>
+		<Plate>{m.m_proxy_none()}</Plate>
 	{:else}
 		<ProxyGrid>
 			{#each list as p (p.id)}

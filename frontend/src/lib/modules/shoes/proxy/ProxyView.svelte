@@ -52,7 +52,7 @@
 	<EngineBar
 		{lead}
 		on={proxy.enabled}
-		title={proxy.enabled ? m.m_firc_proxy_on() : m.tunnel_state_off()}
+		title={proxy.enabled ? m.m_proxy_on() : m.tunnel_state_off()}
 		label={m.m_proxy_toggle({ name: proxy.title })}
 		{badge}
 		{busy}
@@ -61,7 +61,7 @@
 	>
 		<RowMenu ariaLabel={m.m_proxy_menu({ name: proxy.title })}>
 			{#snippet menu(close: () => void)}
-				<RowMenuItem {close} onclick={() => (naming = true)}>{m.m_firc_name_icon()}</RowMenuItem>
+				<RowMenuItem {close} onclick={() => (naming = true)}>{m.m_proxy_name_icon()}</RowMenuItem>
 				<RowMenuItem {close} danger divider onclick={() => (removing = proxy)}>{m.common_delete()}</RowMenuItem>
 			{/snippet}
 		</RowMenu>
@@ -93,7 +93,7 @@
 	{/snippet}
 	{#snippet side()}
 		<SelectCard
-			title={m.m_firc_select()}
+			title={m.m_proxy_select()}
 			value={proxy.pick}
 			options={[
 				{ value: 'manual', label: m.m_shoes_proxy_pick_manual() },
@@ -105,9 +105,9 @@
 			<p class="kv-muted">{proxy.pick === 'manual' ? m.m_shoes_proxy_pick_manual_hint() : proxy.pick === 'fastest' ? m.m_shoes_proxy_pick_fastest_hint() : m.m_shoes_proxy_pick_first_hint()}</p>
 		</SelectCard>
 		<UplinkCard
-			title={m.m_firc_uplink()}
+			title={m.m_proxy_uplink()}
 			value={proxy.uplink ?? ''}
-			options={[{ value: '', label: m.m_firc_uplink_auto() }, ...tunnels]}
+			options={[{ value: '', label: m.m_proxy_uplink_auto() }, ...tunnels]}
 			onchange={(v) => void store.update(proxy.id, { uplink: v || null })}
 		/>
 	{/snippet}

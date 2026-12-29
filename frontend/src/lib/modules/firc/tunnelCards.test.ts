@@ -19,11 +19,11 @@ describe('карточка прокси FIRC', () => {
 
 	// Мутации: перепутать значок или пояснение.
 	it('names what the proxy is, as the mockup does', () => {
-		expect(cardOf(sub)).toEqual({ icon: 'layers', title: 'Подписка', note: m.m_firc_proxy_by_sub() });
+		expect(cardOf(sub)).toEqual({ icon: 'layers', title: 'Подписка', note: m.m_proxy_by_sub() });
 		expect(cardOf(bypass)).toEqual({ icon: 'shield', title: 'Обход без сервера', note: m.m_firc_desync_note() });
 		const link = { kind: 'link' as const };
-		expect(cardOf({ ...sub, sources: [link] }).note).toBe(m.m_firc_proxy_by_link());
-		expect(cardOf({ ...sub, sources: [link, { kind: 'subscription' }] }).note).toBe(m.m_firc_proxy_by_both());
+		expect(cardOf({ ...sub, sources: [link] }).note).toBe(m.m_proxy_by_link());
+		expect(cardOf({ ...sub, sources: [link, { kind: 'subscription' }] }).note).toBe(m.m_proxy_by_both());
 	});
 
 	// Мутации: выключенный не «Выключен»; ошибку показать «ok»; забытый отказ роутера.

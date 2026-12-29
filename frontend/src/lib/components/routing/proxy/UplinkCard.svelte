@@ -19,7 +19,7 @@
 
 	/** Выбранный, которого уже нет, из списка не пропадает. */
 	const shown = $derived(
-		value && !options.some((o) => o.value === value) ? [...options, { value, label: value, description: m.m_firc_uplink_gone() }] : options,
+		value && !options.some((o) => o.value === value) ? [...options, { value, label: value, description: m.m_proxy_uplink_gone() }] : options,
 	);
 </script>
 

@@ -21,7 +21,7 @@ async fn b7_b9_b10_enable_requires_owner_package_and_takes_right_once() {
     assert!(fx.args().is_empty());
     assert!(!fx.fake.requests().iter().any(|r| r.method == "POST" && r.path == "/exclusive"));
 
-    fx.control("0.10.0-1");
+    fx.control("0.11.0-1");
     fx.enable().await.expect("enable");
     assert!(fx.flag());
     assert_eq!(fx.holder.lock().unwrap().as_deref(), Some("firc"));

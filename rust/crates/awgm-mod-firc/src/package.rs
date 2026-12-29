@@ -7,10 +7,10 @@ use std::path::{Path, PathBuf};
 
 /// Минимальная поддерживаемая версия пакета firc — одна на статус и запуск (B4, B35).
 ///
-/// Модулю нужны изменения PR firc #89 (`disabled`), #90 (readiness-FD) и коммита
-/// `55a6ad7a` (`fircd --release`). Все три вошли в стабильный релиз `0.10.0`;
-/// сборочные `0.10.0~git…` отклоняются: их наличия они не доказывают.
-pub const MINIMUM_VERSION: &str = "0.10.0";
+/// Решение владельца: страницы модуля рассчитаны на ручки и поля `fircd` 0.11.0.
+/// Нужное для запуска (`disabled`, readiness-FD, `fircd --release`) в нём есть.
+/// Сборочные `0.11.0~git…` отклоняются: релиза они не доказывают.
+pub const MINIMUM_VERSION: &str = "0.11.0";
 
 const OPKG_INFO_DIR: &str = "opt/lib/opkg/info";
 const PACKAGE_CONTROL: &str = "opt/lib/opkg/info/firc.control";

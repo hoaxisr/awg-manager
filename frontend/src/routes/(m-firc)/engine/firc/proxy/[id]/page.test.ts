@@ -29,6 +29,7 @@ async function open(id = 's', tunnels = [server, tunnel('b', { desync: true })])
 	h.get.mockImplementation(async (path: string) => {
 		if (path === '/tunnels') return { tunnels };
 		if (path === '/tunnels/state') return { tunnels: [live('s', { nodes: [node('NL-1', 'active'), node('DE-1', 'reserve')] })] };
+		if (path === '/tunnels/b/desync') return { keys: [] };
 		return { groups: [], interfaces: [] };
 	});
 	h.post.mockImplementation(async (path: string) => (path === '/tunnels/preview' ? { nodes: [] } : { nodes: [] }));
@@ -48,18 +49,19 @@ afterEach(() => {
 });
 
 describe('страница прокси с узлами', () => {
-	// Мутации: показать адрес подписки; обходу открыть страницу.
-	it('shows sources and nodes, never the address; a bypass has no page', async () => {
+	// Мутации: показать адрес подписки; обход показать узлами.
+	it('shows sources and nodes, never the address; a bypass gets its own view', async () => {
 		await open();
 		expect(document.body).toHaveTextContent('sub.example');
 		expect(document.body).toHaveTextContent('NL-1');
 		expect(document.body.innerHTML).not.toContain('SECRET');
 		cleanup();
 		await open('b');
-		expect(screen.getByText(m.m_firc_proxy_missing())).toBeInTheDocument();
+		expect(screen.getByRole('checkbox', { name: m.m_firc_desync_toggle() })).toBeInTheDocument();
+		expect(document.body).not.toHaveTextContent('NL-1');
 		cleanup();
 		await open('нет');
-		expect(screen.getByText(m.m_firc_proxy_missing())).toBeInTheDocument();
+		expect(screen.getByText(m.m_proxy_missing())).toBeInTheDocument();
 	});
 
 	// Мутации: писать без вопроса узел, по которому идёт трафик; терять остальные туннели.

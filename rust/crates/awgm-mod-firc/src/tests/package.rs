@@ -7,7 +7,7 @@ use std::sync::Mutex;
 
 const INSTALL: &str = "/api/m/firc/install";
 const UPGRADE: &str = "/api/m/firc/upgrade";
-const NEW: &str = "0.10.1-1";
+const NEW: &str = "0.11.1-1";
 const LOOKUP: [&str; 3] = ["opkg update", "opkg info firc", "awgm-fetch file"];
 
 /// Роутер с фидом, в котором [`NEW`].
@@ -52,12 +52,12 @@ impl P {
         p
     }
 
-    /// Стоит 0.10.0-1.
+    /// Стоит 0.11.0-1.
     async fn installed(name: &str, owner: &str, holder: Option<&str>) -> P {
         let p = P::absent(name, holder).await;
         fs::rename(p.h.rig.d.join("fircd"), p.h.root.join("opt/bin/fircd")).unwrap();
         fs::copy(p.h.root.join("opt/bin/fircd"), p.h.rig.d.join("fircd")).unwrap();
-        write_control(&p.h.root, "0.10.0-1");
+        write_control(&p.h.root, "0.11.0-1");
         write_owner(&p.h.rig.data(), owner);
         p
     }
@@ -221,7 +221,7 @@ async fn b31_upgrade_stops_fircd_only_for_opkg() {
     let v = p.refused(UPGRADE, 502, "firc.package_failed").await;
     assert!(v["message"].as_str().unwrap().contains("код 10"), "{v}");
     assert_eq!((p.steps(), p.calls()), (vec!["start".to_owned()], LOOKUP.map(str::to_owned).to_vec()));
-    is(&p.status().await, "0.10.0-1", "awgm", true);
+    is(&p.status().await, "0.11.0-1", "awgm", true);
 
     p.hook("fetch", &format!("! grep -q term '{log}' || exit 1; cp \"$D/source.ipk\" \"$out\""));
     p.hook("install", &format!("grep -q term '{log}' || echo рано >&2; echo 'http://repo.example/x: причина' >&2; exit 1"));
@@ -229,7 +229,7 @@ async fn b31_upgrade_stops_fircd_only_for_opkg() {
     assert!(v["message"].as_str().unwrap().contains("причина") && !v.to_string().contains("рано"), "{v}");
     assert_eq!(p.steps(), ["start", "term", "start"]);
     let status = p.status().await;
-    is(&status, "0.10.0-1", "awgm", true);
+    is(&status, "0.11.0-1", "awgm", true);
     assert_eq!(status["lastError"], v["message"]);
 
     p.hook("fetch", "cp \"$D/source.ipk\" \"$out\"");
@@ -298,7 +298,7 @@ async fn b31_start_waits_for_opkg_left_by_previous_module() {
         }
         assert!(p.steps().is_empty() && p.calls().is_empty());
         let v = p.settled(|| end(opkg)).await;
-        is(&v, "0.10.0-1", "awgm", true);
+        is(&v, "0.11.0-1", "awgm", true);
         assert_eq!(v["op"], json!({"busy": false}));
         assert!(p.flag() && !p.h.rig.d.join(IPK_DIR).join("firc.ipk").exists());
         assert_eq!(m.stop().await, exit::OK);

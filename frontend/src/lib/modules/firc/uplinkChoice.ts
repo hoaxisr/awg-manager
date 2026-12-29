@@ -37,9 +37,9 @@ export function ifaceOptions(ctx: TargetContext): { id: string; label: string }[
 }
 
 /** Выбранный, которого на роутере нет, из списка не пропадает. */
-function keep(options: DropdownOption[], saved: string): DropdownOption[] {
+export function keep(options: DropdownOption[], saved: string): DropdownOption[] {
 	return saved && !options.some((o) => o.value === saved)
-		? [...options, { value: saved, label: saved.replace(/^(iface|tunnel):/, ''), description: m.m_firc_uplink_gone() }]
+		? [...options, { value: saved, label: saved.replace(/^(iface|tunnel):/, ''), description: m.m_proxy_uplink_gone() }]
 		: options;
 }
 
@@ -47,7 +47,7 @@ const nameOf = (t: { description: string; device: string }) => t.description || 
 
 export function uplinkOptions(self: TunnelConfig, tunnels: TunnelConfig[], ctx: TargetContext): DropdownOption[] {
 	const options: DropdownOption[] = [
-		{ value: 'auto', label: m.m_firc_uplink_auto() },
+		{ value: 'auto', label: m.m_proxy_uplink_auto() },
 		...ifaceOptions(ctx).map((i) => ({ value: `iface:${i.id}`, label: i.label })),
 		...tunnels
 			.filter((t) => t.id !== self.id && !t.desync && !loops(tunnels, self.id, t.id))

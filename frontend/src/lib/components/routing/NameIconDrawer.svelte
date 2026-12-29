@@ -21,13 +21,13 @@
 </script>
 
 <EditDrawer
-	title={m.m_firc_name_icon()}
+	title={m.m_proxy_name_icon()}
 	ready={name.trim() !== ''}
 	touched={name !== start.name || icon !== start.icon}
 	ondone={() => ondone({ name: name.trim(), icon })}
 	{onclose}
 >
 	<IconPicker value={icon || undefined} onchange={(next) => (icon = next)}>
-		<Input label={m.m_firc_new_name()} value={name} autofocus oninput={(v) => (name = v)} fullWidth />
+		<Input label={m.m_proxy_new_name()} value={name} autofocus oninput={(v) => (name = v)} fullWidth />
 	</IconPicker>
 </EditDrawer>

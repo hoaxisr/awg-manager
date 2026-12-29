@@ -38,10 +38,10 @@
 </script>
 
 <SelectCard
-	title={m.m_firc_select()}
+	title={m.m_proxy_select()}
 	value={tunnel.select ?? 'order'}
 	options={[
-		{ value: 'order', label: m.m_firc_select_order() },
+		{ value: 'order', label: m.m_proxy_select_order() },
 		{ value: 'latency', label: m.m_firc_select_latency() },
 	]}
 	{readonly}

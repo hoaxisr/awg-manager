@@ -70,17 +70,17 @@ fn b4_unsupported_older_names_both_versions() {
     assert!(text.contains("0.9.0"), "{text}");
 }
 
-// B4/B35: минимальная версия 0.10.0 и граница вокруг неё.
+// B4/B35: минимальная версия 0.11.0 и граница вокруг неё.
 #[test]
 fn b4_minimum_version_is_pinned_to_launch_floor() {
-    assert_eq!(MINIMUM_VERSION, "0.10.0");
+    assert_eq!(MINIMUM_VERSION, "0.11.0");
     for (version, expected) in [
         ("0.9.2-1", false),
         ("0.9.3-1", false),
-        ("0.10.0~git20261224120000.abcdef1-1", false),
-        ("0.10.0", true),
-        ("0.10.0-1", true),
-        ("0.10.1-1", true),
+        ("0.11.0~git20261224120000.abcdef1-1", false),
+        ("0.11.0", true),
+        ("0.11.0-1", true),
+        ("0.11.1-1", true),
     ] {
         assert_eq!(
             is_supported(version, MINIMUM_VERSION),
@@ -185,13 +185,13 @@ fn b4_ready_package_does_not_require_binary() {
     let root = TmpDir::new("firc");
     root.file(
         "opt/lib/opkg/info/firc.control",
-        "Package: firc\nVersion: 0.10.0-1\n",
+        "Package: firc\nVersion: 0.11.0-1\n",
     );
 
     assert_eq!(
         detect(&root, MINIMUM_VERSION).expect("состояние читается"),
         PackageInfo::Ready {
-            version: "0.10.0-1".to_owned()
+            version: "0.11.0-1".to_owned()
         }
     );
 }
@@ -222,13 +222,13 @@ fn b4_control_version_is_read_from_first_version_line() {
     let root = TmpDir::new("firc");
     root.file(
         "opt/lib/opkg/info/firc.control",
-        "Package: firc\r\nVersion: 0.10.0-3\r\nVersion: 0.1.0\r\n",
+        "Package: firc\r\nVersion: 0.11.0-3\r\nVersion: 0.1.0\r\n",
     );
 
     assert_eq!(
         detect(&root, MINIMUM_VERSION).expect("состояние читается"),
         PackageInfo::Ready {
-            version: "0.10.0-3".to_owned()
+            version: "0.11.0-3".to_owned()
         }
     );
 }

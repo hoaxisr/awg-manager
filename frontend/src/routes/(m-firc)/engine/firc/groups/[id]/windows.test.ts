@@ -31,8 +31,8 @@ describe('окна страницы группы FIRC', () => {
 			await flush();
 		};
 
-		await press(button(m.m_firc_name_icon()));
-		await type(m.m_firc_new_name(), ' Кино ');
+		await press(button(m.m_proxy_name_icon()));
+		await type(m.m_proxy_new_name(), ' Кино ');
 		await press(button(m.icon_pick()));
 		await press(button(m.icon_game()));
 		await done();

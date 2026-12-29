@@ -34,7 +34,7 @@ describe('страница группы FIRC', () => {
 	// Мутации: оставить у просмотра хоть одну правку; спрятать правила списка.
 	it('view only: everything is seen, nothing is changed', async () => {
 		await open({}, fircStatus({ owner: 'user', running: false }));
-		for (const name of [m.common_save(), m.m_firc_list_add(), m.common_add(), m.common_edit(), m.m_firc_name_icon(), m.m_firc_group_actions(), m.m_firc_list_actions({ name: 'YouTube' }), m.m_firc_rule_actions({ rule: 'ytimg.com' }), m.m_firc_tunnel_add(), 'ytimg.com'])
+		for (const name of [m.common_save(), m.m_firc_list_add(), m.common_add(), m.common_edit(), m.m_proxy_name_icon(), m.m_firc_group_actions(), m.m_firc_list_actions({ name: 'YouTube' }), m.m_firc_rule_actions({ rule: 'ytimg.com' }), m.m_firc_tunnel_add(), 'ytimg.com'])
 			expect(button(name)).toBeNull();
 		for (const box of screen.getAllByRole('checkbox')) expect(box).toBeDisabled();
 		for (const field of [m.m_firc_target_kind(), m.m_firc_dns_mode(), m.m_firc_check_url()]) expect(screen.getByLabelText(field)).toBeDisabled();

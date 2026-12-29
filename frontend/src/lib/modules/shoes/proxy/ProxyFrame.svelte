@@ -33,14 +33,14 @@
 	{/if}
 	{#if on === false}
 		<Notice>
-			{m.m_firc_proxy_off()}
+			{m.m_proxy_off()}
 			{#snippet actions()}
-				<a class="kv-link" href="/engine/shoes">{m.m_firc_to_routing()}</a>
+				<a class="kv-link" href="/engine/shoes">{m.m_proxy_to_routing()}</a>
 			{/snippet}
 		</Notice>
 	{:else if on}
 		{#if store.proxies.error}
-			<LoadError title={m.m_firc_proxy_load()} error={store.proxies.error} onretry={store.proxies.load} />
+			<LoadError title={m.m_proxy_load()} error={store.proxies.error} onretry={store.proxies.load} />
 		{/if}
 		{#if store.error !== null}
 			<div class="gap"><Notice tone="error">{proxyErrorText(store.error, store.model ?? undefined)}</Notice></div>

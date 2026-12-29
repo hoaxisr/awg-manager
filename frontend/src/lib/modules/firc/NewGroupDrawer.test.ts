@@ -45,7 +45,7 @@ const press = async (el: Element) => {
 	await flush();
 };
 const tile = (name: string) => screen.getByRole('checkbox', { name });
-const name = () => screen.getByLabelText<HTMLInputElement>(m.m_firc_new_name());
+const name = () => screen.getByLabelText<HTMLInputElement>(m.m_proxy_new_name());
 const type = async (field: Element, value: string) => {
 	await fireEvent.input(field, { target: { value } });
 	await flush();

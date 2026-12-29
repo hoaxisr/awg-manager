@@ -1,21 +1,20 @@
 <!-- Сайт, открывающийся обходом: значок сервиса (иначе буква), имя и протоколы. -->
 <script lang="ts">
 	import EntityIcon from '$lib/components/ui/EntityIcon.svelte';
-	import { isIcon } from '$lib/components/ui/entityIcons';
 	import { m } from '$lib/i18n';
+	import { iconOfHost } from './desyncRows';
 	import type { Site } from './tunnelCards';
 
 	let { site }: { site: Site } = $props();
 
-	/** `www.youtube.com` → `youtube`. */
-	const service = $derived(site.key.split('.').at(-2) ?? site.key);
+	const icon = $derived(iconOfHost(site.key));
 </script>
 
 <div class="line" data-site={site.key}>
-	{#if isIcon(service)}
-		<EntityIcon name={service} size={28} />
+	{#if icon !== 'globe'}
+		<EntityIcon name={icon} size={28} />
 	{:else}
-		<span class="letter" aria-hidden="true">{service.charAt(0).toUpperCase()}</span>
+		<span class="letter" aria-hidden="true">{(site.key.split('.').at(-2) ?? site.key).charAt(0).toUpperCase()}</span>
 	{/if}
 	<span class="name">{site.key}</span>
 	{#each site.protos as proto (proto)}<span class="tag">{proto}</span>{/each}

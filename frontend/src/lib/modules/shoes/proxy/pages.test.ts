@@ -106,9 +106,9 @@ describe('прокси shoes', () => {
 	it('says only that routing is off', async () => {
 		for (const page of [List, One]) {
 			await open(page, OFF);
-			expect(screen.getByText(m.m_firc_proxy_off())).toBeInTheDocument();
+			expect(screen.getByText(m.m_proxy_off())).toBeInTheDocument();
 			expect(screen.queryByText('NL-1')).toBeNull();
-			expect(screen.queryByRole('button', { name: m.m_firc_proxy_add() })).toBeNull();
+			expect(screen.queryByRole('button', { name: m.m_proxy_add() })).toBeNull();
 			cleanup();
 		}
 	});
@@ -136,10 +136,10 @@ describe('прокси shoes', () => {
 
 	it('a deleted proxy by direct link and an empty list say so', async () => {
 		await open(One, ON, [saved], 'нет');
-		expect(screen.getByText(m.m_firc_proxy_missing())).toBeInTheDocument();
+		expect(screen.getByText(m.m_proxy_missing())).toBeInTheDocument();
 		cleanup();
 		await open(List, ON, []);
-		expect(screen.getByText(m.m_firc_proxy_none())).toBeInTheDocument();
+		expect(screen.getByText(m.m_proxy_none())).toBeInTheDocument();
 	});
 
 	// Мутации: не показать текущий узел и ссылку на страницу прокси.

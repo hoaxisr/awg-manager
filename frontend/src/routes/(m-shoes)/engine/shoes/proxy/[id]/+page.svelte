@@ -16,10 +16,10 @@
 
 <svelte:head><title>{title} - AWG Manager</title></svelte:head>
 
-<ProxyFrame {store} {title} back={{ href: '/engine/shoes/proxy', label: m.m_firc_proxy_back() }}>
+<ProxyFrame {store} {title} back={{ href: '/engine/shoes/proxy', label: m.m_proxy_back() }}>
 	{#if proxy}
 		{#key id}<ProxyView {store} {proxy} />{/key}
 	{:else}
-		<Plate>{m.m_firc_proxy_missing()}</Plate>
+		<Plate>{m.m_proxy_missing()}</Plate>
 	{/if}
 </ProxyFrame>

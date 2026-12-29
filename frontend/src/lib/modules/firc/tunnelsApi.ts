@@ -1,5 +1,6 @@
 // Прокси FIRC через прокси модуля. Набор пишется только целиком (`PUT /tunnels`), в файл его кладёт сам `fircd`.
 import { v1 } from './api';
+import { readMemory } from './desyncApi';
 import type { DesyncRow, ProbeRow, SpeedState, TunnelConfig, TunnelLive, TunnelPreview } from './tunnelTypes';
 
 export const readTunnels = () => v1.get<{ tunnels: TunnelConfig[] }>('/tunnels').then((r) => r.tunnels);
@@ -8,7 +9,7 @@ export const readStates = () => v1.get<{ tunnels: TunnelLive[] }>('/tunnels/stat
 export const clearDesync = (id: string) => v1.post<unknown>(`/tunnels/${id}/desync/clear`);
 export const restartTunnel = (id: string) => v1.post<unknown>(`/tunnels/${id}/restart`);
 /** `all=1` — все имена, а не первые 32; отвечает только работающий туннель. */
-export const desyncRows = (id: string) => v1.get<{ keys: DesyncRow[] }>(`/tunnels/${id}/desync?all=1`).then((r) => r.keys);
+export const desyncRows = (id: string): Promise<DesyncRow[]> => readMemory(id, true).then((r) => r.keys);
 export const previewTunnel = (tunnel: TunnelConfig) => v1.post<TunnelPreview>('/tunnels/preview', { tunnel });
 /** Отвечает, когда проверка кончилась; без `keys` — все узлы. */
 export const probeNodes = (id: string, keys?: string[]) => v1.post<{ nodes: ProbeRow[] }>('/tunnels/probe', { id, keys }).then((r) => r.nodes);

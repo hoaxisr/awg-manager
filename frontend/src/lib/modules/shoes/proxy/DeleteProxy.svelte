@@ -22,7 +22,7 @@
 
 <ConfirmModal
 	open={proxy !== null}
-	title={used ? m.m_shoes_proxy_used_title() : m.m_firc_proxy_delete_title({ name: proxy?.title ?? '' })}
+	title={used ? m.m_shoes_proxy_used_title() : m.m_proxy_delete_title({ name: proxy?.title ?? '' })}
 	message={proxy && used ? m.m_shoes_proxy_error_in_use({ places: placesOf(proxy, model) }) : m.m_shoes_proxy_delete_text()}
 	confirmLabel={used ? m.m_shoes_proxy_open_routing() : m.common_delete()}
 	variant={used ? 'primary' : 'danger'}
