@@ -3,7 +3,9 @@
 mod api;
 mod ascgen;
 mod check;
+mod conf;
 mod data;
+mod endpoint;
 #[cfg(test)]
 mod fixtures;
 mod keys;

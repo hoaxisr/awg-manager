@@ -1,0 +1,80 @@
+//! Адрес для клиентов (B21): заданный → имя KeenDNS при прямом доступе → публичный адрес WAN.
+//! Внешние сервисы не опрашиваются.
+#![cfg_attr(not(test), expect(dead_code, reason = "потребитель — М3"))]
+
+use std::net::IpAddr;
+
+use awgm_proto::fail::Fail;
+use awgm_proto::ndms::IfaceOut;
+use awgm_proto::ndms::route::default_iface;
+use awgm_proto::ndns::keendns;
+use awgm_proto::net::is_public;
+use serde_json::Value;
+
+/// Адрес интерфейса маршрута по умолчанию: `routes` — `show/ip/route`.
+pub fn wan(routes: &Value, ifaces: &[IfaceOut]) -> Option<IpAddr> {
+    let id = default_iface(routes)?;
+    ifaces.iter().find(|i| i.id == id)?.address.parse().ok()
+}
+
+/// Хост без порта и скобок. `stored` проверен записью (`check::host`); `ndns` — `show/ndns`,
+/// `None` — не прочитался или не спрашивали.
+pub fn resolve(stored: Option<&str>, ndns: Option<&Value>, wan: Option<IpAddr>) -> Result<String, Fail> {
+    if let Some(host) = stored.map(str::trim).filter(|h| !h.is_empty()) {
+        return Ok(host.to_owned());
+    }
+    // Только прямой доступ: в облачном режиме имя ведёт на HTTP-прокси, не на порт сервера.
+    if let Some(name) = ndns.and_then(keendns).filter(|k| k.direct) {
+        return Ok(name.name);
+    }
+    wan.filter(|a| is_public(*a)).map(|a| a.to_string()).ok_or_else(|| {
+        Fail::module(409, "awgserver.endpoint_unknown", "адрес роутера для клиентов не определился: задайте его в настройках сервера")
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn ndns(access: &str) -> Value {
+        json!({"booked": "router", "domain": "keenetic.link", "access": access})
+    }
+
+    fn found(stored: Option<&str>, ndns: Option<Value>, wan: Option<&str>) -> String {
+        let wan = wan.map(|a| a.parse().expect("адрес"));
+        resolve(stored, ndns.as_ref(), wan).unwrap_or_else(|e| e.1.code)
+    }
+
+    // Мутации: порядок источников переставлен; облачный KeenDNS принят; серый адрес WAN отдан: красный.
+    #[test]
+    fn endpoint_b21_order_of_sources() {
+        let direct = || Some(ndns("direct"));
+        assert_eq!(found(Some("vpn.example.org"), direct(), Some("198.51.101.7")), "vpn.example.org");
+        assert_eq!(found(Some(" "), direct(), Some("93.184.216.34")), "router.keenetic.link");
+        assert_eq!(found(None, Some(ndns("cloud")), Some("93.184.216.34")), "93.184.216.34");
+        assert_eq!(found(None, None, Some("2606:4700::1111")), "2606:4700::1111");
+        for grey in ["100.64.0.5", "192.168.1.2", "10.0.0.1", "fd00::1"] {
+            assert_eq!(found(None, Some(ndns("cloud")), Some(grey)), "awgserver.endpoint_unknown", "{grey}");
+        }
+        assert_eq!(found(None, None, None), "awgserver.endpoint_unknown");
+    }
+
+    // Мутации: адрес не того интерфейса; `reject`-маршрут по умолчанию принят: красный.
+    #[test]
+    fn endpoint_b21_wan_is_the_default_route_interface() {
+        let iface = |id: &str, address: &str| -> IfaceOut {
+            let v = json!({"id": id, "type": "PPPoE", "description": "", "state": "up", "linkUp": true,
+                           "conf": "running", "address": address, "kernel": null});
+            serde_json::from_value(v).expect("интерфейс")
+        };
+        let ifaces = [iface("Bridge0", "192.168.1.1"), iface("PPPoE0", "93.184.216.34")];
+        let routes = json!([
+            {"destination": "0.0.0.0/0", "interface": "Bridge0", "reject": true},
+            {"destination": "192.168.1.0/24", "interface": "Bridge0"},
+            {"destination": "0.0.0.0/0", "interface": "PPPoE0"},
+        ]);
+        assert_eq!(wan(&routes, &ifaces), Some("93.184.216.34".parse().expect("адрес")));
+        assert_eq!(wan(&json!([]), &ifaces), None);
+    }
+}
