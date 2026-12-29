@@ -1980,7 +1980,7 @@
 	"diag_clock_no_answer": "Nothing to compare with: no answer from the internet",
 	"diag_ndms": "Router system",
 	"diag_ndms_answers": "Answers in {ms}",
-	"diag_save": "Router settings",
+	"diag_save": "Panel changes",
 	"diag_save_saved": "Saved",
 	"diag_save_saving": "Being saved",
 	"diag_save_failed": "Not saved and will be lost on reboot: {error}",
