@@ -1,9 +1,9 @@
 <!-- Общий верх страниц прокси: шапка, чтение списка и состояния; при выключенной маршрутизации — только об этом. -->
 <script lang="ts">
 	import { onMount, untrack, type Snippet } from 'svelte';
-	import { LoadError, LoadingSpinner, PageContainer, PageHeader } from '$lib/components/layout';
+	import { LoadError, LoadingSpinner, PageContainer } from '$lib/components/layout';
 	import Notice from '$lib/components/routing/Notice.svelte';
-	import { BackLink } from '$lib/components/ui';
+	import PageTop from '$lib/components/routing/PageTop.svelte';
 	import { m } from '$lib/i18n';
 	import type { ProxyPageStore } from './page.svelte';
 	import { proxyErrorText } from './proxyWords';
@@ -26,8 +26,7 @@
 </script>
 
 <PageContainer>
-	{#if back}<div><BackLink href={back.href} label={back.label} /></div>{/if}
-	<PageHeader {title} {description} />
+	<PageTop {title} {back} {description} />
 
 	{#if store.stateError}
 		<LoadError title={m.m_shoes_load_state()} error={store.stateError} onretry={store.loadState} />

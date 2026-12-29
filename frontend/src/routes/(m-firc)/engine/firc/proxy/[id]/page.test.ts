@@ -12,10 +12,7 @@ vi.mock('$lib/modules/firc/api', async (orig) =>
 );
 vi.mock('$lib/api/tunnels', () => ({ list: async () => [] }));
 vi.mock('$app/navigation', () => ({ goto: vi.fn(), beforeNavigate: vi.fn(), afterNavigate: vi.fn() }));
-vi.mock('$app/stores', async () => {
-	const { readable } = await import('svelte/store');
-	return { page: readable<unknown>(null, (set) => set({ params: { id: h.id }, url: new URL('http://localhost/') })) };
-});
+vi.mock('$app/stores', async () => (await import('$lib/test-utils/kitStores')).pageAt('http://localhost/', () => ({ id: h.id })));
 
 import Page from './+page.svelte';
 

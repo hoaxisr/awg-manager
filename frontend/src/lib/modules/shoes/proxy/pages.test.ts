@@ -27,23 +27,20 @@ const h = vi.hoisted(() => ({
 vi.mock('./api', async (orig) => ({ ...(await orig<typeof import('./api')>()), ...h }));
 vi.mock('../api', async (orig) => ({ ...(await orig<typeof import('../api')>()), ...h }));
 vi.mock('$app/navigation', () => ({ goto: h.goto, beforeNavigate: vi.fn(), afterNavigate: vi.fn() }));
-vi.mock('$app/stores', async () => {
-	const { readable } = await import('svelte/store');
-	return { page: readable<unknown>(null, (set) => set({ params: { id: h.id }, url: new URL('http://localhost/') })) };
-});
+vi.mock('$app/stores', async () => (await import('$lib/test-utils/kitStores')).pageAt('http://localhost/', () => ({ id: h.id })));
 
 import List from '../../../../routes/(m-shoes)/engine/shoes/proxy/+page.svelte';
 import One from '../../../../routes/(m-shoes)/engine/shoes/proxy/[id]/+page.svelte';
 
 const ON = shoesState();
 const OFF = shoesState({ running: false, ready: false, right: { held: false, holder: null, lock: null, error: null } });
-const NODES = [node('🇳🇱 NL-1'), node('🇩🇪 DE-1')];
-const BUSY = proxy({ nodes: NODES, chosen: '🇳🇱 NL-1', usedIn: { rules: [0], groups: [], fallback: false } });
-let saved = proxy({ nodes: NODES, chosen: '🇳🇱 NL-1' });
+const NODES = [node('nl', { name: '🇳🇱 NL-1' }), node('de', { name: '🇩🇪 DE-1' })];
+const BUSY = proxy({ nodes: NODES, chosen: 'nl', usedIn: { rules: [0], groups: [], fallback: false } });
+let saved = proxy({ nodes: NODES, chosen: 'nl' });
 const answer = () => ({
 	tunnels: [],
 	groups: [],
-	proxies: [{ id: 'p1', name: 'x', now: '🇳🇱 NL-1', udpNow: null, nodes: NODES.map((n) => ({ key: n.key, name: n.name, delayMs: null, udp: true })) }],
+	proxies: [{ id: 'p1', name: 'x', now: 'nl', udpNow: null, nodes: NODES.map((n) => ({ key: n.key, name: n.name, delayMs: null, udp: true })) }],
 });
 
 async function open(page: typeof List, state = ON, list = [saved], id = 'p1') {
@@ -66,7 +63,7 @@ beforeEach(() => {
 	h.updateProxy.mockResolvedValue(saved);
 	h.removeProxy.mockResolvedValue(undefined);
 	h.selectNode.mockResolvedValue(undefined);
-	saved = proxy({ nodes: NODES, chosen: '🇳🇱 NL-1' });
+	saved = proxy({ nodes: NODES, chosen: 'nl' });
 });
 afterEach(() => {
 	cleanup();
@@ -78,7 +75,7 @@ describe('прокси shoes', () => {
 	it('switches between hand pick and automatic', async () => {
 		await open(One);
 		await press('DE-1');
-		expect(h.selectNode).toHaveBeenCalledExactlyOnceWith('p1', '🇩🇪 DE-1');
+		expect(h.selectNode).toHaveBeenCalledExactlyOnceWith('p1', 'de');
 		await press(m.m_shoes_proxy_pick_fastest());
 		expect(h.updateProxy).toHaveBeenCalledExactlyOnceWith('p1', { pick: 'fastest' });
 		cleanup();
@@ -93,12 +90,12 @@ describe('прокси shoes', () => {
 	// Мутации: мерить не тот узел; не показать неответ узла без замера.
 	it('probes one node and all, naming the silent one', async () => {
 		h.testProxyDelay.mockImplementation(async (_: string, only?: string) =>
-			only ? { outcome: 'ok', delayMs: 41 } : { members: { '🇳🇱 NL-1': 55 } },
+			only ? { outcome: 'ok', delayMs: 41 } : { members: { nl: 55 } },
 		);
 		await open(One);
 		await menu('DE-1', m.m_proxy_probe());
-		expect(h.testProxyDelay).toHaveBeenLastCalledWith('p1', '🇩🇪 DE-1');
-		expect(within(document.querySelector('[data-node="🇩🇪 DE-1"]') as HTMLElement).getByText(/41/)).toBeInTheDocument();
+		expect(h.testProxyDelay).toHaveBeenLastCalledWith('p1', 'de');
+		expect(within(document.querySelector('tr[data-node="de"]') as HTMLElement).getByText(/41/)).toBeInTheDocument();
 		await press(m.m_proxy_probe_all());
 		expect(h.testProxyDelay).toHaveBeenLastCalledWith('p1', undefined);
 		expect(screen.getByText(m.m_shoes_proxy_timeout())).toBeInTheDocument();
@@ -119,7 +116,7 @@ describe('прокси shoes', () => {
 	it('does not delete a used proxy and names the places', async () => {
 		await open(One, ON, [BUSY]);
 		await menu(BUSY.title, m.common_delete());
-		expect(document.body).toHaveTextContent(m.m_shoes_place_rule({ rule: 1 }));
+		expect(document.body).toHaveTextContent(m.m_shoes_proxy_error_in_use({ places: 'правило 1' }));
 		await press(m.m_firc_to_routing());
 		expect(h.removeProxy).not.toHaveBeenCalled();
 		expect(h.goto).toHaveBeenCalledWith('/engine/shoes');
@@ -147,7 +144,7 @@ describe('прокси shoes', () => {
 	it('the tile shows the current node and leads to the proxy', async () => {
 		await open(List);
 		expect(screen.getByRole('link', { name: saved.title })).toHaveAttribute('href', '/engine/shoes/proxy/p1');
-		expect(document.querySelector('[data-node="🇳🇱 NL-1"]')).toBeInTheDocument();
+		expect(document.querySelector('[data-node="NL-1"]')).toBeInTheDocument();
 	});
 
 	// Мутация: убрать пункт из манифеста.

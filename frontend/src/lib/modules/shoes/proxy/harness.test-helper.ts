@@ -1,6 +1,6 @@
 // Подмены запросов страниц прокси: сами стор и компоненты — настоящие.
 import { fireEvent, screen } from '@testing-library/svelte';
-import { flush } from '$lib/modules/firc/fixtures.test-helper';
+import { flush } from '$lib/test-utils/flush';
 import type { Node, Preview } from './api';
 
 export { flush };
