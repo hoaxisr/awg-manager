@@ -9,7 +9,6 @@
 	import EntityIcon from '$lib/components/ui/EntityIcon.svelte';
 	import { locale, m } from '$lib/i18n';
 	import { serverNow } from '$lib/utils/serverClock';
-	import { errorView } from './errors';
 	import { rowsOf } from './nodeRows';
 	import NodeSpeedModal from './NodeSpeedModal.svelte';
 	import PortsDrawer from './PortsDrawer.svelte';
@@ -20,6 +19,7 @@
 	import { TunnelDraft } from './tunnelDraft.svelte';
 	import type { TunnelsStore } from './tunnels.svelte';
 	import type { TunnelConfig } from './tunnelTypes';
+	import { otherTunnel, tunnelRefusal } from './tunnelRefusal';
 	import { same } from './tunnelSame';
 	import { restarts } from './tunnelSelect';
 	import TunnelSourceDrawer from './TunnelSourceDrawer.svelte';
@@ -52,9 +52,11 @@
 		new Set([...store.pending].flatMap((k) => (k.startsWith(`node:${id}:`) ? [k.slice(`node:${id}:`.length)] : []))),
 	);
 
-	const refusal = $derived(store.actionError === null ? null : errorView(store.actionError));
-	const refused = $derived(draft.refused && errorView(draft.refused.error));
-	const place = $derived(draft.refused?.field.startsWith('sources') ? 'sources' : draft.refused?.field.match(/^(uplink|inbounds)/) ? 'uplink' : draft.refused?.field ? 'select' : null);
+	const refusal = $derived(store.actionError === null ? null : tunnelRefusal(store.actionError, tunnels, id));
+	const refused = $derived(draft.refused && tunnelRefusal(draft.refused.error, tunnels, id));
+	/** Поле своего туннеля из отказа: чужое ничего здесь не подсвечивает. */
+	const field = $derived(draft.refused && !otherTunnel(draft.refused.error, id) ? draft.refused.field : '');
+	const place = $derived(field.startsWith('sources') ? 'sources' : /^(uplink|inbounds)/.test(field) ? 'uplink' : field ? 'select' : null);
 	const problemAt = (card: string) => (place === card && refused ? refused.details || refused.text : undefined);
 
 	// Окно помнит туннель, каким его открыли: чужая правка после этого — расхождение, а не затёртое молча.
@@ -125,7 +127,7 @@
 		{/snippet}
 		{#snippet side()}
 			<SelectCard {tunnel} {readonly} problem={problemAt('select')} onedit={draft.edit} ontune={() => (tuning = tunnel)} />
-			<UplinkCard {tunnel} {tunnels} {ctx} {readonly} problem={problemAt('uplink')} onedit={draft.edit} onports={() => (ports = tunnel)} />
+			<UplinkCard {tunnel} {saved} {live} {tunnels} {ctx} {readonly} problem={problemAt('uplink')} onedit={draft.edit} onports={() => (ports = tunnel)} />
 		{/snippet}
 	</Columns>
 
@@ -151,7 +153,7 @@
 		/>
 	{/if}
 	{#if tuning}
-		<TuneDrawer {tunnel} tcpOff={live?.tcpOff} refused={draft.refused?.field} onedit={(change) => draft.edit(change, tuning!)} onclose={() => (tuning = null)} />
+		<TuneDrawer {tunnel} tcpOff={live?.tcpOff} refused={field} onedit={(change) => draft.edit(change, tuning!)} onclose={() => (tuning = null)} />
 	{/if}
 	{#if ports}
 		<PortsDrawer

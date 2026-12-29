@@ -21,7 +21,9 @@
 
 	let typed = $state.raw<Record<string, Raw>>({});
 	const fields = $derived(TUNE_FIELDS.filter((f) => !f.when || f.when(tunnel)));
-	const hintOf = (key: string) => (key === 'kernelTcp' && tcpOff ? m.m_firc_tune_tcp_off({ why: tcpOff }) : undefined);
+	const OFF: Record<string, () => string> = { acl: m.m_firc_tcp_off_acl, kernel: m.m_firc_tcp_off_kernel, refused: m.m_firc_tcp_off_refused };
+	const hintOf = (key: string) =>
+		key === 'kernelTcp' && tcpOff ? m.m_firc_tune_tcp_off({ why: OFF[tcpOff]?.() ?? tcpOff }) : undefined;
 
 	function done() {
 		onedit(tuned(tunnel, typed));

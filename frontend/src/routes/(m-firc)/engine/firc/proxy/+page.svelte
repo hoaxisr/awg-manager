@@ -8,12 +8,12 @@
 	import Plate from '$lib/components/ui/Plate.svelte';
 	import { m } from '$lib/i18n';
 	import { FircFrame } from '$lib/modules/firc';
-	import { errorView } from '$lib/modules/firc/errors';
 	import NodeSpeedModal from '$lib/modules/firc/NodeSpeedModal.svelte';
 	import ProxyTile from '$lib/modules/firc/ProxyTile.svelte';
 	import RestartConfirm from '$lib/modules/firc/RestartConfirm.svelte';
 	import { titleOf, usedBy } from '$lib/modules/firc/tunnelCards';
 	import { MAX_TUNNELS, newProxyProblem, tunnelOf } from '$lib/modules/firc/tunnelEdit';
+	import { tunnelRefusal } from '$lib/modules/firc/tunnelRefusal';
 	import { TunnelsStore } from '$lib/modules/firc/tunnels.svelte';
 	import type { TunnelConfig } from '$lib/modules/firc/tunnelTypes';
 
@@ -29,7 +29,7 @@
 	let removing = $state.raw<TunnelConfig | null>(null);
 	/** Перезапуск ждёт согласия. */
 	let restarting = $state.raw<(() => void) | null>(null);
-	const refusal = $derived(store.actionError === null ? null : errorView(store.actionError));
+	const refusal = $derived(store.actionError === null ? null : tunnelRefusal(store.actionError, tunnels));
 	const groupsOfRemoved = $derived(removing ? usedBy(removing, store.groups).map((u) => u.title) : []);
 
 	const ctx = $derived({ interfaces: store.interfaces, tunnels, states: [], coreTunnels: store.coreTunnels });
