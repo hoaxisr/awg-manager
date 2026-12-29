@@ -454,10 +454,11 @@ Go-источник: `internal/fircpkg`, `internal/api/fircpkg_handler.go`,
 
 - **B35 — Библиотечный слой владеет дочерним `fircd`.** Источник:
   `internal/fircpkg/daemon.go`; upstream `main.c`, PR firc #89 и #90, коммит
-  `55a6ad7a` (`--release`), релиз `0.10.0`. Результат:
-  запуск разрешён только для установленного пакета версии не ниже `0.10.0` по
-  метаданным пакета; сам бинарь не опрашивается. `0.10.0` содержит `disabled`
-  (#89), readiness-FD (#90) и `fircd --release`; сборочные `0.10.0~git…`
+  `55a6ad7a` (`--release`). Результат:
+  запуск разрешён только для установленного пакета версии не ниже `0.11.0` по
+  метаданным пакета; сам бинарь не опрашивается. `0.11.0` — решение владельца:
+  страницы рассчитаны на ручки и поля `fircd` этой версии; `disabled` (#89),
+  readiness-FD (#90) и `fircd --release` в ней есть. Сборочные `0.11.0~git…`
   отклоняются. Запускается существующий
   foreground-бинарь с `--config`, `--output-floor error` и `--ready-fd <fd>`;
   stdin, stdout и stderr — `/dev/null`, поэтому вывод не занимает память, не
@@ -542,7 +543,7 @@ Go-источник: `internal/fircpkg`, `internal/api/fircpkg_handler.go`,
   в полёте дорабатывают, выход 0;
   файл сокета оставляет ядро.
   `GET /api/m/firc/status` → 200 `{"state":"absent|ready|unsupported",
-  "version"?,"minVersion":"0.10.0","reason"?,"owner":"user|awgm",
+  "version"?,"minVersion":"0.11.0","reason"?,"owner":"user|awgm",
   "running":bool,"lastError"?,"op":{"busy":bool,"action"?,"error"?}}`:
   (то же — на `GET /diagnostics`, раздел отчёта диагностики, `MODULES.md` §6);
   состояние пакета читается из `/opt/lib/opkg/info/firc.control`,
@@ -589,7 +590,7 @@ Go-источник: `internal/fircpkg`, `internal/api/fircpkg_handler.go`,
     ничего и не спрашивает право; при владельце AWGM ставит метку `disabled`
     (B6/B32), читает пакет (B4), спрашивает `GET /exclusive` и запускает
     принадлежащий `fircd` через readiness-FD только если право у FIRC, пакет
-    `ready` и версия не ниже `0.10.0`. Весь старт ограничен одним абсолютным
+    `ready` и версия не ниже `0.11.0`. Весь старт ограничен одним абсолютным
     дедлайном 50 с (ядро ждёт `POST /ready` 60 с): из него заранее оставлен
     резерв на cleanup, в восстановление передаётся тот же дедлайн, ожидание
     готовности идёт до дедлайна минус резерв, а неготовый процесс

@@ -61,10 +61,10 @@ fn b31_state_and_version_refusals() {
     assert!(e.contains("AWGM_FETCH") && calls(&fx).is_empty(), "{e}");
 
     for (installed, offered, why) in [
-        (None, "0.9.3-1", "ниже минимальной 0.10.0"),
-        (Some("0.9.1-1"), "0.9.3-1", "ниже минимальной 0.10.0"),
-        (Some(VERSION), VERSION, "в репозитории 0.10.0-1, установлена 0.10.0-1"),
-        (Some("0.10.1-1"), VERSION, "в репозитории 0.10.0-1, установлена 0.10.1-1"),
+        (None, "0.9.3-1", "ниже минимальной 0.11.0"),
+        (Some("0.9.1-1"), "0.9.3-1", "ниже минимальной 0.11.0"),
+        (Some(VERSION), VERSION, "в репозитории 0.11.0-1, установлена 0.11.0-1"),
+        (Some("0.11.1-1"), VERSION, "в репозитории 0.11.0-1, установлена 0.11.1-1"),
     ] {
         let fx = Fx::new("version");
         publish(&fx, &entry(offered, FILENAME, SHA, 5));
@@ -153,7 +153,7 @@ fn b31_fetch_refusals() {
 #[test]
 fn b31_version_inside_ipk_is_checked() {
     for (ipk, why) in [
-        (ipk_bytes("0.10.1-1"), "версия в ipk 0.10.1-1, ожидалась 0.10.0-1"),
+        (ipk_bytes("0.11.1-1"), "версия в ipk 0.11.1-1, ожидалась 0.11.0-1"),
         (b"not an ipk".to_vec(), "пакет не разобран"),
     ] {
         let fx = Fx::new("inside");
@@ -172,7 +172,7 @@ fn b31_install_outcome() {
     for (body, why) in [
         (missing.to_owned(), "не установлен"),
         (format!("{}; {missing}", installs("0.8.0")), "не поддерживается: версия firc 0.8.0"),
-        (format!("{}; {missing}", installs("0.10.2-1")), "версия 0.10.2-1, ожидалась 0.10.0-1"),
+        (format!("{}; {missing}", installs("0.11.2-1")), "версия 0.11.2-1, ожидалась 0.11.0-1"),
     ] {
         let fx = Fx::new("outcome");
         hook(&fx, "install", &body);

@@ -6,16 +6,16 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::ExitStatusExt;
 
-// B35: production-запуск разрешён только с релиза 0.10.0 (#89, #90, --release).
+// B35: production-запуск разрешён только с релиза 0.11.0 (#89, #90, --release).
 #[test]
 fn b35_authorize_requires_version_with_external_lifecycle() {
     let dir = TmpDir::new("firc");
     for (version, allowed) in [
         ("0.9.2-1", false),
         ("0.9.3-1", false),
-        ("0.10.0~git20261224120000.abcdef1-1", false),
-        ("0.10.0-1", true),
-        ("0.10.1~git20270101000000.abcdef1-1", true),
+        ("0.11.0~git20261224120000.abcdef1-1", false),
+        ("0.11.0-1", true),
+        ("0.11.1~git20270101000000.abcdef1-1", true),
         ("0.11.0", true),
     ] {
         let result = LaunchSpec::authorize(

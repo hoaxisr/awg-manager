@@ -86,7 +86,7 @@ impl H {
 
 
 fn ready_root(root: &Path) {
-    write_control(root, "0.10.0-1");
+    write_control(root, "0.11.0-1");
     fs::create_dir_all(root.join("opt/bin")).unwrap();
     fs::create_dir_all(root.join("opt/etc/firc")).unwrap();
     fs::create_dir_all(root.join("opt/etc/init.d")).unwrap();
@@ -160,12 +160,12 @@ async fn firc_b39_status_reports_package_states_without_stopping_module() {
         h.status().await,
         (200, json!({"state": "absent", "minVersion": MINIMUM_VERSION, "owner": "user", "running": false, "op": {"busy": false}}))
     );
-    write_control(&h.root, "0.10.0-1");
+    write_control(&h.root, "0.11.0-1");
     let (st, v) = h.status().await;
     assert_eq!(st, 200, "{v}");
     assert_eq!(
         v,
-        json!({"state": "ready", "version": "0.10.0-1", "minVersion": MINIMUM_VERSION,
+        json!({"state": "ready", "version": "0.11.0-1", "minVersion": MINIMUM_VERSION,
                "owner": "user", "running": false, "op": {"busy": false}})
     );
     // Раздел отчёта диагностики — то же самое.

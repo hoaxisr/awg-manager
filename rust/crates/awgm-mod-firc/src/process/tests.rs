@@ -11,7 +11,7 @@ mod launch;
 mod ready;
 mod ready_abort;
 
-const READY_VERSION: &str = "0.10.0";
+const READY_VERSION: &str = "0.11.0";
 
 const READY_FD_ARG: &str = "ready_fd=
 prev=

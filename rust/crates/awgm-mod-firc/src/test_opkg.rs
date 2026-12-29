@@ -15,8 +15,8 @@ use flate2::write::GzEncoder;
 use crate::test_ipk::ipk;
 
 /// Версия в фиде поддельного роутера.
-pub const VERSION: &str = "0.10.0-1";
-pub const FILENAME: &str = "firc_0.10.0-1_entware_mipsel-3.4_kn.ipk";
+pub const VERSION: &str = "0.11.0-1";
+pub const FILENAME: &str = "firc_0.11.0-1_entware_mipsel-3.4_kn.ipk";
 pub const SHA: &str = "504c14e2053fbc2d52e27511ea4b7cf0a12d184cd94039612f5383cd3a06224e";
 
 /// Так конфигурация opkg выглядит на роутере: установщик Entware и `scripts/install.sh`.
