@@ -41,7 +41,8 @@
         {/if}
         {#if lead}<div class="lead">{@render lead()}</div>{/if}
         <div class="heading">
-            <h1 bind:this={h1}>{heading}</h1>
+            <!-- Название при значках — из данных: длинное обрезается, целиком оно в подсказке. -->
+            <h1 bind:this={h1} class:clamp={lead} title={lead ? heading : undefined}>{heading}</h1>
             {#if description}
                 <p class="description">{description}</p>
             {/if}
@@ -92,6 +93,14 @@
     .heading {
         min-width: 0;
         overflow-wrap: anywhere;
+    }
+
+    .page-header h1.clamp {
+        display: -webkit-box;
+        -webkit-box-orient: vertical;
+        -webkit-line-clamp: 2;
+        line-clamp: 2;
+        overflow: hidden;
     }
 
     .description {
