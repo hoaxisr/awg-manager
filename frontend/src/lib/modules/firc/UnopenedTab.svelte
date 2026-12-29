@@ -110,7 +110,7 @@
 							<th>{m.m_firc_un_site()}</th>
 							<th>{m.m_firc_un_what()}</th>
 							<th>{m.m_firc_un_who()}</th>
-							<th class="num">{m.m_firc_un_fails()}</th>
+							<th class="kv-num">{m.m_firc_un_fails()}</th>
 							<th>{m.m_firc_un_last()}</th>
 							<th></th>
 						</tr>
@@ -122,17 +122,17 @@
 							<tr>
 								<td class="nm"><b>{row.domain}</b></td>
 								<td class="why">
-									<span class="cell">
+									<span class="kv-cell">
 										<StatusDot variant={row.checking ? 'muted' : 'warning'} />
-										<span>{row.why}{#if row.note}<small>{row.note}</small>{/if}</span>
+										<span>{row.why}{#if row.note}<small class="kv-note">{row.note}</small>{/if}</span>
 									</span>
 								</td>
 								<td class="who">{row.who}</td>
-								<td class="num hide">{row.fails}</td>
+								<td class="kv-num hide">{row.fails}</td>
 								<td class="hide">{formatRelativeTime(new Date(row.lastAt * 1000), serverNow())}</td>
-								<td class="act">
+								<td class="kv-act act">
 									{#if !readonly}
-										<span class="cell">
+										<span class="kv-cell">
 											<Button size="sm" disabled={stuck} onclick={() => void store.add(row.domain)}>{m.m_firc_un_add()}</Button>
 											<RowMenu ariaLabel={m.m_firc_un_actions({ site: row.domain })}>
 												{#snippet menu(close: () => void)}
@@ -194,28 +194,7 @@
 		font-weight: 500;
 	}
 
-	.cell {
-		display: flex;
-		align-items: center;
-		gap: 12px;
-	}
-
-	small {
-		display: block;
-		font-size: 13px;
-		color: var(--color-text-muted);
-	}
-
-	.num {
-		text-align: right;
-	}
-
-	.act {
-		width: 1%;
-		white-space: nowrap;
-	}
-
-	.act .cell {
+	.kv-act .kv-cell {
 		justify-content: flex-end;
 		gap: 4px;
 	}
@@ -248,7 +227,6 @@
 
 		.act {
 			grid-area: act;
-			width: auto;
 		}
 
 		.hide {

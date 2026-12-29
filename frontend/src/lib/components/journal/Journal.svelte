@@ -13,17 +13,13 @@
 	import { notifyActionFailure } from '$lib/utils/failure';
 	import { Request } from '$lib/utils/request.svelte';
 	import { pick, sources, toFile, toRow } from './journal';
-	import JournalTable from './JournalTable.svelte';
-
-	/** Строк за раз: тысячи строк таблицы телефон рисует секунды. */
-	const PAGE = 200;
+	import LogTable from './LogTable.svelte';
 
 	onMount(() => logs.watch());
 
 	let query = $state('');
 	let source = $state('');
 	let level = $state<LogLevel>('I');
-	let limit = $state(PAGE);
 	/** Записи на момент паузы; `null` — журнал идёт. */
 	let frozen = $state.raw<LogEntry[] | null>(null);
 	let ask = $state(false);
@@ -64,7 +60,7 @@
 		<LoadingSpinner />
 	{/if}
 {:else}
-	<div class="filters">
+	<div class="kv-filters">
 		<Input type="search" placeholder={m.logs_search()} ariaLabel={m.logs_search()} bind:value={query} fullWidth />
 		<Dropdown label={m.logs_source()} bind:value={source} options={[{ value: '', label: m.logs_source_all() }, ...sources(rows)]} fullWidth />
 		<Dropdown label={m.logs_level()} bind:value={level} options={levels} fullWidth />
@@ -77,10 +73,7 @@
 	</div>
 
 	{#if found.length}
-		<JournalTable rows={found.slice(0, limit)} />
-		{#if found.length > limit}
-			<div class="kv-links"><Button variant="link" onclick={() => (limit += PAGE)}>{m.logs_more()}</Button></div>
-		{/if}
+		<LogTable rows={found} />
 	{:else}
 		<EmptyState title={entries.length ? m.logs_not_found() : m.logs_empty()} />
 	{/if}
@@ -95,13 +88,3 @@
 	onConfirm={clear}
 	onClose={() => (ask = false)}
 />
-
-<style>
-	.filters {
-		display: grid;
-		grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
-		align-items: end;
-		gap: 12px;
-		max-width: 760px;
-	}
-</style>

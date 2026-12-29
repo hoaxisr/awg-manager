@@ -77,13 +77,17 @@ export const dismissAddress = ({ address, proto, port }: Address) =>
 
 export const deleteRule = (group: string, rule: string) => v1.del<unknown>(`/groups/${group}/rules/${rule}?save=true`);
 
-/** Правило на один адрес и порт. */
+/** Правило на один адрес. */
 export const cidrOf = (address: string) => `${address}/${address.includes(':') ? 128 : 32}`;
-export const addAddressRule = (group: string, a: Address) =>
-	v1.post<unknown>(`/groups/${group}/rules?save=true`, {
+
+export const addRule = (group: string, rule: { type: string; rule: string; proto?: string; ports?: string; comment?: string }) =>
+	v1.post<unknown>(`/groups/${group}/rules?save=true`, { ...rule, enable: true });
+
+/** Правило на один адрес и порт. */
+export const addAddressRule = (group: string, a: Pick<Address, 'address' | 'proto' | 'port' | 'name' | 'ptr'>) =>
+	addRule(group, {
 		type: a.address.includes(':') ? 'subnet6' : 'subnet',
 		rule: cidrOf(a.address),
-		enable: true,
 		proto: a.proto,
 		ports: String(a.port),
 		comment: a.name || a.ptr,
