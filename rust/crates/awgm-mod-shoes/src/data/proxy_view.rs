@@ -42,6 +42,8 @@ pub struct SubscriptionView {
     pub drop: Vec<Rule>,
     pub refresh_hours: u32,
     pub fetched_at: Option<u64>,
+    /// Whether it has headers of its own; never their names or values.
+    pub has_headers: bool,
     #[serde(flatten)]
     pub seen: SourceSeen,
 }
@@ -132,6 +134,7 @@ pub fn view(model: &Model, proxy: &ProxyModel, seen: &Seen) -> ProxyView {
                         drop: s.drop.clone(),
                         refresh_hours: s.refresh_hours,
                         fetched_at: seen.fetched_at.or(s.fetched_at),
+                        has_headers: !s.headers.is_empty(),
                         seen,
                     }
                 }),

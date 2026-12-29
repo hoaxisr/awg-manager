@@ -25,7 +25,7 @@ const NODES = [previewNode('🇳🇱 NL-1', { countries: ['NL'] }), previewNode(
 const preview = (id: string, nodes = NODES) => ({ preview: id, usage: null, skipped: 0, nodes });
 const SUB: Source = {
 	id: 's1', kind: 'subscription', nodes: 2, host: 'panel.example', profile: 'clash',
-	keep: [{ country: 'NL' }], drop: [{ word: 'old' }], refreshHours: 6, fetchedAt: null, error: null, usage: null, skipped: 0,
+	keep: [{ country: 'NL' }], drop: [{ word: 'old' }], refreshHours: 6, fetchedAt: null, error: null, usage: null, skipped: 0, hasHeaders: false,
 };
 
 function show(props: Partial<{ proxy: ReturnType<typeof proxy> | null; source: Source | null }> = {}) {
@@ -146,5 +146,12 @@ describe('окно источника shoes', () => {
 		await type(m.m_shoes_proxy_hours(), '24');
 		expect(hours()).toBeInTheDocument();
 		expect(screen.getByRole('button', { name: m.m_more_hide() })).toBeInTheDocument();
+	});
+
+	// Мутации: не открыть настройки, когда у подписки есть свои скрытые заголовки.
+	it('opens the settings for a subscription with its own hidden headers', () => {
+		show({ source: { ...SUB, refreshHours: 24, hasHeaders: true } as Source });
+		expect(screen.getByLabelText(m.m_shoes_proxy_headers())).toHaveValue('');
+		expect(screen.getByText(m.m_shoes_proxy_headers_hidden())).toBeInTheDocument();
 	});
 });

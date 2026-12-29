@@ -174,7 +174,7 @@
 					{m.m_shoes_proxy_download()}
 				</Button>
 			</div>
-			<MoreSettings force={profile !== 'clash' || headers !== '' || hours.trim() !== '24'}>
+			<MoreSettings force={profile !== 'clash' || headers !== '' || saved?.hasHeaders === true || hours.trim() !== '24'}>
 				<Dropdown
 					label={m.m_shoes_proxy_profile()}
 					value={profile}
@@ -188,7 +188,11 @@
 				/>
 				<Input
 					label={m.m_shoes_proxy_headers()}
-					hint={ownHeaders === null ? m.m_shoes_proxy_headers_bad() : m.m_shoes_proxy_headers_hint()}
+					hint={ownHeaders === null
+						? m.m_shoes_proxy_headers_bad()
+						: saved?.hasHeaders && !headersTouched && headers === ''
+							? m.m_shoes_proxy_headers_hidden()
+							: m.m_shoes_proxy_headers_hint()}
 					rows={2}
 					spellcheck={false}
 					autocomplete="off"

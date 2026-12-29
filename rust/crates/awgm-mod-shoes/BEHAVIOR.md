@@ -1243,7 +1243,8 @@ tunnel interfaces that already exist, and never passes through the module itself
   use (`usedIn`).
 
 - **B73 - What is answered of a proxy.** Source: R104. Another type than what is
-  kept, without its secrets: of a subscription the host alone, its settings, and
+  kept, without its secrets: of a subscription the host alone, its settings,
+  whether it has headers of its own (`hasHeaders`, no name and no value), and
   what the last download told (`error`, `usage`, `skipped`; B82); of a
   node its key, source, name, protocol, host, whether it is on, why shoes does not
   get it (`unsupported`: what shoes cannot do, `bad_link`, or `fake_range` for an

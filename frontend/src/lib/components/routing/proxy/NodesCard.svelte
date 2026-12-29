@@ -155,9 +155,11 @@
 		</table>
 		{#if !shown.length}<p class="kv-muted">{m.common_nothing_found()}</p>{/if}
 		{#if rows.length > FOLD_OVER && !query.trim()}
-			<Button variant="link" ariaExpanded={all} onclick={() => (all = !all)}>
-				{all ? m.m_proxy_show_less() : m.m_proxy_show_all({ count: rows.length })}
-			</Button>
+			<div class="kv-links">
+				<Button variant="link" ariaExpanded={all} onclick={() => (all = !all)}>
+					{all ? m.m_proxy_show_less() : m.m_proxy_show_all({ count: rows.length })}
+				</Button>
+			</div>
 		{/if}
 	{/if}
 </PageCard>
@@ -180,8 +182,9 @@
 		margin-top: 0;
 	}
 
+	/* `.kv-table` — чтобы перевесить app.css: иначе решает порядок загрузки стилей. */
 	th,
-	td {
+	.kv-table td {
 		padding-left: 0;
 		padding-right: 12px;
 	}
@@ -237,7 +240,7 @@
 			display: none;
 		}
 
-		tr {
+		.kv-table tbody tr {
 			display: grid;
 			grid-template-columns: minmax(0, 1fr) auto auto;
 			grid-template-areas:
@@ -248,12 +251,12 @@
 			column-gap: 12px;
 		}
 
-		td {
+		.kv-table td {
 			padding: 2px 0;
 			border: 0;
 		}
 
-		tr {
+		.kv-table tbody tr {
 			padding: 8px 0;
 			border-top: 1px solid var(--color-border);
 		}

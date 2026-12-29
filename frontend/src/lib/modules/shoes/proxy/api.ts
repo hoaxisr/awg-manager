@@ -77,6 +77,8 @@ export interface Subscription {
 	/** 0 — только вручную. */
 	refreshHours: number;
 	fetchedAt: number | null;
+	/** Есть свои заголовки запроса; какие — только по «Показать». */
+	hasHeaders: boolean;
 	/** Код отказа последней загрузки. */
 	error: string | null;
 	usage: Usage | null;
