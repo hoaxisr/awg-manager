@@ -1,13 +1,16 @@
 <script lang="ts">
 	import type { Snippet } from 'svelte';
+	import Button from './Button.svelte';
 
 	interface Props {
 		ariaLabel: string;
+		/** Подпись кнопки; без неё кнопка — «⋮». */
+		text?: string;
 		/** Тело меню; получает close(), чтобы пункт закрыл меню до вызова действия. */
 		menu: Snippet<[() => void]>;
 	}
 
-	let { ariaLabel, menu }: Props = $props();
+	let { ariaLabel, text, menu }: Props = $props();
 
 	let open = $state(false);
 	let rootEl = $state<HTMLDivElement | null>(null);
@@ -44,6 +47,9 @@
 </script>
 
 <div class="row-menu" bind:this={rootEl}>
+	{#if text}
+		<Button size="md" {ariaLabel} ariaHaspopup="menu" ariaExpanded={open} onclick={toggle}>{text} <span aria-hidden="true">▾</span></Button>
+	{:else}
 	<button
 		type="button"
 		class="row-menu-btn"
@@ -58,6 +64,7 @@
 			<circle cx="8" cy="13" r="1.4" />
 		</svg>
 	</button>
+	{/if}
 
 	{#if open}
 		<div class="row-menu-list" role="menu">

@@ -11,12 +11,14 @@
         title?: string;
         description?: string;
         actions?: Snippet;
+        /** Значки перед заголовком. */
+        lead?: Snippet;
         backTo?: string;
         /** Другой вид на той же странице: при открытии фокус — на заголовке, чтобы диктор его прочёл. */
         autofocus?: boolean;
     }
 
-    let { title, description, actions, backTo, autofocus = false }: Props = $props();
+    let { title, description, actions, lead, backTo, autofocus = false }: Props = $props();
 
     let h1 = $state<HTMLHeadingElement>();
     onMount(() => {
@@ -37,7 +39,8 @@
         {#if backTo}
             <BackLink href={backTo} />
         {/if}
-        <div>
+        {@render lead?.()}
+        <div class="heading">
             <h1 bind:this={h1}>{heading}</h1>
             {#if description}
                 <p class="description">{description}</p>
@@ -77,6 +80,12 @@
         margin: 0;
         /* В фокусе бывает только программно. */
         outline: none;
+    }
+
+    /* Название правила бывает одним длинным словом. */
+    .heading {
+        min-width: 0;
+        overflow-wrap: anywhere;
     }
 
     .description {

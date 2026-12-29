@@ -142,6 +142,28 @@ export function parseNets(text: string): Parsed {
 	return parse(text, (token) => (isNet(token) ? token : null));
 }
 
+export interface Entries {
+	sites: string[];
+	nets: string[];
+	errors: Parsed['errors'];
+}
+
+/** Сайты, адреса и подсети вперемешку. `known` — то, что уже есть в правиле: остаётся на своём месте как есть. */
+export function parseEntries(text: string, known: { sites: string[]; nets: string[] } = { sites: [], nets: [] }): Entries {
+	const sites = new Set<string>();
+	const nets = new Set<string>();
+	const { errors } = parse(text, (token) => {
+		if (known.nets.includes(token) || (!known.sites.includes(token) && isNet(token))) {
+			nets.add(token);
+			return token;
+		}
+		const value = known.sites.includes(token) ? token : site(token);
+		if (value !== null) sites.add(value);
+		return value;
+	});
+	return { sites: [...sites], nets: [...nets], errors };
+}
+
 export function parseAddresses(text: string): Parsed {
 	return parse(text, (token) => (!token.includes('/') && isNet(token) ? token : null));
 }

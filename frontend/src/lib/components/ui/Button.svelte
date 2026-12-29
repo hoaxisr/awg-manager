@@ -24,6 +24,8 @@
     class?: string;
     ariaExpanded?: boolean;
     ariaControls?: string;
+    /** Кнопка раскрывает меню. */
+    ariaHaspopup?: 'menu';
     children: Snippet;
   }
 
@@ -45,6 +47,7 @@
     class: extra,
     ariaExpanded,
     ariaControls,
+    ariaHaspopup,
     children,
   }: Props = $props();
 
@@ -107,6 +110,8 @@
     {onclick}
     {title}
     aria-label={ariaLabel}
+    aria-expanded={ariaExpanded}
+    aria-haspopup={ariaHaspopup}
   >
     {@render content()}
   </button>

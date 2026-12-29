@@ -4,7 +4,7 @@
 	import { Button } from '$lib/components/ui';
 	import { locale, m } from '$lib/i18n';
 	import ServiceTiles, { type Tile } from '../ServiceTiles.svelte';
-	import { CATALOG, CATEGORIES, coveredBy, POPULAR, setById, type ReadySet } from './sets';
+	import { CATALOG, CATEGORIES, coveredBy, lockedBy, POPULAR, setById, type ReadySet } from './sets';
 
 	interface Props {
 		chosen: string[];
@@ -36,8 +36,7 @@
 	const about = (set: ReadySet) => [noticeOf(set), there(set.url) ? m.m_sets_there_note() : ''].filter(Boolean).join('. ');
 
 	function tile(set: ReadySet, group: string, folded = false): Tile {
-		const whole = coveredBy(set.id, chosen);
-		const locked = whole && m.m_sets_covered({ title: whole.name[locale.current] });
+		const locked = lockedBy(set.id, chosen);
 		return {
 			id: set.id,
 			icon: set.icon,

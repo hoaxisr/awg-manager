@@ -15,7 +15,7 @@
 		placeText,
 		PROBLEMS,
 		problems,
-		putRule,
+		putRuleWithSets,
 		removeRule,
 		RoutingTabs,
 		RuleEditor,
@@ -125,11 +125,13 @@
 	<RuleEditor
 		{rule}
 		model={d.model}
+		base={shoes.base ?? d.model}
 		state={shoes.state}
+		nodes={shoes.nodes}
 		tunnels={shoes.tunnels}
 		busy={shoes.saving}
 		bind:touched={typed.rule}
-		ondone={(r) => closeRule(putRule(d, i === 'new' ? null : i, r), i === 'new' ? d.model.rules.length : i)}
+		ondone={(r, sets) => closeRule(putRuleWithSets(d, i === 'new' ? null : i, r, sets), i === 'new' ? d.model.rules.length : i)}
 		oncancel={() => closeRule(null, i)}
 		ondelete={i === 'new' ? undefined : () => closeRule(removeRule(d, i), i)}
 		onaddlist={(from, added) => (editing = from === 'sets' ? { kind: 'sets', added } : { kind: 'list', tag: null, added })}
