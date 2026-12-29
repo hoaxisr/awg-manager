@@ -115,4 +115,27 @@ describe('страница прокси с узлами', () => {
 		expect(screen.getByRole('dialog')).toHaveTextContent('DE-1');
 		expect(screen.getByRole('dialog')).not.toHaveTextContent('NL-1');
 	});
+
+	// Мутации: в таблице или в предпросмотре дать только слова fircd или потерять их; показать адрес из причины.
+	it('words a skipped node in the table and in the preview', async () => {
+		await open();
+		const skipReason = 'unsupported transport http://h/SECRET';
+		h.post.mockImplementation(async () => ({ nodes: [{ key: 'x', name: 'FR-1', skipReason }] }));
+		cleanup();
+		h.get.mockImplementation(async (path: string) => {
+			if (path === '/tunnels') return { tunnels: [server] };
+			if (path === '/tunnels/state') return { tunnels: [live('s', { nodes: [node('FR-1', 'skipped', { skipReason })] })] };
+			return { groups: [], interfaces: [] };
+		});
+		render(Page);
+		await flush();
+		expect(screen.getByText(m.m_firc_skip_other())).toBeInTheDocument();
+		expect(screen.getByText('unsupported transport …')).toBeInTheDocument();
+		await press('sub.example');
+		await press(m.m_firc_preview());
+		const row = screen.getByRole('dialog').querySelector('li')!;
+		expect(row).toHaveTextContent(`FR-1 — ${m.m_firc_skip_other()}`);
+		expect(row).toHaveTextContent('unsupported transport …');
+		expect(document.body.innerHTML).not.toContain('SECRET');
+	});
 });

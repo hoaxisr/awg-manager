@@ -9,6 +9,8 @@
 		state: string;
 		/** Почему не отвечает или не используется. */
 		why?: string;
+		/** Слова движка под причиной, приглушённо. */
+		whyMore?: string;
 		ms?: number;
 		mbps?: number;
 		on: boolean;
@@ -80,6 +82,7 @@
 									<span class="name">{row.name}</span>
 									<small><StatusDot variant={row.dot} size="sm" /> {row.state}</small>
 									{#if row.why}<small class="why">{row.why}</small>{/if}
+									{#if row.whyMore}<small>{row.whyMore}</small>{/if}
 								</span>
 							</div>
 						</td>

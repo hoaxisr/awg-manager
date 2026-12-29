@@ -8,6 +8,7 @@
 	import { m } from '$lib/i18n';
 	import { errorView } from './errors';
 	import { HEADER_PRESETS, headersOf, headersText } from './headerText';
+	import { skipOf } from './nodeWhy';
 	import type { TargetContext } from './targets';
 	import { isLink, linesOf, sourcesOf } from './tunnelEdit';
 	import { sourceProblem } from './tunnelSources';
@@ -144,8 +145,12 @@
 			<p class="kv-muted">{m.m_firc_preview_count({ count: preview.filter((r) => !r.excluded && !r.skipReason).length, total: preview.length })}</p>
 			<ol>
 				{#each preview as row, i (row.key)}
+					{@const skip = row.skipReason ? skipOf(row.skipReason) : null}
 					<li class:off={row.excluded || !!row.skipReason}>
-						<span>{row.name}{row.skipReason ? ` — ${row.skipReason}` : ''}</span>
+						<span>
+							{row.name}{skip ? ` — ${skip.why}` : ''}
+							{#if skip?.whyMore}<small>{skip.whyMore}</small>{/if}
+						</span>
 						<MoveButtons
 							up={m.m_firc_node_up({ name: row.name })}
 							down={m.m_firc_node_down({ name: row.name })}
@@ -181,6 +186,11 @@
 		padding: 4px 0;
 		border-top: 1px solid var(--color-border);
 		overflow-wrap: anywhere;
+	}
+
+	small {
+		display: block;
+		font-size: 13px;
 	}
 
 	li.off span {

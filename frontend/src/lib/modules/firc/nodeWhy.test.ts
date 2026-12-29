@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { m } from '$lib/i18n';
-import { whyOf } from './nodeWhy';
+import { skipOf, whyOf } from './nodeWhy';
 
 describe('почему узел не отвечает', () => {
 	// Мутации: показать текст fircd вместо слов; чужой код перевести; оставить дыру вместо числа; не чистить адрес.
@@ -13,5 +13,12 @@ describe('почему узел не отвечает', () => {
 		expect(whyOf({ why: 'new thing http://h/s', code: 'other' })).toBe('new thing …');
 		expect(whyOf({ why: 'as is', code: 'constructor' })).toBe('as is');
 		expect(whyOf(undefined)).toBeUndefined();
+	});
+
+	// Мутации: показать только слова fircd; потерять одно из двух переведённых исключений; не чистить адрес.
+	it('words why a node is skipped, keeping the daemon text apart', () => {
+		expect(skipOf('over the 256-node limit')).toEqual({ why: m.m_firc_skip_limit() });
+		expect(skipOf('cannot parse the link')).toEqual({ why: m.m_firc_skip_link() });
+		expect(skipOf('no http://h/s here')).toEqual({ why: m.m_firc_skip_other(), whyMore: 'no … here' });
 	});
 });

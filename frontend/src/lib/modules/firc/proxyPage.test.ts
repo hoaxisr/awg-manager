@@ -34,7 +34,7 @@ describe('строки узлов страницы', () => {
 		expect(r.x.state).toBe(m.m_proxy_node_reserve());
 		expect(r.dead).toMatchObject({ why: m.m_firc_why_tcp_timeout(), dot: 'error' });
 		expect(r.dead.state).toBe(m.m_proxy_node_down_for({ time: '7 минут' }));
-		expect(r.skip.why).toBe('no …');
+		expect(r.skip).toMatchObject({ why: m.m_firc_skip_other(), whyMore: 'no …' });
 	});
 
 	// Мутации: старую проверку по просьбе держать после новой своей; ответивший остаётся «не отвечает».

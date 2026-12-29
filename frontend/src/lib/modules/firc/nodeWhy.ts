@@ -54,6 +54,13 @@ const LEAD: Record<string, () => string> = {
 	bw_tls: m.m_firc_why_bw_tls,
 };
 
+/** Пропущенный узел: понятную причину — словами, прочие — общей фразой, слова `fircd` — отдельно. */
+export function skipOf(reason: string): { why: string; whyMore?: string } {
+	if (reason === 'over the 256-node limit') return { why: m.m_firc_skip_limit() };
+	if (reason === 'cannot parse the link') return { why: m.m_firc_skip_link() };
+	return { why: m.m_firc_skip_other(), whyMore: withoutUrls(reason) };
+}
+
 export function whyOf(check: NodeCheck | null | undefined): string | undefined {
 	const why = check?.why ? withoutUrls(check.why) : undefined;
 	const code = check?.code ?? '';

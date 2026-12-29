@@ -2,8 +2,7 @@
 import { countryOf, type NodeItem } from '$lib/components/routing/proxy';
 import { m } from '$lib/i18n';
 import { formatDuration } from '$lib/utils/format';
-import { withoutUrls } from './errors';
-import { whyOf } from './nodeWhy';
+import { skipOf, whyOf } from './nodeWhy';
 import { latencyOf } from './tunnelCards';
 import type { PreviewRow, ProbeRow, TunnelConfig, TunnelLive, TunnelNode } from './tunnelTypes';
 
@@ -48,7 +47,12 @@ export function rowsOf(t: TunnelConfig, { live, preview, probes }: NodeSources, 
 		const state: TunnelNode['state'] = on ? (node.state === 'excluded' ? 'reserve' : node.state) : 'excluded';
 		// Проверка перебивает «не отвечает», если узел ответил.
 		const shown: TunnelNode['state'] = fresh && probe.ok && state === 'down' ? 'reserve' : state;
-		const why = shown === 'down' || (fresh && !probe.ok) ? whyOf(check) : shown === 'skipped' && node.skipReason ? withoutUrls(node.skipReason) : undefined;
+		const reason: { why?: string; whyMore?: string } =
+			shown === 'down' || (fresh && !probe.ok)
+				? { why: whyOf(check) }
+				: shown === 'skipped' && node.skipReason
+					? skipOf(node.skipReason)
+					: { why: undefined };
 		const speed = tested.get(node.key)?.speed?.down;
 		const { code, name } = countryOf(node.name);
 		return {
@@ -57,7 +61,7 @@ export function rowsOf(t: TunnelConfig, { live, preview, probes }: NodeSources, 
 			name,
 			dot: DOT[shown],
 			state: stateText({ ...node, state: shown }, nowS),
-			why,
+			...reason,
 			ms: latencyOf({ check }),
 			mbps: node.speed?.mbps || speed || undefined,
 			on,
