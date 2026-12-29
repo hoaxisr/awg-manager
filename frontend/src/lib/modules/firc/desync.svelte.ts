@@ -1,4 +1,4 @@
-// Страница обхода без сервера: читается при открытии, по `firc.data` и `firc.status` и после своего действия.
+// Страница обхода без сервера: читается при открытии, по частям `strategies` и `tunnels` и после своего действия.
 import { list as listCoreTunnels, type Tunnel as CoreTunnel } from '$lib/api/tunnels';
 import { latest } from '$lib/utils/latest';
 import * as api from './desyncApi';
@@ -69,6 +69,12 @@ export class DesyncStore extends FircStore {
 	);
 
 	load = () => Promise.all([...this.#reads, this.#memory, this.#strategies].map((read) => read())).then(() => {});
+
+	/** `strategies` приходит и на каждый шаг проверки или подбора: не чаще раза в секунду. */
+	protected byPart = {
+		strategies: this.#strategies,
+		tunnels: () => Promise.all(this.#reads.slice(0, 2).map((read) => read())),
+	};
 
 	showAll(all: boolean): Promise<void> {
 		this.all = all;

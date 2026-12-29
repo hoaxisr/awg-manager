@@ -1,4 +1,4 @@
-// Проверка и подбор способов: идёт в `fircd`, одна на всех. Ход читается по `firc.data` и по кнопке, без опроса.
+// Проверка и подбор способов: идёт в `fircd`, одна на всех. Ход приходит частью `strategies`, без опроса.
 import { latest } from '$lib/utils/latest';
 import * as api from './desyncApi';
 import type { CheckRes, FindsRes } from './desyncTypes';
@@ -22,6 +22,7 @@ export class CheckStore extends FircStore {
 	#finds = latest(api.readFinds, (v) => (this.finds = v), () => {});
 
 	load = () => Promise.all([this.#check(), this.#finds()]).then(() => {});
+	protected byPart = { strategies: this.load };
 
 	get running() {
 		return this.check?.state === 'running';

@@ -34,6 +34,8 @@ export class AutolistStore extends FircStore {
 	}
 
 	load = () => Promise.all([this.#read(), this.#readHosts()]).then(() => {});
+	// Вместе: закладка показывает найденное рядом с тем, что с ним делать.
+	protected byPart = { autolist: this.#read, settings: this.#read };
 
 	setEnabled = (on: boolean) => this.act('enabled', () => api.putSetting('enabled', on));
 	setMode = (mode: AutolistSettings['mode']) => this.act('mode', () => api.putSetting('mode', mode));

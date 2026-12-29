@@ -22,7 +22,7 @@ impl Manager {
         }
         self.watches += 1;
         let watch = self.watches;
-        let tx = self.host.0.clone();
+        let tx = self.host.tx.clone();
         let client = Arc::new(Client::new(&config.controller));
         match lists::watch(client, move |told| {
             let _ = tx.send(Msg::Lists { watch, told });

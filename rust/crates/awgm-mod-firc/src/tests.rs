@@ -17,6 +17,7 @@ use tokio::sync::mpsc;
 
 mod package;
 mod v1;
+mod watch;
 
 const WRITES: &[(&str, &str, &str)] = &[
     ("POST", "/api/m/firc/adopt", ""),

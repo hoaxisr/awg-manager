@@ -3,7 +3,7 @@ import { beforeEach, vi, type Mock } from 'vitest';
 import type { FircStatus } from './api';
 import type { AutolistState, Candidate } from './autolistApi';
 import type { CheckRes, MemoryRow, Strategy } from './desyncTypes';
-import type { Group, GroupList, Iface, Rule } from './groupTypes';
+import type { Catalog, Group, GroupList, Iface, Rule } from './groupTypes';
 import type { SettingsRes } from './settingsApi';
 import type { TunnelConfig, TunnelLive, TunnelNode } from './tunnelTypes';
 
@@ -115,3 +115,11 @@ export const way = (id: string, over: Partial<Strategy> = {}): Strategy => ({ id
 export function checkRes(over: Partial<CheckRes> = {}): CheckRes {
 	return { id: 1, state: 'running', mode: 'check', done: 0, total: 0, leftS: 0, sites: [], pick: [], rows: [], ...over };
 }
+
+/** Каталог готовых списков: у `hoaxisr` не всё из того, что есть у `sagernet`. */
+export const catalog = (): Catalog => ({
+	sources: [
+		{ id: 'sagernet', url: 'https://s.example/geosite-{}.srs', names: ['netflix', 'spotify', 'anthropic', 'category-ads-all', 'habr'] },
+		{ id: 'hoaxisr', url: 'https://h.example/srs/{}.srs', names: ['netflix', 'youtube', 'rkn'] },
+	],
+});

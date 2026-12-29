@@ -58,6 +58,7 @@ calls_are <<LIST
 LIST
 has "$OUT" "Стоит awg-manager $OLD" "причина отказа"
 has "$OUT" 'скачайте .conf туннелей' "совет"
+has "$OUT" 'сервер вместе с клиентами' "что сотрёт удаление"
 has "$OUT" 'opkg remove awg-manager' "совет"
 eq "совет про awgmautolist" "$(sed '/^---$/,$d' <<<"$OUT" | grep -c 'opkg remove awgmautolist' || true) $(sed '1,/^---$/d' <<<"$OUT" | grep -c 'opkg remove awgmautolist')" "0 1"
 still_2x "отказ"

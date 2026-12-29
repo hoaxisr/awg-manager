@@ -17,6 +17,7 @@
 	import { copyOf } from './groupCopy';
 	import { GroupDraft } from './groupDraft.svelte';
 	import GroupDnsCard from './GroupDnsCard.svelte';
+	import GroupWindows, { type GroupWindow } from './GroupWindows.svelte';
 	import { headOf } from './groupHead';
 	import { fieldCard, fieldRule, problemsOf, type CardId } from './groupProblems';
 	import type { GroupsStore } from './groups.svelte';
@@ -36,15 +37,11 @@
 		/** Другая группа — другой черновик: владелец создаёт компонент заново. */
 		id: string;
 		readonly: boolean;
-		/** Окна страницы; без них нет и кнопок. */
-		onname?: () => void;
-		onaddlist?: () => void;
-		onlist?: (list: GroupList) => void;
-		onaddrules?: () => void;
-		onaudience?: () => void;
 	}
 
-	let { store, id, readonly, onname, onaddlist, onlist, onaddrules, onaudience }: Props = $props();
+	let { store, id, readonly }: Props = $props();
+
+	let open = $state.raw<GroupWindow | null>(null);
 
 	// svelte-ignore state_referenced_locally
 	const draft = new GroupDraft(store, id);
@@ -137,7 +134,7 @@
 		>
 			{#if !readonly}
 				<span class="side">
-					{#if onname}<Button variant="link" onclick={onname}>{m.m_firc_name_icon()}</Button>{/if}
+					<Button variant="link" onclick={() => (open = 'name')}>{m.m_firc_name_icon()}</Button>
 					<RowMenu ariaLabel={m.m_firc_group_actions()}>
 						{#snippet menu(close: () => void)}
 							<RowMenuItem
@@ -160,7 +157,7 @@
 	<!-- Пока пишется, правки не принимаются. -->
 	<Columns disabled={draft.saving}>
 		{#snippet main()}
-			<ListsCard {group} {saved} {now} {readonly} problem={problemAt('lists')} onedit={draft.edit} onlists={showLists} onadd={onaddlist} onchange={onlist} />
+			<ListsCard {group} {saved} {now} {readonly} problem={problemAt('lists')} onedit={draft.edit} onlists={showLists} onadd={() => (open = 'lists')} onchange={(list) => (open = list)} />
 			<OwnRulesCard
 				{group}
 				{overlaps}
@@ -170,7 +167,7 @@
 				problem={problemAt('rules')}
 				onedit={draft.edit}
 				ontoggle={(rule, on) => void draft.toggleRule(rule, on)}
-				onadd={onaddrules}
+				onadd={() => (open = 'rules')}
 			/>
 		{/snippet}
 		{#snippet side()}
@@ -185,7 +182,7 @@
 				onedit={draft.edit}
 				onreturn={() => void goBack()}
 			/>
-			<AudienceCard {group} hosts={hosts.data} policies={policies.data} {readonly} problem={problemAt('devices')} onchange={onaudience} />
+			<AudienceCard {group} hosts={hosts.data} policies={policies.data} {readonly} problem={problemAt('devices')} onchange={() => (open = 'devices')} />
 			{#if kind === 'tunnels'}
 				<ServiceCheckCard
 					{group}
@@ -201,6 +198,17 @@
 			{/if}
 		{/snippet}
 	</Columns>
+
+	<GroupWindows
+		{open}
+		{group}
+		names={store}
+		hosts={hosts.data}
+		policies={policies.data}
+		{desync}
+		onedit={draft.edit}
+		onclose={() => (open = null)}
+	/>
 
 	<SaveBar
 		dirty={draft.dirty}

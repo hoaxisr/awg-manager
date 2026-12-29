@@ -49,6 +49,8 @@ export class TunnelsStore extends FircStore {
 	];
 
 	load = () => Promise.all(this.#reads.map((read) => read())).then(() => {});
+	/** Карточкам нужны и туннели, и группы. */
+	protected byPart = { tunnels: this.load, groups: this.load };
 
 	/** Один ключ на все записи: две сразу затёрли бы друг друга. */
 	#write(change: (fresh: TunnelConfig[]) => TunnelConfig[]): Promise<void> {

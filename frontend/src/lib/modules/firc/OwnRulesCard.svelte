@@ -24,8 +24,7 @@
 		problem?: string;
 		onedit: (change: GroupEdit) => void;
 		ontoggle: (rule: string, on: boolean) => void;
-		/** Без него кнопки нет. */
-		onadd?: () => void;
+		onadd: () => void;
 	}
 
 	let { group, overlaps, toggling, desync, readonly, problem, onedit, ontoggle, onadd }: Props = $props();
@@ -61,9 +60,13 @@
 	const remove = (rule: Rule) => onedit({ rules: rules.filter((r) => r.id !== rule.id) });
 </script>
 
+{#snippet handle()}
+	<span class="awgm-dnd-handle handle" title={m.route_drag()} aria-hidden="true">⋮⋮</span>
+{/snippet}
+
 <PageCard id="rules" title={m.m_firc_card_rules()} {problem}>
 	{#snippet actions()}
-		{#if onadd && !readonly}<Button size="md" onclick={onadd}>{m.common_add()}</Button>{/if}
+		{#if !readonly}<Button size="md" onclick={onadd}>{m.common_add()}</Button>{/if}
 	{/snippet}
 	{#each rules.slice(0, shown) as rule, i (rule.id)}
 		<div
@@ -78,6 +81,7 @@
 				bad={rule.strategyError ? m.m_firc_rule_way_broken({ reason: withoutUrls(rule.strategyError) }) : undefined}
 				off={!rule.enable}
 				onopen={readonly ? undefined : () => (opened = rule)}
+				lead={movable ? handle : undefined}
 			>
 				<Toggle
 					size="sm"
@@ -103,7 +107,6 @@
 					</RowMenu>
 				{/if}
 			</CardRow>
-			{#if movable}<span class="awgm-dnd-handle handle" title={m.route_drag()} aria-hidden="true">⋮⋮</span>{/if}
 		</div>
 	{:else}
 		<p class="kv-muted">{m.m_firc_rules_none()}</p>
@@ -132,14 +135,10 @@
 {/if}
 
 <style>
-	.rule {
-		position: relative;
-	}
-
-	/* В поле карточки слева: строка от ручки не сдвигается. */
+	/* Захват — на всю высоту строки, вместе с её отступами. */
 	.handle {
-		position: absolute;
-		inset: 0 auto 0 -15px;
+		align-self: stretch;
 		width: 14px;
+		margin-block: -9px;
 	}
 </style>

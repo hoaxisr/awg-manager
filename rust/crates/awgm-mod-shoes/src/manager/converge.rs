@@ -60,7 +60,7 @@ impl Manager {
         // they reject (Q17). With one, when it has taken the configuration. A
         // message of its own: no answer waits for the writes.
         if !self.answered {
-            let _ = self.host.0.send(Msg::Unserved);
+            let _ = self.host.tx.send(Msg::Unserved);
         }
     }
 
@@ -147,6 +147,8 @@ impl Manager {
             return self.problem("shoes.config", e);
         }
         self.tried_at = Some((self.now)());
+        // Before shoes is given them: it may name one in its first line.
+        self.host.hidden.lock().expect("nothing panics under this lock").learn(&config.proxies);
         match supervisor.apply(config.clone()) {
             Ok(applied) => {
                 let waits = supervisor.waits();

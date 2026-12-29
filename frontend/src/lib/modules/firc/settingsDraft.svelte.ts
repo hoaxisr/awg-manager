@@ -98,7 +98,7 @@ export class SettingsDraft {
 
 	start(): () => void {
 		void this.load();
-		return onFircChange(this.load);
+		return onFircChange(this.load, { settings: this.#read });
 	}
 
 	/** `force` — поверх чужих изменений. */
