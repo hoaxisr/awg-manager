@@ -1,7 +1,7 @@
 // Слова строки правила: что, куда и через какой туннель сейчас.
 import { m } from '$lib/i18n';
 import type { RuleRow, TargetView, TunnelView } from './view';
-import { delayText, USE_NOTES } from './words';
+import { delayText, useNote } from './words';
 
 const ONE = { sites: m.m_shoes_one_site, lists: m.m_shoes_col_list, nets: m.common_address };
 const MANY = { sites: m.m_shoes_count_sites, lists: m.m_shoes_count_lists, nets: m.m_shoes_count_nets };
@@ -37,11 +37,11 @@ export function targetNow(t: TargetView): TunnelView | null {
 export function targetNote(t: TargetView, live: boolean): string {
 	const now = targetNow(t);
 	if (!now) return '';
-	if (t.kind === 'group') return [now.name, USE_NOTES[now.use]?.() ?? delayText(now.delayMs)].filter(Boolean).join(' · ');
+	if (t.kind === 'group') return [now.name, useNote(now.use, now.id) ?? delayText(now.delayMs)].filter(Boolean).join(' · ');
 	if (live && now.use === 'starting') return m.m_shoes_tunnel_starting_sites();
 	if (live && now.use === 'stopped') return m.m_shoes_tunnel_stopped_sites();
 	if (live && now.use === 'failed') return m.m_shoes_tunnel_failed_sites();
-	return USE_NOTES[now.use]?.() ?? (live ? delayText(now.delayMs) : '');
+	return useNote(now.use, now.id) ?? (live ? delayText(now.delayMs) : '');
 }
 
 export function emptyText(fallback: TargetView): string {

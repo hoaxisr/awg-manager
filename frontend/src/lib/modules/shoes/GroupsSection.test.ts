@@ -13,6 +13,7 @@ const TUNNELS: CoreTunnel[] = [
 const G = (kind: Group['kind'], changes: Partial<Group> = {}): Group => ({ tag: 'g', title: 'Быстрые', kind, members: members('t-1', 't-2'), ...changes });
 const nodes = (kind: Group['kind'], now: string | null): Nodes => ({
 	tunnels: [{ id: 't-1', name: null, delayMs: 48 }],
+	proxies: [],
 	groups: [{ tag: 'g', kind, now, members: ['t-1', 't-2'] }],
 });
 

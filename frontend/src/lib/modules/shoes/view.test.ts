@@ -62,7 +62,7 @@ describe('shoes view: tunnels', () => {
 
 	// Ядро судит по рукопожатию, а у простаивающего туннеля его давно не было.
 	it('a tunnel the engine got through works, whatever the handshake says', () => {
-		const of = (delayMs: number | null) => ({ tunnels: tunnels.map(({ id, name }) => ({ id, name, delayMs })), groups: [] });
+		const of = (delayMs: number | null) => ({ tunnels: tunnels.map(({ id, name }) => ({ id, name, delayMs })), proxies: [], groups: [] });
 		const changed = (nodes: Nodes | null, state = s, checking: string[] = []) =>
 			passable(tunnels, state, nodes, checking)!.filter((t, i) => t.state !== tunnels[i].state).map((t) => [t.id, t.state]);
 		// Без связи (`t-new`) задержка — о прошлом, у остановленного и сломанного — тоже.
@@ -126,7 +126,7 @@ describe('shoes view: groups', () => {
 	const fast: Group = { tag: 'fast', kind: 'urlTest', members: members('t-a', 't-b') };
 	const nodes: Nodes = {
 		tunnels: [],
-		groups: [
+		proxies: [], groups: [
 			{ tag: 'tv', kind: 'selector', now: 't-a', members: ['t-a', 't-b'] },
 			{ tag: 'fast', kind: 'urlTest', now: 't-b', members: ['t-a', 't-b'] },
 		],
@@ -144,11 +144,11 @@ describe('shoes view: groups', () => {
 	});
 
 	// Мутации: прокси как туннель в `tunnelUse` или в `groupTunnels` → красный.
-	it('a proxy is shown by its id, is never a deleted tunnel and is not measured as one', () => {
+	it('a proxy is shown by its name, is deleted when the list lacks it and is not measured as a tunnel', () => {
 		const mixed: Group = { ...manual, members: [{ proxy: 'p1' }, ...members('t-a')] };
 		const m = model({ groups: [mixed], rules: [rule({ target: { proxy: 'p1' } }), rule({ target: { proxy: '' } })] });
 		const off = shoesState({ ready: false, choices: { tv: { proxy: 'p1' } } });
-		const shown = { kind: 'tunnel', name: 'p1', use: 'unknown', delayMs: null };
+		const shown = { kind: 'tunnel', name: 'Прокси', use: 'deleted', delayMs: null };
 		expect(m.rules.map((r) => ruleRow(r, m, off, null, []).target)).toMatchObject([shown, { kind: 'none' }]);
 		expect(ruleRow(rule({ target: { group: 'tv' } }), m, off, null, []).target).toMatchObject({ now: shown });
 		expect([tunnelIds(m, null, []), delayTargets(m)]).toEqual([['t-a'], ['t-a']]);
@@ -172,7 +172,7 @@ describe('shoes view: rules', () => {
 	});
 	const nodes: Nodes = {
 		tunnels: [{ id: 't-a', name: 'A', delayMs: 42 }],
-		groups: [{ tag: 'group-1', kind: 'urlTest', now: 't-a', members: ['t-a'] }],
+		proxies: [], groups: [{ tag: 'group-1', kind: 'urlTest', now: 't-a', members: ['t-a'] }],
 	};
 	const tunnels = [tunnel('t-a', 'Helsinki'), tunnel('t-b', 'Frankfurt', 'stopped')];
 	const row = (changes: Parameters<typeof rule>[0]) => ruleRow(rule(changes), m, shoesState(), nodes, tunnels);

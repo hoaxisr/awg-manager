@@ -169,8 +169,12 @@
 			{#if shoes.modelError}
 				<LoadError title={m.m_shoes_load_model()} error={worded(shoes.modelError)} onretry={shoes.loadModel} />
 			{/if}
-			{#if shoes.tunnelsError}
-				<LoadError title={m.m_shoes_load_tunnels()} error={shoes.tunnelsError} onretry={shoes.loadTunnels} />
+			{#if shoes.tunnelsError ?? shoes.proxies.error}
+				<LoadError
+					title={m.m_shoes_load_tunnels()}
+					error={shoes.tunnelsError ?? shoes.proxies.error}
+					onretry={() => Promise.all([shoes.loadTunnels(), shoes.proxies.load()])}
+				/>
 			{/if}
 			{#if shoes.draft}
 				<RoutingTabs
