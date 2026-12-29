@@ -1,18 +1,13 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { ApiError } from '$lib/api/core';
 import { invalidateResource } from '$lib/stores/storeRegistry';
-import { answerSettings, settingsRes } from './fixtures.test-helper';
+import { settingsServer, settingsRes } from './fixtures.test-helper';
 import { SettingsDraft } from './settingsDraft.svelte';
 
 const h = vi.hoisted(() => ({ get: vi.fn(), put: vi.fn() }));
 vi.mock('./api', () => ({ v1: { get: h.get, put: h.put } }));
 
-let server = settingsRes();
-beforeEach(() => {
-	vi.resetAllMocks();
-	server = settingsRes();
-	answerSettings(h, () => server);
-});
+const server = settingsServer(h);
 async function loaded() {
 	const draft = new SettingsDraft();
 	await draft.load();
@@ -29,7 +24,7 @@ describe('черновик настроек', () => {
 		draft.set('app.check.timeout', '5');
 		draft.set('app.dnsProxy.disableStats', false);
 		expect(draft.dirty).toBe(true);
-		server = settingsRes({ 'app.check.interval': 45, 'app.dnsProxy.disableStats': true }, ['app.link']);
+		server.now = settingsRes({ 'app.check.interval': 45, 'app.dnsProxy.disableStats': true }, ['app.link']);
 		await draft.save();
 		expect(h.put).toHaveBeenCalledWith('/system/settings', {
 			settings: { 'app.check.interval': 45, 'app.dnsProxy.disableStats': true },
@@ -55,12 +50,12 @@ describe('черновик настроек', () => {
 		const stop = draft.start();
 		await vi.waitFor(() => expect(draft.res).not.toBeNull());
 		draft.set('app.check.interval', '45');
-		server = settingsRes({ 'app.check.timeout': 9 });
+		server.now = settingsRes({ 'app.check.timeout': 9 });
 		invalidateResource('firc.data');
 		await vi.waitFor(() => expect(draft.shown('app.check.timeout')).toBe('9'));
 		expect(draft.shown('app.check.interval')).toBe('45');
 		expect(draft.conflict).toBe(false);
-		server = settingsRes({ 'app.check.interval': 60 });
+		server.now = settingsRes({ 'app.check.interval': 60 });
 		invalidateResource('firc.status');
 		await vi.waitFor(() => expect(draft.conflict).toBe(true));
 		await draft.save();
@@ -77,7 +72,7 @@ describe('черновик настроек', () => {
 	it('a field typed back follows the server', async () => {
 		const draft = await loaded();
 		draft.set('app.check.interval', '30');
-		server = settingsRes({ 'app.check.interval': 60 });
+		server.now = settingsRes({ 'app.check.interval': 60 });
 		await draft.load();
 		expect(draft.shown('app.check.interval')).toBe('60');
 		expect(draft.dirty).toBe(false);

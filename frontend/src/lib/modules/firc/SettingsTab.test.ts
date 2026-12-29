@@ -1,25 +1,21 @@
 import '$lib/test-utils/dom';
 import '@testing-library/jest-dom/vitest';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
 import { ApiError } from '$lib/api/core';
 import { m } from '$lib/i18n';
-import { answerSettings, flush, settingsRes } from './fixtures.test-helper';
+import { settingsServer, flush, settingsRes } from './fixtures.test-helper';
 import { SettingsDraft } from './settingsDraft.svelte';
 import SettingsTab from './SettingsTab.svelte';
 
 const h = vi.hoisted(() => ({ get: vi.fn(), put: vi.fn() }));
 vi.mock('./api', () => ({ v1: { get: h.get, put: h.put } }));
 
-let server = settingsRes();
-beforeEach(() => {
-	server = settingsRes();
-	answerSettings(h, () => server, [
-		{ id: 'br0', name: 'Домашняя сеть', role: 'lan' },
-		{ id: 'br1', role: 'lan' },
-		{ id: 'ppp0', role: 'wan' },
-	]);
-});
+const server = settingsServer(h, [
+	{ id: 'br0', name: 'Домашняя сеть', role: 'lan' },
+	{ id: 'br1', role: 'lan' },
+	{ id: 'ppp0', role: 'wan' },
+]);
 afterEach(() => {
 	cleanup();
 	vi.resetAllMocks();
@@ -82,7 +78,7 @@ describe('закладка «Настройки»', () => {
 		await show();
 		expect(screen.queryByText(m.m_firc_set_need_restart())).toBeNull();
 		cleanup();
-		server = settingsRes({}, ['app.link']);
+		server.now = settingsRes({}, ['app.link']);
 		const { onrestart } = await show();
 		await press(button(m.m_firc_restart())!);
 		expect(onrestart).toHaveBeenCalledOnce();
@@ -93,7 +89,7 @@ describe('закладка «Настройки»', () => {
 		await show();
 		expect(screen.queryByRole('textbox', { name: m.m_firc_set_upstream_address() })).toBeNull();
 		cleanup();
-		server = settingsRes({ 'app.dnsProxy.upstream.address': '1.1.1.1' });
+		server.now = settingsRes({ 'app.dnsProxy.upstream.address': '1.1.1.1' });
 		await show();
 		expect(input(m.m_firc_set_upstream_address())).toHaveValue('1.1.1.1');
 	});
@@ -111,7 +107,7 @@ describe('закладка «Настройки»', () => {
 
 	// Мутации: оставить поля открытыми; оставить «Сохранить».
 	it('read only: seen, not changed', async () => {
-		server = settingsRes({}, ['app.link']);
+		server.now = settingsRes({}, ['app.link']);
 		const { draft } = await show({ readonly: true });
 		expect(box('br1')).toBeDisabled();
 		expect(input(m.m_firc_set_check_url())).toBeDisabled();

@@ -1,5 +1,5 @@
 import { tick } from 'svelte';
-import type { Mock } from 'vitest';
+import { beforeEach, vi, type Mock } from 'vitest';
 import type { FircStatus } from './api';
 import type { Group, Iface } from './groupTypes';
 import type { SettingsRes } from './settingsApi';
@@ -17,10 +17,16 @@ export function group(id: string, over: Partial<Group> = {}): Group {
 	return { id, name: id, interface: 'nwg0', enable: true, live: true, ...over };
 }
 
-/** `fircd` для закладки «Настройки»: чтения и удачная запись. */
-export function answerSettings(h: { get: Mock; put: Mock }, server: () => SettingsRes, interfaces: Iface[] = []) {
-	h.get.mockImplementation(async (path: string) => (path === '/system/settings' ? server() : { interfaces }));
-	h.put.mockResolvedValue({ pendingRestart: ['app.link'] });
+/** `fircd` для закладки «Настройки», заново перед каждым тестом: чтения отдают `now`, запись удаётся. */
+export function settingsServer(h: { get: Mock; put: Mock }, interfaces: Iface[] = []) {
+	const server = { now: settingsRes() };
+	beforeEach(() => {
+		vi.resetAllMocks();
+		server.now = settingsRes();
+		h.get.mockImplementation(async (path: string) => (path === '/system/settings' ? server.now : { interfaces }));
+		h.put.mockResolvedValue({ pendingRestart: ['app.link'] });
+	});
+	return server;
 }
 
 export function settingsRes(over: Partial<SettingsRes['settings']> = {}, pendingRestart: string[] = []): SettingsRes {
