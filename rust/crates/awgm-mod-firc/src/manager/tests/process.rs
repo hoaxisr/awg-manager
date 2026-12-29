@@ -130,5 +130,4 @@ async fn b35_b11_reaper_thread_failure_kills_reaps_and_preserves_ownership() {
     assert_eq!(*fx.holder.lock().unwrap(), None);
     assert_eq!(fx.start_pids().len(), 1, "второй fircd не запущен");
     assert_eq!(fx.block(|m| m.stop_owned_inner(Duration::from_secs(1))).await, Ok(false));
-    assert!(fx.wait_for_publish("adopt").await);
 }

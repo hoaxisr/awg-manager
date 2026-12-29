@@ -8,12 +8,15 @@ impl Manager {
     /// модуль снова управляет FIRC. Незавершённая смена владельца доводится до конца.
     pub(crate) fn uninstall_replaced(&self, deadline: Instant) -> Result<(), RecoveryFailure> {
         let deadline = Some(deadline);
+        self.settle_interrupted_install()?;
         match self.pending() {
             Some(Pending::Adopt | Pending::AdoptStarted) => {
                 return self.recover_adopt_impl(deadline, false);
             }
             Some(Pending::Return) => return self.recover_return_impl(deadline, false),
-            None => {}
+            // Установка пакета не удалась, FIRC не наш.
+            None if self.owner() == Owner::User => return Ok(()),
+            _ => {}
         }
         self.stand_aside(deadline).map_err(RecoveryFailure::incomplete)
     }

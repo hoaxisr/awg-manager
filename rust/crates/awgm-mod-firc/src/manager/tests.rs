@@ -2,6 +2,7 @@
 
 mod fixture;
 mod ownership;
+mod install;
 mod process;
 mod switching;
 mod crash;

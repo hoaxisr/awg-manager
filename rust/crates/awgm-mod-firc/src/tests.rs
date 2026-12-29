@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tokio::sync::mpsc;
 
+mod package;
 mod v1;
 
 const WRITES: &[(&str, &str, &str)] = &[
@@ -23,6 +24,8 @@ const WRITES: &[(&str, &str, &str)] = &[
     ("POST", "/api/m/firc/enable", ""),
     ("POST", "/api/m/firc/disable", ""),
     ("POST", "/api/m/firc/restart", ""),
+    ("POST", "/api/m/firc/install", ""),
+    ("POST", "/api/m/firc/upgrade", ""),
 ];
 
 struct H {
@@ -417,7 +420,7 @@ async fn firc_d2_adopt_return_endpoints_status_and_invalidation() {
 }
 
 // B9/B32/B33/B40: чистые отказы операций до изменений возвращают коды
-// контракта, не трогают пакет/систему/данные и не публикуют инвалидацию.
+// контракта, не трогают пакет/систему/данные.
 #[tokio::test]
 async fn firc_d2_operation_refusals_map_to_contract_errors() {
     let h = H::new("d2-refusals").await;
@@ -442,7 +445,10 @@ async fn firc_d2_operation_refusals_map_to_contract_errors() {
     assert_eq!(v["op"]["busy"], false);
     assert!(v["op"]["error"].as_str().unwrap().contains("FIRC не передан"), "{v}");
     assert!(v.get("lastError").is_none(), "чистый отказ не меняет lastError: {v}");
-    assert!(h.publish_reasons().is_empty(), "{:?}", h.publish_reasons());
+    // Панель перечитала начало — должна узнать и о конце, чем бы операция ни кончилась.
+    assert!(h.wait_for_publish("restart").await);
+    let ends = ["adopt", "return", "enable", "disable", "restart"].map(|end| ["op_started", end]);
+    assert_eq!(h.publish_reasons(), ends.concat());
     assert_eq!(m.stop().await, exit::OK);
 }
 

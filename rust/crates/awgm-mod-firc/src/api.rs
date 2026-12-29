@@ -6,7 +6,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use awgm_mod_firc::{
-    Action, Failure, MINIMUM_VERSION, Manager, OpLock, PackageInfo, UnsupportedReason, detect,
+    Action, Failure, MINIMUM_VERSION, Manager, OpLock, OwnedOpGuard, PackageInfo, PackageOps, UP_TO_DATE, UnsupportedReason,
+    detect,
 };
 use awgm_mod_firc::proxy::Proxy;
 use awgm_proto::DIAGNOSTICS_PATH;
@@ -21,7 +22,7 @@ use axum::response::{Json, Response};
 use axum::routing::{any, get, post};
 use serde::Serialize;
 
-use crate::gate;
+use crate::{api_package, gate};
 
 pub const STATUS_PATH: &str = "/api/m/firc/status";
 
@@ -31,6 +32,7 @@ pub struct St {
     /// `/opt/{bin,sbin}/fircd`; на роутере — `/`.
     pub root: PathBuf,
     pub manager: Manager,
+    pub packages: Arc<PackageOps>,
     pub lock: Arc<OpLock>,
     pub proxy: Arc<Proxy>,
     pub core: Core,
@@ -45,6 +47,8 @@ pub fn router(st: St) -> Router {
         .route("/api/m/firc/enable", post(enable))
         .route("/api/m/firc/disable", post(disable))
         .route("/api/m/firc/restart", post(restart))
+        .route("/api/m/firc/install", post(api_package::install))
+        .route("/api/m/firc/upgrade", post(api_package::upgrade))
         .route("/api/m/firc/v1/{*path}", any(v1));
     same_version(refusals(app)).with_state(st)
 }
@@ -113,10 +117,12 @@ async fn status(State(st): State<St>) -> Result<Json<StatusOut>, Fail> {
     }))
 }
 
-async fn operation(
+/// Замок держит эта функция, а `run` получает на него ссылку: отпустить его до конца операции — до
+/// запуска или восстановления `fircd` (B31) — `run` не может.
+pub async fn operation(
     st: St,
     action: Action,
-    run: fn(&Manager) -> Result<(), Failure>,
+    run: impl FnOnce(&Manager, &OwnedOpGuard) -> Result<(), Failure> + Send + 'static,
 ) -> Result<StatusCode, Fail> {
     let guard = st
         .lock
@@ -125,11 +131,13 @@ async fn operation(
     let manager = st.manager.clone();
     let result = tokio::task::spawn_blocking(move || {
         let mut guard = guard;
-        let result = run(&manager);
-        if let Err(error) = &result {
+        let result = run(&manager, &guard);
+        // Обновлять нечего — ответ тому, кто спросил, а не отказ операции для всех.
+        if let Err(error) = result.as_ref()
+            && error.code != UP_TO_DATE
+        {
             guard.fail(error.to_string());
         }
-        // Инвалидации, отложенные менеджером, уходят здесь, уже с busy=false.
         drop(guard);
         result
     })
@@ -139,21 +147,21 @@ async fn operation(
 }
 
 async fn adopt(State(st): State<St>) -> Result<StatusCode, Fail> {
-    operation(st, Action::Adopt, Manager::adopt).await
+    operation(st, Action::Adopt, |m, _| m.adopt()).await
 }
 
 async fn return_to_user(State(st): State<St>) -> Result<StatusCode, Fail> {
-    operation(st, Action::Return, Manager::return_to_user).await
+    operation(st, Action::Return, |m, _| m.return_to_user()).await
 }
 
 async fn enable(State(st): State<St>) -> Result<StatusCode, Fail> {
-    operation(st, Action::Enable, Manager::enable).await
+    operation(st, Action::Enable, |m, _| m.enable()).await
 }
 
 async fn disable(State(st): State<St>) -> Result<StatusCode, Fail> {
-    operation(st, Action::Disable, Manager::disable).await
+    operation(st, Action::Disable, |m, _| m.disable()).await
 }
 
 async fn restart(State(st): State<St>) -> Result<StatusCode, Fail> {
-    operation(st, Action::Restart, Manager::restart).await
+    operation(st, Action::Restart, |m, _| m.restart()).await
 }

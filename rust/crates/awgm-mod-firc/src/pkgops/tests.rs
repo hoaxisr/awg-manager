@@ -1,102 +1,48 @@
 use super::*;
-use crate::oplock::OpStatus;
-use crate::test_ipk::ipk;
+use crate::command::OUTPUT_MAX;
+use crate::oplock::{Action, OpLock};
+use crate::test_opkg::*;
 use awgm_devkit::TmpDir;
-use flate2::Compression;
-use flate2::write::GzEncoder;
 use std::fs::File;
-use std::io::{Read, Write};
+use std::io::Read;
+use std::ops::Deref;
+use std::sync::Arc;
 
 mod commands;
 mod feeds;
 mod install;
-mod lock;
-
-const VERSION: &str = "0.10.0-1";
-
-const FILENAME: &str = "firc_0.10.0-1_entware_mipsel-3.4_kn.ipk";
-
-const SHA: &str = "504c14e2053fbc2d52e27511ea4b7cf0a12d184cd94039612f5383cd3a06224e";
+mod workdir;
 
 const URL: &str = "https://repo.hoaxisr.ru/mipsel-k3.4/firc_0.10.0-1_entware_mipsel-3.4_kn.ipk";
 
-/// Так конфигурация opkg выглядит на роутере: установщик Entware и `scripts/install.sh`.
-const ENTWARE_CONF: &str = "src/gz entware http://bin.entware.net/mipselsf-k3.4\ndest root /\nlists_dir ext /opt/var/opkg-lists\narch all 100\narch mipsel-3.4 160\n";
-
-const OUR_CONF: &str = "src/gz awgm http://repo.hoaxisr.ru/mipsel-k3.4\n";
-
-const OTHER: &str = "Package: zlib\nVersion: 1.3.1-1\nFilename: zlib_1.3.1-1_mipsel-3.4.ipk\nSize: 10\nSHA256sum: 00\nDescription: Zlib \u{2014} library\n\n";
-
-/// Команды opkg до загрузки и установка целиком.
+/// Команды opkg до загрузки.
 const LOOKUP: [&str; 2] = ["opkg update", "opkg info firc"];
 
-fn entry(version: &str, filename: &str, sha: &str, size: u64) -> String {
-    format!("Package: firc\nVersion: {version}\nDepends: libc, socat\nArchitecture: mipsel-3.4\nFilename: {filename}\nSize: {size}\nSHA256sum: {sha}\nDescription:  DNS-based routing.\n\n")
-}
-
-fn gz(bytes: &[u8]) -> Vec<u8> {
-    let mut e = GzEncoder::new(Vec::new(), Compression::fast());
-    e.write_all(bytes).unwrap();
-    e.finish().unwrap()
-}
-
-fn ipk_bytes(version: &str) -> Vec<u8> {
-    ipk("./control", format!("Package: firc\nVersion: {version}\n").as_bytes())
-}
-
-/// Роутер в каталоге: корень `root`, поддельные `opkg` и `awgm-fetch` и что они делают —
-/// `<шаг>.sh`. Запись фида, `opkg info` и ipk согласованы, всё проходит.
+/// Роутер в каталоге ([`fake_opkg`]) и слой операций над ним.
 struct Fx {
     d: TmpDir,
-    lock: Arc<OpLock>,
+}
+
+impl Deref for Fx {
+    type Target = TmpDir;
+    fn deref(&self) -> &TmpDir {
+        &self.d
+    }
 }
 
 impl Fx {
     fn new(name: &str) -> Self {
-        let fx = Self { d: TmpDir::new(name), lock: Arc::default() };
-        let opkg = r#"case "$1" in update|info|install) . "$D/$1.sh" ;; *) exit 90 ;; esac"#;
-        let fetch = "req=$(cat)\nprintf '%s\\n' \"$req\" >> \"$D/requests\"\nout=${req##*\\\"out\\\":\\\"}\nout=${out%%\\\"*}\n. \"$D/fetch.sh\"";
-        for (name, body) in [("opkg", opkg), ("awgm-fetch", fetch)] {
-            fx.d.script(name, &format!("D='{}'\nprintf '%s\\n' \"{name} $*\" >> \"$D/calls\"\n{body}", fx.d.display()));
-        }
-        fx.hook("update", "echo Updated list of available packages");
-        fx.hook("info", "cat \"$D/info\"");
-        fx.hook("install", &fx.installs(VERSION));
-        fx.hook("fetch", "cp \"$D/source.ipk\" \"$out\"");
-        fx.d.file("source.ipk", ipk_bytes(VERSION));
-        fx.d.file("root/opt/etc/opkg.conf", ENTWARE_CONF);
-        fx.d.file("root/opt/etc/opkg/awgm.conf", OUR_CONF);
-        fx.list("entware", OTHER);
-        fx.publish(&entry(VERSION, FILENAME, SHA, 2244868));
-        fx
-    }
-
-    fn hook(&self, step: &str, body: &str) {
-        self.d.file(&format!("{step}.sh"), body);
-    }
-
-    /// Сжатый список фида, как его оставляет `opkg update`.
-    fn list(&self, feed: &str, text: &str) {
-        self.d.file(&format!("root/opt/var/opkg-lists/{feed}"), gz(text.as_bytes()));
-    }
-
-    /// Запись — и в нашем фиде, и в `opkg info`.
-    fn publish(&self, entry: &str) {
-        self.list("awgm", &format!("{OTHER}{entry}"));
-        self.d.file("info", entry);
+        let d = TmpDir::new(name);
+        fake_opkg(&d);
+        Self { d }
     }
 
     fn install_control(&self, version: &str) {
-        self.d.file("root/opt/lib/opkg/info/firc.control", format!("Package: firc\nVersion: {version}\n"));
-    }
-
-    /// Скрипт удачного `opkg install`.
-    fn installs(&self, version: &str) -> String {
-        format!("[ -s \"$2\" ] || exit 91\nI=\"$D/root/opt/lib/opkg/info\"; mkdir -p \"$I\"; printf 'Package: firc\\nVersion: {version}\\n' > \"$I/firc.control\"")
+        crate::testutil::write_control(&self.d.join("root"), version);
     }
 
     fn ops(&self) -> PackageOps {
-        ops_at(&self.d, self.lock.clone())
+        ops_at(&self.d)
     }
 
     fn install(&self) -> Result<(), PackageOpError> {
@@ -104,11 +50,7 @@ impl Fx {
     }
 
     fn ipk(&self) -> PathBuf {
-        self.d.join("ipk/firc.ipk")
-    }
-
-    fn calls(&self) -> Vec<String> {
-        fs::read_to_string(self.d.join("calls")).unwrap_or_default().lines().map(str::to_owned).collect()
+        self.d.join(IPK_DIR).join(IPK)
     }
 
     fn requests(&self) -> Vec<FileRequest> {
@@ -116,10 +58,10 @@ impl Fx {
         text.lines().map(|line| serde_json::from_str(line).unwrap()).collect()
     }
 
-    /// Что осталось в каталоге ipk.
+    /// Что осталось в каталоге ipk, кроме замка `opkg`.
     fn left(&self) -> Vec<String> {
-        match fs::read_dir(self.d.join("ipk")) {
-            Ok(dir) => dir.map(|e| e.unwrap().file_name().into_string().unwrap()).collect(),
+        match fs::read_dir(self.d.join(IPK_DIR)) {
+            Ok(dir) => dir.map(|e| e.unwrap().file_name().into_string().unwrap()).filter(|name| name != "opkg.lock").collect(),
             Err(_) => Vec::new(),
         }
     }
@@ -129,17 +71,32 @@ impl Fx {
         let install = format!("opkg install {}", self.ipk().display());
         LOOKUP.into_iter().chain(["awgm-fetch file", &install]).map(str::to_owned).collect()
     }
+
+    /// `opkg install`, который подал знак и ждёт: чтение первого и запись второго — концы FIFO.
+    fn paused_install(&self) -> ((File, File), File) {
+        let seen = fifo(&self.d.join("seen"));
+        let (_, release) = fifo(&self.d.join("release"));
+        hook(self, "install", &format!("exec 3> \"$D/seen\" 4< \"$D/release\"; printf x >&3; cat <&4; echo out; echo err >&2; {}; printf done >&3", installs(VERSION)));
+        (seen, release)
+    }
 }
 
-/// Операция целиком: замок отпущен сразу после установки.
+/// Занятый замок операции.
+fn op() -> OwnedOpGuard {
+    Arc::new(OpLock::default()).begin_owned(Action::Install).unwrap()
+}
+
+/// Установка целиком.
 fn install(ops: &PackageOps) -> Result<(), PackageOpError> {
-    let (result, guard) = ops.prepare_install()?.install();
-    drop(guard);
-    result
+    ops.prepare_install(&op())?.install()
 }
 
-fn ops_at(d: &Path, lock: Arc<OpLock>) -> PackageOps {
-    PackageOps::new(d.join("root"), d.join("ipk"), d.join("opkg"), Some(d.join("awgm-fetch")), lock)
+fn ops_at(d: &Path) -> PackageOps {
+    ops_with(d, Some(d.join("awgm-fetch")), ReadyCancel::new().unwrap())
+}
+
+fn ops_with(d: &Path, fetch: Option<PathBuf>, cancel: ReadyCancel) -> PackageOps {
+    PackageOps::new(d.join("root"), d.join(IPK_DIR), d.join("root/opt/bin/opkg"), fetch, cancel)
 }
 
 /// FIFO, открытый с обеих сторон: чтение кончается, когда закрыты все пишущие, — вечно ждать

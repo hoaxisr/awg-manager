@@ -101,6 +101,7 @@ impl Fx {
             Pending::Adopt => m.set_pending_adopt(disabled),
             Pending::AdoptStarted => m.set_pending_adopt_started(disabled),
             Pending::Return => m.set_pending_return(),
+            Pending::Install => m.set_pending_install(disabled),
         })
         .await
         .unwrap();

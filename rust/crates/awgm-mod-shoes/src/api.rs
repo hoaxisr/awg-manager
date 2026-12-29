@@ -22,7 +22,7 @@ use axum::extract::rejection::BytesRejection;
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::Json;
-use axum::routing::{get, post};
+use axum::routing::{get, post, put};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tokio::sync::{RwLock, oneshot};
@@ -39,6 +39,8 @@ use crate::tun;
 const DELAY_TIMEOUT: Duration = Duration::from_secs(5);
 
 mod model;
+mod proxies;
+mod sources;
 mod right;
 
 pub(crate) use right::{RightOut, right};
@@ -73,7 +75,16 @@ pub fn router(st: St) -> Router {
         .route("/api/m/shoes/model", get(model::get).put(model::put))
         .route("/api/m/shoes/nodes", get(nodes))
         .route("/api/m/shoes/delay", post(delay))
-        .route("/api/m/shoes/select", post(select));
+        .route("/api/m/shoes/select", post(select))
+        .route("/api/m/shoes/proxies", get(proxies::list).post(proxies::create))
+        .route("/api/m/shoes/proxies/{id}", put(proxies::update).delete(proxies::remove))
+        .route("/api/m/shoes/proxies/{id}/sources", post(sources::add_source))
+        .route(
+            "/api/m/shoes/proxies/{id}/sources/{sid}",
+            put(sources::update_source).delete(sources::remove_source),
+        )
+        .route("/api/m/shoes/proxies/{id}/sources/{sid}/reveal", get(sources::reveal))
+        .route("/api/m/shoes/proxies/{id}/nodes/{key}", put(sources::set_node));
     same_version(refusals(app)).with_state(st)
 }
 
