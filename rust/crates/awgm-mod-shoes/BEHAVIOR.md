@@ -184,7 +184,7 @@ tunnel interfaces that already exist, and never passes through the module itself
 
 - **B20 - The secret stays out of sight.** Source: `MODULES.md` §8. It exists in
   the 0600 file only: not in argv, in the journal (B9), in check diagnostics
-  (B7) or in `Debug` output.
+  (B7) or in `Debug` output. The servers and credentials of proxies: B87.
 
 - **B21 - The controller client.** Source: `internal/singbox/clash.go`, shoes
   `src/clash_api`. One request per connection on the socket of B18, with the
@@ -586,7 +586,7 @@ tunnel interfaces that already exist, and never passes through the module itself
   the destinations rejected while shoes does not run (`blocked`, B63). A
   change is published as `shoes.state`, a change of the model as `shoes.model`.
   `GET /diagnostics`, the module's section of the diagnostics report (`MODULES.md`
-  §6), answers the same.
+  §6), answers the same, with the counts of B88.
 
   `right.lock` is the name of a service outside AWGM that has its lock, `FIRC`.
   For the holder it comes from the core (`MODULES.md` §2: 409 `details.lock`): the
@@ -1151,15 +1151,19 @@ tunnel interfaces that already exist, and never passes through the module itself
 
 - **B70 - The card of the overview.** Source: `MODULES.md` §6. `GET card`: the
   state of the page (off, working, starting, not working) with its tone and, with
-  the right, the number of rules and, while shoes serves, a row per group: the
-  server it uses and its delay, none for a tunnel without a connection; of a
+  the right, the number of rules, a row per proxy (R105) and, while shoes
+  serves, a row per group. A proxy, under its title, is `Off`, or `No nodes`
+  without one that is on and usable (B71), or the node in use with its delay,
+  or `—` while shoes has not told of it. A group has the server it uses and its
+  delay, none for a tunnel without a connection; of a
   proxy the server is said as its title and the node in use (`Title: node`), with
   the delay of that node, or as the title alone while it has none. Without
   the right it is the one row, and shoes is not asked. The groups are waited for
   2 s; a shoes that is silent or broken leaves the card without them. A long name
-  or title is cut so that the delay stays. More groups than rows left end in a
-  row that counts them. `shoes.card` is published with a saved model, a choice
-  (B34), a command, a change or a removal of a tunnel of the model while shoes
+  or title is cut so that the delay stays. The proxies come before the groups;
+  more of them than rows left end in a row that counts them. `shoes.card` is published with a saved model, a choice
+  (B34, B85), a saved change of proxies or sources, a command, a change or a
+  removal of a tunnel of the model while shoes
   serves, and a change of what the card shows of the state (running, starting,
   ready, the code of the last error, a reload, the tunnels without a connection).
   Nothing is polled: a choice an url-test group makes by itself and a new delay
@@ -1386,6 +1390,24 @@ tunnel interfaces that already exist, and never passes through the module itself
 - **B86 - A choice is no configuration.** `chosen` does not count when the module
   asks whether the data is still that of a configuration that failed (B45): a
   choice leaves `lastError` as it is.
+
+- **B87 - The journal and the state do not name the servers of proxies.** Source:
+  P43, P45. A line of shoes (B9) and the words of a failure (`lastError`, the
+  refusal of `shoes check`) are cleaned of what the module gave shoes of the
+  nodes: the server, the TLS name, the host of WebSocket and XHTTP become
+  `px.<id>.<key>`; uuid, passwords, keys, the path and headers of the transport,
+  of 6 characters or more, become `***`. The address a name was resolved to is
+  not known to the module: every public address goes from a line that names a
+  server, and from what follows `TCP connect to`. What was learned stays until
+  the module ends, so a removed node stays hidden. Not covered: the name of
+  REALITY (that of another site); shorter values; another spelling of a value;
+  an address shoes says in other words and without the name. Rule lists, DNS
+  servers and tunnels are not touched.
+
+- **B88 - The proxies in the diagnostics report.** Source: P45. `proxyCounts` of
+  `GET state`: the number of proxies and sources, of nodes by protocol (of an
+  unknown type as `other`), of those shoes does not get by the reason, and the
+  codes of the refused downloads (B82). No name, server or address.
 
 ## Start, stop, removal
 
