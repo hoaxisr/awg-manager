@@ -6,7 +6,7 @@
 	import { entryName, summary } from '$lib/utils/audience';
 	import { audienceOf, devicesOf, policiesOf } from './audienceData';
 	import type { Group, Hosts, Policy } from './groupTypes';
-	import PageCard from './PageCard.svelte';
+	import PageCard from '$lib/components/routing/PageCard.svelte';
 
 	interface Props {
 		group: Group;

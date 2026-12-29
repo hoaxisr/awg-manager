@@ -30,15 +30,12 @@ pub(super) async fn oust_broken(slot: &Slot, paths: &Paths, bus: &Bus, gone: &mu
 
 /// Причина повреждённого: рядом с повреждением — почему прежний процесс не снят.
 pub(super) fn broken_reason(slot: &Slot, bus: &Bus, left: Option<&Left>) {
-    let broken = slot.found.reason().unwrap_or_default();
-    let reason = match left {
-        None => broken,
-        Some(l) => format!("{broken}; {}", l.reason()),
-    };
-    if left.is_some() {
-        log::error(format_args!("модуль {}: {reason}", slot.name()));
+    let mut reason = slot.found.reason();
+    if let (Some(r), Some(l)) = (&mut reason, left) {
+        r.message = format!("{}; {}", r.message, l.reason().message);
+        log::error(format_args!("модуль {}: {}", slot.name(), r.message));
     }
-    if lock(&slot.sh).reason.replace(reason.clone()) != Some(reason) {
+    if std::mem::replace(&mut lock(&slot.sh).reason, reason.clone()) != reason {
         bus.publish(Event::Core(CoreEvent::ModuleChanged { name: slot.name().clone(), state: slot.state() }));
     }
 }
@@ -103,7 +100,7 @@ impl Owner {
                 self.run = Some(Run { hook: Some(vec![reply]), ..run });
             }
             Err(e) => {
-                let _ = reply.send(Err(hook_failed(self.name(), e)));
+                let _ = reply.send(Err(hook_failed(self.name(), e.message)));
             }
         }
     }

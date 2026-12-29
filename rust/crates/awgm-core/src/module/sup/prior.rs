@@ -18,10 +18,10 @@ impl Left {
     }
 
     /// Причина `failed`.
-    pub(super) fn reason(&self) -> String {
+    pub(super) fn reason(&self) -> Reason {
         match self {
-            Left::Pid(pid) => survived(*pid),
-            Left::Unknown(why) => why.clone(),
+            Left::Pid(pid) => Reason::new(ReasonCode::PriorAlive, survived(*pid)).with(json!({ "pid": pid })),
+            Left::Unknown(why) => Reason::new(ReasonCode::PriorUnknown, why),
         }
     }
 
@@ -209,7 +209,7 @@ impl Owner {
     /// причина остаётся.
     pub(super) fn prior(&mut self) -> Result<(), Left> {
         let res = prior(&self.paths, self.name());
-        let now = res.as_ref().map_or_else(Left::reason, |()| PRIOR_GONE.to_owned());
+        let now = res.as_ref().map_or_else(Left::reason, |()| Reason::new(ReasonCode::PriorGone, PRIOR_GONE));
         let Some(was) = self.left.take() else { return res };
         let mut s = lock(&self.slot.sh);
         if s.reason.as_ref() == Some(&was) && was != now {
@@ -223,7 +223,7 @@ impl Owner {
     }
 
     /// Прежний процесс мешает: ждать его конца; возвращает причину.
-    pub(super) fn stay(&mut self, l: &Left) -> String {
+    pub(super) fn stay(&mut self, l: &Left) -> Reason {
         if let Left::Pid(_) = l {
             // Ждать нечем — причину сменит следующий запуск или занятие.
             let _ = waiting(&mut self.gone, &lock_path(&self.paths, &self.me.manifest.name));

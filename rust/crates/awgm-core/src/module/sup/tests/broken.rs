@@ -39,7 +39,7 @@ async fn broken_live_process_ousted_at_start() {
     m.sync().await;
     assert!(!x.d.join("run/mod-hello.lock").exists() && !x.d.join("run/mod-hello").exists());
     let i = m.list().remove(0);
-    assert_eq!((i.state, i.reason.as_deref()), (Failed, Some("r")));
+    assert_eq!((i.state, i.reason), (Failed, Some(Reason::new(ReasonCode::FilesDamaged, "r"))));
     // Появился после старта — снимает занятие.
     let (mut old, _) = stray(&x.d, "echo 0; exec sleep 1000");
     let c = m.claim("hello").await.unwrap();

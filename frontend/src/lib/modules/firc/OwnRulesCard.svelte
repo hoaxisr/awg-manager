@@ -3,12 +3,12 @@
 	import { draggable, droppable, dropPlace, type Edge } from '$lib/dnd';
 	import { Button, RowMenu, RowMenuItem, Toggle } from '$lib/components/ui';
 	import { m } from '$lib/i18n';
-	import CardRow from './CardRow.svelte';
+	import CardRow from '$lib/components/routing/CardRow.svelte';
 	import { withoutUrls } from './errors';
 	import type { GroupEdit } from './groupsApi';
 	import type { Group, Rule } from './groupTypes';
 	import type { Overlap } from './overlap';
-	import PageCard from './PageCard.svelte';
+	import PageCard from '$lib/components/routing/PageCard.svelte';
 	import RuleDrawer from './RuleDrawer.svelte';
 	import { ruleNote } from './ruleWords';
 

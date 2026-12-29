@@ -13,10 +13,12 @@
 		/** Без него название — не ссылка. */
 		onopen?: () => void;
 		lead?: Snippet;
+		/** Под подписями: полоса расхода и подобное. */
+		below?: Snippet;
 		children?: Snippet;
 	}
 
-	let { title, note, warn, bad, off = false, onopen, lead, children }: Props = $props();
+	let { title, note, warn, bad, off = false, onopen, lead, below, children }: Props = $props();
 </script>
 
 <div class="row">
@@ -26,6 +28,7 @@
 		{#if note}<small>{note}</small>{/if}
 		{#if warn}<small class="warn">{warn}</small>{/if}
 		{#if bad}<small class="bad">{bad}</small>{/if}
+		{@render below?.()}
 	</div>
 	{@render children?.()}
 </div>
@@ -53,17 +56,17 @@
 		opacity: 0.55;
 	}
 
-	small {
+	.text :global(small) {
 		display: block;
 		font-size: 13px;
 		color: var(--color-text-muted);
 	}
 
-	small.warn {
+	.text :global(small.warn) {
 		color: var(--color-warning);
 	}
 
-	small.bad {
+	.text :global(small.bad) {
 		color: var(--color-error);
 	}
 </style>

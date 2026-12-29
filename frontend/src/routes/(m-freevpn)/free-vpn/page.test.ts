@@ -17,7 +17,7 @@ vi.mock('$lib/api/events', () => import('$lib/test-utils/coreStream'));
 import en from '../../../../messages/en.json';
 import ru from '../../../../messages/ru.json';
 import { m } from '$lib/i18n';
-import type { AutoswapRow, FreevpnState, FreevpnTargets, GetWarpStatus, TunnelCheck, TunnelTarget } from '$lib/modules/freevpn/api';
+import type { AutoswapRow, FreevpnState, FreevpnTargets, GetWarpStatus, StatusCode, TunnelCheck, TunnelTarget } from '$lib/modules/freevpn/api';
 import {
 	STATE_DONE,
 	STATE_FAILED,
@@ -26,7 +26,7 @@ import {
 	parseState,
 	parseTargets,
 } from '$lib/modules/freevpn/fixtures.test-helper';
-import { NOW, auto, check, down, entry } from '$lib/modules/freevpn/rows.test-helper';
+import { NOW, auto, check, down, entry, status } from '$lib/modules/freevpn/rows.test-helper';
 import { notifications } from '$lib/stores/notifications';
 import Page from './+page.svelte';
 import { event, stream } from '$lib/test-utils/coreStream';
@@ -36,6 +36,8 @@ const failed = parseState(STATE_FAILED);
 const recorded = parseTargets(TARGETS);
 const [warp] = recorded.targets;
 const ROUTES = [{ name: 'usb0', label: 'USB-модем', kind: 'wan', up: true }];
+/** Подключение в этом состоянии: состояние говорит модуль. */
+const told = (code: StatusCode): TunnelTarget => ({ ...warp, status: status(code) });
 const second: TunnelTarget = { ...warp, id: 't-2', name: 'WARP 2', colo: 'FRA' };
 
 let nextRun = 1000;
@@ -286,7 +288,7 @@ describe('/free-vpn', () => {
 	});
 
 	it('a created tunnel that did not connect is shown, and the retry switches its server', async () => {
-		server.targets = [warp];
+		server.targets = [told('checking')];
 		const result = { tunnelId: warp.id, name: warp.name, endpoint: warp.endpoint, accountReused: false };
 		const silent = { ...failed.getWarp, failedStage: 'create' as const, errorCode: 'freevpn.not_connected', fallbackHit: undefined, result };
 		server.state = { ...failed, getWarp: silent };
@@ -302,6 +304,7 @@ describe('/free-vpn', () => {
 		// Подключился после срока проверки.
 		server.state = { ...failed, getWarp: silent };
 		state = 'running';
+		server.targets = [warp];
 		await open();
 		expect(text()).not.toContain(m.m_freevpn_err_not_connected());
 		expect(text()).toContain(warp.name);
@@ -618,7 +621,7 @@ describe('/free-vpn', () => {
 	});
 
 	it('auto run shows progress, not a failure block', async () => {
-		server.targets = [warp];
+		server.targets = [told('swapping')];
 		server.check = down();
 		const lastAttempt = { at: NOW, cause: 'no_link' as const, result: 'failed' as const, errorCode: 'freevpn.scanner_unavailable' };
 		server.state = { ...server.state, autoswap: [auto({ phase: 'running', nextIn: 1, lastAttempt })] };
@@ -628,6 +631,7 @@ describe('/free-vpn', () => {
 		expect(button('Отменить')).toBeNull();
 		// Попытка кончилась ничем: блока «Не получилось» с повтором нет, о ней — в плашке подключения.
 		server.state = { ...server.state, autoswap: [auto({ nextIn: 1, lastAttempt })] };
+		server.targets = [told('no_link')];
 		await event('freevpn.state');
 		expect(text()).toContain('Последний поиск не удался.');
 		expect(text()).not.toMatch(/Сменить сервер не удалось|Другой сервер не нашёлся/);
@@ -637,7 +641,7 @@ describe('/free-vpn', () => {
 	});
 
 	it('switch reflects the response and rolls back on error', async () => {
-		server.targets = [warp];
+		server.targets = [told('swapping')];
 		server.check = down();
 		server.state = { ...server.state, autoswap: [auto({ phase: 'running' })] };
 		await open();
@@ -659,6 +663,7 @@ describe('/free-vpn', () => {
 		expect(button('Не менять автоматически')).toBeNull();
 		answers.delete('/state');
 		server.state = { ...server.state, autoswap: [auto({ enabled: false })] };
+		server.targets = [told('no_link')];
 		await event('freevpn.state');
 		expect(button('Найти другой сервер')).not.toBeNull();
 	});
@@ -714,7 +719,7 @@ describe('/free-vpn', () => {
 	});
 
 	it('a switch by hand is told once, above the connection', async () => {
-		server.targets = [warp];
+		server.targets = [told('no_link')];
 		server.check = down();
 		server.state = { ...server.state, autoswap: [auto()] };
 		await open();
@@ -726,7 +731,7 @@ describe('/free-vpn', () => {
 
 	it('no timers: a new check moves the minutes without a request', async () => {
 		const intervals = vi.spyOn(globalThis, 'setInterval');
-		server.targets = [warp];
+		server.targets = [told('no_link')];
 		server.check = down();
 		server.state = { ...server.state, autoswap: [auto()] };
 		await open();
@@ -744,7 +749,7 @@ describe('/free-vpn', () => {
 	});
 
 	it('without internet on the router the server is not blamed', async () => {
-		server.targets = [warp];
+		server.targets = [told('paused')];
 		server.check = down({ state: 'paused' });
 		server.state = { ...server.state, autoswap: [auto()] };
 		await open();

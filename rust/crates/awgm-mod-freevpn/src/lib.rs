@@ -19,6 +19,7 @@ mod scan_route;
 pub mod scanner;
 pub mod scanner_exec;
 pub mod signature;
+pub mod tunnel_status;
 mod wan_ifaces;
 pub mod warp;
 pub mod warp_http;

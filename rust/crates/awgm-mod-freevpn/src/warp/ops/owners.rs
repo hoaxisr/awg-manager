@@ -176,7 +176,7 @@ pub fn check_owned_warp_target_exact(
 }
 
 pub fn list_targets(
-    mut targets: Vec<TunnelRef>,
+    mut targets: Vec<Target>,
     mut obfuscation_sources: Vec<ObfuscationSource>,
     used_ipv4: &[String],
     wan_routes: Vec<RouteRef>,

@@ -30,7 +30,7 @@ async fn http_modules_list_shape() {
     let names: Vec<&str> = v.as_array().unwrap().iter().map(|i| i["name"].as_str().unwrap()).collect();
     assert_eq!(names, ["aa", "bb", "cc", "dd"], "{v}");
     let (aa, bb, cc) = (&v[0], &v[1], &v[2]);
-    assert_eq!((aa["state"].as_str(), aa["reason"].as_str()), (Some("failed"), Some("код 1")), "{aa}");
+    assert_eq!((&aa["state"], &aa["reason"]), (&json!("failed"), &json!({"code": "exited", "message": "код 1", "details": {"code": 1}})), "{aa}");
     assert_eq!(aa["stderrTail"], json!(["E boom"]), "{aa}");
     assert_eq!(aa["actions"], json!(["start", "reset", "uninstall"]));
     assert!(aa.get("waitingFor").is_none(), "{aa}");
@@ -66,7 +66,7 @@ async fn http_modules_broken_row() {
     let none = json!({"ru": "", "en": ""});
     let want = json!({
         "name": "aa", "source": "catalog", "title": {"ru": "aa", "en": "aa"}, "description": none, "state": "failed",
-        "reason": "файлы компонента повреждены: x", "stderrTail": [], "actions": ["uninstall"], "hookless": true, "menu": [], "ui": {"routes": []}
+        "reason": {"code": "files_damaged", "message": "файлы компонента повреждены: x"}, "stderrTail": [], "actions": ["uninstall"], "hookless": true, "menu": [], "ui": {"routes": []}
     });
     assert_eq!((&v[0], v[1].get("hookless")), (&want, None));
     assert_eq!((v[1]["name"].as_str(), v[1]["source"].as_str(), v[1]["version"].as_str()), (Some("cc"), Some("catalog"), Some(crate::VERSION)));

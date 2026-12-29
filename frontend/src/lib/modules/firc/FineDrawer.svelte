@@ -2,7 +2,7 @@
 <script lang="ts">
 	import EditDrawer from '$lib/components/routing/EditDrawer.svelte';
 	import SettingField from './SettingField.svelte';
-	import { fineSets, type FineSet, type Raw } from './settingKeys';
+	import { FIELDS, fineSets, type FineSet, type Raw } from './settingKeys';
 	import type { SettingsDraft } from './settingsDraft.svelte';
 
 	interface Props {
@@ -28,7 +28,7 @@
 <EditDrawer {title} ready={!readonly} touched={Object.keys(typed).length > 0} ondone={done} {onclose}>
 	{#each keys as key (key)}
 		<SettingField
-			{key}
+			field={FIELDS[key]}
 			value={typed[key] ?? draft.shown(key)}
 			disabled={readonly}
 			restart={draft.classes[key] === 'restart'}
