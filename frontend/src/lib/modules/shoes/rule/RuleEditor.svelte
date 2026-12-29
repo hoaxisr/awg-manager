@@ -3,6 +3,7 @@
 <script lang="ts">
 	import { untrack } from 'svelte';
 	import { PageHeader } from '$lib/components/layout';
+	import Columns from '$lib/components/routing/Columns.svelte';
 	import IconStack from '$lib/components/routing/IconStack.svelte';
 	import Notice from '$lib/components/routing/Notice.svelte';
 	import PageCard from '$lib/components/routing/PageCard.svelte';
@@ -79,12 +80,12 @@
 	<PageHeader title={m.m_shoes_rule_new()} autofocus />
 {/if}
 
-<div class="cols">
-	<div class="col">
+<Columns>
+	{#snippet main()}
 		<RuleLists {draft} tiles={!rule} {model} {base} state={s} {tunnels} {onaddlist} />
 		<OwnSites {draft} />
-	</div>
-	<div class="col">
+	{/snippet}
+	{#snippet side()}
 		<PageCard id="rule-target" title={m.m_shoes_rule_where()}>
 			<TargetPicker
 				labelledby="card-rule-target"
@@ -105,8 +106,8 @@
 				<Notice text={draft.from.sources.join(', ')}>{m.m_shoes_rule_sources()}</Notice>
 			{/if}
 		</PageCard>
-	</div>
-</div>
+	{/snippet}
+</Columns>
 
 {#snippet quicNote()}{draft.quic && draft.empty ? m.m_shoes_rule_quic_all() : m.m_shoes_rule_quic_desc()}{/snippet}
 
@@ -124,26 +125,6 @@
 <style>
 	.back {
 		margin: 0 0 6px -10px;
-	}
-
-	.cols {
-		display: grid;
-		grid-template-columns: minmax(0, 1.75fr) minmax(280px, 1fr);
-		align-items: start;
-		gap: 12px;
-	}
-
-	.col {
-		display: grid;
-		grid-template-columns: minmax(0, 1fr);
-		gap: 12px;
-		min-width: 0;
-	}
-
-	@media (max-width: 760px) {
-		.cols {
-			grid-template-columns: minmax(0, 1fr);
-		}
 	}
 
 	.foot {
