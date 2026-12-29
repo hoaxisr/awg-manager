@@ -41,7 +41,7 @@ use crate::ndms::forms;
 use crate::ndms::ifaces::Iface;
 use crate::ndms::write::tolerate_none;
 use crate::sys::netdev::{self, DevKind};
-use crate::sys::wgnl::{Family, PeerStat};
+use awgm_net::wgnl::{Family, PeerStat};
 
 mod run;
 mod health;
@@ -330,7 +330,7 @@ mod tests {
     use crate::data::CoreData;
     use crate::ndms::ifaces::map_from_fixture;
     use crate::sys::exec::{AWG, IP, Recorder, Reply as Run, WG};
-    use crate::sys::wgnl::{FakeWg, PeerStat};
+    use awgm_net::wgnl::{FakeWg, PeerStat};
     use crate::testutil::{FakeNdms, Reply, Req, TmpDir, hookcap};
     use crate::tunnel::link::Link;
     use crate::tunnel::observe::{State, observe};

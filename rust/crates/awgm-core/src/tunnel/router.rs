@@ -18,7 +18,7 @@ use crate::ndms::facade::WgConf;
 use crate::ndms::ifaces::{Iface, Map};
 use crate::ndms::transport::RciError;
 use crate::ndms::write::{WriteError, tolerate_none};
-use crate::sys::wgnl::Family;
+use awgm_net::wgnl::Family;
 
 #[derive(Serialize)]
 pub struct View {

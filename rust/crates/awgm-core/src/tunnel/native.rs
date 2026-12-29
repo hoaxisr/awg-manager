@@ -19,7 +19,7 @@ use crate::ndms::facade::{CreateError, Created};
 use crate::ndms::forms;
 use crate::ndms::ifaces::Iface;
 use crate::ndms::write::{WriteError, tolerate_none};
-use crate::sys::wgnl::Family;
+use awgm_net::wgnl::Family;
 
 mod edit;
 
@@ -409,7 +409,7 @@ mod tests {
     use crate::ndms::hooks::SPOOL_FILE;
     use crate::ndms::save::{SAVE_FALLBACK, SAVE_MAX_WAIT, SAVE_WINDOW};
     use crate::sys::exec::{Recorder, Reply as Run, WG};
-    use crate::sys::wgnl::{FakeWg, PeerStat};
+    use awgm_net::wgnl::{FakeWg, PeerStat};
     use crate::testutil::{FakeNdms, Reply, TmpDir};
     use crate::tunnel::link::Link;
     use crate::tunnel::record::{self, Backend, PeerEdit, TunnelCreate, TunnelEdit, WanRef, sample};
