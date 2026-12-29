@@ -66,8 +66,8 @@ describe('карточка прокси FIRC', () => {
 		const view = nodesView(live('s', { status: 'no_node', nodes, subscriptions: [{ name: 's', error: 'x http://h/p?k=1 y' }] }), []);
 		expect(view.active).toEqual([]);
 		expect(view.down).toEqual([
-			{ name: 'NL', why: 'refused by …' },
-			{ name: 'DE', why: m.m_proxy_node_down() },
+			{ key: 'NL', name: 'NL', why: 'refused by …' },
+			{ key: 'DE', name: 'DE', why: m.m_proxy_node_down() },
 		]);
 		expect(view.problems).toEqual([m.m_proxy_sub_error({ why: 'x … y' })]);
 	});

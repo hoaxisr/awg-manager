@@ -1,9 +1,10 @@
 import '$lib/test-utils/dom';
 import '@testing-library/jest-dom/vitest';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/svelte';
+import { invalidateResource, LISTENER_COALESCE_MS } from '$lib/stores/storeRegistry';
 import { m } from '$lib/i18n';
-import { fircStatus, flush, live, node, tunnel } from '$lib/modules/firc/fixtures.test-helper';
+import { fircStatus, flush, group, live, node, tunnel } from '$lib/modules/firc/fixtures.test-helper';
 
 const h = vi.hoisted(() => ({ getStatus: vi.fn(), get: vi.fn(), put: vi.fn(), post: vi.fn(), id: 's' }));
 vi.mock('$lib/modules/firc/api', async (orig) =>
@@ -81,9 +82,12 @@ describe('страница прокси с узлами', () => {
 		await fireEvent.click(screen.getByText(m.m_firc_select_latency()));
 		await press(m.common_save());
 		expect(h.put).not.toHaveBeenCalled();
+		// Пока окно открыто, в другой вкладке переименовали: запись не должна это стереть.
+		server = { ...SERVER, description: 'из другой вкладки' };
+		h.get.mockImplementation(async (path: string) => (path === '/tunnels' ? { tunnels: [server] } : { tunnels: [], groups: [], interfaces: [] }));
 		await press(m.m_proxy_restart());
 		const [, body] = h.put.mock.calls[0];
-		expect(body.tunnels[0]).toMatchObject({ select: 'latency', failback: false });
+		expect(body.tunnels[0]).toMatchObject({ select: 'latency', failback: false, description: 'из другой вкладки' });
 	});
 
 	// Мутации: проверить не тот узел или не тот туннель.
@@ -137,5 +141,41 @@ describe('страница прокси с узлами', () => {
 		expect(row).toHaveTextContent(`FR-1 — ${m.m_firc_skip_other()}`);
 		expect(row).toHaveTextContent('unsupported transport …');
 		expect(document.body.innerHTML).not.toContain('SECRET');
+	});
+
+	// Мутации: выключить последний узел молча; выключить занятый группами без вопроса.
+	it('asks before leaving no nodes and before cutting the groups off', async () => {
+		await open();
+		h.get.mockImplementation(async (path: string) => {
+			if (path === '/tunnels') return { tunnels: [{ ...SERVER, exclude: ['DE-1'] }] };
+			if (path === '/tunnels/state') return { tunnels: [live('s', { nodes: [node('NL-1', 'reserve'), node('DE-1', 'excluded')] })] };
+			return { groups: [group('g', { name: 'Россия', interface: SERVER.device })], interfaces: [] };
+		});
+		cleanup();
+		render(Page);
+		await flush();
+		await fireEvent.click(nodeSwitch());
+		await flush();
+		expect(screen.getByRole('dialog')).toHaveTextContent(m.m_proxy_node_last_text());
+		await press(m.common_cancel());
+		await fireEvent.click(screen.getByRole('checkbox', { name: m.m_proxy_toggle({ name: 'Подписка' }) }));
+		await flush();
+		expect(screen.getByRole('dialog')).toHaveTextContent(m.m_firc_proxy_off_used({ groups: 'Россия' }));
+		expect(h.put).not.toHaveBeenCalled();
+	});
+
+	// Мутация: окно портов писать поверх чужой правки молча.
+	it('shows a conflict when the ports changed while the window was open', async () => {
+		await open();
+		await press(m.m_firc_ports());
+		await fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: m.common_add() }));
+		h.get.mockImplementation(async (path: string) =>
+			path === '/tunnels' ? { tunnels: [{ ...SERVER, inbounds: [{ listen: 'br0', port: 9000, node: '*' }] }] } : { tunnels: [], groups: [], interfaces: [] },
+		);
+		invalidateResource('firc.data', 'tunnels');
+		await new Promise((done) => setTimeout(done, LISTENER_COALESCE_MS + 20));
+		await flush();
+		await press(m.common_done());
+		expect(screen.getByRole('button', { name: m.common_save() })).toBeDisabled();
 	});
 });

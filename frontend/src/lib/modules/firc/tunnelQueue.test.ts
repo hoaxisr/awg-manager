@@ -38,7 +38,9 @@ describe('очередь записи набора', () => {
 	it('is busy with a write of the set or a node, not with a probe', async () => {
 		const store = new TunnelsStore();
 		let finish = () => {};
-		h.post.mockImplementation(() => new Promise((done) => (finish = () => done({ nodes: [] }))));
+		h.post.mockImplementation((path: string) =>
+			path === '/tunnels/probe' ? new Promise((done) => (finish = () => done({ nodes: [] }))) : Promise.resolve({ nodes: [] }),
+		);
 		const probe = store.probe('a');
 		expect(store.pending.size).toBe(1);
 		expect(store.saving).toBe(false);

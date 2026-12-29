@@ -61,7 +61,7 @@
 	/** Узел, который туннель не возьмёт: исключён, непригоден или сверх предела. */
 	const unused = (r: PreviewRow) => !!(r.excluded || r.skipReason || r.overCap);
 	// Без них поле заголовков остаётся с подсказкой.
-	onMount(() => void defaultHeaders().then((v) => (standard = v), () => {}));
+	onMount(() => void defaultHeaders().then((v) => (standard = v ?? []), () => {}));
 	let failed = $state.raw<unknown>(null);
 	let looking = $state(false);
 
