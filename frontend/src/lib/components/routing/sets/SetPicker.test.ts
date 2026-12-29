@@ -15,13 +15,38 @@ const names = (title: string) =>
 	within(screen.getByRole('group', { name: title }))
 		.getAllByRole('checkbox')
 		.map((x) => document.getElementById(x.getAttribute('aria-labelledby')!)!.textContent);
+const unfold = () => fireEvent.click(screen.getByRole('button', { name: `Все наборы (${CATALOG.length})` }));
 const find = (value: string) => fireEvent.input(screen.getByRole('searchbox', { name: 'Найти' }), { target: { value } });
 
 afterEach(cleanup);
 
 describe('ready sets picker', () => {
-	it('the popular ones come first in their order and every set is shown once', () => {
+	it('only the popular ones until the rest is asked for; focus goes to what opened', async () => {
 		show();
+		expect(screen.getAllByRole('checkbox')).toHaveLength(POPULAR.length);
+		expect(screen.getAllByRole('heading', { level: 3 })).toHaveLength(1);
+		await unfold();
+		expect(screen.queryByRole('button', { name: /^Все наборы/ })).toBeNull();
+		expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Соцсети и общение' }));
+	});
+
+	it('a set found in a folded section stays once chosen and the search is cleared', async () => {
+		let chosen: string[] = [];
+		const view = render(SetPicker, {
+			props: { chosen, onchange: (ids: string[]) => (chosen = ids), searchLabel: 'Найти', there: () => false, noticeOf: () => undefined },
+		});
+		await find('взрослых');
+		expect(screen.queryByRole('button', { name: /^Все наборы/ })).toBeNull();
+		await fireEvent.click(box('Для взрослых (18+)'));
+		await view.rerender({ chosen });
+		await find('');
+		expect(box('Для взрослых (18+)')).toBeChecked();
+		expect(screen.getAllByRole('checkbox')).toHaveLength(POPULAR.length + 1);
+	});
+
+	it('the popular ones come first in their order and every set is shown once', async () => {
+		show();
+		await unfold();
 		expect(names('Часто выбирают')).toEqual(POPULAR.map((id) => setById(id)!.name.ru));
 		expect(screen.getAllByRole('heading', { level: 3 })[0]).toHaveTextContent('Часто выбирают');
 		expect(screen.getAllByRole('checkbox')).toHaveLength(CATALOG.length);
@@ -37,8 +62,9 @@ describe('ready sets picker', () => {
 		}
 	});
 
-	it('what a chosen composite holds is checked, locked and says where it is', () => {
+	it('what a chosen composite holds is checked, locked and says where it is', async () => {
 		show(['meta', 'instagram']);
+		await unfold();
 		for (const name of ['Instagram', 'Facebook', 'WhatsApp']) {
 			expect([box(name).checked, box(name).disabled]).toEqual([true, true]);
 			expect(box(name)).toHaveAccessibleDescription('Входит в «Meta — все сервисы»');

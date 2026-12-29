@@ -14,6 +14,8 @@
 		mark?: string;
 		/** Пояснение: его читает диктор. */
 		about?: string;
+		/** Видна только отмеченной или найденной поиском. */
+		folded?: boolean;
 	}
 </script>
 
@@ -33,21 +35,23 @@
 		extra?: Tile[];
 		/** Под поиском, пока ищут: появляясь само, оно сдвигало бы плитки под пальцем. */
 		status?: Snippet;
-		autofocus?: boolean;
+		/** Что ищут. */
+		search?: string;
 	}
 
-	let { items, chosen, onchange, searchLabel, extra = [], status, autofocus = false }: Props = $props();
+	let { items, chosen, onchange, searchLabel, extra = [], status, search = $bindable('') }: Props = $props();
 
 	/** Наборов в каталоге тысячи: показываются первые. */
 	const SHOWN = 30;
 
 	const uid = $props.id();
-	let search = $state('');
 	const groups = $derived.by(() => {
 		const word = search.trim().toLowerCase();
 		const more = word ? extra.filter((x) => x.title.toLowerCase().includes(word) && !chosen.includes(x.id)).slice(0, SHOWN) : [];
 		const found = [
-			...items.filter((x) => [x.title, x.id, ...(x.words ?? [])].some((v) => v.toLowerCase().includes(word))),
+			...items.filter((x) =>
+				word ? [x.title, x.id, ...(x.words ?? [])].some((v) => v.toLowerCase().includes(word)) : !x.folded || chosen.includes(x.id),
+			),
 			...extra.filter((x) => chosen.includes(x.id)),
 			...more,
 		];
@@ -58,11 +62,11 @@
 	});
 </script>
 
-<Input type="search" ariaLabel={searchLabel} placeholder={searchLabel} value={search} oninput={(v) => (search = v)} {autofocus} fullWidth />
+<Input type="search" ariaLabel={searchLabel} placeholder={searchLabel} value={search} oninput={(v) => (search = v)} fullWidth />
 {#if search.trim()}{@render status?.()}{/if}
 {#each groups as [title, tiles], i (title)}
 	<div role={title ? 'group' : undefined} aria-labelledby={title ? `${uid}-${i}` : undefined}>
-		{#if title}<h3 id="{uid}-{i}">{title}</h3>{/if}
+		{#if title}<h3 id="{uid}-{i}" tabindex="-1">{title}</h3>{/if}
 		<div class="tiles">
 			{#each tiles as { id, icon, title, locked, mark, about } (id)}
 				{@const on = locked !== undefined || chosen.includes(id)}

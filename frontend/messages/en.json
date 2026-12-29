@@ -1101,6 +1101,7 @@
 	"m_shoes_sets_title": "Ready sets",
 	"m_shoes_sets_search": "Find a set",
 	"m_shoes_sets_block": "Blocked by a rule of its own",
+	"m_sets_all": "All sets ({count})",
 	"m_sets_covered": "Part of “{title}”",
 	"m_sets_popular": "Popular",
 	"m_sets_there": "Added already",

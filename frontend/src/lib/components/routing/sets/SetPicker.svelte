@@ -1,6 +1,7 @@
-<!-- Окно выбора готовых наборов: частые, затем разделы; каждый набор показан один раз. -->
+<!-- Окно выбора готовых наборов: частые, а по ссылке — разделы; каждый набор показан один раз. -->
 <script lang="ts">
-	import type { Snippet } from 'svelte';
+	import { tick, type Snippet } from 'svelte';
+	import { Button } from '$lib/components/ui';
 	import { locale, m } from '$lib/i18n';
 	import ServiceTiles, { type Tile } from '../ServiceTiles.svelte';
 	import { CATALOG, CATEGORIES, coveredBy, POPULAR, setById, type ReadySet } from './sets';
@@ -17,14 +18,24 @@
 		extra?: Tile[];
 		/** Под поиском, пока ищут. */
 		status?: Snippet;
-		autofocus?: boolean;
 	}
 
-	let { chosen, onchange, searchLabel, there, noticeOf, extra = [], status, autofocus = false }: Props = $props();
+	let { chosen, onchange, searchLabel, there, noticeOf, extra = [], status }: Props = $props();
+
+	let opened = $state(false);
+	let search = $state('');
+	let root: HTMLElement;
+
+	/** Ссылка исчезает вместе с фокусом: он уходит на первый раскрытый раздел. */
+	async function open() {
+		opened = true;
+		await tick();
+		root.querySelectorAll('h3')[1]?.focus({ preventScroll: true });
+	}
 
 	const about = (set: ReadySet) => [noticeOf(set), there(set.url) ? m.m_sets_there_note() : ''].filter(Boolean).join('. ');
 
-	function tile(set: ReadySet, group: string): Tile {
+	function tile(set: ReadySet, group: string, folded = false): Tile {
 		const whole = coveredBy(set.id, chosen);
 		const locked = whole && m.m_sets_covered({ title: whole.name[locale.current] });
 		return {
@@ -33,6 +44,7 @@
 			title: set.name[locale.current],
 			words: [set.name.ru, set.name.en],
 			group,
+			folded,
 			locked,
 			mark: there(set.url) ? m.m_sets_there() : undefined,
 			about: locked ?? about(set),
@@ -42,7 +54,7 @@
 	const items = $derived([
 		...POPULAR.flatMap((id) => setById(id) ?? []).map((x) => tile(x, m.m_sets_popular())),
 		...Object.entries(CATEGORIES).flatMap(([category, title]) =>
-			CATALOG.filter((x) => x.category === category && !POPULAR.includes(x.id)).map((x) => tile(x, title())),
+			CATALOG.filter((x) => x.category === category && !POPULAR.includes(x.id)).map((x) => tile(x, title(), !opened)),
 		),
 	]);
 
@@ -52,8 +64,11 @@
 	);
 </script>
 
-<div class="picker">
-	<ServiceTiles {items} {extra} {chosen} {searchLabel} {onchange} {status} {autofocus} />
+<div class="picker" bind:this={root}>
+	<ServiceTiles {items} {extra} {chosen} {searchLabel} {onchange} {status} bind:search />
+	{#if !opened && !search.trim()}
+		<div><Button variant="link" onclick={open}>{m.m_sets_all({ count: CATALOG.length })}</Button></div>
+	{/if}
 	{#if notes.length > 0}
 		<ul aria-hidden="true">
 			{#each notes as { id, name, text } (id)}

@@ -58,7 +58,7 @@
 	{onclose}
 	{note}
 >
-	<SetPicker chosen={ticked} onchange={(ids) => (ticked = ids)} searchLabel={m.m_shoes_sets_search()} {there} {noticeOf} autofocus />
+	<SetPicker chosen={ticked} onchange={(ids) => (ticked = ids)} searchLabel={m.m_shoes_sets_search()} {there} {noticeOf} />
 </EditDrawer>
 
 {#snippet note()}

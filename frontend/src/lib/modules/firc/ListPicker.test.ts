@@ -73,6 +73,7 @@ describe('выбор списков', () => {
 		expect(screen.getByText(m.m_firc_lists_excess({ max: 16, count: 1 }))).toBeInTheDocument();
 		// Вошедшее в выбранный набор не считается.
 		await press(box('Telegram'));
+		await press(screen.getByRole('button', { name: /^Все наборы/ }));
 		await press(box('Meta — все сервисы'));
 		expect(add()).toBeEnabled();
 	});

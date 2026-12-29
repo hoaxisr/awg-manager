@@ -1133,6 +1133,7 @@
 	"m_shoes_sets_title": "Готовые наборы",
 	"m_shoes_sets_search": "Найти набор",
 	"m_shoes_sets_block": "Заблокируется отдельным правилом",
+	"m_sets_all": "Все наборы ({count})",
 	"m_sets_covered": "Входит в «{title}»",
 	"m_sets_popular": "Часто выбирают",
 	"m_sets_there": "Уже есть",
