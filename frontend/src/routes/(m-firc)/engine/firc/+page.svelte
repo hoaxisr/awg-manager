@@ -9,6 +9,7 @@
 	import { AutolistStore } from '$lib/modules/firc/autolist.svelte';
 	import { GroupsStore } from '$lib/modules/firc/groups.svelte';
 	import GroupsTab from '$lib/modules/firc/GroupsTab.svelte';
+	import JournalTab from '$lib/modules/firc/JournalTab.svelte';
 	import { SettingsDraft } from '$lib/modules/firc/settingsDraft.svelte';
 	import SettingsTab from '$lib/modules/firc/SettingsTab.svelte';
 	import { badgeCount } from '$lib/modules/firc/unopenedRows';
@@ -68,9 +69,17 @@
 				busy={frame.busy !== null || (frame.status?.op.busy ?? false)}
 				onrestart={() => void frame.act('restart')}
 			/>
-		{:else}
-			<!-- Содержимое «Журнала» — задача 9 плана. -->
-			<p class="kv-muted">{m.m_firc_later()}</p>
+		{:else if tab === 'journal'}
+			<JournalTab
+				view={$page.url.searchParams.get('view')}
+				onview={(next) => void goto(`/engine/firc?tab=journal&view=${next}`, { replaceState: true, keepFocus: true, noScroll: true })}
+				groups={groups.groups ?? []}
+				tunnels={groups.tunnels}
+				hosts={autolist.hosts}
+				changed={groups.load}
+				on={view.on}
+				readonly={view.readonly}
+			/>
 		{/if}
 	{/snippet}
 </FircFrame>

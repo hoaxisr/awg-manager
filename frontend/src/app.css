@@ -299,6 +299,33 @@ body:has(> .modal-backdrop) .toast-container {
 	gap: 8px 18px;
 	margin-top: 10px;
 }
+/* Ряд отборов над таблицей. */
+.kv-filters {
+	display: grid;
+	grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+	align-items: end;
+	gap: 12px;
+	max-width: 760px;
+}
+/* Ячейка «значок и название», приписка под ним, число и колонка действий. */
+.kv-cell {
+	display: flex;
+	align-items: center;
+	gap: 12px;
+}
+.kv-note {
+	display: block;
+	font-size: 13px;
+	color: var(--color-text-muted);
+}
+.kv-table .kv-num {
+	text-align: right;
+}
+.kv-table .kv-act {
+	width: 1%;
+	text-align: right;
+	white-space: nowrap;
+}
 /* Ряд кнопок раздела (kv-links — только для ссылок-действий). */
 .kv-actions {
 	display: flex;
@@ -387,6 +414,9 @@ body:has(> .modal-backdrop) .toast-container {
 @media (max-width: 760px) {
 	.kv-table thead {
 		display: none;
+	}
+	.kv-table .kv-act {
+		width: auto;
 	}
 	.kv-table,
 	.kv-table tbody {
