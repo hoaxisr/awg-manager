@@ -6,8 +6,8 @@
 	import { m } from '$lib/i18n';
 	import type { CoreTunnel, Group, Nodes, ShoesState } from './api';
 	import { memberKey } from './model';
-	import { groupNow, titleOf, tunnelView } from './view';
-	import { delayText, KINDS, USE_DOTS, USE_NOTES } from './words';
+	import { engineKey, groupNow, titleOf, tunnelView } from './view';
+	import { delayText, KINDS, USE_DOTS, useNote } from './words';
 
 	interface Props {
 		group: Group;
@@ -30,12 +30,12 @@
 	const current = $derived(groupNow(group, s, nodes));
 	/** Выбирать можно из того, что сейчас у движка: правки черновика он ещё не знает. */
 	const choices = $derived(
-		current.live && group.kind === 'selector' ? (nodes?.groups.find((n) => n.tag === group.tag)?.members ?? []) : [],
+		current.live && group.kind === 'selector' ? (nodes?.groups.find((n) => n.tag === group.tag)?.members.map((id) => engineKey(id, nodes)) ?? []) : [],
 	);
 	const rows = $derived(
 		[...new Set([...group.members.map(memberKey), ...(current.tunnel ? [current.tunnel] : [])])].map((id) => {
 			const tunnel = tunnelView(id, s, nodes, tunnels);
-			return { ...tunnel, on: id === current.tunnel, note: USE_NOTES[tunnel.use]?.() ?? delayText(tunnel.delayMs) };
+			return { ...tunnel, on: id === current.tunnel, note: useNote(tunnel.use, id) ?? delayText(tunnel.delayMs) };
 		}),
 	);
 </script>

@@ -56,7 +56,7 @@ describe('shoes api', () => {
 		['disable', disable, ['POST', '/api/m/shoes/disable', undefined]],
 		['testDelay of a tunnel', () => testDelay({ tunnel: 't-a' }), ['POST', '/api/m/shoes/delay', { tunnel: 't-a' }]],
 		['testDelay of a group', () => testDelay({ group: 'g' }), ['POST', '/api/m/shoes/delay', { group: 'g' }]],
-		['select', () => select('g', 't-a'), ['POST', '/api/m/shoes/select', { group: 'g', tunnel: 't-a' }]],
+		['select', () => select('g', { tunnel: 't-a' }), ['POST', '/api/m/shoes/select', { group: 'g', tunnel: 't-a' }]],
 	])('%s asks the module', async (_, call, expected) => {
 		fetchMock.mockResolvedValue(answer('{"outcome":"ok"}'));
 		expect(await call()).toEqual({ outcome: 'ok' });

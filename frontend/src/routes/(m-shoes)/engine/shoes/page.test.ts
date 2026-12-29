@@ -29,6 +29,8 @@ const h = vi.hoisted(() => ({
 	goto: vi.fn(),
 	leave: undefined as undefined | ((nav: unknown) => void),
 }));
+const listProxies = vi.hoisted(() => vi.fn());
+vi.mock('$lib/modules/shoes/proxy/api', async (orig) => ({ ...(await orig<typeof import('$lib/modules/shoes/proxy/api')>()), listProxies }));
 vi.mock('$lib/modules/shoes/api', async (orig) => ({
 	...(await orig<typeof import('$lib/modules/shoes/api')>()),
 	getState: h.getState,
@@ -102,8 +104,9 @@ const note = () => screen.queryByText(m.m_shoes_save_note());
 
 beforeEach(() => {
 	for (const fn of Object.values(h)) if (vi.isMockFunction(fn)) fn.mockReset();
-	h.getNodes.mockResolvedValue({ tunnels: [], groups: [] });
+	h.getNodes.mockResolvedValue({ tunnels: [], proxies: [], groups: [] });
 	h.listTunnels.mockResolvedValue([]);
+	listProxies.mockReset().mockResolvedValue([]);
 	h.putModel.mockResolvedValue(undefined);
 	h.select.mockResolvedValue(undefined);
 	h.leave = undefined;
@@ -425,7 +428,7 @@ describe('shoes page', () => {
 	});
 
 	it('change of a manual group posts select and rereads nodes', async () => {
-		const nodes = (now: string) => ({ tunnels: [], groups: [{ tag: 'g', kind: 'selector', now, members: ['t-1', 't-2'] }] });
+		const nodes = (now: string) => ({ tunnels: [], proxies: [], groups: [{ tag: 'g', kind: 'selector', now, members: ['t-1', 't-2'] }] });
 		h.getNodes.mockResolvedValue(nodes('t-1'));
 		await open(shoesState(), C);
 		await tab('Группы');
@@ -444,7 +447,7 @@ describe('shoes page', () => {
 		await fireEvent.click(choice('t-2'));
 		chosen();
 		await flush();
-		expect(h.select.mock.calls).toEqual([['g', 't-2']]);
+		expect(h.select.mock.calls).toEqual([['g', { tunnel: 't-2' }]]);
 		expect(pressed()).toEqual(['t-2']);
 	});
 
@@ -558,7 +561,7 @@ describe('shoes page', () => {
 		h.putModel.mockRejectedValue(new ApiError('shoes.invalid_model', 'm', 400, { field: 'groups[0].members' }));
 		await press('Сохранить');
 		expect(screen.getByRole('alert')).toHaveTextContent('Группа «Быстрые»: ');
-		expect(screen.getByRole('article', { name: 'Быстрые' })).toHaveTextContent('Одного из туннелей группы больше нет');
+		expect(screen.getByRole('article', { name: 'Быстрые' })).toHaveTextContent('Одного из участников группы больше нет');
 		h.putModel.mockRejectedValue(new ApiError('shoes.invalid_model', 'm', 400, { field: 'ruleSets[0].via' }));
 		await press('Сохранить');
 		expect(button('Telegram')!.closest('li')).toHaveTextContent('Туннеля для скачивания больше нет');
@@ -757,5 +760,15 @@ describe('shoes page', () => {
 		await open();
 		expect(screen.getByRole('alert')).toHaveTextContent('Список туннелей не получен');
 		expect(screen.getByText('a.example')).toBeInTheDocument();
+	});
+
+	// Мутация: плашка только об отказе туннелей → красный.
+	it('a failed list of proxies is named and can be retried', async () => {
+		listProxies.mockRejectedValue(new TypeError('Failed to fetch'));
+		await open();
+		expect(screen.getByRole('alert')).toHaveTextContent('Список прокси не получен');
+		listProxies.mockResolvedValue([]);
+		await press('Повторить');
+		expect(screen.queryByRole('alert')).toBeNull();
 	});
 });

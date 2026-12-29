@@ -21,7 +21,9 @@ import {
 	type ShoesState,
 } from './api';
 import { moduleDown } from './errors';
-import { draftOf, groupTunnels, sameModel, type Draft } from './model';
+import { draftOf, groupTunnels, memberOf, sameModel, type Draft } from './model';
+import { ProxiesStore } from './proxy/proxies.svelte';
+import { withProxies } from './targets';
 import { delayTargets, mode, passable, titleOf } from './view';
 
 /** Столько проверок модуль держит разом (BEHAVIOR.md, B24). */
@@ -60,7 +62,11 @@ export class ShoesPage {
 	#tunnels = $state.raw<CoreTunnel[] | null>(null);
 	/** Проверки, которых в `nodes` ещё нет: ждут очереди, идут или закончились после последнего чтения. */
 	#checks = $state.raw<Check[]>([]);
-	readonly tunnels = $derived(passable(this.#tunnels, this.state, this.nodes, this.#checks.map((c) => c.tunnel)));
+	readonly proxies = new ProxiesStore();
+	/** Туннели и прокси — всё, куда можно отправить. */
+	readonly tunnels = $derived(
+		withProxies(passable(this.#tunnels, this.state, this.nodes, this.#checks.map((c) => c.tunnel)), this.proxies.list),
+	);
 	tunnelsError = $state.raw<unknown>(null);
 
 	base = $state.raw<Model | null>(null);
@@ -150,6 +156,7 @@ export class ShoesPage {
 			onResourceInvalidated('shoes.model', () => void this.loadModel()),
 			onResourceInvalidated('tunnels', () => void this.loadTunnels()),
 			onTabVisible(load),
+			this.proxies.start(),
 		];
 		load();
 		return () => {
@@ -337,13 +344,13 @@ export class ShoesPage {
 		this.toggling = false;
 	}
 
-	/** Туннель группы «вручную». */
-	async choose(group: string, tunnel: string): Promise<void> {
+	/** Участник группы «вручную» (`memberKey`). */
+	async choose(group: string, member: string): Promise<void> {
 		if (this.choosing !== null) return;
 		this.choosing = group;
 		this.chooseError = null;
 		try {
-			await select(group, tunnel);
+			await select(group, memberOf(member));
 		} catch (error) {
 			this.chooseError = { group, error };
 			// Группа или туннель на странице устарели.
