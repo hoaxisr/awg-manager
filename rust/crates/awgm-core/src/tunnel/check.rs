@@ -38,8 +38,9 @@ pub struct Step {
     /// Действия порога и событие модулям.
     pub action: Option<CheckEvent>,
     pub state_changed: bool,
-    /// Первая удача из `down`: состояние то же, но связь через туннель уже есть.
-    pub rising: bool,
+    /// В `down` ответ пробы сменился: первая удача, провал после неё, другая причина провала. Состояние то же, но
+    /// о связи через туннель известно другое.
+    pub turned: bool,
 }
 
 impl Checker {
@@ -135,12 +136,14 @@ impl Checker {
         };
         let Outcome { ok, latency_ms, colo, loc, cause, error, date: _ } = o;
         let last = CheckProbe { at, ok, latency_ms, colo: colo.clone(), loc: loc.clone(), cause, error: error.clone() };
+        let said = |p: &CheckProbe| (p.ok, p.cause);
+        let new = self.last.as_ref().map(said) != Some(said(&last));
         self.last = Some(last);
         let server_changed = transition != Some(Transition::Paused) && std::mem::take(&mut self.changed);
         let (n, id, fails) = (0, self.id.clone(), self.fails);
         let entry = LogEntry { n, id, at, ok, latency_ms, colo, loc, cause, error, fails, threshold, transition, server_changed };
-        let rising = ok && was == CheckState::Down && self.state == CheckState::Down;
-        Some(Step { entry, action, state_changed: self.state != was, rising })
+        let turned = new && was == CheckState::Down && self.state == CheckState::Down;
+        Some(Step { entry, action, state_changed: self.state != was, turned })
     }
 
     fn succeeded(&mut self) -> Option<CheckEvent> {

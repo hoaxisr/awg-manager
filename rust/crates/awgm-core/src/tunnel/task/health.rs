@@ -83,7 +83,7 @@ impl Task {
         if step.action == Some(CheckEvent::Recovered) {
             self.undo_repair_reason();
         }
-        if step.state_changed || step.rising || step.action.is_some() {
+        if step.state_changed || step.turned || step.action.is_some() {
             self.load.changed();
         }
         if let Some(e) = step.action {
