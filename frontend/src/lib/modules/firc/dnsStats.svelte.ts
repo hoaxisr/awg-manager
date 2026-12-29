@@ -32,6 +32,9 @@ export class DnsStatsStore extends FircStore {
 		(e) => (this.error = e),
 	);
 
+	// О самих запросах `fircd` не говорит: счёт — на момент чтения.
+	protected byPart = { settings: this.load };
+
 	/** `changed` — перечитать группы: отсюда в них добавляют правила. */
 	constructor(changed: () => unknown = () => {}) {
 		super();

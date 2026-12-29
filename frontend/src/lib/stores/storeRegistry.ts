@@ -40,37 +40,44 @@ export function registerStore<T>(resource: ResourceKey, store: PollingStore<T>, 
 }
 
 /**
+ * Причины подсказок одной пачки; `null` — была подсказка без причины (и после обрыва потока событий):
+ * измениться могло всё.
+ */
+export type Reasons = ReadonlySet<string> | null;
+
+/**
  * Подписчики-функции. Нужны компонентам, у которых данные — локальный
  * `$state`, а не PollingStore: они перечитывают своё по подсказке вместо
  * таймера. Возвращает отписку — её отдают из `onMount`/`$effect`.
  */
-const listeners = new Map<string, Set<(reason?: string) => void>>();
+const listeners = new Map<string, Set<(reasons: Reasons) => void>>();
 
 /**
  * Подписчиков-функций зовём не на каждую подсказку, а раз на пачку: одна
  * мутация на бэкенде часто даёт несколько подсказок подряд (хендлер + смена
  * рантайма), и без склейки каждая вела бы к своему перечитыванию. В вызов
- * уходит причина последней подсказки пачки.
+ * уходят причины всей пачки: по последней подписчик пропустил бы остальные.
  */
 export const LISTENER_COALESCE_MS = 150;
-const pendingListeners = new Map<string, { reason?: string }>();
+const pendingListeners = new Map<string, { reasons: Set<string> | null }>();
 
 function notifyListeners(resource: string, reason?: string): void {
 	if (!listeners.get(resource)?.size) return;
 	const pending = pendingListeners.get(resource);
 	if (pending) {
-		pending.reason = reason;
+		if (reason === undefined) pending.reasons = null;
+		else pending.reasons?.add(reason);
 		return;
 	}
-	const entry: { reason?: string } = { reason };
+	const entry = { reasons: reason === undefined ? null : new Set([reason]) };
 	pendingListeners.set(resource, entry);
 	setTimeout(() => {
 		pendingListeners.delete(resource);
-		for (const fn of listeners.get(resource) ?? []) fn(entry.reason);
+		for (const fn of listeners.get(resource) ?? []) fn(entry.reasons);
 	}, LISTENER_COALESCE_MS);
 }
 
-export function onResourceInvalidated(resource: ResourceKey, fn: (reason?: string) => void): () => void {
+export function onResourceInvalidated(resource: ResourceKey, fn: (reasons: Reasons) => void): () => void {
 	const set = listeners.get(resource) ?? new Set();
 	set.add(fn);
 	listeners.set(resource, set);

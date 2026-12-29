@@ -32,6 +32,7 @@ export class CaptureStore extends FircStore {
 	}
 
 	load = () => this.#read();
+	protected byPart = { capture: this.load };
 
 	/** Запустили отсюда: остановить можно. */
 	get ours() {
