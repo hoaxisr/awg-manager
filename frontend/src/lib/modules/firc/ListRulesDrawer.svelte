@@ -68,7 +68,7 @@
 <SideDrawer open title={listTitle(list.url)} onClose={onclose}>
 	<div class="search">
 		<FieldRow onsubmit={find}>
-		<Input type="search" ariaLabel={m.m_firc_list_search()} placeholder={m.m_firc_list_search()} bind:value={search} fullWidth />
+			<Input type="search" ariaLabel={m.m_firc_list_search()} placeholder={m.m_firc_list_search()} bind:value={search} fullWidth />
 			<Button size="md" type="submit">{m.m_firc_list_find()}</Button>
 		</FieldRow>
 	</div>
