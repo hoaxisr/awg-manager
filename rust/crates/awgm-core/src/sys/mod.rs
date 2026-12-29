@@ -20,4 +20,5 @@ pub mod sync;
 pub mod syslog;
 pub mod tmpfs;
 pub mod vermagic;
-pub mod wgnl;
+#[cfg(test)]
+mod counter_guard_tests;

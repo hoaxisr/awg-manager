@@ -30,12 +30,15 @@ export class GroupsStore extends FircStore {
 		(e) => (this.error = e),
 	);
 	// Без них названия — имена интерфейсов, а у прокси нет счёта узлов: группы из-за этого не прячутся.
+	#readTunnels = latest(listTunnels, (v) => (this.tunnels = v), () => {});
+	#readStates = latest(tunnelStates, (v) => (this.states = v), () => {});
+	#loadTunnels = () => Promise.all([this.#readTunnels(), this.#readStates()]);
 	#aux = [
+		this.#loadTunnels,
 		latest(listInterfaces, (v) => (this.interfaces = v), () => {}),
-		latest(listTunnels, (v) => (this.tunnels = v), () => {}),
-		latest(tunnelStates, (v) => (this.states = v), () => {}),
 		latest(listCoreTunnels, (v) => (this.coreTunnels = v), () => {}),
 	];
+	protected byPart = { groups: this.loadGroups, tunnels: this.#loadTunnels };
 
 	/** Своя запись или ход скачивания: показать, не дожидаясь чтения. */
 	update(id: string, change: (group: Group) => Group): void {

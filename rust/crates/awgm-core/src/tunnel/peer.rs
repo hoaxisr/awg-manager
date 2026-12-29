@@ -26,7 +26,7 @@ pub(super) fn renew(own: &OwnedIface, t: &Tunnel, old_key: &str, ep: SocketAddr,
     vec![
         own.peer(own::peer_no(old_key)),
         own.peer(own::peer_new(&p.public_key, psk, Some(&ndms_endpoint(ep)))),
-        own.peer(own::peer_connect(&p.public_key, via)),
+        own.peer(own::peer_connect(&p.public_key, via, None)),
     ]
 }
 
@@ -66,7 +66,7 @@ pub(super) async fn strays(op: &Op<'_>, own: &OwnedIface, keep: &[&str]) -> Resu
 
 /// Прежний пир: новый адрес сервера и путь к нему.
 pub(super) fn aim(own: &OwnedIface, key: &str, ep: SocketAddr, via: Option<&str>) -> Vec<Value> {
-    vec![own.peer(own::peer_endpoint(key, &ndms_endpoint(ep))), own.peer(own::peer_connect(key, via))]
+    vec![own.peer(own::peer_endpoint(key, &ndms_endpoint(ep))), own.peer(own::peer_connect(key, via, None))]
 }
 
 /// Конец постановки пира после батча (`applied` — он принят): ждать адрес в ядре, отдать сети и

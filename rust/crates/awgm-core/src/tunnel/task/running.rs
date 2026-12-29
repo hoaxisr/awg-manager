@@ -139,7 +139,7 @@ impl Task {
         let (wg, dev) = (self.w.wg.clone(), l.kernel().to_owned());
         let peers = tokio::task::spawn_blocking(move || wg.peers(Family::Wireguard, &dev)).await.ok()?.ok()?;
         let key = &t.peer().public_key;
-        peers.into_iter().find(|p| forms::base64(&p.public_key) == *key)
+        peers.into_iter().find(|p| awgm_proto::keys::base64(&p.public_key) == *key)
     }
 
     /// Адрес пира записи в устройстве; заглушка NDMS (B12) и `0.0.0.0`, пока NDMS адреса не

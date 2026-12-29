@@ -12,7 +12,7 @@ describe('onResourceInvalidated', () => {
 	beforeEach(() => vi.useFakeTimers());
 	afterEach(() => vi.useRealTimers());
 
-	it('склеивает пачку подсказок в одно перечитывание с последней причиной', () => {
+	it('склеивает пачку подсказок в одно перечитывание со всеми причинами', () => {
 		const fn = vi.fn();
 		const unsub = onResourceInvalidated('tunnels', fn);
 		invalidateResource('tunnels', 'a');
@@ -21,11 +21,22 @@ describe('onResourceInvalidated', () => {
 		expect(fn).not.toHaveBeenCalled();
 		vi.advanceTimersByTime(LISTENER_COALESCE_MS);
 		expect(fn).toHaveBeenCalledTimes(1);
-		expect(fn).toHaveBeenCalledWith('c');
+		expect(fn).toHaveBeenCalledWith(new Set(['a', 'b', 'c']));
 
 		invalidateResource('tunnels', 'd');
 		vi.advanceTimersByTime(LISTENER_COALESCE_MS);
 		expect(fn).toHaveBeenCalledTimes(2);
+		expect(fn).toHaveBeenLastCalledWith(new Set(['d']));
+		unsub();
+	});
+
+	// Мутация: причина затирает подсказку без причины (или наоборот — та теряется) → красный.
+	it.each([[['a', undefined]], [[undefined, 'a']]])('подсказка без причины в пачке %j — измениться могло всё', (batch) => {
+		const fn = vi.fn();
+		const unsub = onResourceInvalidated('tunnels', fn);
+		for (const reason of batch) invalidateResource('tunnels', reason);
+		vi.advanceTimersByTime(LISTENER_COALESCE_MS);
+		expect(fn.mock.calls).toEqual([[null]]);
 		unsub();
 	});
 

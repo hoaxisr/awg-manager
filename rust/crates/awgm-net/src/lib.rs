@@ -7,6 +7,7 @@ mod dns;
 #[cfg(any(test, feature = "testkit"))]
 mod replies;
 mod socket;
+pub mod wgnl;
 
 pub use dns::{resolve_v4_via_dns, resolve_via_dns};
 #[cfg(any(test, feature = "testkit"))]

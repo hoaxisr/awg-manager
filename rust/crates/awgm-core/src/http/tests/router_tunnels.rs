@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::sys::clock::unix_now;
-use crate::sys::wgnl::{FakeWg, PeerStat};
+use awgm_net::wgnl::{FakeWg, PeerStat};
 use crate::testutil::Reply;
 use crate::tunnel::speed::kit::{self, Viewer};
 

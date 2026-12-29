@@ -3,9 +3,10 @@
 //! опубликованные во время операции, уходят только после её конца, когда `busy` уже false.
 
 use std::fmt;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use serde::Serialize;
+use tokio::sync::watch;
 
 /// Изменяющая операция модуля.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -56,7 +57,7 @@ type Publisher = Arc<dyn Fn(&str) + Send + Sync>;
 /// Один на модуль: все изменяющие операции берут его, а не заводят свой.
 #[derive(Default)]
 pub struct OpLock {
-    status: Mutex<OpStatus>,
+    status: watch::Sender<OpStatus>,
     publisher: Mutex<Option<Publisher>>,
 }
 
@@ -68,7 +69,12 @@ impl fmt::Debug for OpLock {
 
 impl OpLock {
     pub fn status(&self) -> OpStatus {
-        self.lock().clone()
+        self.status.borrow().clone()
+    }
+
+    /// Начала и концы операций.
+    pub(crate) fn subscribe(&self) -> watch::Receiver<OpStatus> {
+        self.status.subscribe()
     }
 
     /// Занять замок; `None` — идёт другая операция, её состояние не меняется. Охрана со счётчиком
@@ -94,24 +100,25 @@ impl OpLock {
     }
 
     fn try_mark_busy(&self, action: Action) -> bool {
-        let mut status = self.lock();
-        if status.busy {
-            return false;
+        let started = self.status.send_if_modified(|status| {
+            if status.busy {
+                return false;
+            }
+            *status = OpStatus {
+                busy: true,
+                action: Some(action),
+                error: None,
+            };
+            true
+        });
+        if started {
+            self.emit(STARTED);
         }
-        *status = OpStatus {
-            busy: true,
-            action: Some(action),
-            error: None,
-        };
-        drop(status);
-        self.emit(STARTED);
-        true
+        started
     }
 
     fn release(&self, error: Option<String>) {
-        let mut status = self.lock();
-        let done = std::mem::replace(&mut *status, OpStatus { error, ..OpStatus::default() });
-        drop(status);
+        let done = self.status.send_replace(OpStatus { error, ..OpStatus::default() });
         if let Some(action) = done.action {
             self.emit(action.as_str());
         }
@@ -126,10 +133,6 @@ impl OpLock {
         if let Some(publisher) = publisher {
             publisher(reason);
         }
-    }
-
-    fn lock(&self) -> MutexGuard<'_, OpStatus> {
-        self.status.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 

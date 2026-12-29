@@ -109,7 +109,6 @@ dependencies = [
  "tokio",
  "tower",
  "tower-service",
- "x25519-dalek",
  "zeroize",
 ]
 
@@ -211,7 +210,6 @@ dependencies = [
  "sha2",
  "thiserror",
  "tokio",
- "x25519-dalek",
  "zeroize",
 ]
 
@@ -305,6 +303,7 @@ dependencies = [
  "serde_json",
  "tokio",
  "tower",
+ "x25519-dalek",
 ]
 
 [[package]]

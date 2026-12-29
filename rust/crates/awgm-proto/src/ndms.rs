@@ -1,5 +1,7 @@
 //! Типы ручек NDMS на `core.sock` (MODULES.md §1 «NDMS») и метка владельца интерфейса модуля.
 
+pub mod peer;
+
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 

@@ -19,6 +19,7 @@ use crate::name::ModuleName;
 use crate::ndms::{AclSet, CreateIface, CreatedIface, DescribeIface, Egress, IfaceOut, WriteReply, WriteReq};
 use crate::ports::{PortState, PortView, Proto};
 use crate::publications::{Label, PublicationPut, PublicationView, Route};
+use crate::sse::{Frames, Oversized};
 use crate::tunnel::{Tunnel, TunnelId};
 use crate::{CONTRACT, HEADER_MODULE, VERSION};
 
@@ -61,21 +62,11 @@ impl std::fmt::Display for CoreGone {
 
 impl std::error::Error for CoreGone {}
 
-/// Предел кадра SSE, байт. События ядра несут только id и короткие поля (сотни байт);
-/// кадр без разделителя длиннее предела — поток сломан, а не повод копить память.
-pub const FRAME_MAX: usize = 4096;
-
-/// Кадр SSE длиннее `FRAME_MAX`.
-struct Oversized;
-
 /// Открытый `GET /events`.
 pub struct Events {
     core: Core,
     body: Incoming,
-    /// Принятое, но ещё не разобранное (кадр SSE может прийти частями).
-    buf: Vec<u8>,
-    /// Начало буфера, уже просмотренное без разделителя: поиск идёт только по новому хвосту.
-    seen: usize,
+    frames: Frames,
 }
 
 impl Core {
@@ -101,7 +92,7 @@ impl Core {
         if resp.status() != hyper::StatusCode::OK {
             return Err(CoreGone);
         }
-        Ok(Events { core: self.clone(), body: resp.into_body(), buf: Vec::new(), seen: 0 })
+        Ok(Events { core: self.clone(), body: resp.into_body(), frames: Frames::default() })
     }
 
     pub async fn publish(&self, p: &Publish) -> Result<(), CoreError> {
@@ -288,7 +279,7 @@ impl Events {
                 Ok(None) => match self.body.frame().await {
                     Some(Ok(f)) => {
                         if let Ok(d) = f.into_data() {
-                            self.buf.extend_from_slice(&d);
+                            self.frames.push(&d);
                         }
                         false
                     }
@@ -305,38 +296,17 @@ impl Events {
         }
     }
 
-    /// Первое известное событие из полных кадров буфера; разобранные кадры снимаются. Кадр
-    /// длиннее `FRAME_MAX` — полный или незаконченный — `Oversized`.
-    /// Разделитель — `\n\n`: так пишет ядро (`\r\n` не принимается; CARRY задачам 8/10).
+    /// Первое известное событие из принятых кадров; разобранные кадры снимаются.
     fn take(&mut self) -> Result<Option<CoreEvent>, Oversized> {
-        loop {
-            let from = self.seen.saturating_sub(1);
-            let Some(i) = self.buf[from..].windows(2).position(|w| w == b"\n\n") else {
-                self.seen = self.buf.len();
-                return if self.buf.len() > FRAME_MAX { Err(Oversized) } else { Ok(None) };
-            };
-            let end = from + i + 2;
-            if end > FRAME_MAX {
-                return Err(Oversized);
-            }
-            self.seen = 0;
-            let frame: Vec<u8> = self.buf.drain(..end).collect();
-            let frame = String::from_utf8_lossy(&frame);
-            let (mut name, mut data) = (None, Vec::new());
-            for line in frame.lines() {
-                if let Some(v) = line.strip_prefix("event:") {
-                    name = Some(v.strip_prefix(' ').unwrap_or(v));
-                } else if let Some(v) = line.strip_prefix("data:") {
-                    data.push(v.strip_prefix(' ').unwrap_or(v));
-                }
-            }
-            let Some(name) = name else { continue };
-            match CoreEvent::parse(name, &data.join("\n")) {
+        while let Some(frame) = self.frames.take()? {
+            let Some(name) = frame.name else { continue };
+            match CoreEvent::parse(&name, &frame.data) {
                 Some(Ok(e)) => return Ok(Some(e)),
                 Some(Err(why)) => crate::log::warn(format!("событие ядра {name} пропущено: {why}")),
                 None => {}
             }
         }
+        Ok(None)
     }
 }
 

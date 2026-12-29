@@ -11,7 +11,7 @@ use crate::auth::session::{COOKIE, Method, Who};
 use crate::bus::SubKind;
 use crate::module::Modules;
 use crate::sys::exec::Recorder;
-use crate::sys::wgnl::{Family, PeerStat, WgError, WgRead};
+use awgm_net::wgnl::{Family, PeerStat, WgError, WgRead};
 use crate::testutil::{self, FakeNdms, TmpDir, from_page, guarded, streamed};
 use crate::tunnel::link::Link;
 use crate::tunnel::record::{self, Backend, TunnelCreate};

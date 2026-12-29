@@ -14,7 +14,7 @@ mod route;
 mod tests;
 
 use std::convert::Infallible;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::task::{Context, Poll};
 
@@ -30,6 +30,7 @@ use axum::http::{StatusCode, Uri, Version};
 use axum::response::{IntoResponse, Response};
 use futures_core::Stream;
 use http_body_util::BodyExt;
+use hyper::client::conn::http1::{self, SendRequest};
 use hyper_util::rt::TokioIo;
 use tokio::net::UnixStream;
 use tokio::sync::{mpsc, watch};
@@ -45,21 +46,38 @@ pub const RESOURCE_DATA: &str = "firc.data";
 /// Причина инвалидации: путь и идентификаторы в событие не попадают (B17).
 const INVALIDATE_REASON: &str = "v1";
 
-/// Состояние прокси: сокет `fircd` и признак зрителя панели из `viewers`.
+/// Состояние прокси: сокет `fircd`, признак зрителя панели из `viewers` и правки пользователя.
 pub struct Proxy {
     socket: PathBuf,
     viewers: watch::Sender<bool>,
+    edits: watch::Sender<()>,
 }
 
 impl Proxy {
     pub fn new(socket: PathBuf) -> Self {
         let (viewers, _) = watch::channel(false);
-        Self { socket, viewers }
+        let (edits, _) = watch::channel(());
+        Self { socket, viewers, edits }
     }
 
-    /// Обновляет наличие зрителя панели (`CoreEvent::Viewers`).
+    pub(crate) fn socket(&self) -> &Path {
+        &self.socket
+    }
+
+    /// Появление и уход зрителя панели.
+    pub(crate) fn viewer_changes(&self) -> watch::Receiver<bool> {
+        self.viewers.subscribe()
+    }
+
+    /// Изменяющие запросы, на которые `fircd` ответил или оборвал связь.
+    pub(crate) fn edits(&self) -> watch::Receiver<()> {
+        self.edits.subscribe()
+    }
+
+    /// Обновляет наличие зрителя панели (`CoreEvent::Viewers`). Ядро повторяет его на каждом
+    /// переподключении к потоку: то же значение — не появление.
     pub fn set_viewers(&self, present: bool) {
-        self.viewers.send_replace(present);
+        self.viewers.send_if_modified(|was| std::mem::replace(was, present) != present);
     }
 
     pub fn viewers(&self) -> bool {
@@ -94,29 +112,22 @@ impl Proxy {
             Some(uri) => uri,
             None => return failure(StatusCode::BAD_REQUEST, "firc.invalid_path", "недопустимый путь API FIRC"),
         };
-        let stream = match UnixStream::connect(&self.socket).await {
-            Ok(stream) => stream,
-            Err(_) => return upstream_failure(),
+        let Some(mut sender) = dial(&self.socket).await else {
+            return upstream_failure();
         };
-        let (mut sender, conn) = match hyper::client::conn::http1::handshake(TokioIo::new(stream)).await {
-            Ok(pair) => pair,
-            Err(_) => return upstream_failure(),
-        };
-        tokio::spawn(async move {
-            let _ = conn.await;
-        });
         let (mut parts, body) = req.into_parts();
         strip_request_headers(&mut parts.headers);
         parts.uri = uri;
         parts.version = Version::HTTP_11;
         let request = Request::from_parts(parts, body);
         let sent = if route.mutating {
-            let core = core.clone();
+            let (core, edits) = (core.clone(), self.edits.clone());
             // Отдельной задачей: клиент, бросивший ожидание, не отменяет ни запрос, ни событие
             // после ответа демона. Исход неизвестен — событие тоже нужно (B18).
             tokio::spawn(async move {
                 let sent = sender.send_request(request).await;
                 invalidate(&core, RESOURCE_DATA, INVALIDATE_REASON).await;
+                edits.send_replace(());
                 sent
             })
             .await
@@ -141,6 +152,16 @@ impl Proxy {
         };
         Response::from_parts(parts, body)
     }
+}
+
+/// Соединение с `fircd` на один запрос; `None` — демона нет.
+pub(crate) async fn dial(socket: &Path) -> Option<SendRequest<Body>> {
+    let stream = UnixStream::connect(socket).await.ok()?;
+    let (sender, conn) = http1::handshake(TokioIo::new(stream)).await.ok()?;
+    tokio::spawn(async move {
+        let _ = conn.await;
+    });
+    Some(sender)
 }
 
 struct ChannelStream {

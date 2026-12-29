@@ -190,7 +190,7 @@ mod tests {
     use crate::sys::exec::{AWG, Cmd, ExecError, INSMOD, Output, RMMOD, Recorder, Reply as Run, Runner, WG};
     use std::future::Future;
     use std::pin::Pin;
-    use crate::sys::wgnl::{FakeWg, PeerStat};
+    use awgm_net::wgnl::{FakeWg, PeerStat};
     use crate::testutil::{FakeNdms, Reply, TmpDir, hookcap};
     use crate::tunnel::link::{self, Link};
     use crate::tunnel::observe::State;
