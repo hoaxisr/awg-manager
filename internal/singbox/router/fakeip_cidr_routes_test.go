@@ -33,6 +33,7 @@ func TestLoopSafeProxyRule_AllMatchersCovered(t *testing.T) {
 		"Outbound": true,
 		"IPCIDR":   true,
 		"RuleSet":  true,
+		"Label":    true,
 	}
 
 	// Base rule = a pure loop-safe proxy rule. Assert the baseline first.
