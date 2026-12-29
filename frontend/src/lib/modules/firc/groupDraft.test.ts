@@ -2,15 +2,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiError } from '$lib/api/core';
 import { invalidateResource, LISTENER_COALESCE_MS } from '$lib/stores/storeRegistry';
-import { group, list, rule } from './fixtures.test-helper';
+import { group, list, openGroups, rule } from './fixtures.test-helper';
 import type { Group } from './groupTypes';
 
 const h = vi.hoisted(() => ({ get: vi.fn(), put: vi.fn() }));
 vi.mock('./api', () => ({ v1: h }));
-vi.mock('$lib/api/tunnels', () => ({ list: async () => [] }));
 
 import { GroupDraft } from './groupDraft.svelte';
-import { GroupsStore } from './groups.svelte';
 
 let server: Group;
 const saved = (over: Partial<Group> = {}) =>
@@ -18,8 +16,7 @@ const saved = (over: Partial<Group> = {}) =>
 const change = (over: Partial<Group>) => (server = { ...server, ...over });
 
 async function open() {
-	const store = new GroupsStore();
-	await store.load();
+	const store = await openGroups();
 	return { store, draft: new GroupDraft(store, 'a') };
 }
 const sent = () => h.put.mock.calls.at(-1)![1];

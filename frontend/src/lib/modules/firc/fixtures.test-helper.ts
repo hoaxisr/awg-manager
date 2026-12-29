@@ -86,3 +86,12 @@ export function settingsRes(over: Partial<SettingsRes['settings']> = {}, pending
 		pendingRestart,
 	};
 }
+
+/** Группы, уже прочитанные у подменённого `fircd`. */
+export async function openGroups() {
+	vi.doMock('$lib/api/tunnels', () => ({ list: async () => [] }));
+	const { GroupsStore } = await import('./groups.svelte');
+	const store = new GroupsStore();
+	await store.load();
+	return store;
+}
