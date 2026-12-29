@@ -43,8 +43,8 @@ async fn tunnels_i1_stale_survives_restart_boot_full_apply() {
 #[tokio::test(start_paused = true)]
 async fn tunnels_i1_native_partial_key_swap_peer_no_live_only() {
     let new_key = [0x10u8; 32];
-    let new_b64 = forms::base64(&new_key);
-    let old_b64 = forms::base64(&PEER_KEY);
+    let new_b64 = awgm_proto::keys::base64(&new_key);
+    let old_b64 = awgm_proto::keys::base64(&PEER_KEY);
     let mut x = fx(Be::N, "running", None, |_| {}).await;
     let p = x.t().peer().clone();
     let k = new_b64.clone();

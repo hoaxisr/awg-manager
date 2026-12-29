@@ -14,7 +14,7 @@ use super::world::World;
 use crate::ndms::ifaces::Iface;
 use crate::sys::clock::unix_now;
 use crate::sys::netdev::{self, DevKind};
-use crate::sys::wgnl::{self, Family};
+use awgm_net::wgnl::{self, Family};
 
 /// kernel: рукопожатие моложе — `Running`, иначе `Starting`.
 pub const HANDSHAKE_FRESH: Duration = Duration::from_secs(180);

@@ -4,7 +4,7 @@ use super::*;
 use crate::ndms::hooks::HookKind;
 use crate::sys::clock::unix_now;
 use crate::sys::exec::{Recorder, Reply as Run};
-use crate::sys::wgnl::{FakeWg, PeerStat};
+use awgm_net::wgnl::{FakeWg, PeerStat};
 use crate::testutil::Reply;
 
 const VIA_WAN: &str = "192.0.2.1 via 10.1.1.1 dev ppp0 src 203.0.113.9";
