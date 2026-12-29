@@ -17,7 +17,7 @@ export interface GroupHead {
 	why: string;
 }
 
-/** На первом ли туннеле группа: на него её можно вернуть. */
+/** Группа идёт через запасной туннель: её можно вернуть на первый. */
 export const onBackup = (g: Group) => g.enable && tunnelsOf(g).length > 1 && g.active !== undefined && g.active !== tunnelsOf(g)[0];
 
 export function headOf(group: Group): GroupHead {
