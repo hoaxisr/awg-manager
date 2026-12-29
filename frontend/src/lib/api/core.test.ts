@@ -150,15 +150,17 @@ describe('apiFor', () => {
 	const api = apiFor('terminal');
 
 	it('prefixes module path', async () => {
-		for (let i = 0; i < 4; i++) answer(204, null);
+		for (let i = 0; i < 5; i++) answer(204, null);
 		await api.get('/note');
 		await api.post('/note', { a: 1 });
 		await api.put('/note', { a: 2 });
+		await api.patch('/note', { a: 3 });
 		await api.del('/note');
 		expect(fetchMock.mock.calls.map(([url, init]) => [init.method, url, init.body])).toEqual([
 			['GET', '/api/m/terminal/note', undefined],
 			['POST', '/api/m/terminal/note', '{"a":1}'],
 			['PUT', '/api/m/terminal/note', '{"a":2}'],
+			['PATCH', '/api/m/terminal/note', '{"a":3}'],
 			['DELETE', '/api/m/terminal/note', undefined],
 		]);
 		expect(fetchMock.mock.calls[1][1].headers).toEqual({ 'Content-Type': 'application/json' });

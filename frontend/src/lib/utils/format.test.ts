@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { formatBytes, formatDate, formatRelativeTime, glueUnits } from './format';
+import { formatBytes, formatDate, formatRelativeTime, glueUnits, formatEvery } from './format';
 import { locale } from '$lib/i18n';
 
 afterEach(() => {
@@ -97,5 +97,11 @@ describe('glueUnits', () => {
 	it('склеивает число с единицей и стрелку со значением, между значениями пробел обычный', () => {
 		expect(glueUnits('↓ 535 бит/с ↑ 2.1 Кбит/с')).toBe('↓\u00a0535\u00a0бит/с ↑\u00a02.1\u00a0Кбит/с');
 		expect(glueUnits('Активен 21 ч 56 мин')).toBe('Активен 21\u00a0ч 56\u00a0мин');
+	});
+});
+
+describe('formatEvery', () => {
+	it('целые минуты — минутами', () => {
+		expect([30, 60, 90, 120, 300].map(formatEvery)).toEqual(['каждые 30 секунд', 'каждую минуту', 'каждые 90 секунд', 'каждые 2 минуты', 'каждые 5 минут']);
 	});
 });

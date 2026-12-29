@@ -1008,11 +1008,11 @@
 	"m_shoes_place_group": "Группа «{title}»",
 	"m_shoes_place_list": "Список «{title}»",
 	"m_shoes_settings_title": "Настройки",
-	"m_shoes_conflict": "Настройки изменили в другом окне или программой",
-	"m_shoes_conflict_take": "Взять новые",
-	"m_shoes_conflict_force": "Сохранить мои поверх",
-	"m_shoes_conflict_confirm_title": "Сохранить поверх чужих изменений?",
-	"m_shoes_conflict_confirm_text": "Изменения, сделанные в другом окне или программой, пропадут.",
+	"edit_conflict": "Настройки изменили в другом окне или программой",
+	"edit_conflict_take": "Взять новые",
+	"edit_conflict_force": "Сохранить мои поверх",
+	"edit_conflict_confirm_title": "Сохранить поверх чужих изменений?",
+	"edit_conflict_confirm_text": "Изменения, сделанные в другом окне или программой, пропадут.",
 	"m_shoes_leave_text": "Правки маршрутизации пропадут.",
 	"m_shoes_leave_typed": "Введённое здесь пропадёт. Остальные правки останутся.",
 	"m_shoes_load_state": "Состояние маршрутизации не получено",
@@ -1352,8 +1352,8 @@
 	"tunnel_check_not_warp": "WARP не работает",
 	"m_freevpn_latency": "Задержка",
 	"m_freevpn_server_for": "работает {time}",
-	"m_freevpn_less_minute": "меньше минуты",
-	"m_freevpn_minutes": [
+	"format_less_minute": "меньше минуты",
+	"format_minutes": [
 		{
 			"declarations": [
 				"input count",
@@ -1370,7 +1370,7 @@
 			}
 		}
 	],
-	"m_freevpn_hours": [
+	"format_hours": [
 		{
 			"declarations": [
 				"input count",
@@ -1387,7 +1387,7 @@
 			}
 		}
 	],
-	"m_freevpn_days": [
+	"format_days": [
 		{
 			"declarations": [
 				"input count",
@@ -1404,7 +1404,7 @@
 			}
 		}
 	],
-	"m_freevpn_every_seconds": [
+	"format_every_seconds": [
 		{
 			"declarations": [
 				"input count",
@@ -1421,8 +1421,8 @@
 			}
 		}
 	],
-	"m_freevpn_every_minute": "каждую минуту",
-	"m_freevpn_every_minutes": [
+	"format_every_minute": "каждую минуту",
+	"format_every_minutes": [
 		{
 			"declarations": [
 				"input count",
@@ -2168,5 +2168,173 @@
 				"countPlural=*": "{count} своих имени"
 			}
 		}
-	]
+	],
+	"m_firc_group_missing": "Такой группы нет: возможно, её удалили.",
+	"m_firc_group_actions": "Действия с группой",
+	"m_firc_name_icon": "Название и значок",
+	"m_firc_copy": "Сделать копию группы",
+	"m_firc_copy_dirty": "Сначала сохраните изменения",
+	"m_firc_copy_name": "{name} (копия)",
+	"m_firc_leave_text": "Изменения группы пропадут.",
+	"m_firc_save_refused": "Не сохранено. Проверьте раздел «{place}»",
+	"m_firc_why_tunnel": "Туннель не отвечает: пока он не заработает, сайты группы не откроются.",
+	"m_firc_why_dns": "Порт DNS занят другой программой: новые сайты через группу не идут. Правила с адресами работают.",
+	"m_firc_why_not_enabled": "Включить группу не получилось. FIRC попробует ещё раз сам.",
+	"m_firc_why_not_written": "Правила ещё не записаны в роутер: группа может не действовать.",
+	"m_firc_card_lists": "Готовые списки",
+	"m_firc_list_add": "Добавить список",
+	"m_firc_lists_none": "Списков нет.",
+	"m_firc_list_actions": "Список {name}: действия",
+	"m_firc_list_refresh": "Обновить сейчас",
+	"m_firc_list_refresh_unsaved": "Сначала сохраните список",
+	"m_firc_list_queued": "Ждёт скачивания",
+	"m_firc_list_fetching": "Скачивается",
+	"m_firc_list_fetching_at": "Скачивается: {done}",
+	"m_firc_list_reading": "Скачан, записывается",
+	"m_firc_list_today": "Обновлён сегодня в {time}",
+	"m_firc_list_ago": "Обновлён {ago}",
+	"m_firc_list_never": "Ещё не скачан",
+	"m_firc_list_failed": "Не скачался",
+	"m_firc_list_unanswered": "Без ответа: {count}",
+	"m_firc_list_rules": [
+		{
+			"declarations": [
+				"input count",
+				"local countPlural = count: plural"
+			],
+			"selectors": [
+				"countPlural"
+			],
+			"match": {
+				"countPlural=one": "{count} правило",
+				"countPlural=few": "{count} правила",
+				"countPlural=many": "{count} правил",
+				"countPlural=*": "{count} правила"
+			}
+		}
+	],
+	"m_firc_card_rules": "Свои сайты и адреса",
+	"m_firc_rules_none": "Своих сайтов и адресов нет.",
+	"m_firc_rule_actions": "{rule}: действия",
+	"m_firc_rule_toggle": "Правило {rule}",
+	"m_firc_rule_up": "Выше",
+	"m_firc_rule_down": "Ниже",
+	"m_firc_rule_moved": "Правило теперь {n} из {of}",
+	"m_firc_more": "Показать ещё",
+	"m_firc_type_namespace": "Сайт с поддоменами",
+	"m_firc_type_domain": "Только этот сайт",
+	"m_firc_type_wildcard": "По маске",
+	"m_firc_type_regex": "Регулярное выражение",
+	"m_firc_type_subnet": "Адреса",
+	"m_firc_type_subnet6": "Адреса IPv6",
+	"m_firc_rule_answer": "Ответ: {answer}",
+	"m_firc_rule_way_tcp": "Обход: {way}",
+	"m_firc_rule_way_quic": "Обход для QUIC: {way}",
+	"m_firc_rule_way_broken": "Способ обхода не действует: {reason}",
+	"m_firc_rule_auto": "Добавлен сам, не открывался",
+	"m_firc_overlap_same": "Повтор: такое же правило есть выше",
+	"m_firc_overlap_group": "Не действует: такое же правило есть в группе «{name}», она выше",
+	"m_firc_overlap_partly": "Для части устройств раньше действует группа «{name}»",
+	"m_firc_rule_title": "Свой сайт или адрес",
+	"m_firc_rule_type": "Что это",
+	"m_firc_rule_value": "Сайт или адрес",
+	"m_firc_rule_bad_site": "Проверьте имя сайта. Подойдёт example.com",
+	"m_firc_rule_bad_mask": "Проверьте маску. Подойдёт *.example.com",
+	"m_firc_rule_bad_subnet": "Проверьте адрес. Подойдёт 104.21.0.0/16",
+	"m_firc_rule_bad_subnet6": "Проверьте адрес. Подойдёт 2606:4700::/32",
+	"m_firc_rule_proto": "Протокол",
+	"m_firc_rule_proto_any": "Любой",
+	"m_firc_rule_ports": "Порты",
+	"m_firc_rule_ports_hint": "Например, 443 или 8000-8100, через запятую. Пусто — все.",
+	"m_firc_rule_ports_bad": "Проверьте порты: от 1 до 65535, не больше 15, диапазон считается за два",
+	"m_firc_rule_answer_field": "Ответ",
+	"m_firc_rule_answer_hint": "Адрес или другое имя, которое получат устройства.",
+	"m_firc_rule_answer_optional": "Необязательно: адрес, который получат устройства вместо настоящего.",
+	"m_firc_rule_answer_bad": "Проверьте ответ. Подойдёт 192.168.1.10 или example.com",
+	"m_firc_rule_comment": "Заметка",
+	"m_firc_rule_comment_bad": "Заметка — одна строка, не длиннее 256 байт",
+	"m_firc_rule_way": "Способ обхода",
+	"m_firc_rule_way_q": "Способ обхода для QUIC",
+	"m_firc_way_auto": "Подберёт сам",
+	"m_firc_way_none": "Без обхода",
+	"m_firc_way_golden": "Встроенный {n}",
+	"m_firc_way_silver": "Дополнительный {n}",
+	"m_firc_way_quic": "Для QUIC {n}",
+	"m_firc_way_gone": "Такого способа больше нет",
+	"m_firc_ways_failed": "Не удалось прочитать способы обхода",
+	"m_firc_list_search": "Найти в списке",
+	"m_firc_list_find": "Найти",
+	"m_firc_list_matched": [
+		{
+			"declarations": [
+				"input count",
+				"local countPlural = count: plural"
+			],
+			"selectors": [
+				"countPlural"
+			],
+			"match": {
+				"countPlural=one": "Подходит {count} правило",
+				"countPlural=few": "Подходят {count} правила",
+				"countPlural=many": "Подходит {count} правил",
+				"countPlural=*": "Подходит {count} правила"
+			}
+		}
+	],
+	"m_firc_list_rules_failed": "Не удалось прочитать правила списка",
+	"m_firc_card_target": "Куда направить",
+	"m_firc_target_kind": "Что делать",
+	"m_firc_target_tunnels": "Открывать через туннель",
+	"m_firc_target_block_hint": "Сайты группы не откроются",
+	"m_firc_target_hosts_hint": "Каждому имени — свой адрес",
+	"m_firc_target_dns_hint": "Адреса сайтов узнаёт отдельный сервер, туннеля нет",
+	"m_firc_target_blackhole_hint": "Соединения с сайтами группы обрываются",
+	"m_firc_block_answer": "Чем отвечать",
+	"m_firc_kind_awg": "AmneziaWG",
+	"m_firc_kind_desync": "Обход без сервера",
+	"m_firc_tunnel_dead_for": "Не отвечает {time}",
+	"m_firc_tunnel_answers": "Отвечает",
+	"m_firc_tunnel_up": "{name}: выше",
+	"m_firc_tunnel_down": "{name}: ниже",
+	"m_firc_tunnel_remove": "Убрать {name}",
+	"m_firc_tunnel_add": "Добавить запасной",
+	"m_firc_tunnel_pick": "Выбрать туннель",
+	"m_firc_ifaces_tunnels": "Туннели",
+	"m_firc_ifaces_other": "Другие интерфейсы",
+	"m_firc_move_up": "Вернуть на основной туннель",
+	"m_firc_move_up_failed": "Вернуть группу на основной туннель не получилось",
+	"m_firc_copy_failed": "Копию сделать не получилось",
+	"m_firc_sync_failed": "Обновить список не получилось",
+	"m_firc_except_too": "Кроме: {names}",
+	"m_firc_card_check": "Проверка сервиса",
+	"m_firc_check_desc": "Страница, по которой видно, что сервис открывается через туннель.",
+	"m_firc_check_url": "Адрес страницы",
+	"m_firc_check_pick": "Взять из своих сайтов",
+	"m_firc_check_opens": "Открывается",
+	"m_firc_check_blocked": "Не открывается",
+	"m_firc_check_unknown": "Ещё не проверялась",
+	"m_firc_check_unchecked": "Через этот туннель не проверяется",
+	"m_firc_check_every": "Проверяется {every}",
+	"m_firc_card_dns": "DNS группы",
+	"m_firc_dns_mode": "Где узнавать адреса сайтов",
+	"m_firc_dns_auto": "Через туннель, сам выберет сервер",
+	"m_firc_dns_own": "Через туннель, свои серверы",
+	"m_firc_dns_off": "Как у остальных сайтов",
+	"m_firc_dns_now": "Сейчас: {servers}",
+	"m_firc_dns_now_none": "У туннеля нет своих серверов, отвечает общий DNS.",
+	"m_firc_dns_resting": "DNS группы не отвечает {time}, вместо него отвечает общий.",
+	"m_firc_dns_resting_strict": "DNS группы не отвечает {time}: сайты группы не открываются.",
+	"m_firc_dns_failing": "DNS группы сбоит: не ответил {failed} из {total} раз.",
+	"m_firc_dns_fallback": "Не ответил — спросить общий DNS",
+	"m_firc_dns_cloudflare": "Один адрес Cloudflare на всю группу",
+	"m_firc_problem_no_tunnel": "Выберите туннель",
+	"m_firc_problem_tunnels": "Туннелей может быть не больше {max}",
+	"m_firc_problem_lists": "Списков может быть не больше {max}",
+	"m_firc_problem_check": "Проверьте адрес страницы. Подойдёт https://example.com",
+	"m_firc_problem_no_dns": "Добавьте сервер DNS: без него группа не работает",
+	"m_firc_problem_dns_name": "Для обычного DNS нужен адрес, а не имя",
+	"m_firc_problem_subnet": "{rule}: адреса здесь не действуют, нужны имена сайтов",
+	"m_firc_problem_no_answer": "{rule}: укажите ответ",
+	"m_firc_problem_answer": "{rule}: уберите ответ, здесь он не действует",
+	"m_firc_problem_way": "{rule}: уберите способ обхода, здесь он не действует"
 }

@@ -32,6 +32,20 @@ export function formatUptimeClock(sec: number): string {
     return d > 0 ? m.format_uptime_days({ d, hms }) : hms;
 }
 
+/** Срок словами: «14 минут», «2 часа» — после «не отвечает», «работает», «через». */
+export function formatDuration(sec: number): string {
+    if (sec < 60) return m.format_less_minute();
+    if (sec < 3600) return m.format_minutes({ count: Math.floor(sec / 60) });
+    if (sec < 86400) return m.format_hours({ count: Math.floor(sec / 3600) });
+    return m.format_days({ count: Math.floor(sec / 86400) });
+}
+
+/** «каждые 30 секунд». */
+export function formatEvery(sec: number): string {
+    if (sec === 60) return m.format_every_minute();
+    return sec % 60 === 0 ? m.format_every_minutes({ count: sec / 60 }) : m.format_every_seconds({ count: sec });
+}
+
 /** Время без секунд: «14:58». */
 export function formatHourMinute(date: Date): string {
     return date.toLocaleTimeString(formatLocale(), { hour: '2-digit', minute: '2-digit' });
