@@ -110,6 +110,19 @@ async fn ports_repeated_put_is_silent() {
     assert_eq!((x.posts(), x.file(), x.events()), (vec![], was, vec![]));
 }
 
+// Ждать кабель — не беда. Мутация: `no_wan` узнаётся не тем кодом → красный.
+#[tokio::test]
+async fn ports_waiting_for_wan_is_not_warned() {
+    let x = px().await;
+    x.f.get_rule("/rci/show/rc/access-list", Reply::Http { status: 500, detail: "0x1" });
+    assert_eq!(x.put("hello", 2053).await.unwrap().1.unwrap().code, "router");
+    assert_eq!(warns().len(), 1);
+    x.f.clear_rules();
+    x.go(None, &[]);
+    x.p.converge(None).await;
+    assert_eq!((x.state().await, warns()), ((PortState::NotApplied, Some(NO_WAN.into())), strs(&[])));
+}
+
 // B2, B4. Старт до первого WAN, затем кабель, модем, обрывы и переключения. Мутации: строка только на текущем
 // WAN; повод — не смена WAN; потеря связи снимает или пишет; `on` забывает пропавший WAN → красный.
 #[tokio::test]
