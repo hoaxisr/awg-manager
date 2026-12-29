@@ -1,9 +1,24 @@
-<!-- Карточка прокси у обоих движков: название с выключателем и меню, строки состояния и где используется. -->
+<!-- Карточка прокси у обоих движков: шапка, строки движка, где используется и действия. -->
+<script lang="ts" module>
+	export interface ProxyUse {
+		title: string;
+		href: string;
+		icon: string;
+	}
+
+	export interface ProxyAction {
+		label: string;
+		onclick: () => void;
+		busy?: boolean;
+		disabled?: boolean;
+	}
+</script>
+
 <script lang="ts">
-	import { RowMenu, RowMenuItem, StatusDot, Toggle } from '$lib/components/ui';
+	import type { Snippet } from 'svelte';
+	import { Badge, Button, RowMenu, RowMenuItem, Toggle } from '$lib/components/ui';
 	import EntityIcon from '$lib/components/ui/EntityIcon.svelte';
 	import { m } from '$lib/i18n';
-	import type { ProxyRow, ProxyUse } from './rows';
 
 	interface Props {
 		icon: string;
@@ -12,17 +27,20 @@
 		note: string;
 		/** Страница прокси; без неё название — не ссылка. */
 		href?: string;
+		badge?: { state: 'ok' | 'off' | 'warn' | 'err'; text: string };
 		enabled: boolean;
 		/** Идёт запись этой карточки. */
 		busy?: boolean;
-		/** Менять нельзя: выключатель неподвижен, меню нет. */
+		/** Менять нельзя: выключатель неподвижен, меню и действий нет. */
 		locked?: boolean;
-		rows?: ProxyRow[];
 		usedBy?: ProxyUse[];
+		actions?: ProxyAction[];
 		ontoggle: (on: boolean) => void;
 		/** Без него пункта «Перезапустить» нет. */
 		onrestart?: () => void;
 		onremove?: () => void;
+		/** Строки: узлы, запас, сайты, неполадки. */
+		children?: Snippet;
 	}
 
 	let {
@@ -30,14 +48,16 @@
 		title,
 		note,
 		href,
+		badge,
 		enabled,
 		busy = false,
 		locked = false,
-		rows = [],
 		usedBy = [],
+		actions = [],
 		ontoggle,
 		onrestart,
 		onremove,
+		children,
 	}: Props = $props();
 </script>
 
@@ -52,46 +72,55 @@
 
 <article aria-label={title}>
 	<header>
-		<EntityIcon name={icon} size={40} />
+		<span class="icon"><EntityIcon name={icon} size={40} /></span>
 		<div class="name">
 			{#if href}<a class="kv-link" {href}>{title}</a>{:else}<strong>{title}</strong>{/if}
 			<small>{note}</small>
 		</div>
-		<Toggle
-			size="sm"
-			spinner="overlay"
-			controlled
-			checked={enabled}
-			loading={busy}
-			disabled={locked || busy}
-			ariaLabel={m.m_proxy_toggle({ name: title })}
-			onchange={ontoggle}
-		/>
+		{#if badge}<span class="badge"><Badge state={badge.state}>{badge.text}</Badge></span>{/if}
+		<span class="toggle">
+			<Toggle
+				size="sm"
+				spinner="overlay"
+				controlled
+				checked={enabled}
+				loading={busy}
+				disabled={locked || busy}
+				ariaLabel={m.m_proxy_toggle({ name: title })}
+				onchange={ontoggle}
+			/>
+		</span>
 		{#if !locked && (onrestart || onremove)}
-			<RowMenu ariaLabel={m.m_proxy_menu({ name: title })} {menu} />
+			<span class="menu"><RowMenu ariaLabel={m.m_proxy_menu({ name: title })} {menu} /></span>
 		{/if}
 	</header>
-	{#each rows as row, i (i)}
-		<div class="row">
-			{#if row.dot}<StatusDot variant={row.dot} />{/if}
-			<div class="text">
-				{#if row.title}<span>{row.title}</span>{/if}
-				{#if row.note}<small>{row.note}</small>{/if}
-			</div>
-		</div>
-	{/each}
-	{#if usedBy.length}
-		<div class="row">
-			<div class="text">
-				<small>{m.m_proxy_used_by()}</small>
-				{#each usedBy as use (use.href)}<a class="kv-link" href={use.href}>{use.title}</a>{/each}
-			</div>
+	{#if children}<div class="rows">{@render children()}</div>{/if}
+	{#if usedBy.length || actions.length}
+		<div class="bottom">
+			{#if usedBy.length}
+				<div class="uses">
+					<small>{m.m_proxy_used_by()}</small>
+					{#each usedBy as use (use.href)}
+						<a class="kv-link use" href={use.href}><EntityIcon name={use.icon} size={20} />{use.title}</a>
+					{/each}
+				</div>
+			{/if}
+			{#if actions.length}
+				<div class="actions">
+					{#each actions as action (action.label)}
+						<Button variant="link" loading={action.busy} disabled={action.disabled} onclick={action.onclick}>{action.label}</Button>
+					{/each}
+				</div>
+			{/if}
 		</div>
 	{/if}
 </article>
 
 <style>
 	article {
+		display: flex;
+		flex-direction: column;
+		container: proxy-card / inline-size;
 		min-width: 0;
 		padding: 16px;
 		border: 1px solid var(--color-border);
@@ -101,17 +130,55 @@
 	}
 
 	header {
-		display: flex;
+		display: grid;
+		/* Имени — не меньше половины: длинная плашка переносится сама. */
+		grid-template-columns: auto minmax(45%, 1fr) minmax(0, auto) auto auto;
+		grid-template-areas: 'icon name badge toggle menu';
 		align-items: center;
-		gap: 12px;
+		column-gap: 12px;
 		margin-bottom: 12px;
 	}
 
-	.name,
-	.text {
-		flex: 1;
+	.icon {
+		grid-area: icon;
+		display: inline-flex;
+	}
+
+	.name {
+		grid-area: name;
 		min-width: 0;
 		overflow-wrap: anywhere;
+	}
+
+	.badge {
+		grid-area: badge;
+		min-width: 0;
+	}
+
+	.badge > :global(*) {
+		white-space: normal;
+	}
+
+	.toggle {
+		grid-area: toggle;
+	}
+
+	.menu {
+		grid-area: menu;
+	}
+
+	/* Узко: плашка состояния — своей строкой под шапкой. */
+	@container proxy-card (max-width: 420px) {
+		header {
+			grid-template-areas:
+				'icon name name toggle menu'
+				'badge badge badge badge badge';
+			row-gap: 8px;
+		}
+
+		.badge {
+			justify-self: start;
+		}
 	}
 
 	.name a,
@@ -121,22 +188,37 @@
 		font-weight: 500;
 	}
 
-	.row {
-		display: flex;
-		align-items: center;
-		gap: 12px;
-		padding: 9px 0;
+	.rows > :global(*) {
+		padding: 8px 0;
 		border-top: 1px solid var(--color-border);
 	}
 
-	.row:last-child {
-		padding-bottom: 0;
+	/* Низ прижат: карточки одного ряда одной высоты. */
+	.bottom {
+		margin-top: auto;
 	}
 
-	.text a {
-		display: block;
-		width: fit-content;
-		max-width: 100%;
+	.uses,
+	.actions {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 6px 14px;
+		padding: 10px 0;
+		border-top: 1px solid var(--color-border);
+	}
+
+	.actions {
+		padding-bottom: 0;
+		column-gap: 18px;
+	}
+
+	.use {
+		display: inline-flex;
+		align-items: center;
+		gap: 8px;
+		min-width: 0;
+		overflow-wrap: anywhere;
 	}
 
 	small {

@@ -5,42 +5,56 @@ import { latest } from '$lib/utils/latest';
 import { FircStore } from './fircStore.svelte';
 import { listGroups, listInterfaces } from './groupsApi';
 import type { Group, Iface } from './groupTypes';
-import { desyncRows, readStates, readTunnels, restartTunnel, writeTunnels } from './tunnelsApi';
-import { addedTunnel, missedSites, type NewTunnel } from './tunnelEdit';
-import type { TunnelConfig, TunnelLive } from './tunnelTypes';
+import { clearDesync, desyncRows, previewTunnel, probeNodes, readStates, readTunnels, restartTunnel, writeTunnels } from './tunnelsApi';
+import { addedTunnel, type NewTunnel } from './tunnelEdit';
+import type { DesyncRow, PreviewRow, TunnelConfig, TunnelLive } from './tunnelTypes';
 
 export class TunnelsStore extends FircStore {
 	/** `null` — ещё не прочитаны. */
 	tunnels = $state.raw<TunnelConfig[] | null>(null);
 	states = $state.raw<TunnelLive[]>([]);
-	/** По id обхода: сколько сайтов без способа. */
-	missed = $state.raw<Record<string, number>>({});
+	/** По id обхода: таблица того, чему он научился. */
+	desync = $state.raw<Record<string, DesyncRow[]>>({});
+	/** По id туннеля: узлы с замерами скорости. */
+	previews = $state.raw<Record<string, PreviewRow[]>>({});
 	groups = $state.raw<Group[]>([]);
 	interfaces = $state.raw<Iface[]>([]);
 	coreTunnels = $state.raw<CoreTunnel[]>([]);
 	error = $state.raw<unknown>(null);
 
+	loadTunnels = latest(
+		readTunnels,
+		(v) => {
+			this.tunnels = v;
+			this.error = null;
+		},
+		(e) => (this.error = e),
+	);
 	#reads = [
-		latest(
-			readTunnels,
-			(v) => {
-				this.tunnels = v;
-				this.error = null;
-			},
-			(e) => (this.error = e),
-		),
+		this.loadTunnels,
 		// Остальное — подписи на карточках: без него прокси не прячутся.
 		latest(
 			async () => {
 				const states = await readStates();
 				const up = states.filter((s) => s.desyncKeys !== undefined && s.status === 'up');
-				const missed = await Promise.all(up.map(async (s) => [s.id, await desyncRows(s.id).then(missedSites, () => 0)] as const));
-				return { states, missed: Object.fromEntries(missed) };
+				const desync = await Promise.all(up.map(async (s) => [s.id, await desyncRows(s.id).catch(() => [])] as const));
+				return { states, desync: Object.fromEntries(desync) };
 			},
-			({ states, missed }) => {
+			({ states, desync }) => {
 				this.states = states;
-				this.missed = missed;
+				this.desync = desync;
 			},
+			() => {},
+		),
+		// Замеры лежат в предпросмотре узлов, не в состоянии туннеля.
+		latest(
+			async () => {
+				await this.loadTunnels();
+				const nodes = (this.tunnels ?? []).filter((t) => !t.desync);
+				const rows = await Promise.all(nodes.map(async (t) => [t.id, await previewTunnel(t).then((p) => p.nodes, () => [])] as const));
+				return Object.fromEntries(rows);
+			},
+			(v) => (this.previews = v),
 			() => {},
 		),
 		latest(() => listGroups(false), (v) => (this.groups = v), () => {}),
@@ -55,8 +69,17 @@ export class TunnelsStore extends FircStore {
 		return this.act('write', async () => writeTunnels(change(await readTunnels())));
 	}
 
+	/** Правка одного туннеля мимо черновика; `key` — что сейчас пишется. */
+	protected patch(id: string, key: string, change: (t: TunnelConfig) => Partial<TunnelConfig>): Promise<void> {
+		return this.act(key, async () => writeTunnels((await readTunnels()).map((t) => (t.id === id ? { ...t, ...change(t) } : t))));
+	}
+
 	toggle = (id: string, on: boolean) => this.#write((all) => all.map((t) => (t.id === id ? { ...t, enable: on } : t)));
 	remove = (id: string) => this.#write((all) => all.filter((t) => t.id !== id));
 	add = (tunnel: NewTunnel) => this.#write((all) => [...all, addedTunnel(all, tunnel)]);
 	restart = (id: string) => this.act('write', () => restartTunnel(id));
+	/** Отвечает, когда проверка кончилась; без `keys` — все узлы. */
+	probe = (id: string, keys?: string[]) => this.act(`probe:${id}`, () => probeNodes(id, keys));
+	/** Забыть всё, чему научился обход. */
+	clear = (id: string) => this.act(`clear:${id}`, () => clearDesync(id));
 }

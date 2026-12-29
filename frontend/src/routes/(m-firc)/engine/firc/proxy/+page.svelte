@@ -1,15 +1,17 @@
 <script lang="ts">
-	// Прокси FIRC (rust/crates/awgm-mod-firc/BEHAVIOR.md). Страницы одного прокси ещё нет: названия — не ссылки.
+	// Прокси FIRC (rust/crates/awgm-mod-firc/BEHAVIOR.md).
 	import { untrack } from 'svelte';
 	import Notice from '$lib/components/routing/Notice.svelte';
-	import { NewProxyDrawer, ProxyCard, ProxyGrid } from '$lib/components/routing/proxy';
+	import { NewProxyDrawer, ProxyGrid, type ProxyAction } from '$lib/components/routing/proxy';
 	import { LoadError, LoadingSpinner } from '$lib/components/layout';
 	import { Button, ConfirmModal } from '$lib/components/ui';
 	import Plate from '$lib/components/ui/Plate.svelte';
 	import { m } from '$lib/i18n';
 	import { FircFrame } from '$lib/modules/firc';
 	import { errorView } from '$lib/modules/firc/errors';
-	import { cardOf, rowsOfTunnel, titleOf, usedBy } from '$lib/modules/firc/tunnelCards';
+	import NodeSpeedModal from '$lib/modules/firc/NodeSpeedModal.svelte';
+	import ProxyTile from '$lib/modules/firc/ProxyTile.svelte';
+	import { titleOf, usedBy } from '$lib/modules/firc/tunnelCards';
 	import { MAX_TUNNELS, newProxyProblem, tunnelOf } from '$lib/modules/firc/tunnelEdit';
 	import { TunnelsStore } from '$lib/modules/firc/tunnels.svelte';
 	import type { TunnelConfig } from '$lib/modules/firc/tunnelTypes';
@@ -18,7 +20,7 @@
 	const run = () => untrack(() => store.start());
 
 	const tunnels = $derived(store.tunnels ?? []);
-	const writing = $derived(store.pending.size > 0);
+	const writing = $derived(store.pending.has('write'));
 	const full = $derived(tunnels.length >= MAX_TUNNELS);
 	/** Под чьим выключателем крутится значок. */
 	let changing = $state<string | null>(null);
@@ -28,8 +30,22 @@
 	const groupsOfRemoved = $derived(removing ? usedBy(removing, store.groups).map((u) => u.title) : []);
 
 	const ctx = $derived({ interfaces: store.interfaces, tunnels, states: [], coreTunnels: store.coreTunnels });
-	const rows = (t: TunnelConfig) =>
-		rowsOfTunnel(t, store.states.find((s) => s.id === t.id), store.missed[t.id] ?? 0, ctx);
+	/** Замер и «искать заново» ждут подтверждения или окна. */
+	let measuring = $state.raw<TunnelConfig | null>(null);
+	let clearing = $state.raw<TunnelConfig | null>(null);
+
+	const live = (id: string) => store.states.find((s) => s.id === id);
+	const nodesOf = (t: TunnelConfig) =>
+		(store.previews[t.id] ?? []).filter((n) => !n.excluded && !n.skipReason).map((n) => ({ key: n.key, name: n.name }));
+
+	function actionsOf(t: TunnelConfig): ProxyAction[] {
+		if (!t.enable) return [];
+		if (t.desync) return [{ label: m.m_firc_search_again(), onclick: () => (clearing = t), busy: store.pending.has(`clear:${t.id}`) }];
+		return [
+			{ label: m.m_proxy_probe_all(), onclick: () => void store.probe(t.id), busy: store.pending.has(`probe:${t.id}`) },
+			{ label: m.m_proxy_measure(), onclick: () => (measuring = t), disabled: !nodesOf(t).length },
+		];
+	}
 
 	function change(id: string, write: () => Promise<void>) {
 		changing = id;
@@ -80,13 +96,16 @@
 				{:else}
 					<ProxyGrid>
 						{#each tunnels as t (t.id)}
-							<ProxyCard
-								{...cardOf(t)}
-								enabled={t.enable}
+							<ProxyTile
+								tunnel={t}
+								live={live(t.id)}
+								desync={store.desync[t.id] ?? []}
+								preview={store.previews[t.id] ?? []}
+								{ctx}
+								usedBy={usedBy(t, store.groups)}
 								busy={writing && changing === t.id}
 								locked={view.readonly || writing}
-								rows={rows(t)}
-								usedBy={usedBy(t, store.groups)}
+								actions={view.readonly ? [] : actionsOf(t)}
 								ontoggle={(on) => change(t.id, () => store.toggle(t.id, on))}
 								onrestart={() => change(t.id, () => store.restart(t.id))}
 								onremove={() => (removing = t)}
@@ -111,6 +130,31 @@
 		}}
 	/>
 {/if}
+
+{#if measuring}
+	<NodeSpeedModal
+		tunnel={measuring}
+		title={m.tunnel_speed_title({ name: titleOf(measuring) })}
+		nodes={nodesOf(measuring)}
+		onclose={() => {
+			measuring = null;
+			void store.load();
+		}}
+	/>
+{/if}
+
+<ConfirmModal
+	open={clearing !== null}
+	title={m.m_firc_search_again_title({ name: clearing ? titleOf(clearing) : '' })}
+	message={m.m_firc_search_again_text()}
+	confirmLabel={m.m_firc_search_again()}
+	onConfirm={() => {
+		const id = clearing!.id;
+		clearing = null;
+		void store.clear(id);
+	}}
+	onClose={() => (clearing = null)}
+/>
 
 <ConfirmModal
 	open={removing !== null}

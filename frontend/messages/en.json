@@ -2391,6 +2391,23 @@
 	"m_firc_set_leave": "The settings are not saved.",
 	"m_proxy_ms": "{ms} ms",
 	"m_proxy_mbps": "{mbps} Mbit/s",
+	"m_proxy_reserve_countries": "Countries of spare nodes: {countries}",
+	"m_proxy_more_active": "Also working: {count}",
+	"m_proxy_node": "Node",
+	"m_proxy_probe_all": "Check all",
+	"m_proxy_measure": "Measure speed",
+	"m_proxy_node_down": "Not responding",
+	"m_proxy_sub_error": "Subscription failed to load: {why}",
+	"m_proxy_speed_preparing": "Preparing the test",
+	"m_proxy_speed_finishing": "Summing up",
+	"m_firc_sites_open": "More open: {count}",
+	"m_firc_sites_missed": "no method: {count}",
+	"m_firc_via": "via",
+	"m_firc_via_now": "now via",
+	"m_firc_site_opens": "Opens",
+	"m_firc_search_again": "Search for methods again",
+	"m_firc_search_again_title": "Search again for “{name}”?",
+	"m_firc_search_again_text": "The methods found so far are forgotten. Sites may not open while the new search runs.",
 	"m_proxy_latency_good": "fast",
 	"m_proxy_latency_slow": "slow",
 	"m_proxy_latency_bad": "very slow",
@@ -2437,38 +2454,6 @@
 	"m_firc_proxy_uplink_down": "The proxy’s way out is unavailable",
 	"m_firc_proxy_router": "Waiting for the router",
 	"m_firc_proxy_router_failed": "The router refused the interface",
-	"m_firc_proxy_sub_failed": "The subscription was not fetched",
-	"m_firc_desync_found": [
-		{
-			"declarations": [
-				"input count",
-				"local countPlural = count: plural"
-			],
-			"selectors": [
-				"countPlural"
-			],
-			"match": {
-				"countPlural=one": "Method found for {count} site",
-				"countPlural=*": "Method found for {count} sites"
-			}
-		}
-	],
-	"m_firc_desync_missed": [
-		{
-			"declarations": [
-				"input count",
-				"local countPlural = count: plural"
-			],
-			"selectors": [
-				"countPlural"
-			],
-			"match": {
-				"countPlural=one": "No method for {count} site",
-				"countPlural=*": "No method for {count} sites"
-			}
-		}
-	],
-	"m_firc_desync_via": "Go through the fallback: {name}",
 	"m_firc_proxy_long_name": "The name is too long",
 	"m_firc_proxy_bad_url": "The subscription address starts with http:// or https:// and has no spaces.",
 	"m_firc_proxy_bad_link": "Each line is one vless://, hysteria2://, hy2:// or tt:// link.",

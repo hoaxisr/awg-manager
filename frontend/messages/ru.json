@@ -2455,6 +2455,23 @@
 	"m_firc_set_leave": "Настройки не сохранены.",
 	"m_proxy_ms": "{ms} мс",
 	"m_proxy_mbps": "{mbps} Мбит/с",
+	"m_proxy_reserve_countries": "Страны запасных узлов: {countries}",
+	"m_proxy_more_active": "Ещё работают: {count}",
+	"m_proxy_node": "Узел",
+	"m_proxy_probe_all": "Проверить все",
+	"m_proxy_measure": "Измерить скорость",
+	"m_proxy_node_down": "Не отвечает",
+	"m_proxy_sub_error": "Подписка не загрузилась: {why}",
+	"m_proxy_speed_preparing": "Готовим замер",
+	"m_proxy_speed_finishing": "Подводим итог",
+	"m_firc_sites_open": "Ещё открываются: {count}",
+	"m_firc_sites_missed": "способа нет: {count}",
+	"m_firc_via": "через",
+	"m_firc_via_now": "сейчас через",
+	"m_firc_site_opens": "Открывается",
+	"m_firc_search_again": "Искать способы заново",
+	"m_firc_search_again_title": "Искать способы заново для «{name}»?",
+	"m_firc_search_again_text": "Найденные способы забудутся. Пока идёт новый поиск, сайты могут не открываться.",
 	"m_proxy_latency_good": "быстрый ответ",
 	"m_proxy_latency_slow": "медленный ответ",
 	"m_proxy_latency_bad": "очень медленный ответ",
@@ -2503,42 +2520,6 @@
 	"m_firc_proxy_uplink_down": "Нет выхода в интернет для прокси",
 	"m_firc_proxy_router": "Ждёт роутер",
 	"m_firc_proxy_router_failed": "Роутер не дал создать интерфейс",
-	"m_firc_proxy_sub_failed": "Подписка не загрузилась",
-	"m_firc_desync_found": [
-		{
-			"declarations": [
-				"input count",
-				"local countPlural = count: plural"
-			],
-			"selectors": [
-				"countPlural"
-			],
-			"match": {
-				"countPlural=one": "Способ найден для {count} сайта",
-				"countPlural=few": "Способ найден для {count} сайтов",
-				"countPlural=many": "Способ найден для {count} сайтов",
-				"countPlural=*": "Способ найден для {count} сайтов"
-			}
-		}
-	],
-	"m_firc_desync_missed": [
-		{
-			"declarations": [
-				"input count",
-				"local countPlural = count: plural"
-			],
-			"selectors": [
-				"countPlural"
-			],
-			"match": {
-				"countPlural=one": "Для {count} сайта способа нет",
-				"countPlural=few": "Для {count} сайтов способа нет",
-				"countPlural=many": "Для {count} сайтов способа нет",
-				"countPlural=*": "Для {count} сайтов способа нет"
-			}
-		}
-	],
-	"m_firc_desync_via": "Идут через запасной путь: {name}",
 	"m_firc_proxy_long_name": "Название слишком длинное",
 	"m_firc_proxy_bad_url": "Адрес подписки начинается с http:// или https:// и пишется без пробелов.",
 	"m_firc_proxy_bad_link": "Каждая строка — одна ссылка vless://, hysteria2://, hy2:// или tt://.",
