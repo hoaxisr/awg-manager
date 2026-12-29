@@ -30,7 +30,7 @@ const view = (rows: OverviewProxy[], over: Partial<OverviewProxies> = {}): Overv
 afterEach(cleanup);
 
 describe('карточка «Прокси»', () => {
-	// Мутации: задержка не та; «нет ответа» не красным или при известной задержке; выключенный с задержкой.
+	// Мутации: задержка не та; «нет ответа» не красным или при известной задержке; выключенный с задержкой; прочерк у непроверенного.
 	it('shows the delay, the silence and the node, and nothing of an off proxy', () => {
 		render(ProxiesCard, {
 			view: view([
@@ -44,7 +44,7 @@ describe('карточка «Прокси»', () => {
 		expect(items[0]).toHaveTextContent(/61\s*мс/);
 		expect(items[0]).toHaveTextContent(m.overview_proxy_via({ name: 'Амстердам' }));
 		expect(items[1].querySelector('.latency.silent')).toHaveTextContent(m.tunnel_check_silent());
-		expect(items[2].querySelector('.latency')).toHaveTextContent('—');
+		expect(items[2].querySelector('.latency')).toBeNull();
 		expect(items[3].querySelector('.latency')).toBeNull();
 		expect(screen.getByRole('link', { name: 'ok' })).toHaveAttribute('href', '/engine/shoes/proxy/ok');
 	});

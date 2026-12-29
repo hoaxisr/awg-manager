@@ -36,6 +36,10 @@
 		text-align: right;
 		white-space: nowrap;
 	}
+	/* Место под число держат ради ленты слева: без неё на телефоне число уезжало от края. */
+	.latency:only-child {
+		min-width: 0;
+	}
 	.silent {
 		color: var(--color-error);
 	}

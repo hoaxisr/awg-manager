@@ -25,7 +25,7 @@
 			label={m.m_proxy_toggle({ name: p.name })}
 			href={p.href}
 			meta={p.meta}
-			side={p.on ? side : undefined}
+			side={p.on && (p.ms !== undefined || p.silent) ? side : undefined}
 		>
 			{#snippet status()}
 				{#if p.badge}<Badge state={p.badge.state}>{p.badge.text}</Badge>{/if}
@@ -33,7 +33,7 @@
 			{/snippet}
 		</OverviewRow>
 		{#snippet side()}
-			<Latency text={p.ms !== undefined ? formatMs(p.ms) : p.silent ? m.tunnel_check_silent() : ''} silent={p.ms === undefined && p.silent} />
+			<Latency text={p.ms !== undefined ? formatMs(p.ms) : m.tunnel_check_silent()} silent={p.ms === undefined} />
 		{/snippet}
 	{/each}
 </OverviewList>
