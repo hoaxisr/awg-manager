@@ -29,7 +29,6 @@
 		{#if store.running}
 			<div class="kv-actions">
 				<Button size="md" disabled={store.pending.has('run')} onclick={() => void store.stop()}>{m.m_firc_stop()}</Button>
-				<Button variant="link" onclick={() => void store.load()}>{m.m_firc_refresh()}</Button>
 			</div>
 		{/if}
 	</div>

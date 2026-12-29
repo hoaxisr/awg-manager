@@ -2742,7 +2742,6 @@
 	"m_firc_file_upload": "Загрузить файл",
 	"m_firc_file_upload_named": "Загрузить {name}",
 	"m_firc_file_delete_title": "Удалить файл «{name}»?",
-	"m_firc_refresh": "Обновить",
 	"m_firc_stop": "Остановить",
 	"m_firc_check_lost": "Не удалось прочитать ход проверки",
 	"m_firc_run_other": "Сейчас идёт другая проверка.",

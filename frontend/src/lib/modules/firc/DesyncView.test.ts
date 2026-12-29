@@ -3,6 +3,7 @@ import '@testing-library/jest-dom/vitest';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/svelte';
 import { m } from '$lib/i18n';
+import { invalidateResource } from '$lib/stores/storeRegistry';
 import type { FircStatus } from './api';
 import { checkRes, fircStatus, flush, live, memoryRow, tunnel, way } from './fixtures.test-helper';
 
@@ -174,6 +175,16 @@ describe('окна способов', () => {
 		await fireEvent.click(within(asked).getByRole('button', { name: m.common_delete() }));
 		await flush();
 		expect(h.del).toHaveBeenCalledWith('/strategies/my');
+	});
+
+	// Мутации: ход не по части `strategies`.
+	it('follows a running search by the daemon notices', async () => {
+		const data = server({ '/strategy-check': checkRes({ id: 7, mode: 'find', done: 5, total: 100 }) });
+		await open();
+		await click(m.m_firc_find_open());
+		data['/strategy-check'] = checkRes({ id: 7, mode: 'find', done: 9, total: 100 });
+		invalidateResource('firc.data', 'strategies');
+		await vi.waitFor(() => expect(screen.getByRole('dialog')).toHaveTextContent(m.m_firc_run_progress({ done: 9, total: 100 })));
 	});
 
 	// Мутации: грузить не в base64 или не под именем файла.

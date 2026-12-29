@@ -2664,7 +2664,6 @@
 	"m_firc_file_upload": "Upload a file",
 	"m_firc_file_upload_named": "Upload {name}",
 	"m_firc_file_delete_title": "Delete the file “{name}”?",
-	"m_firc_refresh": "Refresh",
 	"m_firc_stop": "Stop",
 	"m_firc_check_lost": "Could not read the check",
 	"m_firc_run_other": "Another check is running.",

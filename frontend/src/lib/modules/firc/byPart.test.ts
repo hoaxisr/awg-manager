@@ -3,6 +3,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { invalidateResource, LISTENER_COALESCE_MS } from '$lib/stores/storeRegistry';
 import { AutolistStore } from './autolist.svelte';
 import { CaptureStore } from './capture.svelte';
+import { CheckStore } from './checkStore.svelte';
+import { DesyncStore } from './desync.svelte';
 import { DnsStatsStore } from './dnsStats.svelte';
 import { EventsStore } from './events.svelte';
 import { GroupsStore } from './groups.svelte';
@@ -31,6 +33,8 @@ const CASES: [string, () => { start(): () => void }, Partial<Record<FircPart, st
 	['capture', () => new CaptureStore(), { capture: ['/system/capture'] }],
 	['dnsStats', () => new DnsStatsStore(), { settings: ['/system/dnsstats?limit=50'] }],
 	['settings', () => new SettingsDraft(), { settings: [SETTINGS] }],
+	['desync', () => new DesyncStore('d'), { strategies: ['/strategies', '/strategy-files'], tunnels: ['/tunnels', '/tunnels/state'] }],
+	['check', () => new CheckStore(), { strategies: ['/strategy-check', '/strategy-finds'] }],
 ];
 
 describe('чтение по частям', () => {
