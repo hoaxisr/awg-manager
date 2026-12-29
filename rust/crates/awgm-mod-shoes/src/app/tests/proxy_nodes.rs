@@ -61,16 +61,17 @@ fn all_of(h: &H, id: &str, nodes: &[&str]) {
 }
 
 // B83: прокси с именами, узлы — те, что у shoes, с задержкой и UDP; участники
-// группы — id туннелей и прокси; имена контроллера наружу не идут. Мутации:
-// `udp` не доходит; `now` — имя shoes; участник-прокси пропадает; заглушка
+// группы — id туннелей и прокси; имена контроллера наружу не идут; `failed` —
+// только у проверенного и не ответившего, не у ещё не проверенного. Мутации:
+// `failed` у любого узла без задержки или ни у кого; `udp` не доходит; `now` — имя shoes; участник-прокси пропадает; заглушка
 // группы названа узлом: красный.
 #[tokio::test]
 async fn b83_nodes_of_proxies_and_groups() {
     let groups = json!({"groups": [{"tag": "auto", "kind": "selector",
         "members": [{"tunnel": "t-aaaaaa"}, {"proxy": "p2"}]}]});
-    let proxies = [proxy("p1", "manual", &["a", "b"]), proxy("p2", "fastest", &["c"]), proxy("p3", "manual", &[])];
+    let proxies = [proxy("p1", "manual", &["a", "b", "d"]), proxy("p2", "fastest", &["c"]), proxy("p3", "manual", &[])];
     let (h, m) = serving(groups, &proxies).await;
-    let (one, two) = (names("p1", &["a", "b"]), names("p2", &["c"]));
+    let (one, two) = (names("p1", &["a", "b", "d"]), names("p2", &["c"]));
     let none = vec!["px.p3.none".to_owned()];
     let members = vec!["via.t-aaaaaa".to_owned(), "px.p2".to_owned()];
     answers(
@@ -85,15 +86,16 @@ async fn b83_nodes_of_proxies_and_groups() {
     );
     let (status, nodes) = h.get("nodes").await;
     assert_eq!(status, 200, "{nodes}");
-    let node = |name: &str, delay: Value, udp: bool| {
-        json!({"key": key(name), "name": name, "delayMs": delay, "udp": udp})
+    let node = |name: &str, delay: Value, failed: bool, udp: bool| {
+        json!({"key": key(name), "name": name, "delayMs": delay, "failed": failed, "udp": udp})
     };
     assert_eq!(
         nodes["proxies"],
         json!([
             {"id": "p1", "name": "p1", "now": key("b"), "udpNow": null,
-             "nodes": [node("a", Value::Null, false), node("b", json!(73), true)]},
-            {"id": "p2", "name": "p2", "now": key("c"), "udpNow": key("c"), "nodes": [node("c", json!(9), true)]},
+             "nodes": [node("a", Value::Null, true, false), node("b", json!(73), false, true),
+                       node("d", Value::Null, false, false)]},
+            {"id": "p2", "name": "p2", "now": key("c"), "udpNow": key("c"), "nodes": [node("c", json!(9), false, true)]},
             {"id": "p3", "name": "p3", "now": null, "udpNow": null, "nodes": []}
         ])
     );

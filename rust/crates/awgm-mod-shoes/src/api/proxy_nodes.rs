@@ -4,7 +4,7 @@
 use super::choice::{DELAY_TIMEOUT, Taken, keep, not_selectable, outcome};
 use super::proxies::{no_node, place};
 use super::*;
-use crate::controller::Node;
+use crate::controller::{Node, failed};
 use crate::link::node_key;
 
 #[derive(Serialize)]
@@ -26,6 +26,8 @@ pub(crate) struct NodeNow {
     pub(crate) key: String,
     pub(crate) name: String,
     pub(crate) delay_ms: Option<u16>,
+    /// The latest test of the node did not get through (not merely none yet).
+    pub(crate) failed: bool,
     pub(crate) udp: bool,
 }
 
@@ -58,6 +60,7 @@ pub(super) fn listed(data: &Data, engine: &BTreeMap<String, Node>) -> Vec<ProxyN
                     name: (*names.get(key)?).clone(),
                     key: key.to_owned(),
                     delay_ms: latency(node),
+                    failed: failed(node),
                     udp: node.is_some_and(|node| node.udp),
                 })
             });

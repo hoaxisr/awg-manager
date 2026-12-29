@@ -102,7 +102,7 @@ fn card_keeps_the_delay_after_a_long_name() {
 #[test]
 fn card_names_a_proxy_and_its_node() {
     let mut nodes = found(&["a", "b"], Some("p1"), "x");
-    let node = |key: &str, name: &str, delay_ms| NodeNow { key: key.to_owned(), name: name.to_owned(), delay_ms, udp: true };
+    let node = |key: &str, name: &str, delay_ms| NodeNow { key: key.to_owned(), name: name.to_owned(), delay_ms, failed: false, udp: true };
     nodes.proxies = vec![ProxyNodes {
         id: "p1".to_owned(),
         name: "Подписка".to_owned(),
@@ -143,7 +143,7 @@ fn card_rows_of_the_proxies() {
         name: "Подписка".to_owned(),
         now: Some(key.clone()),
         udp_now: None,
-        nodes: vec![NodeNow { key, name: "NL".to_owned(), delay_ms: Some(73), udp: true }],
+        nodes: vec![NodeNow { key, name: "NL".to_owned(), delay_ms: Some(73), failed: false, udp: true }],
     }];
     let card = json_of(rows(true, false, &serving(), &model(&["a"]), &proxies, Some(nodes)));
     assert_card(&card, &["n.example"]);
