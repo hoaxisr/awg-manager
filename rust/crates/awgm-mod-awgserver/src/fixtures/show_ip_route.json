@@ -1,0 +1,6 @@
+[
+ {"destination":"0.0.0.0/0","gateway":"0.0.0.0","interface":"PPPoE0","metric":1000,"flags":"U","rejecting":false,"proto":"boot","floating":false,"static":false},
+ {"destination":"192.168.0.0/24","gateway":"0.0.0.0","interface":"Bridge0","metric":1000,"flags":"U","rejecting":false,"proto":"kernel","floating":false,"static":false},
+ {"destination":"198.51.100.1/32","gateway":"0.0.0.0","interface":"PPPoE0","metric":1000,"flags":"U","rejecting":false,"proto":"kernel","floating":false,"static":false},
+ {"destination":"198.51.100.53/32","gateway":"0.0.0.0","interface":"PPPoE0","metric":1000,"flags":"U","rejecting":false,"proto":"boot","floating":false,"static":false}
+]

@@ -30,7 +30,8 @@
 		items: Tile[];
 		chosen: string[];
 		onchange: (ids: string[]) => void;
-		searchLabel: string;
+		/** Без него поиска нет. */
+		searchLabel?: string;
 		/** Находятся только поиском по названию; отмеченные остаются на экране. */
 		extra?: Tile[];
 		/** Под поиском, пока ищут: появляясь само, оно сдвигало бы плитки под пальцем. */
@@ -62,7 +63,9 @@
 	});
 </script>
 
-<Input type="search" ariaLabel={searchLabel} placeholder={searchLabel} value={search} oninput={(v) => (search = v)} fullWidth />
+{#if searchLabel}
+	<Input type="search" ariaLabel={searchLabel} placeholder={searchLabel} value={search} oninput={(v) => (search = v)} fullWidth />
+{/if}
 {#if search.trim()}{@render status?.()}{/if}
 {#each groups as [title, tiles], i (title)}
 	<div role={title ? 'group' : undefined} aria-labelledby={title ? `${uid}-${i}` : undefined}>
@@ -106,7 +109,7 @@
 
 	.tiles {
 		display: grid;
-		grid-template-columns: repeat(3, minmax(0, 1fr));
+		grid-template-columns: repeat(var(--tile-columns, 3), minmax(0, 1fr));
 		gap: 8px;
 	}
 
@@ -118,7 +121,7 @@
 		justify-content: center;
 		gap: 6px;
 		/* Место под подпись есть заранее: от отметки плитки не растут. */
-		min-height: 124px;
+		min-height: var(--tile-height, 124px);
 		padding: 10px 3px;
 		border: 1px solid var(--color-border);
 		border-radius: var(--radius);

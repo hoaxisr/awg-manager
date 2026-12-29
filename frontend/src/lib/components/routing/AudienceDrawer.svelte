@@ -1,7 +1,7 @@
 <!-- «Для кого»: все, только отмеченные или все, кроме отмеченных. -->
 <script lang="ts">
 	import { tick, untrack } from 'svelte';
-	import { Button, Checkbox, Input, SegmentedControl, StatusDot } from '$lib/components/ui';
+	import { Button, Checkbox, FieldRow, Input, SegmentedControl, StatusDot } from '$lib/components/ui';
 	import { m } from '$lib/i18n';
 	import {
 		deviceName,
@@ -155,7 +155,7 @@
 				</div>
 			{/if}
 			{#if byAddress}
-				<form bind:this={form} onsubmit={addAddress}>
+				<FieldRow bind:element={form} onsubmit={addAddress}>
 					<Input
 						label={m.audience_address()}
 						value={address}
@@ -167,7 +167,7 @@
 						fullWidth
 					/>
 					<Button size="md" type="submit" disabled={!typed}>{m.common_add()}</Button>
-				</form>
+				</FieldRow>
 			{/if}
 			{#if !byAddress || (!policiesShown && policies.length > 0)}
 				<div class="kv-links">
@@ -227,15 +227,4 @@
 		font-weight: 500;
 	}
 
-	form {
-		display: flex;
-		align-items: flex-start;
-		gap: 10px;
-	}
-
-	form :global(.btn) {
-		flex: none;
-		/* Против самого поля: над ним место под подпись. */
-		margin-top: 13px;
-	}
 </style>

@@ -19,12 +19,14 @@
 		busy?: boolean;
 		/** Только списки: направление уже есть у правила, из которого пришли. */
 		listsOnly?: boolean;
+		/** Уже отмеченное в этом правиле. */
+		taken?: string[];
 		touched?: boolean;
 		ondone: (ids: string[], target: Target, via: string | null) => void;
 		onclose: () => void;
 	}
 
-	let { model, state: s, tunnels, busy = false, listsOnly = false, touched = $bindable(false), ondone, onclose }: Props = $props();
+	let { model, state: s, tunnels, busy = false, listsOnly = false, taken, touched = $bindable(false), ondone, onclose }: Props = $props();
 
 	let ticked = $state.raw<string[]>([]);
 	let target = $state.raw<Target>(newRule().target);
@@ -58,7 +60,7 @@
 	{onclose}
 	{note}
 >
-	<SetPicker chosen={ticked} onchange={(ids) => (ticked = ids)} searchLabel={m.m_shoes_sets_search()} {there} {noticeOf} />
+	<SetPicker chosen={ticked} onchange={(ids) => (ticked = ids)} searchLabel={m.m_shoes_sets_search()} {there} {noticeOf} {taken} />
 </EditDrawer>
 
 {#snippet note()}

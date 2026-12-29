@@ -288,16 +288,19 @@ describe('shoes page', () => {
 	const field = (name: string) => screen.getByLabelText<HTMLTextAreaElement>(name);
 	const type = (name: string, value: string) => fireEvent.input(field(name), { target: { value } });
 	const heading = () => screen.getByRole('heading', { level: 1 });
+	/** Поле своих сайтов на странице правила. */
+	const ENTRY = 'Сайт, адрес или подсеть';
 
 	it('a rule opens as its own view, «Готово» puts it into the draft and focus is back at its row', async () => {
 		await open();
 		await press('b.example');
 		expect(h.goto.mock.calls.map(([to]) => to)).toEqual(['?rule=1']);
-		expect(heading()).toHaveTextContent('Правило');
+		expect(heading()).toHaveTextContent('b.example');
 		expect(document.activeElement).toBe(heading());
 		expect(screen.queryByRole('table')).toBeNull();
 
-		await type('Сайты', 'c.example');
+		await press('Убрать b.example');
+		await type(ENTRY, 'c.example');
 		await press('Готово');
 		expect(screen.getAllByRole('row')[2]).toHaveTextContent('c.example');
 		expect(document.activeElement).toBe(screen.getByRole('button', { name: 'c.example' }));
@@ -313,9 +316,8 @@ describe('shoes page', () => {
 		expect([button('Сохранить'), document.activeElement]).toEqual([null, button('Добавить правило')]);
 
 		await press('Добавить правило');
-		await type('Сайты', 'new.example');
-		await fireEvent.click(screen.getByLabelText('Направление'));
-		await fireEvent.click(screen.getByRole('option', { name: 'Напрямую' }));
+		await type(ENTRY, 'new.example');
+		await fireEvent.click(screen.getByRole('radio', { name: 'Напрямую' }));
 		await press('Готово');
 		expect(screen.getAllByRole('row').map((r) => r.textContent!.trim()).filter((t) => t.includes('example'))).toHaveLength(3);
 		expect(document.activeElement).toBe(button('new.example'));
@@ -324,7 +326,7 @@ describe('shoes page', () => {
 	it('delete asks nothing and returns to the list', async () => {
 		await open();
 		await press('b.example');
-		await press('Удалить');
+		await press('Удалить правило');
 		expect([screen.queryByRole('dialog'), button('b.example')]).toEqual([null, null]);
 		expect(document.activeElement).toBe(button('a.example'));
 		await press('Отмена');
@@ -334,19 +336,19 @@ describe('shoes page', () => {
 	it('what is typed in a rule outlives events, a missing component and a foreign change', async () => {
 		await open();
 		await press('b.example');
-		await type('Сайты', 'half-typed');
+		await type(ENTRY, 'half-typed');
 		h.getModel.mockResolvedValue(B);
 		h.getState.mockRejectedValue(new ApiError('module_unavailable', 'm', 503, { state: 'starting' }));
 		document.dispatchEvent(new Event('visibilitychange'));
 		await flush();
-		expect(field('Сайты').value).toBe('half-typed');
+		expect(field(ENTRY).value).toBe('half-typed');
 
 		h.getState.mockResolvedValue(OFF);
 		document.dispatchEvent(new Event('visibilitychange'));
 		await flush();
 		await press('Готово');
 		// Правка легла в свою строку, а не в чужую модель; что делать с чужой — решает пользователь.
-		expect(screen.getAllByRole('row').slice(1, 3).map((r) => r.querySelector('.what .kv-link')?.textContent)).toEqual(['a.example', 'half-typed']);
+		expect(screen.getAllByRole('row').slice(1, 3).map((r) => r.querySelector('.what .kv-link')?.textContent)).toEqual(['a.example', 'b.example, half-typed']);
 		expect(screen.getByText(m.edit_conflict())).toBeInTheDocument();
 	});
 
@@ -356,7 +358,7 @@ describe('shoes page', () => {
 		const away: Nav = { willUnload: false, type: 'link', from: { route: { id: '/engine' } }, to: { route: { id: '/tunnels' }, url: new URL('http://localhost/tunnels') }, cancel: vi.fn() };
 		h.leave!(away);
 		expect(away.cancel).not.toHaveBeenCalled();
-		await type('Сайты', 'half-typed');
+		await type(ENTRY, 'half-typed');
 		h.leave!(away);
 		await flush();
 		expect(away.cancel).toHaveBeenCalledTimes(1);
@@ -454,12 +456,14 @@ describe('shoes page', () => {
 	it('a list added from a rule is ticked in it and goes to the draft', async () => {
 		await open();
 		await press('b.example');
-		await press('Добавить по ссылке');
+		await press('Добавить список');
+		await fireEvent.click(screen.getByRole('menuitem', { name: 'По ссылке' }));
+		await flush();
 		await type('Название', 'Мой');
 		await type('Ссылка', 'https://e.example/my.srs');
 		await fireEvent.click(screen.getAllByRole('button', { name: 'Готово' }).at(-1)!);
 		await flush();
-		expect(screen.getByLabelText('Мой')).toBeChecked();
+		expect(button('Убрать список «Мой»')).toBeInTheDocument();
 		await press('Готово');
 		await press('Сохранить');
 		const sent = h.putModel.mock.calls[0][0] as Model;
@@ -478,11 +482,15 @@ describe('shoes page', () => {
 		await press('Добавить');
 		await tab('Правила');
 		await press('a.example');
-		await press('Добавить из готовых');
+		await press('Добавить список');
+		await fireEvent.click(screen.getByRole('menuitem', { name: 'Из готовых наборов' }));
+		await flush();
 		await fireEvent.click(screen.getByLabelText('YouTube'));
-		expect(screen.getAllByLabelText('Направление')).toHaveLength(1);
-		await press('Добавить');
-		expect(screen.getByLabelText('YouTube')).toBeChecked();
+		expect(screen.queryByLabelText('Направление')).toBeNull();
+		// «Добавить» есть и на странице правила; окно — последним.
+		await fireEvent.click(screen.getAllByRole('button', { name: 'Добавить' }).at(-1)!);
+		await flush();
+		expect(button('Убрать список «YouTube»')).toBeInTheDocument();
 		await press('Готово');
 		await press('Сохранить');
 		const sent = h.putModel.mock.calls[0][0] as Model;
@@ -493,6 +501,24 @@ describe('shoes page', () => {
 			[['ads'], 'block'],
 			[['telegram'], { tunnel: 't-1' }],
 		]);
+	});
+
+	// Мутация: правило без тегов новых списков → красный.
+	it('a set ticked in a new rule comes to the draft with the rule; cancelled, it does not', async () => {
+		await open();
+		await press('Добавить правило');
+		await fireEvent.click(screen.getByRole('checkbox', { name: 'YouTube' }));
+		await press('Отмена');
+		expect(button('Сохранить')).toBeNull();
+
+		await press('Добавить правило');
+		await fireEvent.click(screen.getByRole('checkbox', { name: 'YouTube' }));
+		await fireEvent.click(screen.getByRole('radio', { name: 'Напрямую' }));
+		await press('Готово');
+		await press('Сохранить');
+		const sent = h.putModel.mock.calls[0][0] as Model;
+		expect(sent.ruleSets.map((x) => x.tag)).toEqual(['youtube']);
+		expect(sent.rules.at(-1)!.ruleSets).toEqual(['youtube']);
 	});
 
 	it('the plate of a failed download opens that list at «Скачивать через»; a list already removed cannot be opened', async () => {
@@ -617,20 +643,20 @@ describe('shoes page', () => {
 		await edit();
 		for (const [i, leave] of back.entries()) {
 			await press('a.example');
-			await type('Сайты', 'half-typed');
+			await type(ENTRY, 'half-typed');
 			expect(leave()).toBe(true);
 			await flush();
 			expect(question()).toBeInTheDocument();
 			await fireEvent.click(screen.getAllByRole('button', { name: 'Отмена' }).at(-1)!);
 			await flush();
-			expect([question(), field('Сайты').value]).toEqual([null, 'half-typed']);
+			expect([question(), field(ENTRY).value]).toEqual([null, 'half-typed']);
 
 			leave();
 			await flush();
 			await press(m.tunnel_unsaved_confirm());
 			expect(go).toHaveBeenCalledTimes(i > 0 ? 1 : 0);
 			if (i === 2) {
-				expect(field('Сайты').value).toBe('b.example');
+				expect([field(ENTRY).value, button('Убрать b.example') !== null]).toEqual(['', true]);
 				await press('Отмена');
 			}
 			// Недописанного нет, а порядок правил — прежняя правка — на месте.
@@ -646,10 +672,10 @@ describe('shoes page', () => {
 		await press('a.example');
 		expect(navigate('/engine/shoes')).toBe(false);
 		await flush();
-		for (const name of ['Отмена', 'Готово', 'Удалить']) {
+		for (const name of ['Отмена', 'Готово', 'Удалить правило']) {
 			navigate('?rule=1');
 			await flush();
-			await type('Сайты', name === 'Готово' ? 'a.example\nc.example' : 'half-typed');
+			await type(ENTRY, name === 'Готово' ? 'c.example' : 'half-typed');
 			await press(name);
 			expect([question(), screen.queryByRole('table') !== null]).toEqual([null, true]);
 		}
@@ -663,19 +689,103 @@ describe('shoes page', () => {
 	it('a window opened from a rule does not outlive it', async () => {
 		await open();
 		await press('b.example');
-		await press('Добавить по ссылке');
+		await press('Добавить список');
+		await fireEvent.click(screen.getByRole('menuitem', { name: 'По ссылке' }));
+		await flush();
 		expect(navigate('/engine/shoes')).toBe(false);
 		await flush();
 		expect(screen.queryByRole('dialog')).toBeNull();
 
 		await press('b.example');
-		await press('Добавить по ссылке');
+		await press('Добавить список');
+		await fireEvent.click(screen.getByRole('menuitem', { name: 'По ссылке' }));
+		await flush();
 		await type('Название', 'Недопис');
 		expect(navigate('/engine/shoes')).toBe(true);
 		await flush();
 		expect(question()).toBeInTheDocument();
 		await press(m.tunnel_unsaved_confirm());
 		expect([screen.queryByRole('dialog'), button('b.example') !== null]).toEqual([null, true]);
+	});
+
+	const byLink = async (title: string) => {
+		await press('Добавить список');
+		await fireEvent.click(screen.getByRole('menuitem', { name: 'По ссылке' }));
+		await flush();
+		await type('Название', title);
+		await type('Ссылка', `https://e.example/${title}.srs`);
+		await fireEvent.click(screen.getAllByRole('button', { name: 'Готово' }).at(-1)!);
+		await flush();
+	};
+	/** Что на самом деле в черновике: уходит по «Сохранить». */
+	const saved = async () => {
+		await press('Сохранить');
+		const sent = h.putModel.mock.calls.at(-1)![0] as Model;
+		return [sent.ruleSets.map((x) => x.title), sent.rules.map((r) => r.domainSuffixes[0])];
+	};
+
+	// Мутация: не возвращать черновик / помнить его с последнего добавления, а не с первого → красный.
+	it('a cancelled rule leaves nothing its windows added; what was edited before stays', async () => {
+		await open();
+		await edit();
+		await press('a.example');
+		await byLink('Раз');
+		await byLink('Два');
+		await press('Отмена');
+		expect(await saved()).toEqual([[], ['b.example', 'a.example']]);
+	});
+
+	// Мутация: возвращать только по кнопке «Отмена» → красный.
+	it('the same on leaving through the question and by «back» with nothing to ask about', async () => {
+		await open();
+		await press('b.example');
+		await byLink('Раз');
+		expect(navigate('/engine/shoes')).toBe(true);
+		await flush();
+		await press(m.tunnel_unsaved_confirm());
+		expect(button('Сохранить')).toBeNull();
+
+		await press('b.example');
+		await byLink('Два');
+		await press('Убрать список «Два»');
+		expect(navigate('/engine/shoes')).toBe(false);
+		await flush();
+		expect(button('Сохранить')).toBeNull();
+	});
+
+	// Мутация: не забывать запомненное по «Удалить правило» → красный.
+	it('a deleted rule keeps the list its window added', async () => {
+		await open();
+		await press('b.example');
+		await byLink('Раз');
+		await press('Удалить правило');
+		expect(await saved()).toEqual([['Раз'], ['a.example']]);
+	});
+
+	// Мутация: не забывать запомненное при уходе со страницы → старые правки вернулись бы.
+	it('discarding everything on the way out is not undone by the open rule', async () => {
+		const { unmount } = await open();
+		await edit();
+		await press('a.example');
+		await byLink('Раз');
+		expect(navigate('/tunnels')).toBe(true);
+		await flush();
+		await press(m.tunnel_unsaved_confirm());
+		unmount();
+		await open();
+		expect(button('Сохранить')).toBeNull();
+	});
+
+	// Мутация: не возвращать черновик при снятии страницы → красный.
+	it('a page taken away with a rule open keeps the edits, not what that rule added', async () => {
+		const { unmount } = await open();
+		await edit();
+		await press('a.example');
+		await byLink('Раз');
+		unmount();
+		goTo(HOME);
+		await open();
+		expect(await saved()).toEqual([[], ['b.example', 'a.example']]);
 	});
 
 	it('after deleting, focus is on the row that took the place, then on the button that adds', async () => {
@@ -725,7 +835,8 @@ describe('shoes page', () => {
 		for (const [address, site] of [['?rule=0', 'a.example'], ['?rule=new', '']]) {
 			goTo(address);
 			await open();
-			expect(field('Сайты').value).toBe(site);
+			expect(button(`Убрать ${site}`) !== null).toBe(site !== '');
+			expect(field(ENTRY).value).toBe('');
 			cleanup();
 		}
 		// Пока настроек нет, неизвестно, есть ли такая строка.

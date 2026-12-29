@@ -172,16 +172,17 @@ async fn coresock_ndms_reads() {
     assert_eq!((s, err(&v)), (400, "invalid_body"), "{v}");
 }
 
-// Выход в интернет — `ip global` из карты. Мутация: поле всегда `false` → красный.
+// Выход в интернет (`ip global`) и маска адреса — из карты. Мутации: поле всегда `false`; маска пустая → красный.
 #[tokio::test]
 async fn coresock_ifaces_report_global() {
     let f = FakeNdms::start(KN1810).await;
-    f.set_iface("Wireguard5", json!({"global": true}));
+    f.set_iface("Wireguard5", json!({"global": true, "address": "10.77.0.1", "mask": "255.255.255.0"}));
     f.set_iface("Wireguard6", json!({"global": false}));
     let c = cx_on(f, None, mods()).await;
     let list = c.core("hello").ndms_interfaces().await.unwrap();
     let global = |id: &str| list.iter().find(|i| i.id == id).unwrap().global;
     assert_eq!((global("Wireguard5"), global("Wireguard6")), (true, false));
+    assert_eq!(list.iter().find(|i| i.id == "Wireguard5").unwrap().mask, "255.255.255.0");
 }
 
 // Описание своего интерфейса: один POST с новым текстом и прежней меткой; чужой, отсутствующий
