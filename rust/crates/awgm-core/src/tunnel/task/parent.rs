@@ -5,11 +5,20 @@ use super::*;
 
 impl Task {
     /// Родитель поднялся: `ParentUp` ждавшему его. Ребёнка могли включить раньше этого хука, но позже подъёма —
-    /// тогда `ParentUp` от задачи родителя он уже пропустил. Не ждавшему — ничего.
+    /// тогда `ParentUp` от задачи родителя он уже пропустил. Не ждавшему — ничего. Прежний родитель, упавший под
+    /// ждущей правкой, — `rejoin`.
     pub(super) async fn parent_raised(&mut self, p: TunnelId, t: &Tunnel) {
+        let fell = self.fallen.contains(&p);
+        if *t.wan() != WanRef::Tunnel(p.clone()) {
+            if fell {
+                self.rejoin(&p, t, false).await;
+            }
+            return;
+        }
+        self.fallen.remove(&p);
         let down = Some(Reason::ParentDown);
         let waits = self.mem.borrow().reason == down || self.refusal == down;
-        if !waits || *t.wan() != WanRef::Tunnel(p.clone()) {
+        if !waits {
             return;
         }
         // У kernel поднятой записи мало: `ParentUp` доказывает и устройство. Нет карты — причину поставит шаг.
@@ -19,9 +28,40 @@ impl Task {
         }
     }
 
+    /// Путь поднятого — снова через прежнего родителя `p`: правка ждёт нового, а роутер ведёт туннель через
+    /// `p`. Правка и её причина не трогаются, отказ — в журнал. Что на роутере, неизвестно (`stale`) — ничего.
+    pub(super) async fn rejoin(&mut self, p: &TunnelId, t: &Tunnel, proven: bool) {
+        let snap = self.w.store.get();
+        let through = snap.tunnels.get(p).is_some_and(|pt| record::goes_via(t, p, pt));
+        if !through || t.stale() || self.conf_up(t).await != Some(true) {
+            return;
+        }
+        let Ok(map) = self.w.ndms.ifaces().snapshot(Duration::MAX).await else { return };
+        let Some(dev) = self.parent_dev(p, &map, proven) else { return };
+        let on = t.on_router();
+        let t = on.as_ref().unwrap_or(t);
+        let r = match self.endpoint(t).await {
+            Err(e) => Err(Reason::Dns(e)),
+            Ok(ep) if t.backend() == Backend::Kernel => kernel::retarget(&self.w, &self.id, ep, None, Some(&dev)).await.result,
+            Ok(ep) => match via_of(&snap, t) {
+                Ok(via) => {
+                    let r = native::retarget(&self.w, &self.id, ep, via.as_deref()).await;
+                    self.stepped(r.sent, t);
+                    r.result
+                }
+                Err(e) => Err(e),
+            },
+        };
+        match r {
+            Ok(()) => drop(self.fallen.remove(p)),
+            Err(e) => crate::log::warn(format_args!("туннель {}: путь через прежнего родителя {p}: {e}", self.id)),
+        }
+    }
+
     /// Родитель лёг под работающим: видна причина, команд нет. Прежнюю причину не перекрывает — у неё свои
     /// поводы повтора. Не поднятому (ждёт `Boot`, остановлен) причину поставит его старт.
     pub(super) async fn parent_fell(&mut self, p: TunnelId, t: &Tunnel) {
+        self.fallen.insert(p.clone());
         let on = t.on_router();
         let free = self.mem.borrow().reason.is_none();
         if !free || !t.enabled() || *on.as_ref().unwrap_or(t).wan() != WanRef::Tunnel(p) {

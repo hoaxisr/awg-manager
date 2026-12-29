@@ -3,6 +3,9 @@
 use super::*;
 
 const PARENT: u8 = 4;
+/// Новый родитель, к которому уводит правка.
+const NEXT: u8 = 5;
+const C: &str = "t-cccccc";
 
 /// Выключенные родитель `B` и ребёнок `A` через него; супервизор сведён.
 async fn family(be: Backend) -> Sx {
@@ -40,7 +43,7 @@ impl Sx {
     async fn conf(&self, be: Backend, n: u8, up: bool) {
         let (ndms, kernel) = names(be, n);
         let level = if up { "running" } else { "disabled" };
-        self.iface(&ndms, &format!("tun [awgm:{}]", if n == PARENT { B } else { A }), level);
+        self.iface(&ndms, &format!("tun [awgm:{}]", match n { PARENT => B, NEXT => C, _ => A }), level);
         if be == Backend::Kernel {
             let _ = std::fs::remove_dir_all(self.w.sysfs.join(&kernel));
             self.dev(&kernel, if up { "amneziawg" } else { "tun" });
@@ -55,9 +58,15 @@ impl Sx {
 
     /// Путь ребёнка — в родителя: сколько раз его ставили с прошлого `reset`.
     fn routed(&self, be: Backend) -> usize {
+        self.routed_to(be, PARENT)
+    }
+
+    fn routed_to(&self, be: Backend, n: u8) -> usize {
+        let (ndms, kernel) = names(be, n);
+        let (route, bind) = (format!("route replace 192.0.2.9/32 dev {kernel}"), format!(r#""connect":{{"via":"{ndms}"}}"#));
         match be {
-            Backend::Kernel => self.lines().iter().filter(|l| l.contains("route replace 192.0.2.9/32 dev opkgtun4")).count(),
-            Backend::NativeWg => self.posts().iter().filter(|p| p.to_string().contains(r#""connect":{"via":"Wireguard4"}"#)).count(),
+            Backend::Kernel => self.lines().iter().filter(|l| l.contains(&route)).count(),
+            Backend::NativeWg => self.posts().iter().filter(|p| p.to_string().contains(&bind)).count(),
         }
     }
 
@@ -135,5 +144,42 @@ async fn tunnels_b18_parent_fall_shown_on_running_child() {
         x.hook(Hook { kind: HookKind::IfDestroyed, ..layer(&ndms, &kernel, "", "") }).await;
         x.sync().await;
         assert_eq!((x.reason(), x.routed(be)), (Some(Reason::ParentDown), 0), "{be:?}");
+    }
+}
+
+// Правка ведёт работающего ребёнка к лежащему `C`, а прежний родитель `B` перезапустился — на роутере или из
+// панели: путь через `B` ставится снова, один раз; повтор хука — ничего. Правка и её причина на месте, и подъём
+// `C` её применяет. Мутация: детей искать по записи / причину трогать / правку применять / прежнему слать и без
+// падения → красный.
+#[tokio::test(start_paused = true)]
+async fn tunnels_b18_old_parent_restart_rejoins_waiting_child() {
+    for be in [Backend::Kernel, Backend::NativeWg] {
+        for by_us in [false, true] {
+            let case = format!("{be:?} {by_us}");
+            let mut x = family(be).await;
+            x.both_up(be).await;
+            x.add(C, be, NEXT, "disabled", None, |_| {}).await;
+            let via = TunnelEdit { wan: Some(WanRef::Tunnel(id(C))), ..TunnelEdit::default() };
+            x.t().edit(&id(A), via).await.unwrap();
+            x.sync().await;
+            assert_eq!(x.reason(), Some(Reason::ParentDown), "{case}");
+            x.reset();
+            x.conf(be, PARENT, true).await;
+            assert_eq!(x.sent(), (0, 0), "{case}: падения не было");
+            if by_us {
+                x.turn(B, false).await;
+            }
+            x.conf(be, PARENT, false).await;
+            x.reset();
+            if by_us {
+                x.turn(B, true).await;
+                assert_eq!(x.routed(be), 1, "{case}");
+            }
+            x.conf(be, PARENT, true).await;
+            x.conf(be, PARENT, true).await;
+            assert_eq!((x.routed(be), x.routed_to(be, NEXT), x.reason()), (1, 0, Some(Reason::ParentDown)), "{case}");
+            x.conf(be, NEXT, true).await;
+            assert_eq!((x.routed_to(be, NEXT), x.reason()), (1, None), "{case}");
+        }
     }
 }

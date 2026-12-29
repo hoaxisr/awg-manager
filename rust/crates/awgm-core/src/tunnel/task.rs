@@ -4,7 +4,7 @@
 //! его таймер — проба `Settle`, она команд не шлёт. Второй и последний — период проверки
 //! туннеля (pingcheck B5): пробу ведёт отдельная задача, счёт — здесь.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::net::{IpAddr, SocketAddr};
 use std::ops::ControlFlow;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -73,7 +73,9 @@ pub(in crate::tunnel) enum Event {
     World,
     Wan(WanChange),
     ParentUp,
-    /// Хук `conf` родителя: поднят он или нет.
+    /// Поднялся родитель, через которого туннель ещё идёт, пока правка ждёт нового.
+    OldParentUp(TunnelId),
+    /// Хук `conf` родителя, записанного или действующего: поднят он или нет.
     Parent(TunnelId, bool),
     KmodLoaded,
     /// Остановить, намерение не менять.
@@ -212,6 +214,7 @@ pub(in crate::tunnel) fn spawn(
         routed: false,
         unseen: None,
         applied: None,
+        fallen: BTreeSet::new(),
     };
     let abort = tokio::spawn(task.run(rx)).abort_handle();
     TaskHandle { events, load, mem, abort }
@@ -263,6 +266,8 @@ struct Task {
     unseen: Option<u64>,
     /// nativewg: запись, применённая последней (правкой, возвратом, целиком или импортом), — от неё считается следующая правка.
     applied: Option<Tunnel>,
+    /// Родители, упавшие и ещё не поднявшиеся, по хукам.
+    fallen: BTreeSet<TunnelId>,
 }
 
 /// Поколение пробы и её итог.
@@ -342,6 +347,5 @@ mod tests {
     use crate::tunnel::route::FakeResolve;
     use crate::tunnel::window::CONF_SETTLE;
     use serde_json::{Value, json};
-    use std::collections::BTreeSet;
     use std::sync::atomic::AtomicUsize;
 }

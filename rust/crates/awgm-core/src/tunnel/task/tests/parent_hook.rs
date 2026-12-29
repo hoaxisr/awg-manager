@@ -8,6 +8,25 @@ fn parent() -> TunnelId {
     PARENT.parse().unwrap()
 }
 
+impl Fx {
+    /// Посторонний туннель kernel на `OpkgTun5` с `conf`.
+    async fn other(&self, conf: &str) -> TunnelId {
+        self.iface("OpkgTun5", "other [awgm:t-cccccc]", conf);
+        self.dev("opkgtun5", "amneziawg");
+        self.w.ndms.ifaces().mark_dirty();
+        let other: TunnelId = "t-cccccc".parse().unwrap();
+        let (o, l) = (other.clone(), Link::from_system(Backend::Kernel, "OpkgTun5".into(), "opkgtun5".into()));
+        self.owned(move |d, _| enrol(d, &o, sample("other"), Some(l))).await;
+        other
+    }
+
+    /// Вид устройства родителя.
+    fn parent_dev(&self, kind: &str) {
+        std::fs::remove_dir_all(self.w.sysfs.join("opkgtun4")).unwrap();
+        self.dev("opkgtun4", kind);
+    }
+}
+
 /// Работающий kernel под поднятым родителем.
 async fn running() -> Fx {
     let mut x = child_with(&parent(), "running", "running", Some("amneziawg")).await;
@@ -57,14 +76,10 @@ async fn tunnels_b18_parent_fall_shown_while_child_starts() {
 #[tokio::test(start_paused = true)]
 async fn tunnels_b18_parent_hook_needs_kernel_device() {
     let x = child_with(&parent(), "running", "disabled", None).await;
-    let dev = |kind| {
-        std::fs::remove_dir_all(x.w.sysfs.join("opkgtun4")).unwrap();
-        x.dev("opkgtun4", kind);
-    };
-    dev("tun");
+    x.parent_dev("tun");
     x.on(Event::Enable).await;
     for (kind, want) in [("tun", Some(Reason::ParentDown)), ("amneziawg", None)] {
-        dev(kind);
+        x.parent_dev(kind);
         x.on(Event::Parent(parent(), true)).await;
         assert_eq!(x.reason(), want, "{kind}");
     }
@@ -75,13 +90,7 @@ async fn tunnels_b18_parent_hook_needs_kernel_device() {
 #[tokio::test(start_paused = true)]
 async fn tunnels_b18_parent_hook_wakes_only_own_child() {
     let x = child_with(&parent(), "disabled", "disabled", None).await;
-    x.iface("OpkgTun5", "other [awgm:t-cccccc]", "running");
-    x.dev("opkgtun5", "amneziawg");
-    x.w.ndms.ifaces().mark_dirty();
-    let other: TunnelId = "t-cccccc".parse().unwrap();
-    let o = other.clone();
-    x.owned(move |d, _| enrol(d, &o, sample("other"), Some(Link::from_system(Backend::Kernel, "OpkgTun5".into(), "opkgtun5".into()))))
-        .await;
+    let other = x.other("running").await;
     x.on(Event::Enable).await;
     x.on(Event::Parent(other, true)).await;
     assert_eq!((x.reason(), x.sent()), (Some(Reason::ParentDown), (0, 0)));
@@ -138,4 +147,85 @@ async fn tunnels_b18_parent_hook_with_unseen_edit_clears_reason() {
     x.owned(move |d, id| record::edit(d, id, e, None)).await;
     x.on(Event::Parent(parent(), true)).await;
     assert_eq!((x.reason(), x.t().restart_pending()), (None, false));
+}
+
+/// Работающий через `parent()`, чья правка ждёт лежащего `t-cccccc`.
+async fn waits_for_next() -> Fx {
+    let (x, _) = native("running", |_| {}).await;
+    x.add_parent(&parent(), "running").await;
+    x.edit(via(&parent())).await;
+    x.owned(|d, _| record::create(d, "t-cccccc".parse().unwrap(), TunnelCreate { backend: Backend::NativeWg, ..sample("next") }, None, 1))
+        .await;
+    x.edit(via(&"t-cccccc".parse().unwrap())).await;
+    x.f.clear();
+    assert_eq!((x.reason(), x.t().restart_pending()), (Some(Reason::ParentDown), true));
+    x
+}
+
+// Прежний родитель поднялся: роутер отказал — в журнал, причина правки прежняя, а следующий подъём пробует
+// снова. Не действующему родителю, опущенному ребёнку и неизвестной записи на роутере — ничего. Мутация: отказ
+// — в причину / отказ забывает падение / снять любое из условий → красный.
+#[tokio::test(start_paused = true)]
+async fn tunnels_b18_rejoin_keeps_waiting_edit() {
+    let x = waits_for_next().await;
+    x.f.rule("\"connect\"", Reply::Status("nope"));
+    x.on(Event::Parent(parent(), false)).await;
+    crate::log::take_lines();
+    x.on(Event::Parent(parent(), true)).await;
+    assert_eq!(logged("W ", "путь через прежнего родителя").len(), 1);
+    assert_eq!((x.reason(), x.t().restart_pending()), (Some(Reason::ParentDown), true));
+    x.f.clear_rules();
+    x.f.clear();
+    x.on(Event::Parent(parent(), true)).await;
+    x.on(Event::Parent(parent(), true)).await;
+    assert_eq!((x.posts().len(), x.reason()), (1, Some(Reason::ParentDown)));
+
+    // Карта подъёма ещё не видит: его доказала задача родителя.
+    let up = || Event::OldParentUp(parent());
+    x.iface("Wireguard4", "par [awgm:t-bbbbbb]", "disabled");
+    x.w.ndms.ifaces().mark_dirty();
+    x.on(up()).await;
+    assert_eq!(x.posts().len(), 2);
+    x.f.clear();
+    x.owned(|d, id| record::set_stale(d, id, true)).await;
+    x.on(up()).await;
+    x.owned(|d, id| record::set_stale(d, id, false)).await;
+    x.conf("disabled");
+    x.w.ndms.ifaces().mark_dirty();
+    x.on(up()).await;
+    x.conf("running");
+    x.w.ndms.ifaces().mark_dirty();
+    x.owned(|d, id| {
+        let now = d.tunnels.get(id).unwrap().config();
+        record::set_working(d, id, Some(now))
+    })
+    .await;
+    x.on(up()).await;
+    assert_eq!(x.posts(), Vec::<Value>::new());
+}
+
+// kernel: туннель, через который ребёнок не идёт, пути не меняет. Падение прежнего родителя, пережитое до
+// правки, повтором хука не вспоминается; после нового нужно и устройство родителя. Мутация: действующего не
+// сверять / подъём забывать не сразу / принять по одному хуку → красный.
+#[tokio::test(start_paused = true)]
+async fn tunnels_b18_rejoin_only_through_acting_raised_parent() {
+    let mut x = running().await;
+    let other = x.other("disabled").await;
+    x.on(Event::OldParentUp(other.clone())).await;
+    assert_eq!(x.sent(), (0, 0));
+    let hook = |up| Event::Parent(parent(), up);
+    x.on(hook(false)).await;
+    x.on(hook(true)).await;
+    x.edit(via(&other)).await;
+    assert_eq!(x.reason(), Some(Reason::ParentDown));
+    x.lines_from = x.rec.lines().len();
+    x.on(hook(true)).await;
+    x.on(hook(false)).await;
+    x.parent_dev("tun");
+    x.on(hook(true)).await;
+    assert_eq!(x.sent(), (0, 0), "{:?}", x.lines());
+    x.parent_dev("amneziawg");
+    x.on(hook(true)).await;
+    assert!(has(&x.lines(), "route replace 192.0.2.1/32 dev opkgtun4"), "{:?}", x.lines());
+    assert_eq!(x.reason(), Some(Reason::ParentDown));
 }
