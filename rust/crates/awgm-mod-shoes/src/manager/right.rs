@@ -40,7 +40,7 @@ impl Manager {
             // Before the right is taken: with it the core holds the lock of
             // FIRC and the command would refuse.
             Ok(state) if state.holder.is_none() => {
-                let tx = self.host.0.clone();
+                let tx = self.host.tx.clone();
                 match self.firc.release(move |ended| {
                     let _ = tx.send(Msg::Released(ended));
                 }) {

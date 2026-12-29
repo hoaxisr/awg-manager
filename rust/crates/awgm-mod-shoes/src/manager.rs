@@ -37,6 +37,7 @@ use crate::lists::{self, Lists};
 use crate::ntp;
 use crate::process::{ConfigFile, Host, LaunchSpec};
 use crate::rulelist;
+use crate::redact::Hidden;
 use crate::supervise::{Applied, ApplyError, Exited, Reload, SettleError, Supervisor};
 use crate::tun::{self, Iface};
 use crate::uninstall::{known_routes, remove_routes};
@@ -130,33 +131,51 @@ pub fn lock(shared: &Mutex<Shared>) -> MutexGuard<'_, Shared> {
 }
 
 /// The lines and ends of shoes, passed to the manager.
-struct ToManager(Sender<Msg>);
+struct ToManager {
+    tx: Sender<Msg>,
+    /// Cut out of the lines and of what is said of a failure.
+    hidden: Mutex<Hidden>,
+}
+
+impl ToManager {
+    fn new(tx: Sender<Msg>) -> Self {
+        Self { tx, hidden: Mutex::default() }
+    }
+
+    fn hide(&self, line: &str) -> String {
+        self.hidden.lock().expect("nothing panics under this lock").hide(line)
+    }
+}
 
 impl Host for ToManager {
     fn log(&self, line: &str) {
-        log::info(line.strip_prefix("I ").unwrap_or(line));
+        let shown = self.hide(line);
+        log::info(shown.strip_prefix("I ").unwrap_or(&shown));
+        // The name of a list is looked up, so it is read before the hiding.
         if let Some((name, error)) = rulelist::bootstrap_failure(line) {
-            let (name, error) = (name.to_owned(), error.to_owned());
-            let _ = self.0.send(Msg::ListFailed { name, error });
+            let (name, error) = (name.to_owned(), self.hide(error));
+            let _ = self.tx.send(Msg::ListFailed { name, error });
         }
         if let Some((name, error)) = rulelist::cache_failure(line) {
-            let (name, error) = (name.to_owned(), error.to_owned());
-            let _ = self.0.send(Msg::ListNotKept { name, error });
+            let (name, error) = (name.to_owned(), self.hide(error));
+            let _ = self.tx.send(Msg::ListNotKept { name, error });
         }
     }
 
     fn settled(&self, run: u64) {
-        let _ = self.0.send(Msg::Settled(run));
+        let _ = self.tx.send(Msg::Settled(run));
     }
 
     fn exited(&self, run: u64) {
-        let _ = self.0.send(Msg::Exited(run));
+        let _ = self.tx.send(Msg::Exited(run));
     }
 }
 
 #[cfg(test)]
-pub(crate) fn test_host(tx: Sender<Msg>) -> impl Host {
-    ToManager(tx)
+pub(crate) fn test_host(tx: Sender<Msg>, proxies: &[crate::config::ProxyGroup]) -> impl Host {
+    let host = ToManager::new(tx);
+    host.hidden.lock().expect("nothing panics under this lock").learn(proxies);
+    host
 }
 
 pub struct Manager {
@@ -288,7 +307,7 @@ pub fn spawn(setup: Setup, tx: Sender<Msg>, rx: Receiver<Msg>) -> std::io::Resul
         core: setup.core,
         store: setup.store,
         rt: Handle::current(),
-        host: Arc::new(ToManager(tx)),
+        host: Arc::new(ToManager::new(tx)),
         shared: setup.shared,
         engine: setup.engine,
         run_dir: setup.run_dir,
@@ -406,7 +425,7 @@ impl Manager {
     fn problem(&mut self, code: &'static str, message: impl std::fmt::Display) {
         let error = LastError {
             code,
-            message: message.to_string(),
+            message: self.host.hide(&message.to_string()),
             rule_list: None,
         };
         if self.last_error.as_ref() != Some(&error) {
