@@ -37,7 +37,6 @@ use crate::bus::Event as BusEvent;
 use crate::data::CoreData;
 use crate::store::Changed;
 use crate::ndms::hooks::{Hook, HookKind};
-use crate::ndms::forms;
 use crate::ndms::ifaces::Iface;
 use crate::ndms::write::tolerate_none;
 use crate::sys::netdev::{self, DevKind};

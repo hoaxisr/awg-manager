@@ -162,7 +162,7 @@ fn peer_field(p: &mut AwgPeer, k: &str, v: &str) -> Result<(), String> {
 
 /// Пустая строка остаётся пустой — потом это «нет поля».
 fn key(name: &str, v: &str) -> Result<String, String> {
-    if v.is_empty() || record::is_key(v) {
+    if v.is_empty() || awgm_proto::keys::is_key(v) {
         Ok(v.to_owned())
     } else {
         Err(format!("{name}: не ключ WireGuard (base64 от 32 байт)"))

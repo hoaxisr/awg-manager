@@ -7,7 +7,6 @@ use aes_gcm::aes::cipher::BlockCipherEncrypt;
 use aes_gcm::{Aes128Gcm, KeyInit, aead::AeadInOut};
 use hkdf::Hkdf;
 use sha2::Sha256;
-use x25519_dalek::{PublicKey, StaticSecret};
 
 use crate::error::FreeVpnError;
 use crate::warp::{AwgParams, fill_os_random, hex_encode};
@@ -326,12 +325,12 @@ fn quic_client_hello(host: &str, seed: &QuicSeed) -> Vec<u8> {
     versions.u8(4);
     versions.u16_list(&[grease, 0x0304]);
 
-    let public = PublicKey::from(&StaticSecret::from(seed.key_share));
+    let public = awgm_proto::keys::public_key(seed.key_share);
     let mut share = Wire::default();
     share.u16_list(&[grease, 1]);
     share.u8(0);
     share.u16_list(&[0x001D, 32]);
-    share.raw(public.as_bytes());
+    share.raw(&public);
     let mut key_share = Wire::default();
     key_share.u16(share.0.len());
     key_share.raw(&share.0);

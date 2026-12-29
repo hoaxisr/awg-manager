@@ -43,20 +43,6 @@ pub fn tolerate_file_exists(msg: &str) -> bool {
     msg.to_ascii_lowercase().contains("file exists")
 }
 
-/// Base64 RFC 4648, стандартный алфавит с `=`: одна функция не стоит крейта.
-pub fn base64(bytes: &[u8]) -> String {
-    const ABC: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
-    for c in bytes.chunks(3) {
-        let b = [c[0], c.get(1).copied().unwrap_or(0), c.get(2).copied().unwrap_or(0)];
-        let n = u32::from(b[0]) << 16 | u32::from(b[1]) << 8 | u32::from(b[2]);
-        for i in 0..4 {
-            out.push(if i <= c.len() { char::from(ABC[(n >> (18 - 6 * i) & 63) as usize]) } else { '=' });
-        }
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -74,14 +60,5 @@ mod tests {
         assert!(!tolerate_file_exists("unable to find interface"));
         assert!(index_too_large("Network::Interface::Repository: index 17 is TOO large."));
         assert!(!index_too_large("unable to find interface"));
-    }
-
-    #[test]
-    fn rci_b10_base64_vectors() {
-        // RFC 4648 §10.
-        for (i, o) in [("", ""), ("f", "Zg=="), ("fo", "Zm8="), ("foo", "Zm9v"), ("foobar", "Zm9vYmFy")] {
-            assert_eq!(base64(i.as_bytes()), o, "{i:?}");
-        }
-        assert_eq!(base64(&[0xfb, 0xff, 0xfe]), "+//+");
     }
 }
