@@ -741,6 +741,7 @@
 	"icon_flag_gb": "Великобритания",
 	"icon_flag_us": "США",
 	"icon_flag_ru": "Россия",
+	"m_awgserver_desc": "VPN-сервер на роутере для ваших устройств",
 	"m_hello_title": "Заметка",
 	"m_hello_note_label": "Заметка",
 	"m_hello_save": "Сохранить",

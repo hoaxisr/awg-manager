@@ -1,0 +1,11 @@
+[
+ {
+  "interface": "Bridge0"
+ },
+ {
+  "interface": "Wireguard5"
+ },
+ {
+  "sstp": true
+ }
+]

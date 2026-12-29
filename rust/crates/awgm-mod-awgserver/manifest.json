@@ -1,0 +1,19 @@
+{
+  "name": "awgserver",
+  "title": {"ru": "Сервер AmneziaWG", "en": "AmneziaWG server"},
+  "description": {"ru": "VPN-сервер на роутере: клиенты, файлы и QR для подключения", "en": "VPN server on the router: clients, config files and QR codes"},
+  "bin": "awgm-mod-awgserver",
+  "executors": [],
+  "requires": {"modules": [], "kmod": false},
+  "group": "servers",
+  "capabilities": ["ndms.read", "ndms.write"],
+  "resources": ["awgserver.servers", "awgserver.card"],
+  "streams": ["awgserver.peers"],
+  "public": [],
+  "menu": [
+    {"section": "servers", "id": "awgserver", "href": "/servers/wireguard",
+     "label": {"ru": "Сервер AmneziaWG", "en": "AmneziaWG server"}, "order": 100}
+  ],
+  "ui": {"routes": ["/servers/wireguard"]},
+  "schema": 1
+}
