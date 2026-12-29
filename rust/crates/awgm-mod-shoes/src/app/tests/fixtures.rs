@@ -25,7 +25,11 @@ pub(super) fn tunnels(list: &[(&str, Option<&str>)]) -> Value {
 }
 
 pub(super) fn model(changes: Value) -> Value {
-    let mut value = serde_json::to_value(crate::data::Model::default()).expect("serializes");
+    with(serde_json::to_value(crate::data::Model::default()).expect("serializes"), changes)
+}
+
+/// `value` with the fields of `changes` for its own.
+pub(super) fn with(mut value: Value, changes: Value) -> Value {
     for (key, change) in changes.as_object().expect("an object") {
         value[key] = change.clone();
     }

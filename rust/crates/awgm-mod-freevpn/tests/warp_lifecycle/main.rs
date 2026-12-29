@@ -5,8 +5,6 @@
 mod account;
 #[path = "../common/disk.rs"]
 mod disk;
-#[path = "../common/fetch.rs"]
-mod fetch;
 #[path = "../common/tunnel_accounts.rs"]
 mod tunnel_accounts;
 
@@ -15,6 +13,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use awgm_devkit::TmpDir;
+use awgm_devkit::fetch::{FakeReply, FetchServer};
 use awgm_mod_freevpn::data::{DATA_SCHEMA_VERSION, ModuleData, PendingCreate, read_store};
 use awgm_mod_freevpn::fetch::{FetchClient, FetchRoute};
 use awgm_mod_freevpn::warp::WarpAccount;
@@ -29,7 +28,6 @@ use account::sample_acct;
 use disk::{read_data};
 use tunnel_accounts::dead_and_dedicated;
 use awgm_store::StoreHandle;
-use fetch::{FakeReply, FetchServer};
 use serde_json::{Value, json};
 use tokio::sync::watch;
 

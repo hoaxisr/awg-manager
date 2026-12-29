@@ -37,7 +37,7 @@ fn b73_the_answer_has_no_secret() {
     let usage = Usage { used: 5, total: Some(10), expire: None };
     let mut proxy = read(proxy());
     let ids = |source: &str| ("p1".to_owned(), source.to_owned());
-    let told = SourceSeen { error: Some("shoes.sub_tls"), usage: Some(usage), skipped: 2 };
+    let told = SourceSeen { error: Some("shoes.sub_tls".to_owned()), usage: Some(usage), skipped: 2, fetched_at: None };
     let seen = Seen::from([(ids("s1"), told)]);
     let node = |source: &str, name: &str, protocol: &str, rest: Value| {
         let mut node = json!({"key": node_key(source, name), "source": source, "name": name, "protocol": protocol,

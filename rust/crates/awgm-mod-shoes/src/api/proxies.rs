@@ -6,12 +6,7 @@ use axum::extract::Path;
 use super::model::save;
 use super::*;
 use crate::app::random_hex;
-use crate::data::{Invalid, PickModel, ProxyModel, ProxyView, Seen, UsedIn, check_proxy, used_in, view};
-
-fn shown(data: &Data, proxy: &ProxyModel) -> ProxyView {
-    // What the downloads told comes with the downloads.
-    view(&data.model, proxy, &Seen::default())
-}
+use crate::data::{Invalid, PickModel, ProxyModel, ProxyView, UsedIn, check_proxy, used_in, view};
 
 fn no_proxy() -> Fail {
     Fail::module(404, "shoes.no_proxy", "there is no such proxy")
@@ -36,7 +31,7 @@ pub(super) fn new_id(prefix: char) -> Result<String, Fail> {
 pub(super) fn answer(st: &St, id: &str) -> Result<ProxyView, Fail> {
     let data = st.store.get();
     let at = place(&data, id)?;
-    Ok(shown(&data, &data.proxies[at]))
+    Ok(view(&data.model, &data.proxies[at], &st.downloads.seen()))
 }
 
 /// In a mutator: what `change` makes of the proxy `id` is checked whole, then
@@ -55,8 +50,8 @@ pub(super) fn changed(
 }
 
 pub(super) async fn list(State(st): State<St>) -> Json<Vec<ProxyView>> {
-    let data = st.store.get();
-    Json(data.proxies.iter().map(|proxy| shown(&data, proxy)).collect())
+    let (data, seen) = (st.store.get(), st.downloads.seen());
+    Json(data.proxies.iter().map(|proxy| view(&data.model, proxy, &seen)).collect())
 }
 
 #[derive(Deserialize)]

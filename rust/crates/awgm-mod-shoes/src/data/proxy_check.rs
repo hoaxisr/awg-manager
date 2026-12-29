@@ -9,7 +9,7 @@ use serde_json::json;
 
 use super::*;
 use crate::config::valid_tag;
-use crate::sub::Rule;
+use crate::sub::{Entry, Rule};
 
 /// Nodes of one proxy, counted after the conditions (P54). Decided; the memory
 /// of shoes with more is not measured.
@@ -32,7 +32,7 @@ pub fn check_proxy(proxy: &ProxyModel) -> Result<(), Fail> {
             return Err(Invalid::at(format!("{of}.id"), message).fail("shoes.invalid_source"));
         }
         if let Some(subscription) = &source.subscription {
-            check_subscription(subscription, &format!("{of}.subscription"))?;
+            check_subscription(subscription, &format!("{of}.subscription."))?;
         }
     }
     let nodes: usize = proxy.sources.iter().map(|source| source.nodes.len()).sum();
@@ -44,12 +44,14 @@ pub fn check_proxy(proxy: &ProxyModel) -> Result<(), Fail> {
     Ok(())
 }
 
-fn check_subscription(subscription: &Subscription, of: &str) -> Result<(), Fail> {
-    let bad = |field: String, message: &str| Err(Invalid::at(format!("{of}.{field}"), message).fail("shoes.invalid_source"));
+/// Whether `subscription` can be asked for and its conditions applied. `of` is
+/// what comes before the names of its fields in a refusal.
+pub fn check_subscription(subscription: &Subscription, of: &str) -> Result<(), Fail> {
+    let bad = |field: String, message: &str| Err(Invalid::at(format!("{of}{field}"), message).fail("shoes.invalid_source"));
     let url = subscription.url.expose();
     // `awgm-fetch` takes nothing else, and the address itself is the password.
     if url.get(..7).is_some_and(|scheme| scheme.eq_ignore_ascii_case("http://")) {
-        let e = Invalid::at(format!("{of}.url"), "a subscription is downloaded by https:// only");
+        let e = Invalid::at(format!("{of}url"), "a subscription is downloaded by https:// only");
         return Err(e.fail("shoes.sub_https_only"));
     }
     if !url_ok(url, false) || url.contains('#') || subscription.host().is_none() {
@@ -78,6 +80,18 @@ fn check_subscription(subscription: &Subscription, of: &str) -> Result<(), Fail>
         }
     }
     Ok(())
+}
+
+/// [`Subscription::take`], refused when nothing is left (P55): a proxy without
+/// servers leads nowhere. Conditions that are none are refused as such.
+pub fn taken(subscription: &Subscription, entries: &[Entry]) -> Result<Vec<Entry>, Fail> {
+    check_subscription(subscription, "")?;
+    let taken = subscription.take(entries);
+    if taken.is_empty() {
+        let message = "the conditions leave no server of the subscription";
+        return Err(Fail::module(409, "shoes.sub_none_kept", message));
+    }
+    Ok(taken)
 }
 
 /// The places of a model that hold a proxy (P38). A rule list is none: shoes

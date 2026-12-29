@@ -106,7 +106,16 @@ impl FetchClient {
         &self,
         req: FetchRequest<'_>,
     ) -> Result<(u16, BTreeMap<String, String>, String), FetchError> {
-        self.request_with_stop_grace(req, None).await
+        self.send(req, None, None).await
+    }
+
+    /// [`request`](Self::request), который выполняет до `redirects` перенаправлений (`GET` и `HEAD`).
+    pub async fn request_following(
+        &self,
+        req: FetchRequest<'_>,
+        redirects: u8,
+    ) -> Result<(u16, BTreeMap<String, String>, String), FetchError> {
+        self.send(req, None, Some(redirects)).await
     }
 
     /// Выполняет один HTTPS-запрос через `awgm-fetch request`, при `stop_grace = Some(d)` не
@@ -115,6 +124,15 @@ impl FetchClient {
         &self,
         req: FetchRequest<'_>,
         stop_grace: Option<Duration>,
+    ) -> Result<(u16, BTreeMap<String, String>, String), FetchError> {
+        self.send(req, stop_grace, None).await
+    }
+
+    async fn send(
+        &self,
+        req: FetchRequest<'_>,
+        stop_grace: Option<Duration>,
+        redirects: Option<u8>,
     ) -> Result<(u16, BTreeMap<String, String>, String), FetchError> {
         if self.is_stopped() {
             return Err(FetchError::Cancelled);
@@ -152,7 +170,7 @@ impl FetchClient {
             body: req.body.to_owned(),
             max: Some(max_limit),
             timeout_sec: Some(req_timeout),
-            redirects: None,
+            redirects,
             interface,
             dns,
         };
