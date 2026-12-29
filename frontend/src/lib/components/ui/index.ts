@@ -13,6 +13,7 @@ export { default as StatusDot } from './StatusDot.svelte';
 export type { StatusDotVariant } from './StatusDot.svelte';
 export { default as Tabs } from './Tabs.svelte';
 export { default as Input } from './Input.svelte';
+export { default as FieldRow } from './FieldRow.svelte';
 export { default as Dropdown } from './Dropdown.svelte';
 export type { DropdownOption } from './Dropdown.svelte';
 export { default as SideDrawer } from './SideDrawer.svelte';

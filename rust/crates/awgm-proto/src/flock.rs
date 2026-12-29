@@ -8,7 +8,7 @@
 
 use std::fs::{File, OpenOptions};
 use std::io::{ErrorKind, Write};
-use std::os::fd::{AsRawFd, RawFd};
+use std::os::fd::{AsRawFd, FromRawFd, RawFd};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
@@ -96,7 +96,7 @@ pub fn hold(path: &Path) -> std::io::Result<impl FnMut() -> std::io::Result<()> 
         Err(e) if e.kind() != ErrorKind::NotFound => return Err(e),
         _ => {}
     }
-    let f = OpenOptions::new().write(true).create_new(true).mode(0o600).open(path)?;
+    let f = above_script_fds(&OpenOptions::new().write(true).create_new(true).mode(0o600).open(path)?)?;
     Ok(move || {
         fcntl_lock(f.as_raw_fd(), libc::F_SETLK, libc::F_WRLCK, WHOLE)?;
         let mut buf = [0u8; 32];
@@ -110,6 +110,18 @@ pub fn hold(path: &Path) -> std::io::Result<impl FnMut() -> std::io::Result<()> 
     })
 }
 
+/// Копия с номером от 10: номера до 9 сценарий оболочки занимает сам (`exec 3>файл`) и закрыл бы замок вместе
+/// с дескриптором.
+fn above_script_fds(f: &File) -> std::io::Result<File> {
+    // SAFETY: дескриптор открыт на время вызова (держит `f`), указателей нет.
+    let fd = unsafe { libc::fcntl(f.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 10) };
+    if fd < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    // SAFETY: дескриптор только что создан и больше ничей.
+    Ok(unsafe { File::from_raw_fd(fd) })
+}
+
 /// Дескриптор остаётся открытым после `exec`: его закрытие сняло бы замок.
 fn keep(fd: RawFd) -> std::io::Result<()> {
     // SAFETY: дескриптор открыт на время вызова (держит вызвавший), указателей нет.
@@ -118,6 +130,7 @@ fn keep(fd: RawFd) -> std::io::Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use std::io::Read;
     use std::os::unix::fs::MetadataExt;
     use std::os::unix::process::CommandExt;
     use std::process::{Command, Stdio};
@@ -130,6 +143,24 @@ mod tests {
     fn queued(path: &Path) -> bool {
         let ino = format!(":{} ", std::fs::metadata(path).unwrap().ino());
         std::fs::read_to_string("/proc/locks").unwrap().lines().any(|l| l.contains("-> ") && l.contains(&ino))
+    }
+
+    // Держатель — сценарий, занявший все номера, какие ему доступны. Мутация: замок в первом свободном
+    // дескрипторе → держателя нет — красный (прогон одного этого теста).
+    #[test]
+    fn flock_survives_script_redirections() {
+        let d = TmpDir::new("flock-fds");
+        let path = d.join("x.lock");
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", "exec 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; echo; read -r _"]).stdin(Stdio::piped()).stdout(Stdio::piped());
+        // SAFETY: `hold` пригоден между `fork` и `exec`.
+        unsafe { cmd.pre_exec(hold(&path).unwrap()) };
+        let mut script = cmd.spawn().unwrap();
+        script.stdout.take().unwrap().read_exact(&mut [0]).unwrap();
+        let found = holder(&path).unwrap();
+        drop(script.stdin.take());
+        script.wait().unwrap();
+        assert_eq!(found, Some(script.id() as i32));
     }
 
     // Ждущий, застывший с замком в руках (`released` держит его миг): держателем не назван, `start` ждёт его, а

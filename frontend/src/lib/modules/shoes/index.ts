@@ -1,5 +1,5 @@
 export * from './api';
-export { addFromCatalog, addSets } from './catalog';
+export { addFromCatalog, addSets, putRuleWithSets } from './catalog';
 export * from './errors';
 export * from './model';
 export * from './view';
@@ -7,6 +7,6 @@ export * from './words';
 export { ShoesPage } from './state.svelte';
 export { default as EditWindow, type Editing } from './EditWindow.svelte';
 export { default as RoutingTabs, tabOf } from './RoutingTabs.svelte';
-export { default as RuleEditor } from './RuleEditor.svelte';
+export { default as RuleEditor } from './rule/RuleEditor.svelte';
 export { default as SavePanel } from './SavePanel.svelte';
 export { default as StatePanel } from './StatePanel.svelte';

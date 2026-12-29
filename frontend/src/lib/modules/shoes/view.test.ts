@@ -188,7 +188,8 @@ describe('shoes view: rules', () => {
 		expect(what({ ruleSets: ['list-1'] })).toEqual(['lists', ['Telegram'], 1, 0, []]);
 		expect(what({ ruleSets: ['list-1', 'ads', 'gone', 'more'] })).toEqual(['lists', ['Telegram', 'ads', 'gone'], 4, 0, []]);
 		expect(what({ ipCidrs: ['1.1.1.1', '2.2.2.2'] })).toEqual(['nets', ['1.1.1.1', '2.2.2.2'], 2, 0, []]);
-		expect(what({ domainSuffixes: ['b'], ruleSets: ['ads'], ipCidrs: ['1.1.1.1'] })).toEqual(['sites', ['b'], 1, 2, []]);
+		expect(what({ domainSuffixes: ['b'], ruleSets: ['ads'], ipCidrs: ['1.1.1.1'] })).toEqual(['lists', ['ads'], 1, 2, []]);
+		expect(what({ domainSuffixes: ['b'], ipCidrs: ['1.1.1.1'] })).toEqual(['sites', ['b'], 1, 1, []]);
 		expect(what({ quic: true, sources: ['192.168.1.5'] })).toEqual(['none', [], 0, 0, ['quic', 'sources']]);
 	});
 
