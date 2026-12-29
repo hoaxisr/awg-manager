@@ -15,6 +15,14 @@ function linkHost(link: string): string {
 	return link.startsWith('tt://') ? 'TrustTunnel' : hostOf(link);
 }
 
+/** Имя узла на экране. У ссылки без `#имени` `fircd` отдаёт пустое: тогда хост источника, по ключу `<id>:…`. */
+export function nodeName(node: { key: string; name: string }, sources: TunnelSource[] = []): string {
+	if (node.name) return node.name;
+	const s = sources.find((x) => x.id && node.key.startsWith(`${x.id.slice(0, 8)}:`));
+	const host = !s ? '' : s.kind === 'link' ? linkHost(s.link ?? '') : hostOf(s.url ?? '');
+	return host || m.m_proxy_node();
+}
+
 function subNote(sub: SubState | undefined, nowMs: number): string {
 	if (!sub) return m.m_proxy_sub_unsaved();
 	const kind = m.m_proxy_sub_nodes({ count: sub.nodes ?? 0 });
@@ -31,7 +39,7 @@ export function sourceRows(sources: TunnelSource[], live: TunnelLive | undefined
 		const key = sourceKey(s, i);
 		if (s.kind === 'link') {
 			const node = s.id ? live?.nodes?.find((n) => n.key.startsWith(`${s.id}:`)) : undefined;
-			return { key, icon: 'globe', title: node?.name ?? (linkHost(s.link ?? '') || m.m_proxy_link_one()), note: m.m_proxy_link_one() };
+			return { key, icon: 'globe', title: node?.name || (linkHost(s.link ?? '') || m.m_proxy_link_one()), note: m.m_proxy_link_one() };
 		}
 		const sub = live?.subscriptions?.find((x) => x.name === s.name);
 		return {

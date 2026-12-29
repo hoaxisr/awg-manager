@@ -4,6 +4,7 @@ import { m } from '$lib/i18n';
 import { formatDuration } from '$lib/utils/format';
 import { skipOf, whyOf } from './nodeWhy';
 import { latencyOf } from './tunnelCards';
+import { nodeName } from './tunnelSources';
 import type { PreviewRow, ProbeRow, TunnelConfig, TunnelLive, TunnelNode } from './tunnelTypes';
 
 /** Проверка по просьбе: держится, пока туннель не проверил узел сам. */
@@ -54,7 +55,7 @@ export function rowsOf(t: TunnelConfig, { live, preview, probes }: NodeSources, 
 					? skipOf(node.skipReason)
 					: { why: undefined };
 		const speed = tested.get(node.key)?.speed?.down;
-		const { code, name } = countryOf(node.name);
+		const { code, name } = countryOf(nodeName(node, t.sources));
 		return {
 			key: node.key,
 			flag: code,

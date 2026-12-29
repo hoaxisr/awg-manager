@@ -13,7 +13,7 @@
 	import type { TargetContext } from './targets';
 	import { isLink, linesOf, sourcesOf } from './tunnelEdit';
 	import { same } from './tunnelSame';
-	import { sourceProblem } from './tunnelSources';
+	import { nodeName, sourceProblem } from './tunnelSources';
 	import { defaultHeaders, previewTunnel } from './tunnelsApi';
 	import type { PreviewRow, TunnelConfig, TunnelPreview, TunnelSource } from './tunnelTypes';
 	import { fetchViaOptions } from './uplinkChoice';
@@ -192,12 +192,12 @@
 					{@const skip = row.overCap ? skipOf('over the 256-node limit') : row.skipReason ? skipOf(row.skipReason) : null}
 					<li class:off={unused(row)}>
 						<span>
-							{row.name}{skip ? ` — ${skip.why}` : ''}
+							{nodeName(row, tunnel.sources)}{skip ? ` — ${skip.why}` : ''}
 							{#if skip?.whyMore}<small>{skip.whyMore}</small>{/if}
 						</span>
 						<MoveButtons
-							up={m.m_firc_node_up({ name: row.name })}
-							down={m.m_firc_node_down({ name: row.name })}
+							up={m.m_firc_node_up({ name: nodeName(row, tunnel.sources) })}
+							down={m.m_firc_node_down({ name: nodeName(row, tunnel.sources) })}
 							first={i === 0}
 							last={i === preview.length - 1}
 							onmove={(by) => move(i, by)}

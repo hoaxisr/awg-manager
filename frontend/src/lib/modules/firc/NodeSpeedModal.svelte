@@ -65,7 +65,7 @@
 >
 	{#snippet below()}
 		{#if refusal}<Notice tone="error" details={refusal.details}>{refusal.text}</Notice>{/if}
-		{#each whys as why (why)}<Notice tone="error">{why}</Notice>{/each}
+		{#each whys as why, i (i)}<Notice tone="error">{why}</Notice>{/each}
 		<div class="node">
 			<Dropdown
 				label={m.m_proxy_node()}

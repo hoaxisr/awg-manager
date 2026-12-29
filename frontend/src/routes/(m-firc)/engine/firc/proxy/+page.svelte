@@ -13,6 +13,7 @@
 	import RestartConfirm from '$lib/modules/firc/RestartConfirm.svelte';
 	import { titleOf, usedBy } from '$lib/modules/firc/tunnelCards';
 	import { MAX_TUNNELS, newProxyProblem, tunnelOf } from '$lib/modules/firc/tunnelEdit';
+	import { nodeName } from '$lib/modules/firc/tunnelSources';
 	import { tunnelRefusal } from '$lib/modules/firc/tunnelRefusal';
 	import { TunnelsStore } from '$lib/modules/firc/tunnels.svelte';
 	import type { TunnelConfig } from '$lib/modules/firc/tunnelTypes';
@@ -39,7 +40,7 @@
 
 	const live = (id: string) => store.states.find((s) => s.id === id);
 	const nodesOf = (t: TunnelConfig) =>
-		(store.previews[t.id] ?? []).filter((n) => !n.excluded && !n.skipReason).map((n) => ({ key: n.key, name: n.name }));
+		(store.previews[t.id] ?? []).filter((n) => !n.excluded && !n.skipReason).map((n) => ({ key: n.key, name: nodeName(n, t.sources) }));
 
 	function actionsOf(t: TunnelConfig): ProxyAction[] {
 		if (!t.enable) return [];

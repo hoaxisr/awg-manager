@@ -5,10 +5,11 @@ import { m } from '$lib/i18n';
 import { withoutUrls } from './errors';
 import { iconsOf } from './listIcons';
 import { whyOf } from './nodeWhy';
+import { nodeName } from './tunnelSources';
 import { ifaceName, type TargetContext } from './targets';
 import type { Group } from './groupTypes';
 import { missedSites } from './tunnelEdit';
-import type { DesyncRow, NodeCheck, PreviewRow, TunnelConfig, TunnelLive, TunnelNode } from './tunnelTypes';
+import type { DesyncRow, NodeCheck, PreviewRow, TunnelConfig, TunnelLive, TunnelNode, TunnelSource } from './tunnelTypes';
 
 /** Единственное место, где адрес подписки превращается в текст: без пути, запроса и учётных данных. */
 export function hostOf(url: string): string {
@@ -78,16 +79,16 @@ export interface NodesView {
 	more: number;
 	reserve: string[];
 	/** Когда не работает ни один: кто не отвечает и почему. */
-	down: { name: string; why: string }[];
+	down: { key: string; name: string; why: string }[];
 	problems: string[];
 	fastest: number;
 }
 
 export const ACTIVE_SHOWN = 3;
 
-export function nodesView(live: TunnelLive | undefined, preview: PreviewRow[]): NodesView {
+export function nodesView(live: TunnelLive | undefined, preview: PreviewRow[], sources?: TunnelSource[]): NodesView {
 	const measured = new Map(preview.map((r) => [r.key, r]));
-	const nodes = live?.nodes ?? [];
+	const nodes = (live?.nodes ?? []).map((n) => ({ ...n, name: nodeName(n, sources) }));
 	const working = live?.status === 'up' ? nodes.filter((n) => n.state === 'active') : [];
 	const view = working.map((n) => ({ key: n.key, name: n.name, ms: latencyOf(n), mbps: speedOf(n, measured.get(n.key)) }));
 	return {
@@ -99,7 +100,7 @@ export function nodesView(live: TunnelLive | undefined, preview: PreviewRow[]): 
 			: nodes
 					.filter((n) => n.state === 'down')
 					.slice(0, 2)
-					.map((n) => ({ name: n.name, why: whyOf(n.check) ?? m.m_proxy_node_down() })),
+					.map((n) => ({ key: n.key, name: n.name, why: whyOf(n.check) ?? m.m_proxy_node_down() })),
 		problems: (live?.subscriptions ?? [])
 			.filter((s) => s.error)
 			.map((s) => m.m_proxy_sub_error({ why: withoutUrls(s.error!) })),

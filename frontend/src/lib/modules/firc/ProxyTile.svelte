@@ -24,7 +24,7 @@
 
 	let { tunnel, live, desync, preview, ctx, usedBy, busy, locked, actions, ontoggle, onrestart, onremove }: Props = $props();
 
-	const nodes = $derived(nodesView(live, preview));
+	const nodes = $derived(nodesView(live, preview, tunnel.sources));
 	const sites = $derived(sitesView(live?.desyncKeys, desync));
 	const fallback = $derived(tunnel.desync ? fallbackOf(tunnel, ctx) : null);
 </script>
@@ -61,10 +61,11 @@
 			{#each nodes.active as node (node.key)}<NodeLine {...node} fastest={nodes.fastest} />{/each}
 			{#if nodes.more}<div class="rest"><small>{m.m_proxy_more_active({ count: nodes.more })}</small></div>{/if}
 			{#if nodes.reserve.length}<ReserveLine names={nodes.reserve} />{/if}
-			{#each nodes.down as node (node.name)}
+			{#each nodes.down as node (node.key)}
 				<NodeLine {...node} />
 			{/each}
-			{#each nodes.problems as problem (problem)}<div class="down"><small>{problem}</small></div>{/each}
+			<!-- Одинаковые отказы двух подписок — обычное дело: ключ по месту. -->
+			{#each nodes.problems as problem, i (i)}<div class="down"><small>{problem}</small></div>{/each}
 		{/if}
 	{/if}
 </ProxyCard>
