@@ -3,6 +3,9 @@ import type { GroupEdit } from './groupsApi';
 
 export type Field = keyof GroupEdit;
 
+/** Номер новому списку или правилу: 8 шестнадцатеричных знаков, как у `fircd`. У правила он свой заменит. */
+export const newId = () => crypto.getRandomValues(new Uint32Array(1))[0].toString(16).padStart(8, '0');
+
 const RULE = ['id', 'type', 'rule', 'enable', 'comment', 'proto', 'ports', 'answer', 'strategy'] as const;
 const LIST = ['id', 'url', 'interval', 'fetchVia'] as const;
 
