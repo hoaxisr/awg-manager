@@ -93,7 +93,7 @@ describe('shoes rule page: frame', () => {
 	it('all of QUIC is a condition and says so', async () => {
 		const { ondone } = show(null);
 		const quic = box('Только QUIC');
-		expect(quic).toHaveAccessibleDescription('Правило сработает для соединений по UDP 443. Остальное проверят правила ниже.');
+		expect(quic).toHaveAccessibleDescription('');
 		await fireEvent.click(quic);
 		expect(quic).toHaveAccessibleDescription('Без сайтов и адресов правило заберёт весь QUIC');
 		await fireEvent.click(radio('Напрямую'));

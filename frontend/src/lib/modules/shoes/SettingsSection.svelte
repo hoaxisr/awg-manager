@@ -43,7 +43,7 @@
 		onopen={(index) => onopen('dns', index)}
 	>
 		<div class="check">
-			<Checkbox label={m.m_shoes_suppress_https()} checked={model.suppressHttps} onchange={(on) => set({ suppressHttps: on })} />
+			<Checkbox label={m.common_drop_https()} help={m.common_drop_https_help()} checked={model.suppressHttps} onchange={(on) => set({ suppressHttps: on })} />
 		</div>
 	</DnsServersCard>
 
@@ -88,8 +88,7 @@
 
 		<Card>
 			<h2 class="kv-title">{m.m_shoes_copies_title()}</h2>
-			<p class="kv-desc">{m.m_shoes_copies_desc()}</p>
-			<Checkbox label={m.m_shoes_copies()} checked={kept} onchange={(on) => onedit(setCache(draft, on, base))} />
+			<Checkbox label={m.m_shoes_copies()} help={m.m_shoes_copies_desc()} checked={kept} onchange={(on) => onedit(setCache(draft, on, base))} />
 			{#if errorAt('ruleCacheDir')}
 				<Notice tone="warn">{errorAt('ruleCacheDir')}</Notice>
 			{/if}

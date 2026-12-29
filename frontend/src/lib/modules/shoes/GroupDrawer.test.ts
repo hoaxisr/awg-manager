@@ -1,3 +1,4 @@
+import { m } from '$lib/i18n';
 import '@testing-library/jest-dom/vitest';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
@@ -70,7 +71,7 @@ describe('shoes group drawer', () => {
 		const { ondone } = show();
 		await fireEvent.click(screen.getByLabelText('Как выбирается'));
 		await fireEvent.click(screen.getByRole('option', { name: 'Запасной' }));
-		expect(screen.getByLabelText('Как выбирается')).toHaveAccessibleDescription('Первый работающий по порядку');
+		expect(screen.getByLabelText('Как выбирается')).toHaveAccessibleDescription(m.m_shoes_kind_fallback_hint());
 		await press('Готово');
 		expect(ondone.mock.calls[0][0].kind).toBe('fallback');
 	});

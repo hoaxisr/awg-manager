@@ -177,6 +177,7 @@
 			<MoreSettings force={profile !== 'clash' || headers !== '' || saved?.hasHeaders === true || hours.trim() !== '24'}>
 				<Dropdown
 					label={m.m_shoes_proxy_profile()}
+					help={m.m_shoes_proxy_profile_help()}
 					value={profile}
 					options={[
 						{ value: 'clash', label: 'Clash (mihomo)' },
