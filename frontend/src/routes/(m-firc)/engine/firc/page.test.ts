@@ -66,7 +66,7 @@ const groupsTab = () => screen.getByRole('button', { name: new RegExp(`^${m.m_fi
 const answer = (groups: unknown[], found: string[] = [], pendingRestart: string[] = []) =>
 	h.get.mockImplementation(async (path: string) => {
 		if (path === '/system/autolist') return autolistState({ candidates: found.map((d) => candidate(d)) });
-		if (path === '/system/settings') return settingsRes({}, pendingRestart);
+		if (path === '/system/settings') return settingsRes({ 'app.autolist.enabled': true }, pendingRestart);
 		return { groups, interfaces: [], tunnels: [], hosts: [] };
 	});
 
