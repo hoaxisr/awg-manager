@@ -2,7 +2,6 @@
 import { Draft } from './draft.svelte';
 import { same } from './tunnelSame';
 import type { TunnelConfig } from './tunnelTypes';
-import { readTunnels, writeTunnels } from './tunnelsApi';
 import type { TunnelsStore } from './tunnels.svelte';
 
 export class TunnelDraft extends Draft<TunnelConfig> {
@@ -15,7 +14,7 @@ export class TunnelDraft extends Draft<TunnelConfig> {
 
 	base = $derived.by(() => this.store.tunnels?.find((t) => t.id === this.id) ?? null);
 
-	protected busy = () => this.store.pending.size > 0;
+	protected busy = () => this.store.saving;
 	protected same = (_: keyof TunnelConfig, a: unknown, b: unknown) => same(a, b);
 
 	protected async reread() {
@@ -24,9 +23,8 @@ export class TunnelDraft extends Draft<TunnelConfig> {
 	}
 
 	protected async write(_: TunnelConfig, patch: Partial<TunnelConfig>) {
-		const all = await readTunnels();
-		// Нет туннеля — не писать: вернуло бы удалённый.
-		await writeTunnels(all.map((t) => (t.id === this.id ? { ...t, ...patch } : t)));
+		// Удалённого туннеля в свежем наборе нет — правка его не вернёт.
+		await this.store.writeOne(this.id, () => patch);
 	}
 
 	protected reload = () => this.store.load();

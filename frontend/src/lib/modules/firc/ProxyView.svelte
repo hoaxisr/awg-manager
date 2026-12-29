@@ -83,13 +83,13 @@
 			label={m.m_proxy_toggle({ name: titleOf(saved) })}
 			badge={badgeOf(saved, live)}
 			busy={store.pending.has('write')}
-			locked={readonly || store.pending.size > 0}
+			locked={readonly || store.saving}
 			ontoggle={(on) => void store.toggle(id, on)}
 		>
 			{#if !readonly && saved.enable}
 				<RowMenu ariaLabel={m.m_proxy_menu({ name: titleOf(saved) })}>
 					{#snippet menu(close: () => void)}
-						<RowMenuItem {close} disabled={store.pending.size > 0} onclick={() => (asking = () => void store.restart(id))}>
+						<RowMenuItem {close} disabled={store.saving} onclick={() => (asking = () => void store.restart(id))}>
 							{m.m_proxy_restart()}
 						</RowMenuItem>
 					{/snippet}
@@ -130,7 +130,7 @@
 	<SaveBar
 		dirty={draft.dirty}
 		saving={draft.saving}
-		disabled={draft.conflict || store.pending.size > 0}
+		disabled={draft.conflict || store.saving}
 		onsave={() => save()}
 		oncancel={draft.cancel}
 	>

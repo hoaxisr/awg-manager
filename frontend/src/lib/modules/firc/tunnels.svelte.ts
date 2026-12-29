@@ -76,14 +76,29 @@ export class TunnelsStore extends FircStore {
 
 	load = () => Promise.all(this.#reads.map((read) => read())).then(() => {});
 
-	/** Один ключ на все записи: две сразу затёрли бы друг друга. */
-	#write(change: (fresh: TunnelConfig[]) => TunnelConfig[]): Promise<void> {
-		return this.act('write', async () => writeTunnels(change(await readTunnels())));
+	/** Очередь записей набора: две сразу прочитали бы одно и то же, и вторая затёрла бы первую. */
+	#tail: Promise<unknown> = Promise.resolve();
+
+	/** Записать набор, собранный из свежего чтения, — после всех записей, начатых раньше. */
+	writeSet(change: (fresh: TunnelConfig[]) => TunnelConfig[]): Promise<void> {
+		const run = this.#tail.then(async () => void (await writeTunnels(change(await readTunnels()))));
+		this.#tail = run.catch(() => {});
+		return run;
 	}
 
-	/** Правка одного туннеля мимо черновика; `key` — что сейчас пишется. */
-	protected patch(id: string, key: string, change: (t: TunnelConfig) => Partial<TunnelConfig>): Promise<void> {
-		return this.act(key, async () => writeTunnels((await readTunnels()).map((t) => (t.id === id ? { ...t, ...change(t) } : t))));
+	/** Правка одного туннеля поверх свежего чтения. */
+	writeOne(id: string, change: (t: TunnelConfig) => Partial<TunnelConfig>): Promise<void> {
+		return this.writeSet((all) => all.map((t) => (t.id === id ? { ...t, ...change(t) } : t)));
+	}
+
+	/** Идёт запись набора или узла: проверка и обновление подписки ей не мешают. */
+	get saving(): boolean {
+		return [...this.pending].some((k) => k === 'write' || k.startsWith('node:'));
+	}
+
+	/** Один ключ на выключатели и добавление: повторное нажатие не пишет дважды. */
+	#write(change: (fresh: TunnelConfig[]) => TunnelConfig[]): Promise<void> {
+		return this.act('write', () => this.writeSet(change));
 	}
 
 	toggle = (id: string, on: boolean) => this.#write((all) => all.map((t) => (t.id === id ? { ...t, enable: on } : t)));
@@ -92,7 +107,7 @@ export class TunnelsStore extends FircStore {
 	restart = (id: string) => this.act('write', () => restartTunnel(id));
 	refresh = (id: string) => this.act(`refresh:${id}`, () => refreshSubscriptions(id));
 	/** Включить или выключить узел: только `exclude`, мимо черновика. */
-	exclude = (id: string, key: string, on: boolean) => this.patch(id, `node:${key}`, (t) => excludeOf(t, key, on));
+	exclude = (id: string, key: string, on: boolean) => this.act(`node:${id}:${key}`, () => this.writeOne(id, (t) => excludeOf(t, key, on)));
 	/** Отвечает, когда проверка кончилась; без `keys` — все узлы. */
 	/** По id туннеля и ключу узла: что сказала проверка по просьбе. */
 	probes = $state.raw<Record<string, Record<string, Probed>>>({});
