@@ -45,7 +45,7 @@ impl Write for FailOn {
 async fn module_stdout_failure_after_unpack_removes_dir() {
     // Обрыв на итоговой `unpack` и на `done`: распаковка закончена, но `dir` убирается.
     for needle in ["unpack", "done"] {
-        let b = pack(needle, 300);
+        let b = pack(300);
         let src = Tmp::new(&format!("m-tail-src-{needle}"));
         std::fs::write(&src.0, &b).unwrap();
         let a = Tmp::new("m-tail-arc");
@@ -58,7 +58,7 @@ async fn module_stdout_failure_after_unpack_removes_dir() {
         assert_eq!(std::fs::read(&src.0).unwrap(), b);
     }
     // Чужой существовавший `dir` не трогается: отказ раньше, чем что-то создано.
-    let b = pack("tail-keep", 10);
+    let b = pack(10);
     let src = Tmp::new("m-keep-src");
     std::fs::write(&src.0, &b).unwrap();
     let a = Tmp::new("m-keep-arc");

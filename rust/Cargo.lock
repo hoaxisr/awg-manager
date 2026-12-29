@@ -136,6 +136,7 @@ dependencies = [
 name = "awgm-fetch"
 version = "3.0.0"
 dependencies = [
+ "awgm-devkit",
  "awgm-net",
  "awgm-proto",
  "http-body-util",

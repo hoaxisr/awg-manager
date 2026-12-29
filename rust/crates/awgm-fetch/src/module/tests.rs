@@ -16,8 +16,8 @@ mod stdout;
 const HELLO_SHA: &str = "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824";
 
 /// Архив с одним файлом, из `n` несжимаемых байт.
-fn pack(tag: &str, n: usize) -> Vec<u8> {
-    archive(tag, &[file("manifest.json", &rnd(n, 5))])
+fn pack(n: usize) -> Vec<u8> {
+    archive(&[file("manifest.json", &rnd(n, 5))])
 }
 
 fn with_dir(mut r: Request, d: &Tmp) -> Request {
