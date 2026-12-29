@@ -20,7 +20,7 @@ describe('tableRows', () => {
 		expect(shown(row('a'))).toEqual(['ok', 'Работает', null]);
 		expect(shown(row('a', { state: 'starting' }))).toEqual(['off', 'Запускается', 'details']);
 		expect(shown(row('a', { state: 'stopped', actions: ['start', 'reset'] }))).toEqual(['off', 'Остановлен', 'details']);
-		expect(shown(row('a', { state: 'failed', actions: ['start', 'reset', 'install', 'uninstall'], reason: 'E x' }))).toEqual([
+		expect(shown(row('a', { state: 'failed', actions: ['start', 'reset', 'install', 'uninstall'], reason: { code: 'refused', message: 'x' } }))).toEqual([
 			'err',
 			'Остановился',
 			'reason',
@@ -30,8 +30,8 @@ describe('tableRows', () => {
 			'Ждёт обновления',
 			'details',
 		]);
-		const gone = row('a', { state: 'outdated', actions: ['reset', 'uninstall'], reason: 'в этом выпуске его нет' });
-		expect(shown(gone)).toEqual(['warn', 'В этом выпуске его нет', 'details']);
+		const gone = row('a', { state: 'outdated', actions: ['reset', 'uninstall'], reason: { code: 'not_in_release', message: 'в этом выпуске компонента нет' } });
+		expect(shown(gone)).toEqual(['warn', 'В этом выпуске компонента нет', 'details']);
 	});
 
 	it('damaged files are told from a stopped component, whatever is offered', () => {

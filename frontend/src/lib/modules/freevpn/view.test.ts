@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { m } from '$lib/i18n';
-import type { CoreTunnel, GetWarpStatus, TunnelTarget } from './api';
+import type { CoreTunnel, GetWarpStatus, StatusCode, TunnelTarget } from './api';
 import {
 	STATE_DONE,
 	STATE_FAILED,
@@ -10,9 +10,7 @@ import {
 	parseState,
 	parseTargets,
 } from './fixtures.test-helper';
-import { outage } from './outage';
-import { auto, check, down } from './rows.test-helper';
-import { statusText } from './status';
+import { check, down, status } from './rows.test-helper';
 import {
 	blockedReason,
 	connectedSince,
@@ -27,7 +25,6 @@ import {
 	retryTarget,
 	runNews,
 	targetGone,
-	tunnelStatus,
 	warpRows,
 } from './view';
 
@@ -70,20 +67,20 @@ describe('warpRows', () => {
 		const second = target({ id: 't-second', name: 'WARP 2' });
 		const rows = warpRows([own, second], [core('t-second', { handshake: 1797800000, rx: 5, tx: 7 })], state, []);
 		expect(rows).toHaveLength(2);
-		expect(rows[0]).toMatchObject({ id: 't-plcaaa', name: 'WARP HEL', handshake: null, rx: 0, tx: 0, enabled: true, status: 'working' });
+		expect(rows[0]).toMatchObject({ id: 't-plcaaa', name: 'WARP HEL', handshake: null, rx: 0, tx: 0, enabled: true, status: { code: 'working' } });
 		expect(rows[1]).toMatchObject({ id: 't-second', handshake: 1797800000, rx: 5, tx: 7 });
 		expect(rows[0]).toMatchObject({ endpoint: '162.159.192.1:2408', colo: 'HEL', addressV4: '172.16.0.2', mode: 'kernel' });
 	});
 
-	it('state, reason and stale come from the core', () => {
-		const [row] = warpRows([own], [core(own.id, { state: 'error', reason: 'нет WAN', stale: true })], state, []);
-		expect(row).toMatchObject({ status: 'error', reason: 'нет WAN', stale: true });
-		expect(warpRows([own], [core(own.id, { enabled: false })], state, [])[0]).toMatchObject({ enabled: false, status: 'off' });
+	it('reason and stale come from the core, the status only from the module', () => {
+		const [row] = warpRows([own], [core(own.id, { state: 'error', reason: 'нет WAN', stale: true, check: down() })], state, []);
+		expect(row).toMatchObject({ reason: 'нет WAN', stale: true });
+		expect(row.status).toBe(own.status);
 	});
 
 	it('without the core answer a stopped tunnel is off', () => {
 		for (const s of ['stopped', 'external'] as const) {
-			expect(warpRows([target({ state: s })], [], state, [])[0]).toMatchObject({ enabled: false, status: 'off' });
+			expect(warpRows([target({ state: s })], [], state, [])[0]).toMatchObject({ enabled: false });
 		}
 	});
 
@@ -157,70 +154,6 @@ describe('pageView', () => {
 
 	it('an empty list after a failed re-read is not "no connections"', () => {
 		expect(pageView({ ...s, loadError: new Error('x') }, [])).toBe('loadError');
-	});
-});
-
-describe('tunnelStatus', () => {
-	it('off beats the state', () => {
-		for (const s of ['stopped', 'starting', 'running', 'external', 'error'] as const) expect(tunnelStatus(false, s)).toBe('off');
-	});
-
-	it('enabled follows the state', () => {
-		expect(tunnelStatus(true, 'running')).toBe('working');
-		expect(tunnelStatus(true, 'starting')).toBe('connecting');
-		// Включён, но ядро ещё не начало поднимать.
-		expect(tunnelStatus(true, 'stopped')).toBe('connecting');
-		expect(tunnelStatus(true, 'error')).toBe('error');
-	});
-
-	it('waiting shows checking', () => {
-		expect(tunnelStatus(true, 'running', check({ state: 'waiting', last: undefined }))).toBe('checking');
-	});
-
-	it('one failed check keeps working', () => {
-		expect(tunnelStatus(true, 'running', check({ state: 'failing', fails: 1 }))).toBe('working');
-	});
-
-	it('down is no link until the server answers again', () => {
-		expect(tunnelStatus(true, 'running', down())).toBe('noLink');
-		expect(tunnelStatus(true, 'running', down({ fails: 0, last: check().last }))).toBe('checking');
-	});
-
-	it('paused is not no link', () => {
-		const paused = down({ state: 'paused' });
-		expect(tunnelStatus(true, 'running', paused)).toBe('paused');
-		// Ошибка и выключенное подключение важнее.
-		expect(tunnelStatus(true, 'error', paused)).toBe('error');
-		expect(tunnelStatus(false, 'stopped', paused)).toBe('off');
-		const row = warpRows([own], [core(own.id, { check: paused })], state, [])[0];
-		expect(outage(row, 'ru')).toBeNull();
-	});
-
-	it('a check that has not begun does not blame the internet', () => {
-		// Интерфейс поднимается; настройки или сервер только что сменили; прежняя проба удачна.
-		for (const last of [undefined, check().last]) {
-			const fresh = check({ state: 'paused', last });
-			expect(tunnelStatus(true, 'starting', fresh)).toBe('connecting');
-			expect(tunnelStatus(true, 'running', fresh)).toBe('working');
-		}
-	});
-
-	it('a running search beats the failed check, a stopped tunnel beats both', () => {
-		const status = (phase: 'queued' | 'running', over: Partial<CoreTunnel> = {}) =>
-			warpRows([own], [core(own.id, { check: down(), ...over })], { ...state, autoswap: [auto({ phase })] }, [])[0].status;
-		expect(status('running')).toBe('swapping');
-		expect(status('queued')).toBe('noLink');
-		expect(status('running', { enabled: false })).toBe('off');
-		expect(status('running', { state: 'error' })).toBe('error');
-		// Ищут соседу.
-		const neighbour = { ...state, autoswap: [auto({ tunnelId: 't-2', phase: 'running' }), auto()] };
-		expect(warpRows([own], [core(own.id, { check: down() })], neighbour, [])[0].status).toBe('noLink');
-	});
-
-	it('the badge does not call a working link missing', () => {
-		const text = (cause: 'no_link' | 'skipped_place' | 'not_warp') =>
-			statusText(warpRows([own], [core(own.id, { check: down({ last: { at: 1, ok: false, cause } }) })], state, [])[0]);
-		expect([text('no_link'), text('skipped_place'), text('not_warp')]).toEqual(['Нет связи', 'Сервер переехал', 'WARP не работает']);
 	});
 });
 
@@ -312,20 +245,20 @@ describe('failure', () => {
 		const result = { tunnelId: own.id, name: '', endpoint: '', accountReused: false };
 		const silent = failure({ ...failed, failedStage: 'create', errorCode: 'freevpn.not_connected', result }, '', true)!;
 		expect(silent).toMatchObject({ text: m.m_freevpn_err_not_connected(), stage: 'create', reason: '', final: false, targetId: '', written: own.id });
-		const at = (state: CoreTunnel['state']) => warpRows([own], [core(own.id, { state, check: check({ state: state === 'running' ? 'ok' : 'waiting' }) })], parseState(STATE_DONE), []);
-		expect(retryTarget(silent, at('starting'))).toBe(own.id);
+		const at = (code: StatusCode) => warpRows([target({ status: status(code) })], [core(own.id)], parseState(STATE_DONE), []);
+		expect(retryTarget(silent, at('connecting'))).toBe(own.id);
 		expect(retryTarget(silent, [])).toBe('');
 		expect(retryTarget({ ...silent, targetId: 't-1' }, [])).toBe('t-1');
-		expect(retryTarget({ ...silent, written: '' }, at('starting'))).toBe('');
+		expect(retryTarget({ ...silent, written: '' }, at('connecting'))).toBe('');
 		// Подключился позже срока: говорить о неудаче больше не о чем.
-		expect(connectedSince(silent, at('starting'))).toBe(false);
-		expect(connectedSince(silent, at('running'))).toBe(true);
+		expect(connectedSince(silent, at('connecting'))).toBe(false);
+		expect(connectedSince(silent, at('working'))).toBe(true);
 		// Подключался, а потом пропал интернет: неудача запуска тут ни при чём.
-		const paused = (handshake?: number) => warpRows([own], [core(own.id, { handshake, check: down({ state: 'paused' }) })], parseState(STATE_DONE), []);
+		const paused = (handshake?: number) => warpRows([target({ status: status('paused') })], [core(own.id, { handshake })], parseState(STATE_DONE), []);
 		expect(connectedSince(silent, paused(1797800000))).toBe(true);
 		expect(connectedSince(silent, paused())).toBe(false);
-		expect(connectedSince({ ...silent, written: '' }, at('running'))).toBe(false);
-		expect(connectedSince({ ...silent, outcome: 'unknown' }, at('running'))).toBe(false);
+		expect(connectedSince({ ...silent, written: '' }, at('working'))).toBe(false);
+		expect(connectedSince({ ...silent, outcome: 'unknown' }, at('working'))).toBe(false);
 	});
 
 	it('the reason of the router for a tunnel that did not start is under the details', () => {

@@ -2,6 +2,7 @@
 import type { CatalogEntry, CatalogView, KeepSettings, L10n, ModuleRow, OpError, Progress, Step, ThirdError } from '$lib/api/coreModules';
 import { locale as currentLocale, m } from '$lib/i18n';
 import { formatBytes } from '$lib/utils/format';
+import { reasonView } from './componentReason';
 import { swapFailure, type FailedSwap } from './swapFailure';
 
 type Lang = keyof L10n;
@@ -19,9 +20,6 @@ export interface TableRow {
 }
 
 export type Status = Pick<TableRow, 'tone' | 'status' | 'more'>;
-
-/** Точка состояния; у `busy` вместо неё колесо. */
-export const DOT = { ok: 'success', err: 'error', warn: 'warning', off: 'muted' } as const;
 
 const entryOf = (cat: CatalogView, name: string) => cat.modules.find((e) => e.name === name);
 
@@ -79,9 +77,6 @@ function waitingText(dep: ModuleRow['waitingFor'], title: (name: string) => stri
 	return kind === 'iface' ? m.components_wait_iface({ name: id }) : id;
 }
 
-/** Причина приходит словами ядра со строчной буквы, а на странице это отдельная строка. */
-export const sentence = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
-
 export function stateStatus(row: ModuleRow, title: (name: string) => string, tunnel?: string): Status {
 	switch (row.state) {
 		case 'running':
@@ -97,7 +92,7 @@ export function stateStatus(row: ModuleRow, title: (name: string) => string, tun
 			return { tone: 'err', status: isBroken(row) ? m.components_state_broken() : m.components_state_failed(), more: 'reason' };
 		case 'outdated': {
 			// Причины нет только у того, что обновится из этого выпуска.
-			const status = row.actions.includes('install') || !row.reason ? m.components_state_outdated() : sentence(row.reason);
+			const status = row.actions.includes('install') || !row.reason ? m.components_state_outdated() : reasonView(row.reason).text;
 			return { tone: 'warn', status, more: 'details' };
 		}
 	}

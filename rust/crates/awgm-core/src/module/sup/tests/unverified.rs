@@ -22,7 +22,7 @@ async fn module_unverified_prior_touches_nothing() {
         let pid = old.id() as i32;
         let why = unknown(&x.d, libc::ELOOP);
         x.expect("hello", Failed).await;
-        assert_eq!(x.reason("hello"), why);
+        assert_eq!((x.reason("hello"), x.code("hello").0), (why.clone(), ReasonCode::PriorUnknown));
         assert_eq!(x.m.claim("hello").await.map(drop), Err(ActionError::Io(why.clone())));
         assert_eq!(x.m.reset("hello").await, Err(ActionError::Io(why.clone())));
         x.m.start("hello").await.unwrap();
@@ -56,7 +56,7 @@ async fn broken_unverified_prior_touches_nothing() {
     x.m.adopt(broken_hello()).unwrap();
     x.expect("hello", Failed).await;
     let why = unknown(&x.d, libc::ELOOP);
-    assert_eq!(x.reason("hello"), format!("r; {why}"));
+    assert_eq!((x.reason("hello"), x.code("hello").0), (format!("r; {why}"), ReasonCode::FilesDamaged));
     assert_eq!(x.m.claim("hello").await.map(drop), Err(ActionError::Io(why)));
     assert_eq!((kept(&x.d), old.try_wait().unwrap()), (3, None));
     hide(&x.d, false);

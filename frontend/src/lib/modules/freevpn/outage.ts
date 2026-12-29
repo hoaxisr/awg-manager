@@ -2,7 +2,7 @@
 // а не браузера; пересчитывается с каждой проверкой, поэтому таймера нет.
 import { m } from '$lib/i18n';
 import { formatDuration, formatEvery } from '$lib/utils/format';
-import type { TunnelCheck } from './api';
+import type { StatusCode, TunnelCheck } from './api';
 import { errorText } from './errors';
 import { cityName } from './places';
 import type { WarpRow } from './view';
@@ -10,7 +10,7 @@ import type { WarpRow } from './view';
 /** Сколько работает нынешний сервер; пусто — неизвестно либо сейчас не работает. */
 export function serverAge(row: WarpRow): string {
 	const since = row.auto?.since;
-	if (since === undefined || row.status !== 'working' || row.check?.state !== 'ok' || !row.check.last) return '';
+	if (since === undefined || row.status.code !== 'working' || row.check?.state !== 'ok' || !row.check.last) return '';
 	const age = row.check.last.at - since;
 	return age < 0 ? '' : m.m_freevpn_server_for({ time: formatDuration(age) });
 }
@@ -34,13 +34,18 @@ export interface Outage {
 	text: string;
 }
 
+const DOWN: StatusCode[] = ['no_link', 'moved', 'not_warp'];
+
 /** `null` — рассказывать не о чем. */
 export function outage(row: WarpRow, locale: string): Outage | null {
-	const { check, auto, status } = row;
-	if (!check || (status !== 'noLink' && status !== 'swapping')) return null;
+	const { check, auto } = row;
+	const swapping = row.status.code === 'swapping';
+	// Поток проверок опережает состояние: сервер, который уже ответил, не молчит.
+	const down = DOWN.includes(row.status.code) && check?.state === 'down' && !check.last?.ok;
+	if (!check || !(down || swapping)) return null;
 	const cause = check.last?.cause ?? 'no_link';
 
-	if (status === 'swapping') {
+	if (swapping) {
 		if (!auto?.enabled) return { title: m.m_freevpn_down_stopping(), text: '' };
 		// Новый сервер уже стоит: прежняя неудача — не о нём.
 		if (check.state !== 'down') return { title: m.m_freevpn_down_placed(), text: m.m_freevpn_down_search_hint() };

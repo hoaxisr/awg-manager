@@ -64,7 +64,7 @@ async fn reinstall_strips_when_short_p9() {
     assert_eq!(x.log(), ["TERM: новый нет", "manifest.json"]);
     let row = x.row("aa").await.unwrap();
     assert_eq!((&row["state"], &row["version"], &row["actions"]), (&json!("failed"), &json!(crate::VERSION), &json!(["install", "uninstall"])), "{row}");
-    assert!(row["reason"].as_str().unwrap().starts_with("файлы компонента повреждены"), "{row}");
+    assert!(row["reason"]["code"] == "files_damaged", "{row}");
     assert_eq!(x.right().as_deref(), Some("aa"));
     // Без перезапуска ядра.
     have(need);

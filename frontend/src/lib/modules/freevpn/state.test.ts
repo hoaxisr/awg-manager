@@ -97,6 +97,18 @@ describe('FreeVpnState', () => {
 		expect(s.data).toBe(next);
 	});
 
+	it('a search that began or ended during a run re-reads the list: the status is there', async () => {
+		const at = (phase: 'queued' | 'running'): FreevpnState => ({ ...running, autoswap: [auto({ phase })] });
+		api.getState.mockResolvedValue(at('running'));
+		await started();
+		reads();
+		await event('freevpn.state');
+		expect(reads().tunnels).toBe(0);
+		api.getState.mockResolvedValue(at('queued'));
+		await event('freevpn.state');
+		expect(reads().tunnels).toBe(1);
+	});
+
 	it.each([
 		['done', done],
 		['unknown', parseState(STATE_UNKNOWN_SWAP)],
