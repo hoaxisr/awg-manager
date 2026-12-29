@@ -1,12 +1,14 @@
 // Вид экрана маршрутизации — чистые функции от снимков состояния, модели, узлов движка и туннелей ядра.
-// Слов здесь нет: виды и числа, слова — в компонентах.
+// Слов здесь нет (кроме имени неизвестного прокси): виды и числа, слова — в компонентах.
+// `tunnels` — туннели и прокси (`withProxies`).
+import { m } from '$lib/i18n';
 import type { CoreTunnel, Group, Model, Nodes, Rule, RuleSet, ShoesState, Target } from './api';
 import { ruleIcons } from './icons';
 import { groupTunnels, listUsers, memberKey, noTarget, proxyOf, type Draft } from './model';
 
 export type Mode = 'off' | 'busy' | 'starting' | 'on' | 'failed' | 'noEngine';
 
-export type TunnelUse = 'ok' | 'starting' | 'stopped' | 'failed' | 'deleted' | 'unknown';
+export type TunnelUse = 'ok' | 'starting' | 'stopped' | 'failed' | 'deleted' | 'unknown' | 'off';
 
 export interface TunnelView {
 	kind: 'tunnel';
@@ -49,8 +51,9 @@ export function mode(s: ShoesState): Mode {
  * подключается. `external` — интерфейс поднят не ядром, но работает.
  */
 export function tunnelUse(id: string, s: ShoesState | null, tunnels: CoreTunnel[] | null): TunnelUse {
-	if (proxyOf(id) !== null) return 'unknown';
 	const known = tunnels?.find((t) => t.id === id);
+	// О прокси известно только, есть ли он и включён ли.
+	if (proxyOf(id) !== null) return !tunnels ? 'unknown' : !known ? 'deleted' : known.enabled ? 'unknown' : 'off';
 	if (tunnels && !known) return 'deleted';
 	const cut = s?.unavailableTunnels.includes(id);
 	if (!known) return cut ? 'failed' : 'unknown';
@@ -87,7 +90,7 @@ const namedTunnels = (m: Model) =>
 	[...m.rules.map((r) => r.target), m.fallback].flatMap((t) => (typeof t === 'object' && 'tunnel' in t && !noTarget(t) ? [t.tunnel] : []));
 
 export function tunnelName(id: string, tunnels: CoreTunnel[] | null): string {
-	return tunnels?.find((t) => t.id === id)?.name ?? proxyOf(id) ?? id;
+	return tunnels?.find((t) => t.id === id)?.name ?? (proxyOf(id) === null ? id : m.m_shoes_proxy_unnamed());
 }
 
 export function titleOf(x: { tag: string; title?: string }): string {
@@ -98,7 +101,11 @@ export function titleOf(x: { tag: string; title?: string }): string {
 const answering = (s: ShoesState | null, nodes: Nodes | null) => (s?.ready === false ? null : nodes);
 
 export function tunnelView(id: string, s: ShoesState | null, nodes: Nodes | null, tunnels: CoreTunnel[] | null): TunnelView {
-	const delayMs = answering(s, nodes)?.tunnels.find((t) => t.id === id)?.delayMs ?? null;
+	const answer = answering(s, nodes);
+	const proxy = proxyOf(id);
+	const node = answer?.proxies.find((p) => p.id === proxy);
+	const delayMs =
+		(proxy === null ? answer?.tunnels.find((t) => t.id === id) : node?.nodes.find((n) => n.key === node.now))?.delayMs ?? null;
 	return { kind: 'tunnel', id, name: tunnelName(id, tunnels), use: tunnelUse(id, s, tunnels), delayMs };
 }
 
@@ -202,10 +209,15 @@ export function delayTargets(m: Model): string[] {
 	return [...new Set([...namedTunnels(m), ...members(false), ...via])].filter((id) => !checked.has(id));
 }
 
-/** Движок отвечает — туннель, через который группа идёт; нет — сохранённый выбор группы «вручную». */
+/** Узлы движка называют участника голым id: прокси отличается тем, что он есть в `nodes.proxies`. */
+export function engineKey(id: string, nodes: Nodes | null): string {
+	return nodes?.proxies.some((p) => p.id === id) ? memberKey({ proxy: id }) : id;
+}
+
+/** Движок отвечает — участник (`memberKey`), через который группа идёт; нет — сохранённый выбор группы «вручную». */
 export function groupNow(g: Group, s: ShoesState | null, nodes: Nodes | null): { tunnel: string | null; live: boolean } {
 	const node = answering(s, nodes)?.groups.find((n) => n.tag === g.tag);
-	if (node) return { tunnel: node.now, live: true };
+	if (node) return { tunnel: node.now === null ? null : engineKey(node.now, nodes), live: true };
 	const chosen = g.kind === 'selector' ? s?.choices[g.tag] : undefined;
 	return { tunnel: chosen ? memberKey(chosen) : null, live: false };
 }

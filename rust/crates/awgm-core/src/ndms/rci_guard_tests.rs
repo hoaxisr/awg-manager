@@ -11,7 +11,8 @@ fn rci_only_transport_connects_to_79() {
     let (mut found, mut saw_transport, mut saw_scgi) = (Vec::new(), false, false);
     for (rel, code) in crate::testutil::prod_sources() {
         for needle in ["TcpStream", "hyper::client", "LOCALHOST, 79)", "\"http://", "ndm.scgi.socket", "UnixStream::connect", "awgm_net::"] {
-            if !code.contains(needle) {
+            // `wgnl` — netlink к ядру Linux, TCP не открывает.
+            if !code.replace("awgm_net::wgnl", "").contains(needle) {
                 continue;
             }
             match (rel.as_str(), needle) {

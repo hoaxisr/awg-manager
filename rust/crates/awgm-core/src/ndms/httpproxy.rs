@@ -3,6 +3,8 @@
 
 use std::net::SocketAddrV4;
 
+pub use awgm_proto::ndns::KeenDns;
+use awgm_proto::ndns::keendns;
 use awgm_proto::publications::Label;
 use serde_json::{Value, json};
 
@@ -21,13 +23,6 @@ impl Record {
     pub fn public(&self) -> bool {
         self.raw["security-level"]["public"] == true
     }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct KeenDns {
-    /// `booked.domain`.
-    pub name: String,
-    pub direct: bool,
 }
 
 fn command(name: &Label, body: Value) -> Value {
@@ -72,12 +67,6 @@ pub fn matches(r: &Record, to: SocketAddrV4) -> bool {
         }
     }
     has(&r.raw, &b1(to)) && matches!(r.raw.get("auth"), None | Some(Value::Bool(false)))
-}
-
-/// Нет `booked` или `domain` — KeenDNS не настроен.
-pub fn keendns(ndns: &Value) -> Option<KeenDns> {
-    let s = |k: &str| ndns[k].as_str().map(str::trim).filter(|v| !v.is_empty());
-    Some(KeenDns { name: format!("{}.{}", s("booked")?, s("domain")?), direct: s("access") == Some("direct") })
 }
 
 /// Снятие отсутствующей записи (стенд 26.12): `no such proxy: "<имя>"` — исход тот же.

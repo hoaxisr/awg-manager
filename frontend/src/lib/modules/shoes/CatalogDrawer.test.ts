@@ -1,8 +1,9 @@
 import '@testing-library/jest-dom/vitest';
+import { tick as tickFocus } from 'svelte';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
 import type { CoreTunnel } from './api';
-import { CATALOG } from './catalog';
+import { CATALOG, POPULAR } from '$lib/components/routing/sets/sets';
 import CatalogDrawer from './CatalogDrawer.svelte';
 import { model } from './fixtures.test-helper';
 
@@ -14,6 +15,7 @@ function show(changes: Record<string, unknown> = {}) {
 	return { ondone, ...render(CatalogDrawer, { props }) };
 }
 const add = () => screen.getByRole<HTMLButtonElement>('button', { name: 'Добавить' });
+const unfold = () => fireEvent.click(screen.getByRole('button', { name: /^Все наборы/ }));
 const box = (name: string) => screen.getByLabelText<HTMLInputElement>(name);
 const tick = (name: string) => fireEvent.click(box(name));
 const pick = async (name: string, option: string) => {
@@ -41,6 +43,7 @@ describe('shoes ready sets window', () => {
 
 	it('a covered set is disabled while its composite is chosen', async () => {
 		const { ondone } = show();
+		await unfold();
 		await tick('YouTube');
 		await tick('Google');
 		expect(box('YouTube')).toBeDisabled();
@@ -65,16 +68,31 @@ describe('shoes ready sets window', () => {
 		expect(ondone.mock.calls[0][0]).toEqual(['telegram']);
 	});
 
-	it('what is blocked is apart from what is restricted', () => {
+	it('the blocking set says how it is blocked, except in the lists of a rule', () => {
 		show();
+		expect(box('Реклама и трекеры')).toHaveAccessibleDescription('Заблокируется отдельным правилом');
+		cleanup();
+		show({ listsOnly: true });
+		expect(box('Реклама и трекеры')).not.toHaveAccessibleDescription();
+	});
+
+	it('opening the window puts the focus inside it, not into the search', async () => {
+		show();
+		// Окно забирает фокус после отрисовки.
+		await tickFocus();
+		expect(screen.getByRole('dialog')).toContainElement(document.activeElement as HTMLElement);
+		expect(document.activeElement).not.toBe(screen.getByLabelText('Найти набор'));
+	});
+
+	it('what is blocked is apart from what is restricted', async () => {
+		show();
+		await unfold();
 		const names = (title: string) =>
 			[...screen.getByRole('group', { name: title }).querySelectorAll('input')].map((x) => x.labels![0].textContent!.trim());
-		expect(names('Реклама')).toEqual([expect.stringMatching(/^Реклама и трекеры/)]);
-		expect(names('Ограничения')).toEqual([
-			'Для взрослых (18+)',
-			expect.stringMatching(/^Заблокировано в России/),
-			'Недоступно из России',
-		]);
+		// Реклама и «Заблокировано в России» — из частых; в разделах они не повторяются.
+		expect(names('Часто выбирают').slice(-2)).toEqual([expect.stringMatching(/^Заблокировано в России/), expect.stringMatching(/^Реклама и трекеры/)]);
+		expect(names('Ограничения')).toEqual(['Для взрослых (18+)', 'Недоступно из России']);
+		expect(screen.queryByRole('group', { name: 'Реклама' })).toBeNull();
 	});
 
 	it('search keeps what is ticked and hides empty headings', async () => {
@@ -82,11 +100,11 @@ describe('shoes ready sets window', () => {
 		await tick('Telegram');
 		await fireEvent.input(screen.getByLabelText('Найти набор'), { target: { value: 'NETF' } });
 		expect(screen.getAllByRole('checkbox')).toHaveLength(1);
-		expect(screen.getAllByRole('heading', { level: 3 }).map((h) => h.textContent)).toEqual(['Готовые наборы', 'Видео и музыка']);
+		expect(screen.getAllByRole('heading', { level: 3 }).map((h) => h.textContent)).toEqual(['Готовые наборы', 'Часто выбирают']);
 		await fireEvent.input(screen.getByLabelText('Найти набор'), { target: { value: 'нет такого' } });
 		expect(screen.getByText('Ничего не нашлось')).toBeInTheDocument();
 		await fireEvent.input(screen.getByLabelText('Найти набор'), { target: { value: '' } });
-		expect(screen.getAllByRole('checkbox')).toHaveLength(CATALOG.length);
+		expect(screen.getAllByRole('checkbox')).toHaveLength(POPULAR.length);
 		expect(box('Telegram')).toBeChecked();
 	});
 

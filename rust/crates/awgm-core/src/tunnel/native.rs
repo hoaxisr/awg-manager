@@ -2,6 +2,7 @@
 //! `.conf`; устройство `nwgN` ведёт NDMS сам, ядру — только `wg set` для IPv6-endpoint.
 //! Команды — через `Op` kernel-бэкенда: отчёт знает, что ушло (`Sent`).
 
+use awgm_proto::asc;
 use std::net::{IpAddr, SocketAddr};
 
 use serde_json::Value;
@@ -16,10 +17,9 @@ use super::record::{self, Backend, Tunnel, TunnelId};
 use super::route;
 use super::world::{Report, World};
 use crate::ndms::facade::{CreateError, Created};
-use crate::ndms::forms;
 use crate::ndms::ifaces::Iface;
 use crate::ndms::write::{WriteError, tolerate_none};
-use crate::sys::wgnl::Family;
+use awgm_net::wgnl::Family;
 
 mod edit;
 
@@ -298,7 +298,7 @@ async fn start_steps(op: &mut Op<'_>, via: Option<&str>, applied: &mut Option<Tu
     let Some(proof) = record::enabled_proof(&w.store.get(), op.id) else { return Ok(Started::Withdrawn) };
     let i = t.interface();
     let key = &t.peer().public_key;
-    let mut cmds = vec![match conf::asc(&i.awg) {
+    let mut cmds = vec![match asc::body(&i.awg) {
         Some(p) => own.asc(p),
         // Снятие отсутствующего тихо (стенд 5.02.C.2): прежний ASC не переживёт старт.
         None => own.no_asc(),
@@ -409,7 +409,7 @@ mod tests {
     use crate::ndms::hooks::SPOOL_FILE;
     use crate::ndms::save::{SAVE_FALLBACK, SAVE_MAX_WAIT, SAVE_WINDOW};
     use crate::sys::exec::{Recorder, Reply as Run, WG};
-    use crate::sys::wgnl::{FakeWg, PeerStat};
+    use awgm_net::wgnl::{FakeWg, PeerStat};
     use crate::testutil::{FakeNdms, Reply, TmpDir};
     use crate::tunnel::link::Link;
     use crate::tunnel::record::{self, Backend, PeerEdit, TunnelCreate, TunnelEdit, WanRef, sample};

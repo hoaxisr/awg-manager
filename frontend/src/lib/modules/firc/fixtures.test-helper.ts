@@ -107,11 +107,11 @@ export function live(id: string, over: Partial<TunnelLive> = {}): TunnelLive {
 
 export const node = (name: string, state: TunnelNode['state'], over: Partial<TunnelNode> = {}): TunnelNode => ({ key: name, name, state, ...over });
 
-/** Каталог готовых списков: у `hoaxisr` не всё из того, что есть у `sagernet`. */
+/** Каталог роутера: адреса — настоящие, по ним узнаются готовые наборы. */
 export const catalog = (): Catalog => ({
 	sources: [
-		{ id: 'sagernet', url: 'https://s.example/geosite-{}.srs', names: ['netflix', 'spotify', 'anthropic', 'category-ads-all', 'habr'] },
-		{ id: 'hoaxisr', url: 'https://h.example/srs/{}.srs', names: ['netflix', 'youtube', 'rkn'] },
+		{ id: 'sagernet', url: 'https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-{}.srs', names: ['netflix', 'spotify', 'anthropic', 'category-ads-all', 'habr'] },
+		{ id: 'hoaxisr', url: 'https://raw.githubusercontent.com/hoaxisr/rulesets/master/srs/{}.srs', names: ['netflix', 'youtube', 'rkn'] },
 	],
 });
 

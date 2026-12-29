@@ -2,10 +2,10 @@
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
+use awgm_proto::keys::public_key;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as B64_STD;
 use serde::Deserialize;
-use x25519_dalek::{PublicKey as X25519PublicKey, StaticSecret as X25519StaticSecret};
 
 use crate::error::FreeVpnError;
 
@@ -18,12 +18,7 @@ mod registration;
 pub(crate) use registration::{parse_registration_response_with_patch, parse_rotation_account_response, preliminary_registration_account, registration_status};
 
 pub fn keypair_from_secret_bytes(secret_bytes: [u8; 32]) -> (String, String) {
-    let secret = X25519StaticSecret::from(secret_bytes);
-    let public = X25519PublicKey::from(&secret);
-    (
-        B64_STD.encode(secret.to_bytes()),
-        B64_STD.encode(public.to_bytes()),
-    )
+    (B64_STD.encode(secret_bytes), B64_STD.encode(public_key(secret_bytes)))
 }
 
 pub fn public_key_of(priv_b64: &str) -> Result<String, FreeVpnError> {
@@ -32,9 +27,7 @@ pub fn public_key_of(priv_b64: &str) -> Result<String, FreeVpnError> {
     let bytes: [u8; 32] = raw
         .try_into()
         .map_err(|_| FreeVpnError::InvalidInput("некорректный приватный ключ".to_owned()))?;
-    let secret = X25519StaticSecret::from(bytes);
-    let public = X25519PublicKey::from(&secret);
-    Ok(B64_STD.encode(public.to_bytes()))
+    Ok(B64_STD.encode(public_key(bytes)))
 }
 
 pub fn canonical_base64(input: &str, expected_len: usize) -> Option<String> {

@@ -7,6 +7,8 @@ mod forms;
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
+pub use awgm_proto::ndms::peer::{Psk, peer_connect, peer_full, peer_new, peer_no};
+use awgm_proto::ndms::peer::{keepalive, nets};
 use serde_json::{Value, json};
 
 use super::link::{self, Link};
@@ -143,21 +145,11 @@ impl OwnedIface {
 }
 
 // Построители пира: id интерфейса не несут — в тело попадают только через
-// `OwnedIface::peer`. `comment` пира не переносим: импорт оставляет его пустым,
-// стирать нечего (rci B8, стенд 5.02.C.2).
+// `OwnedIface::peer`. `comment` пира туннеля не переносим: импорт оставляет его пустым,
+// стирать нечего (rci B8, стенд 5.02.C.2). Общие с сервером формы — `awgm_proto::ndms::peer`.
 
 pub fn peer_endpoint(key: &str, endpoint: &str) -> Value {
     json!({"key": key, "endpoint": {"address": endpoint}})
-}
-
-/// `via: None` — через любой WAN (`"connect":true`).
-pub fn peer_connect(key: &str, via: Option<&str>) -> Value {
-    let connect = via.map_or(json!(true), |v| json!({"via": v}));
-    json!({"key": key, "connect": connect})
-}
-
-pub fn peer_no(key: &str) -> Value {
-    json!({"key": key, "no": true})
 }
 
 /// Только keepalive (стенд 5.02.C.2, `peer_keepalive_on`/`_off`): импорт ставит 15 и при
@@ -173,53 +165,6 @@ pub fn peer_allow_no(key: &str, (address, mask): &(String, String)) -> Value {
     json!({"key": key, "allow-ips": [{"address": address, "mask": mask, "no": true}]})
 }
 
-/// `None` — выключить: `{"no":true}`, ноль значением прошивка отвергает (rci B10).
-/// NDMS принимает интервал только числом (стенд 5.02.C.2); диапазон AWG 3.0 `A-B` —
-/// нижней границей, паритет с 2.x (`types.go` `Effective`).
-fn keepalive(v: Option<&str>) -> Value {
-    match v {
-        None => json!({"no": true}),
-        Some(v) => {
-            let low = v.split_once('-').map_or(v, |(a, _)| a);
-            // Инвариант: запись проверяет keepalive (`N` | `A-B`, 1..65535, задача 3).
-            let n: u16 = low.parse().expect("keepalive проверен записью");
-            json!({"interval": n})
-        }
-    }
-}
-
-/// PSK пира в полной правке: поле пира в RCI инкрементальное — без поля прежний ключ
-/// остаётся, снять — только `{"no":true}` (стенд 5.02.C.2, 21.12).
-#[derive(Debug, Clone, Copy)]
-pub enum Psk<'a> {
-    Keep,
-    Set(&'a str),
-    Remove,
-}
-
-/// `allowed` — пары (адрес, маска). `endpoint: None` — поле не шлётся: у пира остаётся
-/// прежний адрес (поле инкрементальное), резолв не нужен.
-pub fn peer_full(key: &str, psk: Psk<'_>, endpoint: Option<&str>, allowed: &[(String, String)], ka: Option<&str>) -> Value {
-    let mut p = peer_new(key, psk, endpoint);
-    p["allow-ips"] = nets(allowed);
-    p["keepalive-interval"] = keepalive(ka);
-    p
-}
-
-/// Новый пир без сетей и keepalive: они — вторым запросом (`peer_nets`).
-pub fn peer_new(key: &str, psk: Psk<'_>, endpoint: Option<&str>) -> Value {
-    let mut p = json!({"key": key});
-    if let Some(e) = endpoint {
-        p["endpoint"] = json!({"address": e});
-    }
-    match psk {
-        Psk::Keep => {}
-        Psk::Set(k) => p["preshared-key"] = json!(k),
-        Psk::Remove => p["preshared-key"] = json!({"no": true}),
-    }
-    p
-}
-
 /// Сети и keepalive нового пира. `ka: None` — поля нет: у нового пира снимать нечего.
 pub fn peer_nets(key: &str, allowed: &[(String, String)], ka: Option<&str>) -> Value {
     let mut p = json!({"key": key, "allow-ips": nets(allowed)});
@@ -227,10 +172,6 @@ pub fn peer_nets(key: &str, allowed: &[(String, String)], ka: Option<&str>) -> V
         p["keepalive-interval"] = keepalive(ka);
     }
     p
-}
-
-fn nets(allowed: &[(String, String)]) -> Value {
-    allowed.iter().map(|(a, m)| json!({"address": a, "mask": m})).collect()
 }
 
 #[cfg(test)]
@@ -286,9 +227,9 @@ mod tests {
             ("no_asc", forms::no_asc(N)),
             ("private_key", forms::private_key(N, K)),
             ("peer_endpoint", forms::peer(N, peer_endpoint(K, ep))),
-            ("peer_connect_via", forms::peer(N, peer_connect(K, Some("PPPoE0")))),
-            ("peer_connect_true", forms::peer(N, peer_connect(K, None))),
-            ("peer_full", forms::peer(N, peer_full(K, Psk::Set(K), Some(ep), &allowed, Some("25")))),
+            ("peer_connect_via", forms::peer(N, peer_connect(K, Some("PPPoE0"), None))),
+            ("peer_connect_true", forms::peer(N, peer_connect(K, None, None))),
+            ("peer_full", forms::peer(N, peer_full(K, Psk::Set(K), Some(ep), &allowed, Some("25"), None))),
             ("ip_global", forms::ip_global(N)),
             ("no_ip_global", forms::no_ip_global(N)),
             ("name_server", forms::name_server(N, ns, false)),
@@ -312,21 +253,21 @@ mod tests {
         for (name, psk) in [("psk_set", Psk::Set(K)), ("psk_no", Psk::Remove)] {
             let snap = &fixture_body(&fixture, name)["interface"][N]["wireguard"]["peer"][0];
             assert_eq!(snap["key"], json!(K), "{name}");
-            let full = peer_full(K, psk, Some(ep), &allowed, None);
+            let full = peer_full(K, psk, Some(ep), &allowed, None, None);
             assert_eq!(full["preshared-key"], snap["preshared-key"], "{name}");
         }
-        assert!(peer_full(K, Psk::Keep, Some(ep), &allowed, None).get("preshared-key").is_none());
+        assert!(peer_full(K, Psk::Keep, Some(ep), &allowed, None, None).get("preshared-key").is_none());
         // keepalive: со стенда сняты частичные правки пира; `peer_full` несёт то же поле.
         for (name, ka) in [("peer_keepalive_on", Some("25")), ("peer_keepalive_off", None)] {
             let snap = &fixture_body(&fixture, name)["interface"][N]["wireguard"]["peer"][0];
             assert_eq!(snap["key"], json!(K), "{name}");
-            assert_eq!(peer_full(K, Psk::Keep, None, &allowed, ka)["keepalive-interval"], snap["keepalive-interval"], "{name}");
+            assert_eq!(peer_full(K, Psk::Keep, None, &allowed, ka, None)["keepalive-interval"], snap["keepalive-interval"], "{name}");
             assert_eq!(forms::peer(N, peer_keepalive(K, ka)), fixture_body(&fixture, name), "{name}");
         }
         // Без endpoint — поля нет (прежний ключ, R2).
-        assert!(peer_full(K, Psk::Keep, None, &allowed, None).get("endpoint").is_none());
+        assert!(peer_full(K, Psk::Keep, None, &allowed, None, None).get("endpoint").is_none());
         // Смена ключа пира — один батч: снять старого, создать нового (Р14, B13).
-        let swap = json!([forms::peer(N, peer_no(K)), forms::peer(N, peer_full(K, Psk::Keep, Some(ep), &allowed, None))]);
+        let swap = json!([forms::peer(N, peer_no(K)), forms::peer(N, peer_full(K, Psk::Keep, Some(ep), &allowed, None, None))]);
         assert_eq!(swap, fixture_body(&fixture, "peer_swap"), "peer_swap");
         // Обратно: каждая снятая форма покрыта — фикстура не расходится с таблицей молча.
         let mut covered: BTreeSet<&str> = ours.iter().map(|(n, _)| *n).collect();
@@ -337,20 +278,6 @@ mod tests {
         let replies: Value = serde_json::from_str(REPLIES).unwrap();
         let key = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
         assert_eq!(forms::peer(N, peer_no(key)), fixture_body(&replies, "peer_no_absent"));
-    }
-
-    // Мутация: `interval: 0` вместо `no` → красный.
-    #[test]
-    fn rci_b10_keepalive_off_is_no_form() {
-        let p = peer_full(K, Psk::Keep, None, &[], None);
-        assert_eq!(p["keepalive-interval"], json!({"no": true}));
-        assert!(!p.to_string().contains("\"interval\""), "{p}");
-    }
-
-    #[test]
-    fn rci_b10_keepalive_range_sent_as_lower_bound() {
-        // NDMS принимает интервал числом; диапазон AWG 3.0 — нижней границей (как 2.x).
-        assert_eq!(peer_full(K, Psk::Keep, None, &[], Some("20-30"))["keepalive-interval"], json!({"interval": 20}));
     }
 
     #[test]

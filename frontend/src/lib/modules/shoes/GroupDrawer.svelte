@@ -9,9 +9,9 @@
 	import Notice from '$lib/components/routing/Notice.svelte';
 	import type { CoreTunnel, Group, Model, ShoesState } from './api';
 	import { SET_ICONS } from './icons';
-	import { groupUsers, memberKey, memberOf, newTag } from './model';
-	import { tunnelIds } from './view';
-	import { KINDS, rulesText, tunnelLabel } from './words';
+	import { groupUsers, memberKey, memberOf, newTag, proxyOf } from './model';
+	import { tunnelIds, tunnelUse } from './view';
+	import { KINDS, placesText, tunnelLabel } from './words';
 
 	interface Props {
 		/** `null` — новая. */
@@ -52,6 +52,8 @@
 		return [...order.filter((id) => known.includes(id)), ...known.filter((id) => !order.includes(id))];
 	});
 	const chosen = $derived(ids.filter((id) => members.includes(id)));
+	const proxied = $derived(ids.some((id) => proxyOf(id) !== null));
+	const gone = $derived(chosen.some((id) => proxyOf(id) !== null && tunnelUse(id, s, tunnels) === 'deleted'));
 
 	// Названия у группы могло и не быть: задана не здесь. Тогда его и не требуем.
 	const named = $derived(title.trim() !== '' || (from !== null && from.title === undefined));
@@ -74,12 +76,7 @@
 
 	const users = $derived(from ? groupUsers(model, from.tag) : { rules: [], fallback: false });
 	const used = $derived(users.rules.length > 0 || users.fallback);
-	const places = $derived(
-		[
-			...(users.rules.length > 0 ? [rulesText(users.rules)] : []),
-			...(users.fallback ? [m.m_shoes_quoted({ name: m.m_shoes_rule_rest() })] : []),
-		].join(', '),
-	);
+	const places = $derived(placesText(model, users));
 
 	function done() {
 		ondone(from ? next : { ...next, tag: newTag('group', model.groups.map((g) => g.tag)) });
@@ -133,12 +130,13 @@
 		fullWidth
 	/>
 	<div>
-		<h3>{m.m_shoes_target_tunnels()}</h3>
+		<h3>{proxied ? m.m_shoes_group_members() : m.m_shoes_target_tunnels()}</h3>
 		<ul bind:this={list}>
 			{#each ids as id, i (id)}
 				{@const label = tunnelLabel(id, s, tunnels)}
 				<li>
 					<span class="pick"><Checkbox {label} checked={members.includes(id)} onchange={(on) => toggle(id, on)} /></span>
+					{#if proxyOf(id) !== null}<small>{m.m_shoes_proxy_mark()}</small>{/if}
 					<MoveButtons
 						up={m.m_shoes_member_up({ name: label })}
 						down={m.m_shoes_member_down({ name: label })}
@@ -149,7 +147,8 @@
 				</li>
 			{/each}
 		</ul>
-		{#if tunnels?.length === 0}
+		{#if gone}<Notice tone="warn" text={m.m_shoes_proxy_member_gone()}>{m.m_shoes_proxy_member_gone_title()}</Notice>{/if}
+		{#if tunnels?.every((t) => proxyOf(t.id) !== null)}
 			<div class="kv-links"><a href="/tunnels">{m.m_shoes_tunnel_create()}</a></div>
 		{/if}
 	</div>
@@ -183,5 +182,10 @@
 	.pick {
 		flex: 1;
 		min-width: 0;
+	}
+
+	small {
+		font-size: 13px;
+		color: var(--color-text-muted);
 	}
 </style>

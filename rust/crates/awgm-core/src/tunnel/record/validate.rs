@@ -1,6 +1,7 @@
 //! Проверка значений записи и связи с родителем.
 
 use super::*;
+use awgm_proto::keys::{base64, is_key, key_bytes, public_key as public};
 use super::edit::record;
 
 /// Проверки значений записи — общие для `create` и `edit`.
@@ -110,41 +111,10 @@ pub(super) fn check_parent_owner(r: &Records, wan: &WanRef, by: Option<&ModuleNa
     }
 }
 
-/// Ключ WireGuard: каноничный base64 от 32 байт (43 символа и `=`; в последнем символе
-/// данных младшие 2 бита — заполнение, нули).
-pub(in crate::tunnel) fn is_key(s: &str) -> bool {
-    key_bytes(s).is_some()
-}
-
-fn key_bytes(s: &str) -> Option<[u8; 32]> {
-    let val = |c: u8| match c {
-        b'A'..=b'Z' => Some(c - b'A'),
-        b'a'..=b'z' => Some(c - b'a' + 26),
-        b'0'..=b'9' => Some(c - b'0' + 52),
-        b'+' => Some(62),
-        b'/' => Some(63),
-        _ => None,
-    };
-    let b: &[u8; 44] = s.as_bytes().try_into().ok()?;
-    let (mut key, mut n, mut acc, mut bits) = ([0; 32], 0, 0u32, 0);
-    for &c in &b[..43] {
-        acc = acc << 6 | u32::from(val(c)?);
-        bits += 6;
-        if bits >= 8 {
-            bits -= 8;
-            key[n] = (acc >> bits) as u8;
-            n += 1;
-        }
-    }
-    // 43 знака — 258 бит: последние два — нули.
-    (b[43] == b'=' && acc & 3 == 0).then_some(key)
-}
-
 /// Открытый ключ интерфейса (R036). Запись проверена (`check`): `None` — только у правленной
 /// руками.
 pub fn public_key(i: &AwgInterface) -> Option<String> {
-    let secret = StaticSecret::from(key_bytes(&i.private_key)?);
-    Some(forms::base64(PublicKey::from(&secret).as_bytes()))
+    Some(base64(&public(key_bytes(&i.private_key)?)))
 }
 
 /// Десятичное число без ведущих нулей ("0" — можно).
