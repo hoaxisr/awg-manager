@@ -183,3 +183,28 @@ async fn coresock_ifaces_report_global() {
     let global = |id: &str| list.iter().find(|i| i.id == id).unwrap().global;
     assert_eq!((global("Wireguard5"), global("Wireguard6")), (true, false));
 }
+
+// Описание своего интерфейса: один POST с новым текстом и прежней меткой; чужой, отсутствующий
+// и негодный текст — без POST. Мутации: метка с другим `ownId`; не сверять владельца;
+// отсутствующий — писать; не проверять текст — красный.
+#[tokio::test]
+async fn coresock_describe_keeps_label() {
+    let f = FakeNdms::start(KN1810).await;
+    f.set_iface("Wireguard5", json!({"description": "старое [awgm:hello/srv-1]"}));
+    f.set_iface("Wireguard6", json!({"description": "чужое [awgm:other/srv-1]"}));
+    let c = cx_on(f, None, mods()).await;
+    let long = "x".repeat(DESCRIPTION_MAX);
+    for (id, text, want) in [
+        ("Wireguard6", "новое", (403, "not_owned")),
+        ("Wireguard9", "новое", (404, "not_found")),
+        ("Wireguard5", long.as_str(), (400, "invalid_body")),
+        ("Wireguard5", "a [awgm:other/x]", (400, "invalid_body")),
+        ("Wireguard5", "a\nb", (400, "invalid_body")),
+    ] {
+        let (s, v) = c.call("PUT", &format!("/ndms/interfaces/{id}/description"), "hello", json!({"description": text})).await;
+        assert_eq!((s, err(&v)), want, "{id} {text:?}: {v}");
+    }
+    assert_eq!(cmds(&c.f), Vec::<Value>::new());
+    c.core("hello").ndms_describe_iface("Wireguard5", "Дом").await.unwrap();
+    assert_eq!(cmds(&c.f), vec![forms::describe("Wireguard5", "Дом [awgm:hello/srv-1]")]);
+}

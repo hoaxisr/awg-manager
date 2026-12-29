@@ -1,6 +1,7 @@
 //! Сервер `core.sock` для модулей (MODULES.md §1–2): опознание по `Awgm-Module` и pid
 //! соединения (`SO_PEERCRED`), права из манифеста (`Granted`), ручки туннелей, событий и NDMS.
 
+mod describe;
 mod ifaces;
 
 use std::collections::{HashSet, VecDeque};
@@ -103,6 +104,7 @@ pub fn router(s: CoreSock) -> Router {
         .route("/ndms/interfaces", get(ifaces::list).post(iface_create))
         .route("/ndms/interfaces/{id}", delete(iface_remove))
         .route("/ndms/interfaces/{id}/acl", put(iface_acl))
+        .route("/ndms/interfaces/{id}/description", put(describe::put))
         .route("/ndms/rci/{*path}", get(rci_read))
         .route("/ndms/write", post(ndms_write))
         .fallback(|| async { ApiError::new(Code::NotFound, "нет такого пути") })
@@ -456,7 +458,7 @@ mod tests {
     use awgm_proto::SUN_PATH_MAX;
     use awgm_proto::core::{Core, CoreError, Events};
     use awgm_proto::events::ModuleState;
-    use awgm_proto::ndms::{AclPair, IfaceClass};
+    use awgm_proto::ndms::{AclPair, DESCRIPTION_MAX, IfaceClass};
     use awgm_proto::publications::{Label, PublicationState, Route};
     use awgm_proto::tunnel::TunnelId;
     use axum::body::Bytes;

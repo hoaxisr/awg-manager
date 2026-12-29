@@ -73,6 +73,13 @@ pub struct CreatedIface {
     pub kernel: String,
 }
 
+/// Тело `PUT /ndms/interfaces/{id}/description`: текст без метки — метку ядро сохраняет свою.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DescribeIface {
+    pub description: String,
+}
+
 /// Пара «откуда — куда» списка доступа интерфейса: IPv4 CIDR без битов узла.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
