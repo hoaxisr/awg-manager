@@ -83,7 +83,7 @@ describe('прокси shoes', () => {
 		saved = proxy({ nodes: NODES, pick: 'fastest' });
 		await open(One, ON, [saved]);
 		expect(screen.queryByRole('button', { name: 'DE-1' })).toBeNull();
-		await press(m.m_shoes_proxy_pick_first());
+		await press(m.m_proxy_select_order());
 		await press(m.m_shoes_proxy_pick_manual());
 		expect(h.updateProxy).toHaveBeenLastCalledWith('p1', { pick: 'manual' });
 	});

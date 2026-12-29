@@ -67,6 +67,7 @@ fn b73_the_answer_has_no_secret() {
                 node("s2", "NL-1", "hysteria2", json!({"server": "192.0.2.8", "enabled": false})),
                 node("s2", "ss", "ss", json!({"unsupported": "bad_link"}))
             ],
+            "nodeOrder": [],
             "usedIn": {"rules": [], "groups": [], "fallback": true}
         })
     );

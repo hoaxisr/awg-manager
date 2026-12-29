@@ -10,6 +10,7 @@
 	import { m } from '$lib/i18n';
 	import { serverNow } from '$lib/utils/serverClock';
 	import type { Pick, Proxy } from './api';
+	import { nodeOrderOf } from './nodeOrderOf';
 	import DeleteProxy from './DeleteProxy.svelte';
 	import { probeKey, type ProxyPageStore } from './page.svelte';
 	import { answerOf, badgeOf, cardOf, currentKey, nodeRows, sourceRows } from './rows';
@@ -88,6 +89,7 @@
 			probing={store.pending.has(`probe:${proxy.id}`)}
 			onprobe={(node) => void store.probe(proxy.id, node)}
 			onpick={proxy.pick === 'manual' ? (node) => void store.pickNode(proxy.id, node) : undefined}
+			order={proxy.pick === 'first' ? nodeOrderOf(store, proxy) : undefined}
 			ontoggle={(node, on) => void store.setNode(proxy.id, node, on)}
 		/>
 	{/snippet}
@@ -98,7 +100,7 @@
 			options={[
 				{ value: 'manual', label: m.m_shoes_proxy_pick_manual() },
 				{ value: 'fastest', label: m.m_shoes_proxy_pick_fastest() },
-				{ value: 'first', label: m.m_shoes_proxy_pick_first() },
+				{ value: 'first', label: m.m_proxy_select_order() },
 			]}
 			onchange={(v) => void store.update(proxy.id, { pick: v as Pick })}
 		>

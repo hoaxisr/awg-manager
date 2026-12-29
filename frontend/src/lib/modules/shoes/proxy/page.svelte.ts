@@ -91,6 +91,7 @@ export class ProxyPageStore {
 	}
 
 	update = (id: string, edit: ProxyEdit) => this.run(`write:${id}`, () => updateProxy(id, edit));
+	pin = (id: string, nodeOrder: string[]) => this.run(`pin:${id}`, () => updateProxy(id, { nodeOrder }));
 	remove = (id: string) => this.run(`write:${id}`, () => removeProxy(id));
 	pickNode = (id: string, node: string) => this.run(`pick:${id}`, () => selectNode(id, node));
 	setNode = (id: string, node: string, on: boolean) => this.run(`node:${id}:${node}`, () => setNode(id, node, on));

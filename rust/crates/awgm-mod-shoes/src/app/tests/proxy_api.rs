@@ -31,7 +31,7 @@ async fn b74_a_proxy_is_made_edited_and_removed() {
     let (status, made) = h.api("POST", "proxies", json!({"title": " One ", "icon": "globe"})).await;
     assert_eq!(status, 201, "{made}");
     let want = json!({"id": made["id"], "title": "One", "icon": "globe", "enabled": true,
-        "pick": "manual", "uplink": null, "chosen": null, "sources": [], "nodes": [],
+        "pick": "manual", "uplink": null, "chosen": null, "sources": [], "nodes": [], "nodeOrder": [],
         "usedIn": {"rules": [], "groups": [], "fallback": false}});
     assert_eq!(made, want);
     assert_eq!(h.published.recv().await.expect("published"), manager::PROXIES);

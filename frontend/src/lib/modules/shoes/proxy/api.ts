@@ -104,6 +104,8 @@ export interface Proxy {
 	chosen: string | null;
 	sources: Source[];
 	nodes: Node[];
+	/** Закреплённые человеком; `nodes` уже в этом порядке. */
+	nodeOrder: string[];
 	usedIn: UsedIn;
 }
 
@@ -118,6 +120,8 @@ export interface ProxyEdit {
 	uplink?: string | null;
 	/** Новое место в списке, с нуля. */
 	order?: number;
+	/** Закреплённые узлы целиком. */
+	nodeOrder?: string[];
 }
 
 export interface Header {
