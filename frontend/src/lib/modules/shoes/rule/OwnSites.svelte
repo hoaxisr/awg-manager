@@ -3,7 +3,7 @@
 	import { tick } from 'svelte';
 	import { X } from 'lucide-svelte';
 	import PageCard from '$lib/components/routing/PageCard.svelte';
-	import { Button, Input } from '$lib/components/ui';
+	import { Button, FieldRow, Input } from '$lib/components/ui';
 	import { m } from '$lib/i18n';
 	import { fieldErrors } from '../words';
 	import type { RuleDraft } from './ruleDraft.svelte';
@@ -11,7 +11,7 @@
 	let { draft }: { draft: RuleDraft } = $props();
 
 	/** Столько меток показывается сразу. */
-	const SHOWN = 100;
+	const SHOWN = 30;
 	let shown = $state(SHOWN);
 	/** Поля, из которых уже ушли: в недописанной строке ошибку не ищем. */
 	let left = $state({ entry: false, bulk: false, exact: false });
@@ -65,8 +65,7 @@
 		{/snippet}
 
 		{#if draft.bulk === null}
-			<form
-				class="add"
+			<FieldRow
 				novalidate
 				onsubmit={(e) => {
 					e.preventDefault();
@@ -87,7 +86,7 @@
 					fullWidth
 				/>
 				<Button size="md" type="submit">{m.common_add()}</Button>
-			</form>
+			</FieldRow>
 			{#if labels.length > 0}
 				<ul>
 					{#each labels.slice(0, shown) as { value, list }, i (list + value)}
@@ -133,21 +132,6 @@
 </div>
 
 <style>
-	.add {
-		display: flex;
-		align-items: flex-start;
-		gap: 8px;
-	}
-
-	.add > :global(:first-child) {
-		flex: 1;
-		min-width: 0;
-	}
-
-	.add :global(.btn) {
-		flex: none;
-	}
-
 	ul {
 		display: flex;
 		flex-wrap: wrap;

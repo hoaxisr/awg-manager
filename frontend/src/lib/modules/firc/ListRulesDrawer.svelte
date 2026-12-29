@@ -3,7 +3,7 @@
 	import { onMount } from 'svelte';
 	import Notice from '$lib/components/routing/Notice.svelte';
 	import { LoadingSpinner } from '$lib/components/layout';
-	import { Button, Dropdown, Input, SideDrawer, Toggle } from '$lib/components/ui';
+	import { Button, Dropdown, FieldRow, Input, SideDrawer, Toggle } from '$lib/components/ui';
 	import { m } from '$lib/i18n';
 	import { latest } from '$lib/utils/latest';
 	import { Request } from '$lib/utils/request.svelte';
@@ -66,10 +66,12 @@
 </script>
 
 <SideDrawer open title={listTitle(list.url)} onClose={onclose}>
-	<form onsubmit={find}>
+	<div class="search">
+		<FieldRow onsubmit={find}>
 		<Input type="search" ariaLabel={m.m_firc_list_search()} placeholder={m.m_firc_list_search()} bind:value={search} fullWidth />
-		<Button size="md" type="submit">{m.m_firc_list_find()}</Button>
-	</form>
+			<Button size="md" type="submit">{m.m_firc_list_find()}</Button>
+		</FieldRow>
+	</div>
 	{#if refusal}<Notice tone="error" details={refusal.details}>{refusal.text}</Notice>{/if}
 	{#if error}<Notice tone="error" details={errorView(error)?.details}>{m.m_firc_list_rules_failed()}</Notice>{/if}
 	{#if matched === null}
@@ -106,10 +108,7 @@
 </SideDrawer>
 
 <style>
-	form {
-		display: flex;
-		align-items: center;
-		gap: 10px;
+	.search {
 		margin-bottom: 12px;
 	}
 </style>
