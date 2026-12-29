@@ -1,8 +1,8 @@
 // Группы и подписи их целей: читаются при открытии, по `firc.data` и `firc.status` и после своей правки.
 import { list as listCoreTunnels, type Tunnel as CoreTunnel } from '$lib/api/tunnels';
-import { onResourceInvalidated } from '$lib/stores/storeRegistry';
 import { latest } from '$lib/utils/latest';
 import { listGroups, listInterfaces, listTunnels, patchOf, putGroup, putGroups, tunnelStates } from './groupsApi';
+import { onFircChange } from './resources';
 import type { Group, Iface, Tunnel, TunnelState } from './groupTypes';
 
 /** Набор групп сменился, пока переставляли: порядок не записан. */
@@ -45,11 +45,7 @@ export class GroupsStore {
 
 	start(): () => void {
 		void this.load();
-		const off = [
-			onResourceInvalidated('firc.data', () => void this.load()),
-			onResourceInvalidated('firc.status', () => void this.load()),
-		];
-		return () => off.forEach((stop) => stop());
+		return onFircChange(this.load);
 	}
 
 	async toggle(id: string, on: boolean): Promise<void> {

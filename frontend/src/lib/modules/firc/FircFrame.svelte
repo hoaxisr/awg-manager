@@ -17,7 +17,8 @@
 		description: string;
 		/** Выключатель и меню; без них — только состояние операции. */
 		bar?: boolean;
-		children: Snippet<[BarView]>;
+		/** Второй доводом — действия модуля: «Перезапустить» со страницы. */
+		children: Snippet<[BarView, FircStatusStore]>;
 	}
 
 	let { description, bar = false, children }: Props = $props();
@@ -99,7 +100,7 @@
 		{#if before}
 			<Notice tone="warn" details={before}>{m.m_firc_last_error()}</Notice>
 		{/if}
-		<div class="content">{@render children(view)}</div>
+		<div class="content">{@render children(view, store)}</div>
 	{/if}
 </PageContainer>
 
