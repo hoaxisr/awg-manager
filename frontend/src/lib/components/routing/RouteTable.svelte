@@ -16,7 +16,8 @@
 		pick?: { chosen: ReadonlySet<K>; onpick: (key: K, on: boolean) => void };
 		/** Галки и порядок — только на вид. */
 		readonly?: boolean;
-		onopen: (key: K) => void;
+		/** Без него название — не ссылка. */
+		onopen?: (key: K) => void;
 		/** `to` — новое место строки, с нуля. Без него порядка не видно. */
 		onmove?: (key: K, to: number) => void;
 		/** В конце строки. */
@@ -84,13 +85,15 @@
 				<td class="n">
 					{#if pick}
 						<Checkbox label={row.title} hideLabel checked={pick.chosen.has(row.key)} disabled={readonly} onchange={(on) => pick.onpick(row.key, on)} />
-					{:else}{i + 1}{/if}
+					{:else}{row.n ?? i + 1}{/if}
 				</td>
 				<td class="what">
 					<div class="cell" class:off={row.off}>
 						<IconStack names={row.icons} />
 						<div class="text">
-							<Button variant="link" onclick={() => onopen(row.key)}>{row.title}</Button>
+							{#if onopen}
+								<Button variant="link" onclick={() => onopen(row.key)}>{row.title}</Button>
+							{:else}<span>{row.title}</span>{/if}
 							{#if row.note}<small>{row.note}</small>{/if}
 							{#if row.bad}<small class="bad">{row.bad}</small>{/if}
 							{@render extra?.(row)}
@@ -106,8 +109,8 @@
 				{#if onmove}
 					<td class="order">
 						<MoveButtons
-							up={words.up(i + 1)}
-							down={words.down(i + 1)}
+							up={words.up(row.n ?? i + 1)}
+							down={words.down(row.n ?? i + 1)}
 							first={readonly || i === 0}
 							last={readonly || i === rows.length - 1}
 							onmove={(by) => move(row.key, i + by, by)}

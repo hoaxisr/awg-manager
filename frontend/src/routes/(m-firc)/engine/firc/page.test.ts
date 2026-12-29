@@ -30,6 +30,7 @@ vi.mock('$lib/modules/firc/api', async (orig) => ({
 	upgrade: h.upgrade,
 	v1: { get: h.get, put: h.put },
 }));
+vi.mock('$lib/api/tunnels', () => ({ list: async () => [] }));
 vi.mock('$app/navigation', () => ({ goto: h.goto, beforeNavigate: vi.fn(), afterNavigate: vi.fn() }));
 vi.mock('$app/stores', async () => {
 	const { writable } = await import('svelte/store');
@@ -60,11 +61,16 @@ const press = async (el: Element) => {
 };
 const openMenu = () => press(screen.getByRole('button', { name: m.m_firc_actions() }));
 const toggle = () => screen.getByRole<HTMLInputElement>('checkbox', { name: m.m_firc_toggle() });
-const selected = () => document.querySelector('.tab-row .tab.active')?.textContent?.trim();
+const selected = () => document.querySelector('.tab-row .tab.active')?.firstChild?.textContent?.trim();
+const groupsTab = () => screen.getByRole('button', { name: new RegExp(`^${m.m_firc_tab_groups()}`) });
+
+/** `fircd`: что отдаёт каждое чтение. */
+const answer = (groups: unknown[]) =>
+	h.get.mockImplementation(async () => ({ groups, interfaces: [], tunnels: [] }));
 
 beforeEach(() => {
 	goTo('/engine/firc');
-	h.get.mockResolvedValue({ groups: [{}] });
+	answer([{ id: 'x', interface: 'nwg0' }]);
 });
 afterEach(() => {
 	cleanup();
@@ -222,5 +228,28 @@ describe('страница маршрутизации FIRC', () => {
 		expect(h.put).not.toHaveBeenCalled();
 		await press(screen.getByRole('button', { name: m.m_firc_load_confirm() }));
 		expect(h.put).toHaveBeenCalledWith('/groups?save=true', { groups: [{ id: 'a' }] });
+	});
+
+	// Мутации: не читать группы на другой закладке; показывать число у выключенной.
+	it('counts the groups on the tab, whatever tab is open', async () => {
+		answer([{ id: 'a', interface: 'nwg0' }, { id: 'b', interface: 'nwg0' }]);
+		goTo('/engine/firc?tab=journal');
+		await open();
+		expect(groupsTab()).toHaveTextContent('2');
+		// Выключили на открытой странице: прочитанное раньше — уже не число групп.
+		h.getStatus.mockResolvedValue(fircStatus({ running: false }));
+		await press(toggle());
+		expect(groupsTab()).not.toHaveTextContent('2');
+		cleanup();
+		h.get.mockClear();
+		await open(fircStatus({ running: false }));
+		expect(groupsTab()).not.toHaveTextContent('2');
+		expect(h.get).not.toHaveBeenCalled();
+	});
+
+	it('routing off: says so instead of an error', async () => {
+		await open(fircStatus({ running: false }));
+		expect(screen.getByText(m.m_firc_groups_off())).toBeInTheDocument();
+		expect(screen.queryByRole('alert')).toBeNull();
 	});
 });
