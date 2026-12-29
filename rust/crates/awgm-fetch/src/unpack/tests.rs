@@ -1,4 +1,5 @@
 use super::*;
+use awgm_devkit::zstd;
 use crate::testkit::Tmp;
 use std::os::unix::fs::MetadataExt;
 
@@ -47,17 +48,8 @@ pub(crate) fn tar_bytes(es: &[Ent]) -> Vec<u8> {
     out
 }
 
-/// Системный `zstd`: нет — тест падает с этим текстом.
-pub(crate) fn zst(tag: &str, tar: &[u8]) -> Vec<u8> {
-    let src = Tmp::new(&format!("zst-{tag}"));
-    std::fs::write(&src.0, tar).unwrap();
-    let o = std::process::Command::new("zstd").args(["-q", "-c", "-f"]).arg(&src.0).output().expect("нужен системный zstd (в PATH)");
-    assert!(o.status.success(), "zstd: {:?}", o.status);
-    o.stdout
-}
-
-pub(crate) fn archive(tag: &str, es: &[Ent]) -> Vec<u8> {
-    zst(tag, &tar_bytes(es))
+pub(crate) fn archive(es: &[Ent]) -> Vec<u8> {
+    zstd(&tar_bytes(es))
 }
 
 /// Несжимаемые байты (xorshift).
@@ -112,7 +104,6 @@ fn mode(p: &Path) -> u32 {
 fn unpack_tree_modes_and_bytes() {
     let big = rnd(100_000, 7);
     let a = archive(
-        "tree",
         &[
             Ent { name: "./", kind: b'5', mode: 0o700, data: b"", link: "" },
             Ent { name: "./manifest.json", kind: b'0', mode: 0o600, data: b"{}", link: "" },
@@ -147,7 +138,7 @@ fn unpack_tree_modes_and_bytes() {
 #[test]
 fn unpack_refuses_dotdot() {
     for (tag, name) in [("dd1", "../evil"), ("dd2", "a/../../evil")] {
-        let b = Box_::new(tag, &archive(tag, &[file(name, b"x")]));
+        let b = Box_::new(tag, &archive(&[file(name, b"x")]));
         let t = b.refused(1 << 30);
         assert!(t.contains("путь"), "{t}");
     }
@@ -155,7 +146,7 @@ fn unpack_refuses_dotdot() {
 
 #[test]
 fn unpack_refuses_absolute() {
-    let b = Box_::new("abs", &archive("abs", &[file("/awgm-fetch-test-abs", b"x")]));
+    let b = Box_::new("abs", &archive(&[file("/awgm-fetch-test-abs", b"x")]));
     b.refused(1 << 30);
     assert!(!Path::new("/awgm-fetch-test-abs").exists());
 }
@@ -163,7 +154,7 @@ fn unpack_refuses_absolute() {
 #[test]
 fn unpack_refuses_links_and_fifo() {
     for (tag, kind, link) in [("sym", b'2', "/etc/passwd"), ("hard", b'1', "manifest"), ("fifo", b'6', "")] {
-        let b = Box_::new(tag, &archive(tag, &[Ent { name: "evil", kind, mode: 0o777, data: b"", link }]));
+        let b = Box_::new(tag, &archive(&[Ent { name: "evil", kind, mode: 0o777, data: b"", link }]));
         let t = b.refused(1 << 30);
         assert!(t.contains(&format!("'{}'", kind as char)), "{t}");
     }
@@ -171,7 +162,7 @@ fn unpack_refuses_links_and_fifo() {
 
 #[test]
 fn unpack_refuses_repeated_path() {
-    let b = Box_::new("dup", &archive("dup", &[file("a", b"1"), file("./a", b"2")]));
+    let b = Box_::new("dup", &archive(&[file("a", b"1"), file("./a", b"2")]));
     let t = b.refused(1 << 30);
     assert!(t.contains("повтор"), "{t}");
 }
@@ -183,7 +174,7 @@ fn unpack_refuses_file_as_parent() {
         ("par1", vec![file("a", b"x"), file("a/b", b"y")]),
         ("par2", vec![file("a", b"x"), Ent { name: "a/", kind: b'5', mode: 0o755, data: b"", link: "" }]),
     ] {
-        let b = Box_::new(tag, &archive(tag, &es));
+        let b = Box_::new(tag, &archive(&es));
         let t = b.refused(1 << 30);
         assert!(t.contains("занят"), "{t}");
     }
@@ -195,17 +186,17 @@ fn unpack_refuses_too_many_entries() {
         let names: Vec<String> = (0..n).map(|i| format!("f{i}")).collect();
         tar_bytes(&names.iter().map(|n| file(n, b"")).collect::<Vec<_>>())
     };
-    let ok = Box_::new("n4096", &zst("n4096", &mk(ENTRIES_MAX)));
+    let ok = Box_::new("n4096", &zstd(&mk(ENTRIES_MAX)));
     assert_eq!(ok.unpack(1 << 30).unwrap(), 0);
     assert_eq!(std::fs::read_dir(ok.out()).unwrap().count(), ENTRIES_MAX);
-    let b = Box_::new("n4097", &zst("n4097", &mk(ENTRIES_MAX + 1)));
+    let b = Box_::new("n4097", &zstd(&mk(ENTRIES_MAX + 1)));
     let t = b.refused(1 << 30);
     assert!(t.contains("4096"), "{t}");
 }
 
 #[test]
 fn unpack_refuses_sum_over_limit_by_one_byte() {
-    let a = archive("sum", &[file("a", &[1; 10]), file("b", &[2; 5])]);
+    let a = archive(&[file("a", &[1; 10]), file("b", &[2; 5])]);
     let ok = Box_::new("sum-ok", &a);
     assert_eq!(ok.unpack(15).unwrap(), 15);
     let b = Box_::new("sum-over", &a);
@@ -218,7 +209,7 @@ fn unpack_refuses_huge_longname() {
     // Тело `L`/`x` не читается: заголовок с размером 1 ГиБ и без тела.
     for (tag, kind) in [("lname", b'L'), ("pax", b'x')] {
         let e = Ent { name: "././@LongLink", kind, mode: 0o644, data: b"", link: "" };
-        let a = zst(tag, header(&e, 1 << 30).as_bytes());
+        let a = zstd(header(&e, 1 << 30).as_bytes());
         let b = Box_::new(tag, &a);
         let t = b.refused(1 << 30);
         assert!(t.contains(&format!("'{}'", kind as char)), "{t}");
@@ -236,10 +227,10 @@ fn unpack_window_capped() {
 
 #[test]
 fn unpack_truncated_and_garbage() {
-    let a = archive("trunc", &[file("big", &rnd(200_000, 3)), file("b", b"x")]);
+    let a = archive(&[file("big", &rnd(200_000, 3)), file("b", b"x")]);
     // Короткое тело внутри целого кадра zstd: обрыв виден только tar.
     let t = tar_bytes(&[file("big", &rnd(100_000, 4))]);
-    let cases: [(&str, Vec<u8>); 4] = [("cut", a[..a.len() / 2].to_vec()), ("junk", rnd(1024, 9)), ("empty", Vec::new()), ("tarcut", zst("tarcut", &t[..512 + 1000]))];
+    let cases: [(&str, Vec<u8>); 4] = [("cut", a[..a.len() / 2].to_vec()), ("junk", rnd(1024, 9)), ("empty", Vec::new()), ("tarcut", zstd(&t[..512 + 1000]))];
     for (tag, bytes) in cases {
         Box_::new(tag, &bytes).refused(1 << 30);
     }
@@ -247,7 +238,7 @@ fn unpack_truncated_and_garbage() {
 
 #[test]
 fn unpack_existing_dir_is_left_alone() {
-    for (tag, a) in [("ex-ok", archive("ex-ok", &[file("a", b"x")])), ("ex-bad", archive("ex-bad", &[file("../evil", b"x")]))] {
+    for (tag, a) in [("ex-ok", archive(&[file("a", b"x")])), ("ex-bad", archive(&[file("../evil", b"x")]))] {
         let b = Box_::new(tag, &a);
         std::fs::create_dir(b.out()).unwrap();
         std::fs::write(b.out().join("keep"), "mine").unwrap();
@@ -260,7 +251,7 @@ fn unpack_existing_dir_is_left_alone() {
 
 #[test]
 fn unpack_stdout_failure_stops_and_cleans() {
-    let b = Box_::new("stdout", &archive("stdout", &[file("a", b"x"), file("b", b"y")]));
+    let b = Box_::new("stdout", &archive(&[file("a", b"x"), file("b", b"y")]));
     let mut calls = 0;
     let e = unpack(&b.root.0.join("a.tar.zst"), &b.out(), 1 << 30, &mut |_, _| {
         calls += 1;
@@ -278,7 +269,7 @@ fn unpack_refuses_implicit_dirs_over_limit() {
     // 60 записей по одному файлу в цепочке из ~75 неявных каталогов: записей мало, создаётся ~4500.
     let chain = "a/".repeat(74);
     let names: Vec<String> = (0..60).map(|i| format!("d{i:02}/{chain}f")).collect();
-    let a = archive("implicit", &names.iter().map(|n| file(n, b"")).collect::<Vec<_>>());
+    let a = archive(&names.iter().map(|n| file(n, b"")).collect::<Vec<_>>());
     assert!(a.len() < 2000, "{}", a.len());
     let b = Box_::new("implicit", &a);
     let t = b.refused(1 << 30);
@@ -289,7 +280,7 @@ fn unpack_refuses_implicit_dirs_over_limit() {
 fn unpack_refuses_dir_with_body() {
     // Размер каталога в заголовке — произвольный и tar его прокручивает; тело есть, предел суммы 10 Б.
     let body = vec![0u8; 100_000];
-    let b = Box_::new("dirbody", &archive("dirbody", &[Ent { name: "d/", kind: b'5', mode: 0o755, data: &body, link: "" }]));
+    let b = Box_::new("dirbody", &archive(&[Ent { name: "d/", kind: b'5', mode: 0o755, data: &body, link: "" }]));
     let t = b.refused(10);
     assert!(t.contains("каталога"), "{t}");
 }
@@ -303,7 +294,7 @@ fn unpack_reason_is_one_line() {
     h.set_cksum();
     let mut t = h.as_bytes().to_vec();
     t.resize(2048, 0);
-    let b = Box_::new("oneline", &zst("oneline", &t));
+    let b = Box_::new("oneline", &zstd(&t));
     let r = b.refused(1 << 30);
     assert!(!r.contains('\n') && !r.contains('\x1b'), "{r:?}");
     assert!(r.contains("\\n") && r.contains("\\u{1b}"), "{r}");
@@ -319,16 +310,16 @@ fn unpack_requires_tar_end() {
     // Поток кончается ровно на границе записи; после одного нулевого блока; второй блок не нулевой.
     let cases = [("noend", full[..n - 1024].to_vec()), ("oneblock", full[..n - 512].to_vec()), ("badsecond", bad_second)];
     for (tag, t) in cases {
-        let b = Box_::new(tag, &zst(tag, &t));
+        let b = Box_::new(tag, &zstd(&t));
         let r = b.refused(1 << 30);
         assert!(r.contains("нулевых блоков"), "{tag}: {r}");
     }
     // Два кадра zstd, граница между записями: второй кадр до tar не доходит.
-    let mut two = zst("fr1", &full[..512 + 512]);
-    two.extend(zst("fr2", &full[1024..]));
+    let mut two = zstd(&full[..512 + 512]);
+    two.extend(zstd(&full[1024..]));
     Box_::new("twoframes", &two).refused(1 << 30);
     // Контроль: целый архив принимается.
-    assert_eq!(Box_::new("whole", &zst("whole", &full)).unpack(1 << 30).unwrap(), 2);
+    assert_eq!(Box_::new("whole", &zstd(&full)).unpack(1 << 30).unwrap(), 2);
 }
 
 #[test]
@@ -355,7 +346,7 @@ impl Read for Flaky {
 #[test]
 fn unpack_eintr_does_not_hide_bad_archive() {
     let b = Box_::new("eintr", b"");
-    let mut cut = archive("eintr", &[file("a", &rnd(100_000, 5))]);
+    let mut cut = archive(&[file("a", &rnd(100_000, 5))]);
     cut.truncate(50_000);
     let f = Flaky(vec![libc::EINTR], io::Cursor::new(cut));
     let e = extract(f, &b.root.0, 1 << 30, &mut |_, _| Ok(())).unwrap_err();

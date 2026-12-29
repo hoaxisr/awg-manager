@@ -53,6 +53,7 @@ mod logs;
 mod modules;
 mod open_body;
 mod pingcheck;
+mod probe_file;
 mod restart;
 mod router_save;
 mod router_tunnels;
@@ -75,6 +76,8 @@ pub(crate) use publish::{port_key, label};
 
 #[cfg(test)]
 use system::OFFSET_TIMEOUT;
+#[cfg(test)]
+pub(crate) use probe_file::UPLOAD_IDLE_BOUND;
 
 use crate::auth::Auth;
 use crate::auth::access::Access;
@@ -176,6 +179,7 @@ pub fn router(app: App) -> Router {
         .route("/api/modules/update", post(modules_update))
         .route("/api/modules/apply", post(modules_apply))
         .route("/api/modules/probe", post(module_probe))
+        .route("/api/modules/probe-file", post(probe_file::probe_file))
         .route("/api/modules/confirm", post(module_confirm))
         .route("/api/modules/pending", del(module_cancel))
         .route("/api/modules/probe-error", del(module_dismiss))

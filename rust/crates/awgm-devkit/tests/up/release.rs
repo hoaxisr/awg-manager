@@ -126,8 +126,7 @@ fn up_third_party_end_to_end() {
     });
     std::fs::write(tree.join("manifest.json"), manifest.to_string()).unwrap();
     std::fs::copy(bins().join("awgm-mod-hello"), tree.join("demo")).unwrap();
-    let pack = Command::new("sh").args(["-c", "tar --format=ustar -C \"$1\" -cf - . | zstd -q > \"$2\"", "sh"]).arg(&tree).arg(&ar).status().unwrap();
-    assert!(pack.success());
+    std::fs::write(&ar, awgm_devkit::tar_zst(&tree)).unwrap();
     let Dev { mut up, mut seen, addr, ev, rx } = start_up(&["--module", "hello"], &d);
     let post = |path: &str, body: Value| {
         let (st, b) = call(&addr, "POST", &format!("/api/modules/{path}"), Some(body));

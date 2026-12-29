@@ -43,7 +43,11 @@
 		{/if}
 	</span>
 </div>
-{@render row(m.components_third_source(), pending.source, true)}
+{#if pending.source}
+	{@render row(m.components_third_source(), pending.source, true)}
+{:else}
+	{@render row(m.components_third_source(), m.components_third_source_file())}
+{/if}
 {#if pending.installedSource}{@render row(m.components_third_installed_source(), pending.installedSource, true)}{/if}
 {@render row('SHA-256', pending.sha256, true)}
 {@render row(m.components_third_rights(), pending.capabilities.map(rightText).join(', ') || m.components_third_rights_none())}

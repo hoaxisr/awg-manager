@@ -11,13 +11,16 @@ mod apply;
 mod remove;
 mod replace;
 mod api;
+mod upload;
 
 pub use types::*;
+pub use upload::Upload;
 use check::*;
 use download::*;
 use apply::*;
 use remove::*;
 use replace::*;
+use upload::ProbeSource;
 pub use remove::{remove_all, unmark_all};
 pub(super) use remove::unremoved;
 
@@ -87,7 +90,7 @@ enum Op {
     Install(ModuleName),
     Uninstall { name: ModuleName, settings: Settings, force: bool },
     /// `name` — обновление установленного по его ссылке (Q15).
-    Probe { url: String, name: Option<ModuleName>, stop: watch::Receiver<()> },
+    Probe { source: ProbeSource, name: Option<ModuleName>, stop: watch::Receiver<()> },
     /// С именем прежнего движка, который он заменяет.
     Confirm(Pending, Option<ModuleName>),
     /// Набор: удаления, затем установки (П3); `stop` закрыт — его прервали или ядро останавливается.
@@ -123,6 +126,8 @@ struct Hand {
     _stop: watch::Sender<()>,
     /// То же для последнего `probe`: его снимает и `cancel`.
     probe: Option<watch::Sender<()>>,
+    /// Окончание фазы HTTP-приёма файла (`probe-file`): `cancel` ждёт её до возврата.
+    upload: Option<oneshot::Receiver<()>>,
     /// То же для последнего набора: брошен (`abort`) — скачивание снято, следующие шаги не начинаются.
     apply: Option<watch::Sender<()>>,
     task: JoinHandle<()>,
@@ -147,7 +152,7 @@ fn launch(ctx: Ctx, wan_ups: watch::Receiver<u64>) -> Installer {
     let (modules, bus, catalog) = (ctx.modules.clone(), ctx.bus.clone(), ctx.cfg.catalog.clone());
     let (root, space) = (ctx.cfg.modules.clone(), ctx.cfg.space);
     let task = tokio::spawn(run(ctx, view.clone(), rx, stop, wanted, wan_ups));
-    Installer(Arc::new(Inner { modules, bus, catalog, root, space, want, view, hand: Mutex::new(Some(Hand { tx, _stop, probe: None, apply: None, task })) }))
+    Installer(Arc::new(Inner { modules, bus, catalog, root, space, want, view, hand: Mutex::new(Some(Hand { tx, _stop, probe: None, upload: None, apply: None, task })) }))
 }
 
 /// Очередь закрыта (`shutdown`) — задача кончается после начатой операции. `want` и `wan_ups` —
@@ -185,9 +190,9 @@ async fn run(
                 }
             }
             Op::Apply { todo, stop: mut own } => apply_all(&ctx, &view, todo, &mut own, &stop).await,
-            Op::Probe { url, name, mut stop } => {
+            Op::Probe { source, name, mut stop } => {
                 ctx.bus.publish(changed("probe"));
-                match probe(&ctx, url, name.as_ref(), &mut stop).await {
+                match probe(&ctx, source, name.as_ref(), &mut stop).await {
                     Ok(p) => {
                         // Под этим замком снимает и `cancel`. Файлы сотрёт `Cancel` или старт ядра.
                         let mut v = lock(&view);
@@ -266,6 +271,7 @@ mod tests {
     mod apply;
     mod abort;
     mod probe;
+    mod probe_file;
     mod confirm;
     mod replace;
     use uninstall_failures::*;

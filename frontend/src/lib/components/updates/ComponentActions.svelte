@@ -13,7 +13,8 @@
 <script lang="ts">
 	import type { ModuleRow } from '$lib/api/coreModules';
 	import { m } from '$lib/i18n';
-	import { Button, Checkbox, ConfirmModal } from '$lib/components/ui';
+	import { Button, Checkbox, ConfirmModal, FileLink } from '$lib/components/ui';
+	import { ARCHIVE_ACCEPT } from './thirdPartyUpload.svelte';
 	import { actionLabel } from './view';
 
 	interface Props {
@@ -26,9 +27,11 @@
 		/** Главная кнопка на странице — «Установить»/«Обновить», иначе «Запустить»; в окне главной нет. */
 		page?: boolean;
 		onaction: (action: string, settings: KeepSettings) => void;
+		/** У стороннего нет ссылки: «Обновить» заменяет выбор файла. */
+		fromFile?: (file: File) => void;
 	}
 
-	let { row, title, busy, operating, page = false, onaction }: Props = $props();
+	let { row, title, busy, operating, page = false, onaction, fromFile }: Props = $props();
 
 	/** Необратимое действие ждёт подтверждения. */
 	let asking = $state<'reset' | 'uninstall' | null>(null);
@@ -63,10 +66,15 @@
 	<div class={page ? 'kv-links' : 'kv-actions'}>
 		{#each ordered as { id, label } (id)}
 			{@const off = busy || (operating && (id === 'install' || id === 'uninstall'))}
-			{#if page && id !== main}
-				<Button variant={id === 'uninstall' ? 'link-danger' : 'link'} disabled={off} onclick={() => act(id)}>{label}</Button>
+			{@const link = page && id !== main}
+			{@const variant = link
+				? id === 'uninstall' ? 'link-danger' : 'link'
+				: page ? 'primary' : id === 'uninstall' ? 'outline-danger' : 'secondary'}
+			{@const size = link ? 'sm' : 'md'}
+			{#if id === 'install' && fromFile}
+				<FileLink {variant} {size} disabled={off} label={m.components_update_file()} accept={ARCHIVE_ACCEPT} testId="component-update-file" onpick={fromFile} />
 			{:else}
-				<Button variant={page ? 'primary' : id === 'uninstall' ? 'outline-danger' : 'secondary'} size="md" disabled={off} onclick={() => act(id)}>{label}</Button>
+				<Button {variant} {size} disabled={off} onclick={() => act(id)}>{label}</Button>
 			{/if}
 		{/each}
 	</div>

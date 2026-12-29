@@ -215,7 +215,7 @@ describe('failures', () => {
 
 	it('a conflict that will not pass by itself says what to do', () => {
 		const at = (details: Record<string, unknown>) => one({ code: 'conflict', message: 'x', details });
-		expect(at({ relink: true })).toMatchObject({ text: 'ссылка на архив не сохранилась', hint: 'Поставьте компонент заново по ссылке.' });
+		expect(at({ relink: true })).toMatchObject({ text: 'ссылки на архив нет', hint: 'Поставьте компонент заново из файла или по ссылке.' });
 		expect(at({ name: 'tg' })).toMatchObject({ text: 'набор изменился, проверьте «Телеграм»', hint: '' });
 		expect(at({ state: 'running' })).toMatchObject({ text: 'сейчас это сделать нельзя', hint: '' });
 	});
@@ -323,6 +323,25 @@ describe('refusal', () => {
 		const { error, note } = refusal(new ApiError('no_space', 'нужно 9437184 байт', 409, { need: 9 * MIB, have: 6 * MIB }), title);
 		expect(failure(error)).toEqual({ reason: 'мало места', details: 'нужно 9437184 байт' });
 		expect(note).toMatch(/^Нужно 9 МБ, свободно 6 МБ\./);
+	});
+
+	it('explains file upload refusals separately from link refusals', () => {
+		const bad = new ApiError('invalid_body', 'пустое тело', 400);
+		expect(failure(refusal(bad, title, 'file').error)).toEqual({
+			reason: 'файл не подходит, нужен архив .tar.zst',
+			details: 'пустое тело',
+		});
+		expect(failure(refusal(bad, title).error).reason).toBe('ссылка не подходит, нужен адрес https://');
+
+		const big = new ApiError('body_too_large', 'больше 64 МиБ', 413);
+		expect(failure(refusal(big, title, 'file').error)).toEqual({
+			reason: 'файл больше 64 МБ',
+			details: 'больше 64 МиБ',
+		});
+
+		locale.set('en');
+		expect(failure(refusal(bad, title, 'file').error).reason).toBe('the file is not suitable, a .tar.zst archive is needed');
+		expect(failure(refusal(big, title, 'file').error).reason).toBe('the file exceeds 64 MB');
 	});
 
 	it('passes the rest as is', () => {

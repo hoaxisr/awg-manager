@@ -23,7 +23,7 @@ pub(super) fn third_archive(d: &Path, n: &str, v: &str, c: char) -> String {
 /// Установленный сторонний `x-foo` версии `v` из архива `URL` с sha256 из знаков `c`.
 pub(super) fn third_own(d: &Path, v: &str, body: &str, c: char) -> Found {
     let i = put_at(d, "x-foo", v, body, |m| third(m, v));
-    disk::write_origin(&i.dir, &disk::Origin { url: URL.into(), sha256: sha(c) }).unwrap();
+    disk::write_origin(&i.dir, &disk::Origin { url: Some(URL.into()), sha256: sha(c) }).unwrap();
     Found::Ok(i)
 }
 

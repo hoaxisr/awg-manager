@@ -21,9 +21,11 @@
 		note?: string;
 		onaction: (action: string, settings: KeepSettings) => void;
 		onclose: () => void;
+		/** См. `ComponentActions`. */
+		fromFile?: (file: File) => void;
 	}
 
-	let { row, shown, busy, operating, error, note, onaction, onclose }: Props = $props();
+	let { row, shown, busy, operating, error, note, onaction, onclose, fromFile }: Props = $props();
 </script>
 
 <Modal open title={shown.title} size="lg" {onclose}>
@@ -31,7 +33,7 @@
 	<ComponentReason {row} status={shown.status} />
 	<div class="error"><SaveError title={m.failure_not_done()} {error} {note} /></div>
 	<div class="actions">
-		<ComponentActions {row} title={shown.title} {busy} {operating} {onaction} />
+		<ComponentActions {row} title={shown.title} {busy} {operating} {onaction} {fromFile} />
 	</div>
 </Modal>
 

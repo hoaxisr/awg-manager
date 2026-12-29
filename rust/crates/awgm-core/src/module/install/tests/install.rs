@@ -27,7 +27,13 @@ async fn catalog_route_shape() {
         assert!(own > 0 && own < all);
         json!({"diskBytes": all, "replacedBytes": all - own})
     };
-    let both = || json!({"aa": disk("aa/0.9"), "x-foo": disk("x-foo/0.4.1")});
+    // Сторонний положен без `origin.json` — ссылки для «Обновить» нет.
+    let foo = || {
+        let mut v = disk("x-foo/0.4.1");
+        v["relink"] = json!(true);
+        v
+    };
+    let both = || json!({"aa": disk("aa/0.9"), "x-foo": foo()});
     let before = both();
     assert_ne!(before["aa"], before["x-foo"]);
     let want = |aa: bool, errors: Value, disk: Value| json!({"modules": modules(aa), "external": [], "operation": null, "errors": errors, "pending": null, "probeError": null, "freeBytes": 5000, "reserveBytes": 4 << 20, "installed": disk});
@@ -35,7 +41,7 @@ async fn catalog_route_shape() {
     let e = x.uninstall("aa", Settings::Keep, false).await.unwrap();
     assert_eq!(x.call("GET", "/api/modules/catalog", "").await, (200, want(true, json!({"aa": {"kind": "uninstall", "force": true, "settings": "keep", "code": "hook_failed", "message": e.message}}), both())));
     assert_eq!(x.uninstall("aa", Settings::Keep, true).await, None);
-    assert_eq!(x.call("GET", "/api/modules/catalog", "").await, (200, want(false, json!({}), json!({"x-foo": disk("x-foo/0.4.1")}))));
+    assert_eq!(x.call("GET", "/api/modules/catalog", "").await, (200, want(false, json!({}), json!({"x-foo": foo()}))));
     x.fin().await;
 }
 

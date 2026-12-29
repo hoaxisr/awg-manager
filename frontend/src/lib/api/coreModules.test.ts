@@ -10,6 +10,8 @@ import {
 	listModules,
 	moduleAction,
 	probeThirdParty,
+	probeThirdPartyFile,
+	THIRD_ARCHIVE_MAX_BYTES,
 	uninstallModule,
 } from './coreModules';
 
@@ -68,5 +70,19 @@ describe('coreModules', () => {
 		expect(await request(() => confirmThirdParty('ab'))).toEqual(['POST', '/api/modules/confirm', '{"sha256":"ab"}']);
 		expect(await request(cancelPending)).toEqual(['DELETE', '/api/modules/pending', undefined]);
 		expect(await request(hideThirdError)).toEqual(['DELETE', '/api/modules/probe-error', undefined]);
+	});
+
+	it('probeThirdPartyFile posts raw octet-stream without filename or url', async () => {
+		expect(THIRD_ARCHIVE_MAX_BYTES).toBe(64 * 1024 * 1024);
+		const file = new File([new Uint8Array([1, 2, 3, 4])], 'x-demo.tar.zst', { type: 'application/zstd' });
+		const ac = new AbortController();
+		fetchMock.mockResolvedValueOnce(new Response(null, { status: 202 }));
+		expect(await probeThirdPartyFile(file, ac.signal)).toBeUndefined();
+		const [url, init] = fetchMock.mock.lastCall!;
+		expect(url).toBe('/api/modules/probe-file');
+		expect(init?.method).toBe('POST');
+		expect(init?.headers).toEqual({ 'Content-Type': 'application/octet-stream' });
+		expect(init?.body).toBe(file);
+		expect(JSON.stringify(init?.headers)).not.toContain('x-demo.tar.zst');
 	});
 });

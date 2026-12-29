@@ -13,9 +13,10 @@ const api = vi.hoisted(() => ({
 	moduleAction: vi.fn(),
 	hideThirdError: vi.fn(),
 }));
-vi.mock('$lib/api/coreModules', () => api);
+vi.mock('$lib/api/coreModules', async (real) => ({ ...(await real()), ...api }));
 
 import ComponentsSection from './ComponentsSection.svelte';
+import { takeHanded } from './thirdPartyUpload.svelte';
 import { ComponentsState } from './componentsState.svelte';
 
 const terminal = (over: Partial<ModuleRow> = {}) => row('terminal', { title: both('Терминал'), description: both('Командная строка'), ...over });
@@ -117,7 +118,7 @@ describe('окно причины', () => {
 		await click('Чужой: причина');
 		await click('Обновить');
 		await settled();
-		expect(screen.getByText('Поставьте компонент заново по ссылке.').closest('details')).toBeNull();
+		expect(screen.getByText('Поставьте компонент заново из файла или по ссылке.').closest('details')).toBeNull();
 	});
 
 	it.each([
@@ -480,5 +481,43 @@ describe('отказы', () => {
 		await show([terminal()], { ...errors({ code: 'hook_failed', kind: 'uninstall', force: true }), operation: single('tg', 'install') });
 		expect(button('Повторить').disabled).toBe(true);
 		expect(button('Удалить всё равно').disabled).toBe(true);
+	});
+});
+
+describe('сторонний без ссылки', () => {
+	const foreign = row('x-foo', { title: both('Чужой'), source: 'thirdParty', state: 'stopped', actions: ['start', 'install', 'uninstall'] });
+	const open = async (relink?: true) => {
+		const shown = await show([foreign], { installed: { 'x-foo': { ...takes(1), relink } } });
+		await click('Чужой: подробнее');
+		return shown;
+	};
+
+	it('offers a file instead of «Обновить» and hands it to the set window', async () => {
+		const { onpick } = await open(true);
+		expect(screen.queryByRole('button', { name: 'Обновить' })).toBeNull();
+		const input = screen.getByTestId<HTMLInputElement>('component-update-file');
+		const clicked = vi.spyOn(input, 'click');
+		await click('Обновить из файла');
+		expect(clicked).toHaveBeenCalledOnce();
+
+		const file = new File(['x'], 'x-foo.tar.zst');
+		await fireEvent.change(input, { target: { files: [file] } });
+		expect(takeHanded()).toBe(file);
+		expect(onpick).toHaveBeenCalledOnce();
+		expect(screen.queryByRole('dialog')).toBeNull();
+		expect(api.installModule).not.toHaveBeenCalled();
+	});
+
+	it('with a link keeps «Обновить»', async () => {
+		await open();
+		expect(screen.queryByRole('button', { name: 'Обновить из файла' })).toBeNull();
+		await click('Обновить');
+		expect(api.installModule).toHaveBeenCalledExactlyOnceWith('x-foo');
+	});
+
+	it('is locked while another operation runs', async () => {
+		await show([foreign], { installed: { 'x-foo': { ...takes(1), relink: true } }, operation: single('firc', 'install') });
+		await click('Чужой: подробнее');
+		expect(button('Обновить из файла').disabled).toBe(true);
 	});
 });
