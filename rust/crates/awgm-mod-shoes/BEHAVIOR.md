@@ -1158,17 +1158,15 @@ tunnel interfaces that already exist, and never passes through the module itself
 
 - **B70 - The card of the overview.** Source: `MODULES.md` §6. `GET card`: the
   state of the page (off, working, starting, not working) with its tone and, with
-  the right, the number of rules, a row per proxy (R105) and, while shoes
-  serves, a row per group. A proxy, under its title, is `Off`, or `No nodes`
-  without one that is on and usable (B71), or the node in use with its delay,
-  or `—` while shoes has not told of it. A group has the server it uses and its
-  delay, none for a tunnel without a connection; of a
+  the right, the number of rules and, while shoes serves, a row per group. The
+  proxies are not here: the overview has a card of theirs (R105). A group has
+  the server it uses and its delay, none for a tunnel without a connection; of a
   proxy the server is said as its title and the node in use (`Title: node`), with
   the delay of that node, or as the title alone while it has none. Without
   the right it is the one row, and shoes is not asked. The groups are waited for
   2 s; a shoes that is silent or broken leaves the card without them. A long name
-  or title is cut so that the delay stays. The proxies come before the groups;
-  more of them than rows left end in a row that counts them. `shoes.card` is published with a saved model, a choice
+  or title is cut so that the delay stays. More groups than rows left end in a
+  row that counts them. `shoes.card` is published with a saved model, a choice
   (B34, B85), a saved change of proxies or sources, a command, a change or a
   removal of a tunnel of the model while shoes
   serves, and a change of what the card shows of the state (running, starting,
