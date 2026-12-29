@@ -37,6 +37,7 @@ pub(super) async fn edit_steps(
     let running = own.iface().conf == "running";
     let moved = server_changed(t, old);
     let renewed = moved || (running && t.wan() != old.wan());
+    let via = if renewed { via_of(&w.store.get(), t)? } else { None };
     let ep = match known {
         _ if !renewed => None,
         Some(ep) if !moved || pass == Pass::Back => Some(ep),
@@ -70,7 +71,7 @@ pub(super) async fn edit_steps(
     let dns = Dns::plan(&own, t, &mut cmds, i.dns != oi.dns, (pass != Pass::First).then_some(&oi.dns));
     cmds.extend(strays);
     if peer_changed || renewed {
-        cmds.extend(peer_cmds(&own, t, old, ep));
+        cmds.extend(peer_cmds(&own, t, old, ep, via.as_deref()));
     }
     // У лежащей записи рукопожатия не будет, ждать адреса нечего — сети сразу, тем же батчем: между
     // двумя запросами ядро может упасть.
@@ -220,11 +221,11 @@ fn server_changed(t: &Tunnel, old: &Tunnel) -> bool {
 }
 
 /// Пир целиком: новый (`peer::renew`) или правка прежнего.
-/// `ep` — только у нового пира: без него пир прежний, и endpoint не шлётся.
-fn peer_cmds(own: &OwnedIface, t: &Tunnel, old: &Tunnel, ep: Option<SocketAddr>) -> Vec<Value> {
+/// `ep` и `via` — только у нового пира: без них пир прежний, endpoint и привязка не шлются.
+fn peer_cmds(own: &OwnedIface, t: &Tunnel, old: &Tunnel, ep: Option<SocketAddr>, via: Option<&str>) -> Vec<Value> {
     let (p, op) = (t.peer(), old.peer());
     if let Some(ep) = ep {
-        return peer::renew(own, t, &op.public_key, ep, via_of(t));
+        return peer::renew(own, t, &op.public_key, ep, via);
     }
     let psk = match (&op.preshared_key, &p.preshared_key) {
         (a, b) if a == b => Psk::Keep,

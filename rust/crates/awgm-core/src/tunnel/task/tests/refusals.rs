@@ -73,20 +73,46 @@ async fn child(parent: &TunnelId, parent_conf: &str) -> Fx {
 /// Ребёнок со своим `conf` и устройством.
 pub(super) async fn child_with(parent: &TunnelId, parent_conf: &str, conf: &str, dev: Option<&str>) -> Fx {
     let mut x = fx(Be::K, conf, dev, |_| {}).await;
-    x.iface("OpkgTun4", "par [awgm:t-bbbbbb]", parent_conf);
     x.dev("opkgtun4", "amneziawg");
-    let p = parent.clone();
-    // Запись ребёнка уже есть — `wan` правкой (родитель создаётся первым).
-    x.owned(move |d, id| {
-        record::create(d, p.clone(), sample("par"), None, 1)?;
-        record::set_enabled(d, &p, true)?;
-        record::set_link(d, &p, Some(Link::from_system(Backend::Kernel, "OpkgTun4".into(), "opkgtun4".into())))?;
-        let e = record::TunnelEdit { wan: Some(WanRef::Tunnel(p.clone())), ..record::TunnelEdit::default() };
-        record::edit(d, id, e, None)
-    })
-    .await;
+    x.under(parent, parent_conf).await;
     x.go();
     x
+}
+
+impl Fx {
+    /// Родитель того же вида с `conf`, и туннель идёт через него.
+    pub(super) async fn under(&self, parent: &TunnelId, conf: &str) {
+        self.add_parent(parent, conf).await;
+        let p = parent.clone();
+        // Запись ребёнка уже есть — `wan` правкой (родитель создаётся первым). Она и на роутере такая.
+        self.owned(move |d, id| {
+            record::edit(d, id, via(&p), None)?;
+            let now = d.tunnels.get(id).unwrap().config();
+            record::set_working(d, id, Some(now))
+        })
+        .await;
+    }
+
+    pub(super) async fn add_parent(&self, parent: &TunnelId, conf: &str) {
+        let (ndms, kernel) = match self.be {
+            Be::K => ("OpkgTun4", "opkgtun4"),
+            Be::N => ("Wireguard4", "nwg4"),
+        };
+        self.iface(ndms, "par [awgm:t-bbbbbb]", conf);
+        self.w.ndms.ifaces().mark_dirty();
+        let (p, be) = (parent.clone(), self.be.backend());
+        self.owned(move |d, _| {
+            record::create(d, p.clone(), TunnelCreate { backend: be, ..sample("par") }, None, 1)?;
+            record::set_enabled(d, &p, true)?;
+            record::set_link(d, &p, Some(Link::from_system(be, ndms.into(), kernel.into())))
+        })
+        .await;
+    }
+}
+
+/// Правка «идти через `p`».
+pub(super) fn via(p: &TunnelId) -> record::TunnelEdit {
+    record::TunnelEdit { wan: Some(WanRef::Tunnel(p.clone())), ..record::TunnelEdit::default() }
 }
 
 fn assert_child_started(x: &Fx) {

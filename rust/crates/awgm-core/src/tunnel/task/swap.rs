@@ -55,8 +55,12 @@ impl Task {
         // Одно на смену и возврат: между ними пир стоит без сетей.
         let _hold = self.w.ndms.saver().hold_for_edit().await;
         let was = self.old_endpoint(&from, t).await;
-        let r = native::apply_edit(&self.w, &self.id, &from, t, was, !first).await;
-        let r = self.put(&from, t, r).await;
+        let r = if self.parent_first(ev, &from, t).await {
+            Report { result: Err(Reason::ParentDown), sent: Sent::default() }
+        } else {
+            let r = native::apply_edit(&self.w, &self.id, &from, t, was, !first).await;
+            self.put(&from, t, r).await
+        };
         let refused = match r.result {
             Ok(()) => {
                 // Запись могли сменить, пока шёл повтор: тогда прежняя для неё — эта.
@@ -65,14 +69,15 @@ impl Task {
                 if self.refusal.take().is_some() {
                     self.set_reason(None);
                 }
+                self.routed = true;
                 return Some(true);
             }
             Err(Reason::RemovedExternally) => return None,
             Err(e) => e,
         };
         let (mut shown, mut retry) = (refused.clone(), refused);
-        // Не ушло ничего (DNS, чужая запись) — прежний на месте. Нет ответа — возврат: он верен, что бы
-        // роутер ни успел применить.
+        // Не ушло ничего (DNS, чужая запись, лежащий родитель) — прежний на месте. Нет ответа — возврат: он
+        // верен, что бы роутер ни успел применить.
         if r.sent.any || t.stale() {
             let Some(back) = self.w.store.get().tunnels.get(&self.id).map(|t| t.with(&from.config())) else { return Some(false) };
             let r = native::restore(&self.w, &self.id, t, &back, was).await;

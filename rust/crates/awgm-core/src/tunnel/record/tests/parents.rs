@@ -26,16 +26,26 @@ fn tunnels_q12_wan_cycle_and_unknown_parent_rejected() {
     edit(&mut d, &id("t-cccccc"), via("t-aaaaaa"), None).unwrap();
 }
 
+// Р26: родитель nativewg — только nativewg; у kernel — любой. Цикл и дети — как у kernel. Мутации: без
+// проверки вида родителя / проверка и у kernel / прежний запрет → красный.
 #[test]
-fn tunnels_r26_nativewg_via_tunnel_rejected() {
+fn tunnels_r26_nativewg_parent_is_nativewg() {
+    let native = |c: TunnelCreate| TunnelCreate { backend: Backend::NativeWg, ..c };
+    let via = |p: &str| TunnelEdit { wan: Some(WanRef::Tunnel(id(p))), ..TunnelEdit::default() };
+    let (kernel, par, kid) = (id("t-aaaaaa"), id("t-bbbbbb"), id("t-cccccc"));
     let mut d = with(&["t-aaaaaa"]);
-    let c = TunnelCreate { backend: Backend::NativeWg, ..child("n", "t-aaaaaa") };
-    assert!(matches!(create(&mut d, id("t-bbbbbb"), c, None, 2), Err(RecordError::Invalid(_))));
-    let c = TunnelCreate { backend: Backend::NativeWg, ..new("n") };
-    create(&mut d, id("t-bbbbbb"), c, None, 2).unwrap();
-    let e = TunnelEdit { wan: Some(WanRef::Tunnel(id("t-aaaaaa"))), ..TunnelEdit::default() };
-    assert!(matches!(edit(&mut d, &id("t-bbbbbb"), e, None), Err(RecordError::Invalid(_))));
-    assert_eq!(d.tunnels.get(&id("t-bbbbbb")).unwrap().wan(), &WanRef::Auto);
+    create(&mut d, par.clone(), native(new("p")), None, 2).unwrap();
+    create(&mut d, kid.clone(), native(child("n", "t-bbbbbb")), None, 2).unwrap();
+    let before = d.clone();
+    let refused = |r| matches!(r, Err(RecordError::Invalid(m)) if m.contains("только через туннель nativewg"));
+    assert!(refused(create(&mut d, id("t-dddddd"), native(child("n", "t-aaaaaa")), None, 2)));
+    assert!(refused(edit(&mut d, &kid, via("t-aaaaaa"), None)));
+    assert_eq!(edit(&mut d, &par, via("t-cccccc"), None), Err(RecordError::Cycle(par.clone())));
+    assert_eq!(remove(&mut d, &par), Err(RecordError::HasChildren { id: par.clone(), children: vec![kid.clone()] }));
+    assert_eq!(d, before);
+    edit(&mut d, &kernel, via("t-cccccc"), None).unwrap();
+    edit(&mut d, &kid, TunnelEdit { wan: Some(WanRef::Auto), ..TunnelEdit::default() }, None).unwrap();
+    edit(&mut d, &kid, via("t-bbbbbb"), None).unwrap();
 }
 
 // Мутация: без проверки default_route у nativewg → красный.

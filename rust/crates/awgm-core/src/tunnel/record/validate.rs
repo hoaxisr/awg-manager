@@ -45,10 +45,6 @@ pub(super) fn check(t: &Tunnel) -> Result<(), RecordError> {
     {
         return bad("wan: id интерфейса пустой или с пробелами");
     }
-    // NativeWG через другой туннель не ходит (Р26).
-    if t.backend == Backend::NativeWg && matches!(t.wan, WanRef::Tunnel(_)) {
-        return bad("nativewg через туннель");
-    }
     // Маршрут по умолчанию через nativewg бэкенд не ставит и не снимает (R4): флаг молча
     // ничего бы не делал.
     if t.backend == Backend::NativeWg && t.default_route {
@@ -80,13 +76,17 @@ pub(super) fn check(t: &Tunnel) -> Result<(), RecordError> {
     Ok(())
 }
 
-/// Родитель существует, не сам туннель, цепочка родителей не возвращается к `id` (Q12).
-pub(super) fn check_parent(r: &Records, id: &TunnelId, wan: &WanRef) -> Result<(), RecordError> {
-    let WanRef::Tunnel(p) = wan else { return Ok(()) };
+/// Родитель `t` существует, не сам туннель, цепочка родителей не возвращается к `id` (Q12). У nativewg
+/// родитель — только nativewg (Р26): `connect via OpkgTunN` на роутере не проверен.
+pub(super) fn check_parent(r: &Records, id: &TunnelId, t: &Tunnel) -> Result<(), RecordError> {
+    let WanRef::Tunnel(p) = &t.wan else { return Ok(()) };
     if p == id {
         return Err(RecordError::Cycle(id.clone()));
     }
     let mut cur = record(r, p).map_err(|_| RecordError::UnknownParent(p.clone()))?;
+    if t.backend == Backend::NativeWg && cur.backend != Backend::NativeWg {
+        return Err(RecordError::Invalid("wan: туннель nativewg может идти только через туннель nativewg, через kernel — нет".into()));
+    }
     // Цепочка длиннее числа записей — сама замкнута (файл правили руками): тоже цикл.
     for _ in 0..r.len() {
         match &cur.wan {

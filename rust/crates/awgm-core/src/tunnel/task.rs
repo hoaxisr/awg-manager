@@ -53,6 +53,7 @@ mod external;
 mod retry;
 mod reapply;
 mod swap;
+mod parent;
 
 /// Своё окно: после шага, пославшего хоть одну команду, хуки и `World` повтором не служат —
 /// собственные команды не запускают повтор самих себя (Review Focus 10).
@@ -299,6 +300,7 @@ impl Target {
 #[cfg(test)]
 mod tests {
     mod bare_peer;
+    mod native_parent;
     mod reapply;
     mod swap;
     mod swap_restart;

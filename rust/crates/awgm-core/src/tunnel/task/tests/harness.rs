@@ -23,7 +23,7 @@ impl Be {
             Be::N => "nwg2",
         }
     }
-    fn backend(self) -> Backend {
+    pub(super) fn backend(self) -> Backend {
         match self {
             Be::K => Backend::Kernel,
             Be::N => Backend::NativeWg,

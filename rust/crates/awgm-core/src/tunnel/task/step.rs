@@ -98,8 +98,8 @@ impl Task {
             };
         // События поднятого (задача 14); хук — только страж endpoint nativewg вне своего окна.
         let watch = match ev {
-            Event::Wan(WanChange::Down(_)) | Event::ParentUp => kernel,
-            Event::Wan(_) => true,
+            Event::Wan(WanChange::Down(_)) => kernel,
+            Event::Wan(_) | Event::ParentUp => true,
             Event::Hook(h) => !kernel && !self.busy() && t.link().is_some_and(|l| l.ndms() == h.id),
             _ => false,
         };
@@ -160,7 +160,7 @@ impl Task {
     /// неудача пути.
     fn again(&self, ev: &Event) -> bool {
         self.refusal.as_ref().map_or_else(|| dns_retry(ev, self.busy()), |r| r.retry_on(ev, self.busy()))
-            || matches!(ev, Event::Boot | Event::KmodLoaded)
+            || matches!(ev, Event::Boot | Event::KmodLoaded | Event::Enable)
     }
 
     /// Р5 на старте ядра: выключен по намерению, а интерфейс поднят — одна W, команд нет.

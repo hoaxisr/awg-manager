@@ -13,6 +13,7 @@ use super::kernel::{self, Op};
 use super::own::{self, OwnedIface, Psk};
 use super::reason::Reason;
 use super::record::{Tunnel, WanRef};
+use crate::data::CoreData;
 use crate::ndms::transport::RciError;
 use crate::ndms::write::WriteError;
 use crate::sys::exec::{Cmd, Runner, WG};
@@ -138,12 +139,16 @@ pub(super) fn placeholder() -> SocketAddr {
     conf::NDMS_ENDPOINT_PLACEHOLDER.parse().expect("заглушка — ip:port")
 }
 
-/// `connect` пира по привязке записи: `Iface` — через него, `Auto` — через любой WAN.
-pub(super) fn via_of(t: &Tunnel) -> Option<&str> {
+/// `connect` пира по привязке записи: `Iface` — через него, `Auto` — через любой WAN, `Tunnel` — через
+/// запись родителя (B18). Записи у родителя нет — отказ, а не «через любой»: трафик ушёл бы мимо родителя.
+pub(super) fn via_of(d: &CoreData, t: &Tunnel) -> Result<Option<String>, Reason> {
     match t.wan() {
-        WanRef::Iface(v) => Some(v.as_str()),
-        // `Tunnel` у nativewg запись не принимает (Р26).
-        WanRef::Auto | WanRef::Tunnel(_) => None,
+        WanRef::Auto => Ok(None),
+        WanRef::Iface(v) => Ok(Some(v.clone())),
+        WanRef::Tunnel(p) => {
+            let l = d.tunnels.get(p).and_then(Tunnel::link).ok_or(Reason::ParentDown)?;
+            Ok(Some(l.ndms().to_owned()))
+        }
     }
 }
 

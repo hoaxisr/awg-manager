@@ -15,15 +15,18 @@ impl Task {
 
     /// Смена WAN у поднятого nativewg применена: в память — новый, иначе состояние показывало бы
     /// прежний, а в авто-режиме первое событие WAN дало бы лишнее перенацеливание (I4). `Auto` — выбор
-    /// модели, как у старта; поднятых нет — прежний, как у `retarget`: `Wan(Up)` его заменит.
+    /// модели, как у старта; поднятых нет — прежний, как у `retarget`: `Wan(Up)` его заменит. Через
+    /// родителя — никакого.
     pub(super) fn rebound(&mut self, t: &Tunnel) {
         let wan = match t.wan() {
+            WanRef::Tunnel(_) => None,
             WanRef::Iface(w) => Some(w.clone()),
-            auto => self.wan.lock().unwrap_or_else(PoisonError::into_inner).pick(auto).ok(),
+            auto => match self.wan.lock().unwrap_or_else(PoisonError::into_inner).pick(auto) {
+                Ok(w) => Some(w),
+                Err(_) => return,
+            },
         };
-        if let Some(w) = wan {
-            self.change_mem(|m| m.active_wan.replace(w.clone()) != Some(w));
-        }
+        self.change_mem(|m| std::mem::replace(&mut m.active_wan, wan.clone()) != wan);
     }
 
     /// Запись kernel по `link`, доказанно наша, и поднят ли интерфейс. Ревью I4: до любой

@@ -40,7 +40,7 @@ pub async fn ensure_record(w: &World, id: &TunnelId, applied: &mut Option<Tunnel
     op.report(r)
 }
 
-/// Старт. `via` — id WAN при явной привязке; `None` — через любой (`connect: true`). `applied` — как у
+/// Старт. `via` — id WAN или записи родителя (`via_of`); `None` — через любой (`connect: true`). `applied` — как у
 /// `ensure_record`: у лежащей записи старт пира с прежним ключом не снимает, и помнить новую нельзя —
 /// его снимет правка.
 pub async fn start(w: &World, id: &TunnelId, via: Option<&str>, applied: &mut Option<Tunnel>) -> Report<Started> {

@@ -36,7 +36,7 @@ pub fn create(d: &mut CoreData, id: TunnelId, c: TunnelCreate, by: Option<Module
         owned: Owned::default(),
     };
     check(&t)?;
-    check_parent(&d.tunnels, &id, &t.wan)?;
+    check_parent(&d.tunnels, &id, &t)?;
     check_parent_owner(&d.tunnels, &t.wan, t.created_by.as_ref())?;
     d.tunnels.0.insert(id, t);
     Ok(())
@@ -138,7 +138,7 @@ pub fn edit(d: &mut CoreData, id: &TunnelId, e: TunnelEdit, by: Option<&ModuleNa
         return Err(RecordError::NotOwned(id.clone()));
     }
     let next = edited(cur, &e)?;
-    check_parent(&d.tunnels, id, &next.wan)?;
+    check_parent(&d.tunnels, id, &next)?;
     // Только выставляемый правкой родитель: прежний, поставленный пользователем, правке
     // модуля не мешает.
     if let Some(w) = &e.wan {

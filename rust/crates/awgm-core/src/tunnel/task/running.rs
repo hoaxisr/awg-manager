@@ -18,6 +18,7 @@ impl Task {
             // B6, B23: приём работающего — `syncconf`, адреса, сверка маршрута; POST нет.
             // nativewg: запись и есть конфигурация — принимать нечего.
             Event::Boot if kernel && !t.restart_pending() => self.start(t, map, DevKind::Amneziawg, true, false, false).await,
+            Event::Boot if self.orphan(t, map) => self.set_reason(Some(Reason::ParentDown)),
             // DDNS мог смениться, пока ядро не работало: один перерезолв (финальное ревью).
             // Активный WAN nativewg ядру после рестарта неизвестен — текущий выбор, иначе
             // failback (I4) не с чем сравнить (ре-ревью). Сюда же — kernel, чья правка ждёт
@@ -46,8 +47,8 @@ impl Task {
                     self.reresolve(t, map).await
                 }
             }
-            // B18, F806: маршрут ребёнка — в поднявшегося родителя.
-            Event::ParentUp if kernel && matches!(t.wan(), WanRef::Tunnel(_)) => match self.endpoint(t).await {
+            // B18, F806: маршрут ребёнка (у nativewg — привязка пира) — в поднявшегося родителя.
+            Event::ParentUp if !self.routed && matches!(t.wan(), WanRef::Tunnel(_)) => match self.endpoint(t).await {
                 Ok(ep) => self.retarget(t, map, ep, true).await,
                 Err(e) => crate::log::warn(format_args!("туннель {}: адрес endpoint: {e}", self.id)),
             },
@@ -179,7 +180,11 @@ impl Task {
     /// Адрес, на котором туннель работает, иначе — резолв его сервера (не записи: `retarget` пишет
     /// адрес работающему пиру).
     pub(super) async fn endpoint(&self, t: &Tunnel) -> Result<SocketAddr, String> {
-        match self.working_endpoint(t).await {
+        let known = match t.backend() {
+            Backend::Kernel => self.working_endpoint(t).await,
+            Backend::NativeWg => self.known_endpoint(t).await,
+        };
+        match known {
             Some(ep) => Ok(ep),
             None => route::resolve_endpoint(&*self.w.dns, &t.working_peer().unwrap_or(t.peer()).endpoint).await,
         }
@@ -199,13 +204,10 @@ impl Task {
                 };
                 (kernel::retarget(&self.w, &self.id, ep, tg.wan(), tg.parent.as_deref()).await, tg.wan_id)
             }
-            // WAN выбирает прошивка (`connect`); в память — выбор модели, как у старта
-            // (`started`): иначе failback (I4) повторялся бы на каждый `Wan(Up)`.
-            Backend::NativeWg => {
-                let picked = self.wan.lock().unwrap_or_else(PoisonError::into_inner).pick(t.wan()).ok();
-                let wan_id = picked.or_else(|| self.mem.borrow().active_wan.clone());
-                (native::retarget(&self.w, &self.id, ep, via_of(t)).await, wan_id)
-            }
+            Backend::NativeWg => match self.native_path(t, map, parent_proven) {
+                Ok((via, wan_id)) => (native::retarget(&self.w, &self.id, ep, via.as_deref()).await, wan_id),
+                Err(r) => return self.set_reason(Some(r)),
+            },
         };
         // kernel: ушли только `awg set` и `ip route`, хуков NDMS они не дают — своё окно лишь
         // глушило бы повтор DNS.

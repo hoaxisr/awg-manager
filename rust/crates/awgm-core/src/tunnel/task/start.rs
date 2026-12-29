@@ -22,6 +22,10 @@ impl Task {
         if let Some(r) = self.address_taken(t, map) {
             return self.set_reason(Some(r));
         }
+        let via = match via_of(&self.w.store.get(), t) {
+            Ok(v) => v,
+            Err(r) => return self.set_reason(Some(r)),
+        };
         let report = match t.backend() {
             Backend::Kernel => {
                 let cold = cold || dev != DevKind::Amneziawg;
@@ -34,10 +38,10 @@ impl Task {
                     Ok(ep) => ep,
                     Err(e) => return self.set_reason(Some(Reason::Dns(e))),
                 };
-                let r = native::retarget(&self.w, &self.id, ep, via_of(t)).await;
+                let r = native::retarget(&self.w, &self.id, ep, via.as_deref()).await;
                 Report { result: r.result.map(|()| Started::Up(Some(ep))), sent: r.sent }
             }
-            Backend::NativeWg => native::start(&self.w, &self.id, via_of(t), &mut self.applied).await,
+            Backend::NativeWg => native::start(&self.w, &self.id, via.as_deref(), &mut self.applied).await,
         };
         self.started(t, report, tg.wan_id).await;
     }
