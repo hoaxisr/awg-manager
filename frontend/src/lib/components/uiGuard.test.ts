@@ -44,6 +44,7 @@ function violations(file: string, source: string): { rule: Rule; text: string }[
 const EXCEPTIONS: { file: string; rule: Rule; match: string; why: string }[] = [
 	{ file: 'lib/components/tunnels/TunnelConfigImportPanel.svelte', rule: 'input', match: 'type="file"', why: 'выбор файла' },
 	{ file: 'lib/modules/firc/FircFrame.svelte', rule: 'input', match: 'type="file"', why: 'выбор файла' },
+	{ file: 'lib/modules/shoes/rule/TargetPicker.svelte', rule: 'input', match: 'type="radio"', why: 'радиовыбор видом строк: общего нет' },
 	{ file: 'lib/components/tunnels/AmneziaConfEditor.svelte', rule: 'textarea', match: 'class="ace-ta"', why: 'редактор с подсветкой: текст прозрачен поверх слоя подсветки' },
 ];
 const excepts = (file: string, v: { rule: Rule; text: string }) => (e: (typeof EXCEPTIONS)[number]) =>

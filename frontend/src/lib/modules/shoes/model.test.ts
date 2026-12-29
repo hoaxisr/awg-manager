@@ -4,6 +4,7 @@ import type { Model, Rule } from './api';
 import { members, model, rule } from './fixtures.test-helper';
 import {
 	parseAddresses,
+	parseEntries,
 	putDns,
 	parsePattern,
 	putRewrite,
@@ -470,5 +471,26 @@ describe('shoes model: own DNS answers', () => {
 		expect(put(['*.lan.home'], 'lan.home')).toEqual(['lan.home', '*.lan.home']);
 		// Закрытое новым остаётся перед ним.
 		expect(put(['a*.home', 'cb.home'], '*b.home')).toEqual(['cb.home', '*b.home', 'a*.home']);
+	});
+});
+
+describe('parseEntries', () => {
+	it('sorts a mixed paste into sites and nets, names the rest by line', () => {
+		expect(parseEntries('https://A.example/x, 192.0.2.0/24 # свой\n10.0.0.1\nно$т a.example 1.2.3.4/99')).toEqual({
+			sites: ['a.example'],
+			nets: ['192.0.2.0/24', '10.0.0.1'],
+			errors: [
+				{ line: 3, text: 'но$т' },
+				{ line: 3, text: '1.2.3.4/99' },
+			],
+		});
+	});
+
+	it('keeps what the rule already holds, though the page would not accept it', () => {
+		expect(parseEntries('.Odd.example\nbad$net', { sites: ['.Odd.example'], nets: ['bad$net'] })).toEqual({
+			sites: ['.Odd.example'],
+			nets: ['bad$net'],
+			errors: [],
+		});
 	});
 });

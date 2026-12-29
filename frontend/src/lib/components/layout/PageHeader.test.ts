@@ -1,6 +1,7 @@
+import '@testing-library/jest-dom/vitest';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, render, screen, waitFor } from '@testing-library/svelte';
-import { tick } from 'svelte';
+import { createRawSnippet, tick } from 'svelte';
 
 const nav = await vi.hoisted(async () => {
 	const { writable } = await import('svelte/store');
@@ -46,5 +47,17 @@ describe('PageHeader', () => {
 	it('своё название страницы вне меню важнее', () => {
 		render(PageHeader, { props: { title: 'Подписка X' } });
 		expect(h1()).toBe('Подписка X');
+	});
+
+	// Мутация: обрезать и без значков / не давать подсказку → красный.
+	it('название при значках обрезается и целиком видно в подсказке, остальные — нет', () => {
+		const lead = createRawSnippet(() => ({ render: () => '<span></span>' }));
+		render(PageHeader, { props: { title: 'Длинное', lead } });
+		expect(screen.getByRole('heading', { level: 1 })).toHaveClass('clamp');
+		expect(screen.getByRole('heading', { level: 1 })).toHaveAttribute('title', 'Длинное');
+		cleanup();
+		render(PageHeader, { props: { title: 'Длинное' } });
+		expect(screen.getByRole('heading', { level: 1 })).not.toHaveClass('clamp');
+		expect(screen.getByRole('heading', { level: 1 })).not.toHaveAttribute('title');
 	});
 });

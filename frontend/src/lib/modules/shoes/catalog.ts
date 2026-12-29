@@ -1,7 +1,7 @@
 // Готовые наборы у shoes: списки по ссылкам и правило на них — одним действием.
 import { locale } from '$lib/i18n';
 import { CATALOG, coveredBy, listKey, setById } from '$lib/components/routing/sets/sets';
-import type { Model, Target } from './api';
+import type { Model, Rule, Target } from './api';
 import { newRule, newTag, noTarget, putRule, saveList, type Draft } from './model';
 
 /** Список черновика, который уже есть этот набор. */
@@ -18,6 +18,13 @@ export function addSets(d: Draft, ids: string[], via: string | null): { draft: D
 		if (!taken.includes(tag)) d = saveList(d, { tag, title: name[locale.current], url, format: 'srs', updateInterval: '1d', via });
 	}
 	return { draft: d, tags };
+}
+
+/** Правило вместе с отмеченными в нём наборами, которых в черновике ещё нет: одной правкой. */
+export function putRuleWithSets(d: Draft, i: number | null, rule: Rule, ids: string[]): Draft {
+	if (ids.length === 0) return putRule(d, i, rule);
+	const { draft, tags } = addSets(d, ids, null);
+	return putRule(draft, i, { ...rule, ruleSets: [...new Set([...rule.ruleSets, ...tags.values()])] });
 }
 
 /** Списки и правила на них в конце: блокировка — своим правилом, остальное — одним. Без направления не добавляется ничего. */
