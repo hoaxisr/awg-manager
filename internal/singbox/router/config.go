@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -107,6 +108,11 @@ func SaveConfig(path string, cfg *RouterConfig) error {
 		for i := range cfg.Outbounds {
 			ensureSafeIdleTimeout(&cfg.Outbounds[i])
 		}
+		stripped := *cfg
+		stripped.Route.Rules = cloneRules(cfg.Route.Rules)
+		stripped.DNS.Rules = slices.Clone(cfg.DNS.Rules)
+		stripRuleLabels(&stripped)
+		cfg = &stripped
 	}
 	raw, err := json.MarshalIndent(cfg, "", "  ")
 	if err != nil {
@@ -269,7 +275,7 @@ func collapseNestedRules(r Rule) Rule {
 	case 1:
 		only := kept[0]
 		only.Action, only.Outbound = r.Action, r.Outbound
-		only.UDPTimeout, only.Timeout, only.AwgmManaged = r.UDPTimeout, r.Timeout, r.AwgmManaged
+		only.UDPTimeout, only.Timeout, only.AwgmManaged, only.Label = r.UDPTimeout, r.Timeout, r.AwgmManaged, r.Label
 		return only
 	}
 	return r
@@ -412,6 +418,10 @@ func normalizeAddressOrRule(r Rule) Rule {
 }
 
 func (c *RouterConfig) AddRule(r Rule) error {
+	r.Label = normalizeRuleLabel(r.Label)
+	if isSystemRule(r) {
+		r.Label = ""
+	}
 	if !r.hasAnyMatcher() && r.Action != "sniff" && r.Action != "hijack-dns" {
 		return ErrInvalidMatchers
 	}
@@ -425,6 +435,10 @@ func (c *RouterConfig) AddRule(r Rule) error {
 func (c *RouterConfig) UpdateRule(index int, r Rule) error {
 	if index < 0 || index >= len(c.Route.Rules) {
 		return ErrRuleIndexOutOfRange
+	}
+	r.Label = normalizeRuleLabel(r.Label)
+	if isSystemRule(r) {
+		r.Label = ""
 	}
 	if !r.hasAnyMatcher() && r.Action != "sniff" && r.Action != "hijack-dns" {
 		return ErrInvalidMatchers
@@ -1134,7 +1148,7 @@ func isAutolistOwnerRule(r Rule) bool {
 	if len(r.RuleSet) != 1 || r.RuleSet[0] != "awgm-autolist" || !r.ActionIsRoute() || r.Outbound == "" {
 		return false
 	}
-	r.RuleSet, r.Action, r.Outbound = nil, "", ""
+	r.RuleSet, r.Action, r.Outbound, r.Label = nil, "", "", ""
 	return reflect.DeepEqual(r, Rule{})
 }
 
@@ -1210,6 +1224,9 @@ func validateCIDROrAddr(label, v string) error {
 }
 
 func validateRule(r Rule) error {
+	if err := validateRuleLabel(r.Label); err != nil {
+		return err
+	}
 	for _, cidr := range r.IPCIDR {
 		if err := validateCIDROrAddr("ip_cidr", cidr); err != nil {
 			return err

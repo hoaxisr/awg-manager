@@ -28,9 +28,9 @@
   import SbRouterServiceCatalogModal from './SbRouterServiceCatalogModal.svelte';
   import {
     addWizardOpen,
-    wizardOutboundCategory, wizardTunnelTags, wizardCompositeMode, wizardCustom,
+    wizardOutboundCategory, wizardTunnelTags, wizardCompositeMode, wizardCustom, wizardRuleLabel,
     wizardEditRule, wizardEditMode, wizardExistingInlineRuleSetTag, wizardWasInlineText,
-    closeAddWizard, setOutboundCategory, toggleTunnelTag, setWizardCompositeMode, resetWizardState,
+    closeAddWizard, setOutboundCategory, toggleTunnelTag, setWizardCompositeMode, setWizardRuleLabel, resetWizardState,
     setWizardEditRule,
     type WizardCompositeMode,
   } from './addWizardStore';
@@ -180,6 +180,7 @@
           editMode: get(wizardEditMode)!,
           selectedTemplates: Array.from(get(templatesSelection)),
           customFields: get(wizardCustom),
+          ruleLabel: get(wizardRuleLabel),
           outboundCategory: get(wizardOutboundCategory)!,
           tunnelTags: get(wizardTunnelTags),
           compositeMode: get(wizardCompositeMode),
@@ -201,6 +202,7 @@
       const result = await submitWizard({
         selectedTemplates: Array.from(get(templatesSelection)),
         customFields: get(wizardCustom),
+        ruleLabel: get(wizardRuleLabel),
         outboundCategory: get(wizardOutboundCategory)!,
         tunnelTags: get(wizardTunnelTags),
         compositeMode: get(wizardCompositeMode),
@@ -383,6 +385,20 @@
     </WizardStep>
 
     <WizardStep n={3} title={m.sb_router_wizard_step_preview()} active={step1Ok && step2Ok}>
+      {#if isEditMode || hasCustom}
+        <label class="label-field">
+          <span class="label-field-title">{m.routing_singbox_rule_label_field()}</span>
+          <input
+            type="text"
+            class="label-field-input"
+            value={$wizardRuleLabel}
+            maxlength="128"
+            placeholder={m.routing_singbox_rule_label_placeholder()}
+            oninput={(e) => setWizardRuleLabel((e.currentTarget as HTMLInputElement).value)}
+          />
+          <span class="label-field-hint">{m.routing_singbox_rule_label_hint()}</span>
+        </label>
+      {/if}
       {#if $wizardOutboundCategory === 'tunnel' && $wizardTunnelTags.length >= 2}
         <div class="composite-mode-card">
           <div class="composite-mode-header">
@@ -594,6 +610,32 @@
     margin: 0 0 8px;
     font-size: 13px;
     color: var(--text-secondary);
+  }
+  .label-field {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    margin-bottom: 12px;
+  }
+  .label-field-title {
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--text-secondary);
+  }
+  .label-field-input {
+    width: 100%;
+    padding: 8px 10px;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border);
+    background: var(--bg-primary);
+    color: var(--text-primary);
+    font: inherit;
+    font-size: 13px;
+    box-sizing: border-box;
+  }
+  .label-field-hint {
+    font-size: 11px;
+    color: var(--text-muted);
   }
   .composite-mode-card {
     background: var(--bg-secondary);

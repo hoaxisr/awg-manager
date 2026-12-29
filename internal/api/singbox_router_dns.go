@@ -71,6 +71,7 @@ type SingboxDNSRuleDTO struct {
 	ResponseExtra  []string `json:"response_extra,omitempty"`
 	Race           bool     `json:"race,omitempty" example:"true"`
 	Speculative    bool     `json:"speculative,omitempty" example:"false"`
+	Label          string   `json:"label,omitempty" example:"Work DNS"`
 }
 
 // SingboxDNSRulesListResponse is the envelope for

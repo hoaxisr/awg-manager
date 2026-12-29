@@ -161,6 +161,10 @@ type Rule struct {
 	// the removed selective-TPROXY feature: such rules are stripped from the
 	// applied config by the one-shot startup cleanup.
 	AwgmManaged string `json:"awgm_managed,omitempty"`
+	// Label is an optional user-defined display name for the rule. It is never
+	// written into sing-box JSON (20-router.json / 21-fakeip.json) because
+	// sing-box rejects unknown fields; it is stored in the rule-labels sidecar.
+	Label string `json:"label,omitempty"`
 }
 
 // ActionIsRoute reports whether the rule's action is "route" in sing-box
@@ -527,6 +531,9 @@ type DNSRule struct {
 	ResponseExtra  []string          `json:"response_extra,omitempty"`
 	Race           bool              `json:"race,omitempty"`
 	Speculative    bool              `json:"speculative,omitempty"`
+	// Label is an optional user-defined display name for the DNS rule. It is
+	// never written into sing-box JSON; it is stored in the rule-labels sidecar.
+	Label string `json:"label,omitempty"`
 }
 
 type DNS struct {

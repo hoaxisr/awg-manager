@@ -156,6 +156,7 @@ func (s *ServiceImpl) loadFakeIPConfig() (*RouterConfig, error) {
 			cfg.DNS.Rules = []DNSRule{}
 		}
 		SanitizeDNSConfig(cfg)
+		attachRuleLabels(cfg, s.loadAppliedRuleLabels(orchestrator.SlotFakeIP))
 		return cfg, nil
 	}
 	// Orch-nil: fakeip is not available without the orchestrator.

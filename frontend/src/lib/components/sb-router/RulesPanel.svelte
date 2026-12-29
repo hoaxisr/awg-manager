@@ -257,6 +257,7 @@
     openEditWizard(index, rule, {
       editMode: prefill.editMode,
       rulesList: prefill.rulesList,
+      label: prefill.label,
       outboundCategory: prefill.outboundCategory,
       tunnelTags: prefill.tunnelTags,
       compositeMode: prefill.compositeMode,

@@ -68,6 +68,8 @@
 	]);
 
 	// svelte-ignore state_referenced_locally
+	let label = $state(rule?.label ?? '');
+	// svelte-ignore state_referenced_locally
 	let ruleSetTags = $state<string[]>(rule?.rule_set ?? []);
 	// svelte-ignore state_referenced_locally
 	let domainSuffixStr = $state((rule?.domain_suffix ?? []).join('\n'));
@@ -242,6 +244,7 @@
 	);
 
 	// Snapshot initial state for isDirty detection
+	let initialLabel = $state('');
 	let initialRuleSetTagsSnapshot = $state<string[]>([]);
 	let initialDomainSuffixStr = $state('');
 	let initialDomainStr = $state('');
@@ -266,6 +269,7 @@
 	// Initialize snapshot when modal opens
 	$effect(() => {
 		if (rule) {
+			initialLabel = rule.label ?? '';
 			initialRuleSetTagsSnapshot = [...(rule.rule_set ?? [])];
 			initialDomainSuffixStr = (rule.domain_suffix ?? []).join('\n');
 			initialDomainStr = (rule.domain ?? []).join('\n');
@@ -287,6 +291,7 @@
 			initialResponseNsStr = (rule.response_ns ?? []).join('\n');
 			initialResponseExtraStr = (rule.response_extra ?? []).join('\n');
 		} else {
+			initialLabel = '';
 			initialRuleSetTagsSnapshot = [];
 			initialDomainSuffixStr = '';
 			initialDomainStr = '';
@@ -312,6 +317,7 @@
 
 	const isDirty = $derived.by(() => {
 		return (
+			label !== initialLabel ||
 			normalizeTags(ruleSetTags).join(',') !== normalizeTags(initialRuleSetTagsSnapshot).join(',') ||
 			domainSuffixStr !== initialDomainSuffixStr ||
 			domainStr !== initialDomainStr ||
@@ -433,6 +439,11 @@
 				return;
 			}
 
+			const trimmedLabel = label.trim();
+			if (trimmedLabel) {
+				built.label = trimmedLabel;
+			}
+
 			await onSave(built);
 		} catch (e) {
 			error = (e as Error).message;
@@ -473,6 +484,16 @@
 	hasUnsavedChanges={() => isDirty}
 >
 	<div class="form">
+		<label class="field">
+			<div class="lbl">{m.routing_singbox_rule_label_field()}</div>
+			<input
+				bind:value={label}
+				maxlength="128"
+				placeholder={m.routing_singbox_rule_label_placeholder()}
+			/>
+			<div class="hint">{m.routing_singbox_rule_label_hint()}</div>
+		</label>
+
 		<div class="section-label">{m.routing_singbox_dnsrule_rule_type()}</div>
 		<SegmentedControl
 			value={mode}

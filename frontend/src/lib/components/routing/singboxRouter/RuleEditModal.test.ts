@@ -186,4 +186,26 @@ describe('RuleEditModal', () => {
 		const saved = onSave.mock.calls[0][0] as SingboxRouterRule;
 		expect(saved.source_mac_address).toEqual(['aa:bb:cc:dd:ee:01']);
 	});
+
+	it('saves and clears optional custom rule label', async () => {
+		const onSave = vi.fn();
+		const rule: SingboxRouterRule = {
+			domain_suffix: ['example.com'],
+			action: 'route',
+			outbound: 'vpn',
+			label: 'Old Name',
+		};
+		render(RuleEditModal, { props: { ...baseProps, rule, onSave } });
+
+		const labelInput = screen.getByDisplayValue('Old Name');
+		await fireEvent.input(labelInput, { target: { value: '  Work VPN  ' } });
+		await fireEvent.click(screen.getByText('Сохранить'));
+
+		expect((onSave.mock.calls[0][0] as SingboxRouterRule).label).toBe('Work VPN');
+
+		await fireEvent.input(labelInput, { target: { value: '   ' } });
+		await fireEvent.click(screen.getByText('Сохранить'));
+
+		expect((onSave.mock.calls[1][0] as SingboxRouterRule).label).toBeUndefined();
+	});
 });

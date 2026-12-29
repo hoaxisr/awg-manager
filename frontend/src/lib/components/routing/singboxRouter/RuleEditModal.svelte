@@ -63,6 +63,8 @@
 	]);
 
 	// svelte-ignore state_referenced_locally
+	let label = $state(rule?.label ?? '');
+	// svelte-ignore state_referenced_locally
 	let domainSuffixStr = $state((flat(rule)?.domain_suffix ?? []).join('\n'));
 	// svelte-ignore state_referenced_locally
 	let ipCidrStr = $state((flat(rule)?.ip_cidr ?? []).join('\n'));
@@ -151,6 +153,7 @@
 	);
 
 	// Snapshot initial state for isDirty detection
+	let initialLabel = $state('');
 	let initialDomainSuffixStr = $state('');
 	let initialIpCidrStr = $state('');
 	let initialSourceIpCidrStr = $state('');
@@ -165,6 +168,7 @@
 	$effect(() => {
 		const src = flat(rule);
 		if (src) {
+			initialLabel = src.label ?? '';
 			initialDomainSuffixStr = (src.domain_suffix ?? []).join('\n');
 			initialIpCidrStr = (src.ip_cidr ?? []).join('\n');
 			initialSourceIpCidrStr = (src.source_ip_cidr ?? []).join('\n');
@@ -175,6 +179,7 @@
 			initialAction = src.action === 'reject' ? 'reject' : 'route';
 			initialOutbound = src.outbound ?? '';
 		} else {
+			initialLabel = '';
 			initialDomainSuffixStr = '';
 			initialIpCidrStr = '';
 			initialSourceIpCidrStr = '';
@@ -189,6 +194,7 @@
 
 	const isDirty = $derived.by(() => {
 		return (
+			label !== initialLabel ||
 			domainSuffixStr !== initialDomainSuffixStr ||
 			ipCidrStr !== initialIpCidrStr ||
 			sourceIpCidrStr !== initialSourceIpCidrStr ||
@@ -276,10 +282,12 @@
 				inbound: src?.inbound?.length ? src.inbound : undefined,
 			};
 
+			const trimmedLabel = label.trim();
 			let built: SingboxRouterRule;
 			if (matchersOnly && src) {
 				built = {
 					...carried,
+					label: src.label?.trim() || undefined,
 					domain_suffix: domain_suffix.length ? domain_suffix : undefined,
 					ip_cidr: ip_cidr.length ? ip_cidr : undefined,
 					action: src.action === 'reject' ? 'reject' : 'route',
@@ -288,6 +296,7 @@
 			} else {
 				built = {
 					...carried,
+					label: trimmedLabel || undefined,
 					domain_suffix: domain_suffix.length ? domain_suffix : undefined,
 					ip_cidr: ip_cidr.length ? ip_cidr : undefined,
 					source_ip_cidr: source_ip_cidr.length ? source_ip_cidr : undefined,
@@ -327,6 +336,18 @@
 				{#each hiddenMatchers as hidden, i (hidden)}<code>{hidden}</code>{#if i < hiddenMatchers.length - 1}{', '}{/if}{/each}.
 				{m.routing_singbox_rule_hidden_warn_post()}
 			</div>
+		{/if}
+
+		{#if !matchersOnly}
+			<label class="field">
+				<div class="lbl">{m.routing_singbox_rule_label_field()}</div>
+				<input
+					bind:value={label}
+					maxlength="128"
+					placeholder={m.routing_singbox_rule_label_placeholder()}
+				/>
+				<div class="hint">{m.routing_singbox_rule_label_hint()}</div>
+			</label>
 		{/if}
 
 		<div class="section-label">{m.routing_singbox_dnsrule_matchers_min()}</div>

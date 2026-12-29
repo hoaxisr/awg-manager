@@ -191,6 +191,9 @@ func validateDNSBindAddress(s DNSServer) error {
 }
 
 func validateDNSRule(r DNSRule, servers map[string]string) error {
+	if err := validateRuleLabel(r.Label); err != nil {
+		return err
+	}
 	if !dnsRuleHasMatcher(r) {
 		// A matcher-less DNS rule is valid sing-box — it matches every query
 		// (catch-all). Permit it PROVIDED it carries a server or an action;
@@ -566,6 +569,7 @@ func (c *RouterConfig) dnsChainRuleManaged(index int) error {
 }
 
 func (c *RouterConfig) AddDNSRule(r DNSRule) error {
+	r.Label = normalizeRuleLabel(r.Label)
 	if err := dnsChainTagReserved(r); err != nil {
 		return err
 	}
@@ -584,6 +588,7 @@ func (c *RouterConfig) UpdateDNSRule(index int, r DNSRule) error {
 	if index < 0 || index >= len(c.DNS.Rules) {
 		return ErrDNSRuleIndexOutOfRange
 	}
+	r.Label = normalizeRuleLabel(r.Label)
 	if err := c.dnsChainRuleManaged(index); err != nil {
 		return err
 	}

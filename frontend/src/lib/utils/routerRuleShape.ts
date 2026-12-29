@@ -17,7 +17,7 @@ const NARROWING_KEYS = [
 ] as const;
 
 /** Поля правила, не являющиеся матчерами: их наличие в ветке допустимо. */
-const NON_MATCHER_KEYS = new Set(['type', 'mode', 'action', 'outbound', 'udp_timeout']);
+const NON_MATCHER_KEYS = new Set(['type', 'mode', 'action', 'outbound', 'udp_timeout', 'label']);
 
 function matcherKeys(rule: SingboxRouterRule): string[] {
 	return Object.entries(rule)

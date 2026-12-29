@@ -61,4 +61,17 @@ describe('RoutingTable rule movement', () => {
 		await fireEvent.click(down);
 		expect(onMove).toHaveBeenCalledWith(0, 'down');
 	});
+
+	it('renders custom rule label when set and omits it when empty', () => {
+		const labeledRule: SingboxRouterRule = {
+			domain_suffix: ['corp.example'],
+			action: 'route',
+			outbound: 'direct',
+			label: 'Work VPN',
+		};
+		renderTable([labeledRule, userRule]);
+		expect(screen.getByText('Work VPN')).toBeTruthy();
+		expect(screen.getByText('domain: corp.example')).toBeTruthy();
+		expect(screen.getByText('domain: example.com')).toBeTruthy();
+	});
 });

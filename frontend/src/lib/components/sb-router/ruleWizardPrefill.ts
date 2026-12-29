@@ -16,6 +16,7 @@ export interface WizardPrefill {
   editMode?: WizardEditMode;
   templateIds: string[];
   rulesList: string;
+  label?: string;
   outboundCategory: OutboundCategory;
   tunnelTags: string[];
   compositeMode?: WizardCompositeMode;
@@ -78,6 +79,7 @@ export function prefillWizardFromRule(
       editMode: 'external',
       templateIds: [templateIdForExternalRuleSetTag(info.externalRuleSetTag, presets)],
       rulesList: '',
+      label: rule.label,
       ...outbound,
     };
   }
@@ -89,6 +91,7 @@ export function prefillWizardFromRule(
       editMode: 'inline',
       templateIds: [],
       rulesList,
+      label: rule.label,
       existingInlineRuleSetTag: info.inlineRuleSetTag,
       ...outbound,
     };
@@ -100,6 +103,7 @@ export function prefillWizardFromRule(
     editMode: 'inline',
     templateIds: [],
     rulesList,
+    label: rule.label,
     wasInlineText: true,
     ...outbound,
   };

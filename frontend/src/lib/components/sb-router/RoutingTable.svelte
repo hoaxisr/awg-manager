@@ -60,6 +60,7 @@
   interface RowData {
     idx: number;
     sys: boolean;
+    label?: string;
     actionLabel: ActionLabel;
     actionVariant: ActionVariant;
     matchers: string;
@@ -133,6 +134,7 @@
       return {
         idx,
         sys,
+        label: !sys ? r.label?.trim() || undefined : undefined,
         actionLabel: a.label,
         actionVariant: a.variant,
         matchers: compileMatchers(r),
@@ -200,8 +202,11 @@
         <span class="mobile-label">{m.sb_router_table_col_action()}</span>
         <Badge variant={row.actionVariant} size="sm" mono>{row.actionLabel}</Badge>
       </div>
-      <div class="matchers" title={row.matchers}>
+      <div class="matchers" title={row.label ? `${row.label} — ${row.matchers}` : row.matchers}>
         <span class="mobile-label">{m.sb_router_table_col_conditions()}</span>
+        {#if row.label}
+          <span class="rule-label">{row.label}</span>
+        {/if}
         <span class="matcher-text">{row.matchers}</span>
       </div>
       <div class="outbound-cell">
@@ -343,6 +348,15 @@
   }
   .matcher-text {
     display: contents;
+  }
+  .rule-label {
+    display: block;
+    font-family: inherit;
+    font-size: 12.5px;
+    font-weight: 600;
+    color: var(--text-primary);
+    line-height: 1.3;
+    margin-bottom: 2px;
   }
   .action-badge-cell {
     min-width: 0;

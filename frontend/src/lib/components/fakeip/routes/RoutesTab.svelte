@@ -421,6 +421,9 @@
 			{/if}
 		</span>
 		<div class="match">
+			{#if !card.isSystem && $storeRules[i]?.label?.trim()}
+				<span class="rule-label">{$storeRules[i].label!.trim()}</span>
+			{/if}
 			{#if visibleChips.length === 0}
 				<span class="m-none">—</span>
 			{:else}
@@ -958,6 +961,13 @@
 	}
 	.m-none {
 		color: var(--text-muted);
+	}
+	.rule-label {
+		width: 100%;
+		font-size: 12.5px;
+		font-weight: 600;
+		color: var(--text-primary);
+		line-height: 1.25;
 	}
 	.more {
 		display: inline-flex;

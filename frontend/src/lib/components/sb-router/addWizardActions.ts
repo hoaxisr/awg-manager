@@ -97,6 +97,7 @@ async function addRuleSetForRule(rs: SingboxRouterRuleSet, writeRule: () => Prom
 export interface SubmitWizardArgs {
   selectedTemplates: string[];
   customFields: CustomMatcherFields;
+  ruleLabel?: string;
   outboundCategory: OutboundCategory;
   tunnelTags: string[];
   compositeMode?: WizardCompositeMode;
@@ -133,6 +134,10 @@ export async function submitWizard(args: SubmitWizardArgs): Promise<SubmitResult
       const tag = nextCustomRuleSetTag(args.existingRuleSetTags);
       const rs: SingboxRouterRuleSet = { tag, type: 'inline', rules: customRules };
       const rule: Partial<SingboxRouterRule> = { rule_set: [tag] };
+      const trimmedLabel = args.ruleLabel?.trim();
+      if (trimmedLabel) {
+        rule.label = trimmedLabel;
+      }
       if (outbound === 'block') {
         rule.action = 'reject';
       } else {
@@ -169,11 +174,15 @@ function ruleSetTagFromTemplateId(
   return undefined;
 }
 
-function buildRoutedRule(outbound: string, ruleSetTags: string[]): SingboxRouterRule {
-  if (outbound === 'block') {
-    return { rule_set: ruleSetTags, action: 'reject' };
+function buildRoutedRule(outbound: string, ruleSetTags: string[], label?: string): SingboxRouterRule {
+  const trimmedLabel = label?.trim();
+  const base: SingboxRouterRule = outbound === 'block'
+    ? { rule_set: ruleSetTags, action: 'reject' }
+    : { rule_set: ruleSetTags, action: 'route', outbound };
+  if (trimmedLabel) {
+    base.label = trimmedLabel;
   }
-  return { rule_set: ruleSetTags, action: 'route', outbound };
+  return base;
 }
 
 export interface SubmitWizardEditArgs {
@@ -185,6 +194,7 @@ export interface SubmitWizardEditArgs {
   editMode: WizardEditMode;
   selectedTemplates: string[];
   customFields: CustomMatcherFields;
+  ruleLabel?: string;
   outboundCategory: OutboundCategory;
   tunnelTags: string[];
   compositeMode?: WizardCompositeMode;
@@ -211,7 +221,7 @@ export async function submitWizardEdit(args: SubmitWizardEditArgs): Promise<void
     }
     const tag = ruleSetTagFromTemplateId(args.selectedTemplates[0], args.groups, args.presets);
     if (!tag) throw new ValidationError(m.sb_router_wizard_err_template_not_found());
-    await api.singboxRouterUpdateRule(args.ruleIndex, buildRoutedRule(outbound, [tag]), args.expectedRule);
+    await api.singboxRouterUpdateRule(args.ruleIndex, buildRoutedRule(outbound, [tag], args.ruleLabel), args.expectedRule);
     return;
   }
 
@@ -221,7 +231,7 @@ export async function submitWizardEdit(args: SubmitWizardEditArgs): Promise<void
     const tag = args.existingInlineRuleSetTag;
     // Сначала правило: его сервер сверяет с открытым и может отказать — тогда
     // домены в наборе остаются прежними.
-    const rule = buildRoutedRule(outbound, [tag]);
+    const rule = buildRoutedRule(outbound, [tag], args.ruleLabel);
     await api.singboxRouterUpdateRule(args.ruleIndex, rule, args.expectedRule);
     args.onRuleSaved(rule);
     await api.singboxRouterUpdateRuleSet(tag, { tag, type: 'inline', rules: customRules });
@@ -231,6 +241,6 @@ export async function submitWizardEdit(args: SubmitWizardEditArgs): Promise<void
   const tag = nextCustomRuleSetTag(args.existingRuleSetTags);
   const rs: SingboxRouterRuleSet = { tag, type: 'inline', rules: customRules };
   await addRuleSetForRule(rs, () =>
-    api.singboxRouterUpdateRule(args.ruleIndex, buildRoutedRule(outbound, [tag]), args.expectedRule),
+    api.singboxRouterUpdateRule(args.ruleIndex, buildRoutedRule(outbound, [tag], args.ruleLabel), args.expectedRule),
   );
 }

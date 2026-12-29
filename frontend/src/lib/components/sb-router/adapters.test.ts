@@ -789,4 +789,33 @@ describe('singboxRuleToCard', () => {
     expect(card.serviceKey).toBe('openai');
     expect(card.title).toBe('OpenAI');
   });
+
+  it('uses custom label as card title while keeping service icon detection', () => {
+    const presets = [{
+      id: 'openai',
+      name: 'OpenAI',
+      iconSlug: 'openai',
+      ruleSets: [{ tag: 'geosite-openai', url: 'https://example/openai.srs' }],
+      rules: [{ ruleSetRef: 'geosite-openai', actionTarget: 'tunnel' as const }],
+    }];
+    const card = singboxRuleToCard(
+      { rule_set: ['geosite-openai'], outbound: 'warp', label: '  My AI Rule  ' },
+      0,
+      [{ tag: 'warp', type: 'wireguard' } as unknown as SingboxRouterOutbound],
+      {},
+      presets,
+    );
+    expect(card.serviceKey).toBe('openai');
+    expect(card.title).toBe('My AI Rule');
+
+    // Empty/whitespace label falls back to auto-detected title.
+    const fallbackCard = singboxRuleToCard(
+      { rule_set: ['geosite-openai'], outbound: 'warp', label: '   ' },
+      0,
+      [{ tag: 'warp', type: 'wireguard' } as unknown as SingboxRouterOutbound],
+      {},
+      presets,
+    );
+    expect(fallbackCard.title).toBe('OpenAI');
+  });
 });

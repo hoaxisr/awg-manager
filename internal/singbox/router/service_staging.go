@@ -57,7 +57,13 @@ func (s *ServiceImpl) ApplyStaging(ctx context.Context) (orchestrator.Validation
 		if err := s.syncDraftRouterSettings(); err != nil {
 			s.appLog.Warn("staging", "router-settings", "выровнять WAN/сниффер черновика: "+err.Error())
 		}
-		return s.deps.Orch.ApplyDraft(orchestrator.SlotRouter)
+		res, err := s.deps.Orch.ApplyDraft(orchestrator.SlotRouter)
+		if err == nil && res.Ok() {
+			if lerr := s.commitPendingRuleLabels(orchestrator.SlotRouter); lerr != nil {
+				s.appLog.Warn("staging", "rule-labels", "применить подписи правил: "+lerr.Error())
+			}
+		}
+		return res, err
 	}()
 	if err == nil && res.Ok() {
 		// ApplyDraft только планирует reload. Дожидаемся его завершения, затем
@@ -85,6 +91,9 @@ func (s *ServiceImpl) DiscardStaging(ctx context.Context) error {
 		s.routerCfgMu.Lock()
 		defer s.routerCfgMu.Unlock()
 		if err := s.deps.Orch.DiscardDraft(orchestrator.SlotRouter); err != nil {
+			return err
+		}
+		if err := s.discardPendingRuleLabels(orchestrator.SlotRouter); err != nil {
 			return err
 		}
 		return s.restoreEffectiveRuleSetArtifacts()
@@ -143,8 +152,16 @@ func (s *ServiceImpl) syncDraftRouterSettings() error {
 		doc["route"] = route
 	}
 	changed := false
+	var sniffChanged bool
+	var sniffAdded bool
+	var rawRulesBefore []any
 	if settings, err := s.deps.Settings.Get(); err == nil {
-		changed = syncDraftSniffRule(route, settings.SingboxRouter.SnifferEnabled)
+		if orig, ok := route["rules"].([]any); ok {
+			rawRulesBefore = append([]any(nil), orig...)
+		}
+		sniffChanged = syncDraftSniffRule(route, settings.SingboxRouter.SnifferEnabled)
+		sniffAdded = settings.SingboxRouter.SnifferEnabled
+		changed = sniffChanged
 	}
 	for _, k := range routeWANKeys {
 		want, ok := applied.Route[k]
@@ -165,7 +182,15 @@ func (s *ServiceImpl) syncDraftRouterSettings() error {
 	if err != nil {
 		return err
 	}
-	return s.deps.Orch.SaveDraft(orchestrator.SlotRouter, out)
+	if err := s.deps.Orch.SaveDraft(orchestrator.SlotRouter, out); err != nil {
+		return err
+	}
+	if sniffChanged {
+		if err := s.remapPendingRouteLabelsForSniff(rawRulesBefore, sniffAdded); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // isSystemSniffDraftMap reports a raw JSON route rule matching the system sniff

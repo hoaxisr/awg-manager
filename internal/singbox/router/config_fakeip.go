@@ -206,7 +206,10 @@ func fakeIPSniffRule() Rule {
 	return Rule{Action: "sniff", IPCIDR: []string{"0.0.0.0/0", "::/0"}}
 }
 
-func isFakeIPSniffRule(r Rule) bool { return reflect.DeepEqual(r, fakeIPSniffRule()) }
+func isFakeIPSniffRule(r Rule) bool {
+	r.Label = ""
+	return reflect.DeepEqual(r, fakeIPSniffRule())
+}
 
 // forceSniffFirst ставит системное правило sniff первым либо снимает его;
 // правила sniff, написанные пользователем, не трогает. По настоящим адресам в
