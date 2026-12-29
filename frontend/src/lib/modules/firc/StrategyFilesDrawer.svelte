@@ -36,7 +36,7 @@
 	{/each}
 	{#if !readonly}
 		<div class="kv-actions">
-			<FileButton label={m.m_firc_file_upload()} disabled={store.pending.size > 0} onfile={(name, data) => void store.uploadFile(name, data)} />
+			<FileButton label={m.m_firc_file_upload()} onfile={(name, data) => void store.uploadFile(name, data)} />
 		</div>
 	{/if}
 </SideDrawer>

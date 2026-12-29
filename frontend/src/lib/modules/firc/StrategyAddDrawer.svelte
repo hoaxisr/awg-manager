@@ -106,7 +106,7 @@
 				{#if whyNot(f)}<small class="why">{whyNot(f)}</small>{/if}
 				<StrategyNotes notes={f.notes} />
 				{#if f.state === 'file'}
-					<div><FileButton label={m.m_firc_file_upload_named({ name: f.arg ?? '' })} disabled={request.busy} onfile={(_, data) => void upload(f.arg!, data)} /></div>
+					<div><FileButton label={m.m_firc_file_upload_named({ name: f.arg ?? '' })} onfile={(_, data) => void upload(f.arg!, data)} /></div>
 				{/if}
 			</PickRow>
 		{/each}

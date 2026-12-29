@@ -182,7 +182,7 @@ describe('окна способов', () => {
 		await open();
 		await openWays(m.m_firc_ways_files);
 		expect(screen.getByRole('dialog')).toHaveTextContent(m.m_firc_file_used({ names: 'my' }));
-		const input = document.querySelector<HTMLInputElement>('input[type="file"][hidden]:not([accept])')!;
+		const input = document.querySelector<HTMLInputElement>('[data-testid="file-link"]')!;
 		Object.defineProperty(input, 'files', { value: [new File(['hi'], 'y.bin')] });
 		await fireEvent.change(input);
 		await flush();
@@ -228,7 +228,7 @@ describe('окна способов', () => {
 		await add();
 		await type(m.m_firc_sites(), 'a.com b.com');
 		const cells = [{ state: 'end', opened: 3, tried: 3 }, { state: 'run', opened: 0, tried: 1 }];
-		const sites = ['a.com', 'b.com'].map((host) => ({ host, tcp: { state: 'closed', opened: 0, tried: 3 } }));
+		const sites = ['a.com', 'b.com'].map((host) => ({ host, tcp: { state: 'closed' as const, opened: 0, tried: 3 } }));
 		data['/strategy-check'] = checkRes({ id: 7, sites, pick: [1, 2], rows: [{ n: 1, proto: 'tcp', cells: cells as never }] });
 		await click(m.m_firc_check_start());
 		expect(h.post).toHaveBeenCalledWith('/strategy-check', { tunnel: 'd', sites: ['a.com', 'b.com'], text: 'paste', pick: [1, 2] });
