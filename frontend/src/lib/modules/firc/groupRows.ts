@@ -5,7 +5,6 @@ import type { Group } from './groupTypes';
 import { iconsOf } from './listIcons';
 import { targetOf, type TargetContext } from './targets';
 
-/** «3 списка, 4 своих сайта. Только выбранные: 3». */
 /** Своё в группе: у своих ответов — имена, с адресами подсетей — правила, иначе сайты. */
 function ownNote(group: Group, count: number): string {
 	if ([group.interface].flat()[0] === 'hosts') return m.m_firc_count_names({ count });
@@ -13,6 +12,7 @@ function ownNote(group: Group, count: number): string {
 	return (nets ? m.m_firc_count_rules : m.m_firc_count_sites)({ count });
 }
 
+/** «3 списка, 4 своих сайта. Только выбранные: 3». */
 export function whatNote(group: Group): string {
 	const lists = group.lists?.length ?? 0;
 	const rules = group.rules?.length ?? 0;
