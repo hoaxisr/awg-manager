@@ -605,7 +605,7 @@
 	"tunnel_speed_failed": "The test failed",
 	"tunnel_speed_unready": "Could not tell whether the router is ready for the test",
 	"tunnel_speed_lost": "the connection to the router was interrupted and the result was lost",
-	"tunnel_speed_no_iperf": "The test needs the iperf3 program. Install it in Entware and press “Run again”.",
+	"tunnel_speed_no_iperf": "The test needs the iperf3 program. Turn on the “iPerf3” component in the router settings or install the package in Entware, then press “Run again”.",
 	"tunnel_status_uptime": "Connected for",
 	"tunnel_status_latency": "Latency",
 	"tunnel_status_volume": "Received / sent",
