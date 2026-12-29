@@ -3,7 +3,8 @@ import '@testing-library/jest-dom/vitest';
 import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { m } from '$lib/i18n';
-import { flush, tunnel } from './fixtures.test-helper';
+import { flush } from '$lib/test-utils/flush';
+import { tunnel } from './fixtures.test-helper';
 import type { TunnelConfig, TunnelInbound } from './tunnelTypes';
 
 const h = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn() }));

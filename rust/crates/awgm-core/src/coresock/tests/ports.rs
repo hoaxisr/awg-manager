@@ -49,7 +49,7 @@ async fn coresock_ports() {
     assert_eq!((s, err(&v), v["message"].as_str()), (502, "ndms_rejected", Some("boom")), "{v}");
     let (s, v) = c.call("PUT", "/ports/tcp/2054", "hello", Value::Null).await;
     assert_eq!((s, &v["state"]), (200, &json!("not_applied")), "{v}");
-    assert!(v["reason"].as_str().is_some_and(|r| r.contains("boom")), "{v}");
+    assert!(v["reason"]["code"] == "router" && v["reason"]["message"].as_str().is_some_and(|r| r.contains("boom")), "{v}");
     c.f.clear_rules();
     for port in ["2053", "2054"] {
         assert_eq!(c.call("DELETE", &format!("/ports/tcp/{port}"), "hello", Value::Null).await, (204, Value::Null));
@@ -83,7 +83,7 @@ async fn panel_ports_list_and_close() {
     assert_eq!(c.panel("DELETE", "/api/ports/tcp/2053").await, (204, Value::Null));
     assert_eq!(c.f.acl(|l, _| l.len()), 0);
     let mut closed = row("removed");
-    closed["reason"] = "порт закрыли в панели".into();
+    closed["reason"] = json!({"code": "closed", "message": "порт закрыли в панели"});
     assert_eq!(c.panel("GET", "/api/ports").await, (200, json!([closed])));
     let mut states = Vec::new();
     while states.len() < 2 {

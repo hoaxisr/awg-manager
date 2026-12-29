@@ -68,6 +68,7 @@ export function proxy(changes: Partial<Proxy> = {}): Proxy {
 		chosen: null,
 		sources: [],
 		nodes: [],
+		nodeOrder: [],
 		usedIn: { rules: [], groups: [], fallback: false },
 		...changes,
 	};

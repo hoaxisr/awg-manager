@@ -41,7 +41,7 @@ async fn third_party_foreign_contract_outdated() {
     x.m.sync().await;
     let why = "нужна версия компонента для контракта 1";
     let i = x.info("x-foo");
-    assert_eq!((i.state, i.reason, i.version.as_deref(), i.startable), (Outdated, Some(Reason::wrong_contract()), Some("2.0"), false));
+    assert_eq!((i.state, i.reason, i.version.as_deref(), i.startable), (Outdated, Some(crate::module::reason::wrong_contract_reason()), Some("2.0"), false));
     assert!(i.manifest.is_none());
     assert_eq!(crate::log::take_lines(), Vec::<String>::new());
     for r in [x.m.start("x-foo").await, x.m.stop("x-foo").await, x.m.reset("x-foo").await] {

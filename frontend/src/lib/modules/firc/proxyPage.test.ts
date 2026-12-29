@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { m } from '$lib/i18n';
-import { headersOf, headersText } from './headerText';
+import { headersOf, headersText } from '$lib/utils/headerText';
 import { excludeOf, rowsOf } from './nodeRows';
 import { live, node, tunnel } from './fixtures.test-helper';
 import { usageOf } from './subUsage';

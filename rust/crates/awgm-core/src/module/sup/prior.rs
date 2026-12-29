@@ -20,7 +20,7 @@ impl Left {
     /// Причина `failed`.
     pub(super) fn reason(&self) -> Reason {
         match self {
-            Left::Pid(pid) => Reason::new(ReasonCode::PriorAlive, survived(*pid)).with(json!({ "pid": pid })),
+            Left::Pid(pid) => Reason::new(ReasonCode::PriorAlive, survived(*pid)).with_details(json!({ "pid": pid })),
             Left::Unknown(why) => Reason::new(ReasonCode::PriorUnknown, why),
         }
     }

@@ -11,3 +11,7 @@ export { default as Speed } from './Speed.svelte';
 export { default as NodesCard, type NodeItem } from './NodesCard.svelte';
 export { default as SourceDrawer } from './SourceDrawer.svelte';
 export { default as SourcesCard, type SourceRow } from './SourcesCard.svelte';
+export { default as SelectCard } from './SelectCard.svelte';
+export { default as UplinkCard } from './UplinkCard.svelte';
+export { default as UsageMeter, type Usage } from './UsageMeter.svelte';
+export type { NodeOrder } from './nodeOrder';

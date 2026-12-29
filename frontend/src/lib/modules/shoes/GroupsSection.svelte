@@ -17,12 +17,14 @@
 		chooseError: { group: string; error: unknown } | null;
 		/** Отказ сохранения: номер группы и слова. */
 		error?: { index: number; text: string } | null;
+		/** Группа, к которой пришли по ссылке. */
+		focus?: string | null;
 		/** `null` — новая. */
 		onopen: (tag: string | null) => void;
 		onchoose: (group: string, tunnel: string) => void;
 	}
 
-	let { model, state, nodes, tunnels, choosing, chooseError, error = null, onopen, onchoose }: Props = $props();
+	let { model, state, nodes, tunnels, choosing, chooseError, error = null, focus = null, onopen, onchoose }: Props = $props();
 </script>
 
 <div id="rows-group">
@@ -33,6 +35,7 @@
 		{#each model.groups as group, i (group.tag)}
 			<GroupCard
 				{group}
+				focused={group.tag === focus}
 				{state}
 				{nodes}
 				{tunnels}

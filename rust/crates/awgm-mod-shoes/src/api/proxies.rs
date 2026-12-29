@@ -76,6 +76,7 @@ pub(super) async fn create(
         sources: Vec::new(),
         disabled: Default::default(),
         chosen: None,
+        order: Vec::new(),
     };
     check_proxy(&proxy)?;
     whole(&st.clone(), async move {
@@ -92,7 +93,7 @@ pub(super) async fn create(
 
 /// A field that is not sent stays; `null` takes `icon` and `uplink` away.
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct EditIn {
     title: Option<String>,
     #[serde(default, deserialize_with = "present")]
@@ -103,6 +104,8 @@ pub(super) struct EditIn {
     uplink: Option<Option<TunnelId>>,
     /// The new place in the list, from 0.
     order: Option<usize>,
+    /// The keys of the nodes to put first, the whole list.
+    node_order: Option<Vec<String>>,
 }
 
 pub(super) async fn update(
@@ -142,6 +145,9 @@ async fn edited(st: St, id: String, edit: EditIn) -> Result<Json<ProxyView>, Fai
                     return Err(e.fail("shoes.invalid_proxy"));
                 }
                 proxy.uplink = uplink;
+            }
+            if let Some(order) = edit.node_order {
+                proxy.pin(order).map_err(|e| e.fail("shoes.invalid_proxy"))?;
             }
             Ok(())
         })?;

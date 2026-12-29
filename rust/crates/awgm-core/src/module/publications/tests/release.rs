@@ -164,7 +164,7 @@ async fn publications_refused_name_is_not_ours() {
             x.f.proxies(|p| p["cloud"]["upstream"]["port"] = json!("22"));
             x.f.rule("proxy", Reply::Status("boom"));
             x.p.apply().await;
-            assert_eq!((x.state("cloud").await, x.saved()["owned"].clone()), (not("ndms: boom"), json!(["cloud"])));
+            assert_eq!((x.state("cloud").await, x.saved()["owned"].clone()), (not((PublicationReason::Router, "ndms: boom")), json!(["cloud"])));
         } else {
             x.p.apply().await;
             assert_eq!(x.state("cloud").await, not(FOREIGN));
@@ -228,8 +228,8 @@ async fn publications_settle_looks_before_every_command() {
         assert_eq!(i.settle(&mut st, None, seen).await, read);
         assert_eq!((x.posts(), x.records()), (vec![publish("a")], json!({"b": theirs})));
         assert!(!x.saved()["owned"].to_string().contains("\"b\""));
-        let why = st[&l("b")].why.as_deref().unwrap();
-        assert!(if read { why == FOREIGN } else { why.contains("500") }, "{why}");
+        let why = st[&l("b")].why.as_ref().unwrap();
+        assert!(if read { *why == FOREIGN.into() } else { why.code == "router" && why.message.contains("500") }, "{why:?}");
     }
 }
 

@@ -4,7 +4,8 @@ import '@testing-library/jest-dom/vitest';
 import { describe, expect, it } from 'vitest';
 import { fireEvent, screen, within } from '@testing-library/svelte';
 import { m } from '$lib/i18n';
-import { flush, rule } from '$lib/modules/firc/fixtures.test-helper';
+import { flush } from '$lib/test-utils/flush';
+import { rule } from '$lib/modules/firc/fixtures.test-helper';
 import { button, card, choose, groupPage, h, listMenu, press, save } from '$lib/modules/firc/groupPage.test-helper';
 
 const { open } = groupPage();
@@ -30,8 +31,8 @@ describe('окна страницы группы FIRC', () => {
 			await flush();
 		};
 
-		await press(button(m.m_firc_name_icon()));
-		await type(m.m_firc_new_name(), ' Кино ');
+		await press(button(m.m_proxy_name_icon()));
+		await type(m.m_proxy_new_name(), ' Кино ');
 		await press(button(m.icon_pick()));
 		await press(button(m.icon_game()));
 		await done();

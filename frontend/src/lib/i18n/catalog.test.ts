@@ -36,7 +36,6 @@ const ALLOWED: Record<string, { lines: number; reason: string }> = {
 	'/src/lib/utils/cities.ts': { lines: 67, reason: 'города серверов на двух языках: данные' },
 	'/src/lib/modules/terminal/keys.ts': { lines: 1, reason: 'раскладка ЙЦУКЕН: Ctrl+с — это Ctrl+C' },
 	'/src/lib/components/routing/sets/catalog.data.ts': { lines: 10, reason: 'названия и пояснения готовых наборов парами {ru, en}: данные' },
-	'/src/lib/components/externalaccess/reasons.ts': { lines: 3, reason: 'строки причин ядра, по которым берётся текст интерфейса' },
 };
 
 /** \u0410-escape — та же кириллица, просто записанная кодами. */

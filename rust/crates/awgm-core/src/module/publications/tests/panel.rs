@@ -17,7 +17,7 @@ impl P {
         self.p.open_panel(l(name)).await
     }
 
-    async fn panel(&self) -> Option<(Option<String>, Option<String>)> {
+    async fn panel(&self) -> Option<(Option<String>, Option<ErrorBody>)> {
         let i = self.p.overview().await.panel?;
         assert_eq!((i.name, i.state == PublicationState::Applied), (l("awgm"), i.reason.is_none()));
         Some((i.fqdn, i.reason))
@@ -29,12 +29,12 @@ impl P {
     }
 }
 
-fn works() -> Option<(Option<String>, Option<String>)> {
+fn works() -> Option<(Option<String>, Option<ErrorBody>)> {
     Some((Some(PANEL.to_owned()), None))
 }
 
-fn broken(why: &str) -> Option<(Option<String>, Option<String>)> {
-    Some((Some(PANEL.to_owned()), Some(why.to_owned())))
+fn broken(why: Why) -> Option<(Option<String>, Option<ErrorBody>)> {
+    Some((Some(PANEL.to_owned()), Some(why.into())))
 }
 
 // Мутации: запись на порт входа; имя панели среди имён модулей; занять вход; писать файл на повторе → красный.
@@ -114,7 +114,7 @@ async fn publications_panel_closed() {
     // Не применённое имя тоже снимается.
     x.f.ndns(None);
     x.open("awgm").await.unwrap();
-    assert_eq!(x.panel().await, Some((None, Some(NO_KEENDNS.to_owned()))));
+    assert_eq!(x.panel().await, Some((None, Some(NO_KEENDNS.into()))));
     assert_eq!(x.p.unpublish(&l("awgm")).await, Ok(true));
     assert_eq!(x.panel().await, None);
     // `cleanup`.
@@ -143,7 +143,8 @@ async fn publications_panel_follows_port() {
     }
     assert_eq!(warns().len(), 1);
     x.f.clear_rules();
-    assert!(x.panel().await.unwrap().1.unwrap().contains("HTTP 500"));
+    let why = x.panel().await.unwrap().1.unwrap();
+    assert!(why.code == "router" && why.message.contains("HTTP 500"), "{why:?}");
     x.p.apply().await;
     assert_eq!((x.records()["awgm"].clone(), x.panel().await), (led("127.0.0.1:3002"), works()));
 }
@@ -165,7 +166,8 @@ async fn publications_panel_without_ingress() {
         x.p.apply().await;
         assert_eq!((x.records(), x.panel().await), (json!({"awgm": led("127.0.0.1:2222")}), works()));
     }
-    assert!(x.state("cloud").await.1.unwrap().contains("порт входа занят"));
+    let why = x.state("cloud").await.1.unwrap();
+    assert!(why.code == "ingress_busy" && why.message.contains("порт входа занят"), "{why:?}");
 }
 
 // Роутер молчит с самого начала: причина — одной строкой. Мутация: `panel_moved` пишет и после `settle` → красный.

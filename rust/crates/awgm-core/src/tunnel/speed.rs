@@ -15,8 +15,8 @@ use crate::bus::{Bus, Event};
 use crate::sys::exec::{self, Cmd, ExecError};
 use crate::sys::sync::lock;
 
-/// Ставит пользователь — пакет Entware.
-const IPERF3: &str = "/opt/bin/iperf3";
+/// Ставит пользователь: пакет Entware или компонент прошивки «iPerf3»; берётся первый, который есть.
+const IPERF3: [&str; 2] = ["/opt/bin/iperf3", "/usr/bin/iperf3"];
 /// Замер целиком, вместе с подключением к серверу.
 const BOUND: Duration = Duration::from_secs(25);
 
@@ -89,7 +89,7 @@ struct Slot {
 
 #[derive(Clone)]
 pub struct Speed {
-    bin: PathBuf,
+    bins: [PathBuf; 2],
     bus: Bus,
     slot: Arc<Mutex<Option<Slot>>>,
 }
@@ -97,11 +97,16 @@ pub struct Speed {
 impl Speed {
     /// `root` — `--sys-root`.
     pub fn new(root: &Path, bus: Bus) -> Speed {
-        Speed { bin: crate::under(root, IPERF3), bus, slot: Arc::default() }
+        Speed { bins: IPERF3.map(|bin| crate::under(root, bin)), bus, slot: Arc::default() }
     }
 
     pub fn available(&self) -> bool {
-        std::fs::metadata(&self.bin).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+        self.bin().is_some()
+    }
+
+    fn bin(&self) -> Option<&Path> {
+        let runs = |bin: &&PathBuf| std::fs::metadata(bin).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0);
+        self.bins.iter().find(runs).map(PathBuf::as_path)
     }
 
     pub fn view(&self) -> View {
@@ -181,7 +186,9 @@ impl Claim {
             }
         };
         let (mut sent, mut received, mut error) = (None, None, None);
-        let r = exec::stream(&self.speed.bin, cmd, cut, |l| match iperf::parse(l) {
+        // Был при запросе; удалили с тех пор — итогом станет отказ запуска.
+        let bin = self.speed.bin().unwrap_or(&self.speed.bins[0]);
+        let r = exec::stream(bin, cmd, cut, |l| match iperf::parse(l) {
             Some(Line::Second { second, mbps }) => self.second(Second { second, mbps }),
             Some(Line::Total { receiver: true, mbps }) => received = Some(mbps),
             Some(Line::Total { receiver: false, mbps }) => sent = Some(mbps),
@@ -202,7 +209,7 @@ impl Claim {
             (None, ExecError::Failed { code, stderr, .. }) => {
                 error.as_deref().or(iperf::error(&stderr)).map_or_else(|| format!("iperf3 завершился с ошибкой (код {code})"), iperf::words)
             }
-            (None, ExecError::Spawn { .. } | ExecError::TooLong { .. }) => "iperf3 не работает: переустановите пакет".to_owned(),
+            (None, ExecError::Spawn { .. } | ExecError::TooLong { .. }) => "iperf3 не запускается: установите его заново".to_owned(),
         })
     }
 

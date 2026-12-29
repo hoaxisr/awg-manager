@@ -593,6 +593,13 @@ describe('shoes page', () => {
 		expect(button('Telegram')!.closest('li')).toHaveTextContent('Туннеля для скачивания больше нет');
 	});
 
+	// Мутации: не передать группу из адреса.
+	it('a link to a group opens the groups on it', async () => {
+		goTo('?tab=groups&group=g');
+		await open(OFF, C);
+		expect(document.activeElement).toBe(screen.getByRole('article', { name: FAST.title }));
+	});
+
 	it('the tab is in the address; an unknown one is the rules; the draft is one for all', async () => {
 		goTo('?tab=lists');
 		await open(OFF, C);
