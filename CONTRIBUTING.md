@@ -222,7 +222,7 @@ Watch-режим для отладки: `npx vitest`.
 
 ## Pull Requests
 
-- Ветки от `develop`, PR — в `develop`.
+- Ветки от `develop`, PR — в `develop`: это исправления 2.22.x. Для 3.0 — ветки от `module/30-with-rust` и PR в неё.
 - В репозитории используется **fast-forward merge** — перед мержем нужно отребейзить ветку на актуальный `develop`:
 
 ```bash
