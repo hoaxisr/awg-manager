@@ -200,11 +200,7 @@ async fn b85_a_node_and_a_proxy_are_chosen() {
     assert_eq!(asked(&h), []);
     assert_eq!(m.stop().await, exit::OK);
 
-    // As the core does before a start.
-    std::fs::remove_dir_all(h.path("run")).expect("removed");
-    std::fs::create_dir(h.path("run")).expect("made");
-    std::fs::remove_file(h.path("given")).expect("removed");
-    h.controller = controller(h.path("run"), Arc::clone(&h.streams));
+    h.empty_run_dir();
     let m = h.started().await;
     h.serving().await;
     assert_eq!(h.given()["selected"]["px.p1"], format!("px.p1.{}", key("b")));

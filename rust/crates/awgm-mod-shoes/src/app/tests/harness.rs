@@ -163,6 +163,15 @@ impl H {
         std::fs::write(self.path("data/shoes.json"), data.to_string()).expect("written");
     }
 
+    /// What the core does before a start of the module: the run directory is
+    /// empty, and nothing of the shoes before is left.
+    pub(super) fn empty_run_dir(&mut self) {
+        std::fs::remove_dir_all(self.path("run")).expect("removed");
+        std::fs::create_dir(self.path("run")).expect("made");
+        std::fs::remove_file(self.path("given")).expect("removed");
+        self.controller = controller(self.path("run"), Arc::clone(&self.streams));
+    }
+
     pub(super) fn data(&self) -> Value {
         serde_json::from_slice(&std::fs::read(self.path("data/shoes.json")).expect("a file"))
             .expect("json")

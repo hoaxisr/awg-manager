@@ -20,15 +20,21 @@ fn source(host: &str) -> Value {
 
 const SOURCES: &str = "proxies/p1/sources";
 
+/// Has shoes refuse the configuration with one more source; the state then.
+async fn refuse(h: &mut H) -> Value {
+    std::fs::write(h.path("reject"), REJECTED).expect("written");
+    assert_eq!(h.post(SOURCES, source("b")).await.0, 201);
+    let refused = h.read_after_reload().await;
+    assert_eq!(refused["lastError"]["code"], "shoes.refused", "{refused}");
+    refused
+}
+
 // Mutations: `failed` compared by the model alone; not told of other data that
 // gives the same configuration: red.
 #[tokio::test]
 async fn b45_a_refusal_is_not_said_of_later_proxies() {
     let (mut h, m) = served().await;
-    std::fs::write(h.path("reject"), REJECTED).expect("written");
-    assert_eq!(h.post(SOURCES, source("b")).await.0, 201);
-    let refused = h.read_after_reload().await;
-    assert_eq!(refused["lastError"]["code"], "shoes.refused", "{refused}");
+    let refused = refuse(&mut h).await;
     std::fs::remove_file(h.path("reject")).expect("removed");
 
     // A title is not in the configuration: the same one has still failed.
@@ -64,10 +70,7 @@ async fn b45_an_older_outcome_does_not_hide_why_proxies_were_not_sent() {
 #[tokio::test]
 async fn b45_a_choice_leaves_the_refusal() {
     let (mut h, m) = served().await;
-    std::fs::write(h.path("reject"), REJECTED).expect("written");
-    assert_eq!(h.post(SOURCES, source("b")).await.0, 201);
-    let refused = h.read_after_reload().await;
-    assert_eq!(refused["lastError"]["code"], "shoes.refused", "{refused}");
+    let refused = refuse(&mut h).await;
     let choice = json!({"proxy": "p1", "node": crate::link::node_key("s1", "a")});
     assert_eq!(h.post("select", choice).await, (204, Value::Null));
     assert_eq!(h.data()["proxies"][0]["chosen"], crate::link::node_key("s1", "a"));
