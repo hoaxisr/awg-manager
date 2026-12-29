@@ -78,7 +78,7 @@
 </script>
 
 <PageContainer>
-	{#if back}<div><BackLink href={back.href} label={back.label} /></div>{/if}
+	{#if back}<div class="back"><BackLink href={back.href} label={back.label} /></div>{/if}
 	<PageHeader {title} {description} />
 
 	{#if store.error}
@@ -142,6 +142,11 @@
 />
 
 <style>
+	/* Отступ внутри ссылки: стрелка — по левому краю заголовка. */
+	.back {
+		margin: 0 0 6px -10px;
+	}
+
 	.content {
 		margin-top: 18px;
 	}

@@ -198,6 +198,24 @@ describe('подбор', () => {
 		expect(note()).toBeNull();
 	});
 
+	// Мутация: запуск не забывает просмотренный номер.
+	it('tells again when a restarted fircd reuses the number', async () => {
+		const data = server({ '/strategy-check': done(), '/strategy-finds': finds });
+		await open();
+		await click(m.m_firc_find_news_open());
+		await fireEvent.click(screen.getAllByRole('button', { name: m.common_close() }).at(-1)!);
+		await flush();
+		h.post.mockImplementation(async (path: string) => (path === '/strategy-check' ? { id: 9 } : { nodes: [] }));
+		data['/strategy-check'] = checkRes({ id: 9, mode: 'find', sites: [{ host: 'a.com' }] });
+		await click(m.m_firc_find_open());
+		await type(m.m_firc_find_site(), 'a.com');
+		await click(m.m_firc_find_start());
+		await fireEvent.click(screen.getAllByRole('button', { name: m.common_close() }).at(-1)!);
+		await flush();
+		data['/strategy-check'] = done();
+		await changed('strategies', () => expect(note()).toBeInTheDocument());
+	});
+
 	// Мутации: пометка о чужой проверке или идущем подборе.
 	it('keeps quiet about a check and a running search', async () => {
 		server({ '/strategy-check': checkRes({ id: 9, state: 'done', sites: [{ host: 'a.com' }] }) });

@@ -37,8 +37,11 @@ export function whyNot(f: Found): { text: string; raw: string | null } {
 	if (f.state === 'ok') return say('');
 	if (f.state === 'file') return say(m.m_firc_found_file({ name: f.arg ?? '' }));
 	const same = f.state === 'known' ? f.same : f.code === 'same' ? f.arg : undefined;
-	if (same !== undefined) return say(/^\d+$/.test(same) ? m.m_firc_found_repeat({ n: same }) : m.m_firc_found_known({ name: wayName(same) }));
-	return refusedWay(f);
+	if (same === undefined) return refusedWay(f);
+	if (/^\d+$/.test(same)) return say(m.m_firc_found_repeat({ n: same }));
+	// Известный отмечается для проверки на сайтах, но в «Добавить выбранные» не входит.
+	const known = f.state === 'known' ? m.m_firc_found_known_skip : m.m_firc_found_known;
+	return say(known({ name: wayName(same) }));
 }
 
 /** Что проверить на сайтах можно: сохраняемое и уже известное. */

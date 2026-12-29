@@ -42,6 +42,11 @@ export class CheckStore extends FircStore {
 		this.act('run', async () => {
 			this.mine = { id: (await api.startCheck(req)).id, text: 'text' in req ? req.text : '' };
 			this.#mine.set(this.mine);
+			// `fircd` мог перезапуститься и выдать номер уже просмотренного.
+			// Прежний ход убирается сразу: открытое окно отметило бы его просмотренным снова.
+			this.check = null;
+			this.seen = 0;
+			this.#seen.set(0);
 		});
 
 	/** Законченный подбор, итог которого ещё не открывали. */

@@ -112,7 +112,7 @@ describe('ввод в окнах способов', () => {
 	it('says why a parsed strategy cannot be saved', () => {
 		const found = { n: 2, proto: 'tcp' as const, name: 's', text: 't' };
 		expect(whyNot({ ...found, state: 'ok' }).text).toBe('');
-		expect(whyNot({ ...found, state: 'known', same: 'golden:3' }).text).toBe(m.m_firc_found_known({ name: m.m_firc_way_golden({ n: '3' }) }));
+		expect(whyNot({ ...found, state: 'known', same: 'golden:3' }).text).toBe(m.m_firc_found_known_skip({ name: m.m_firc_way_golden({ n: '3' }) }));
 		expect(whyNot({ ...found, state: 'refused', code: 'same', arg: '1' }).text).toBe(m.m_firc_found_repeat({ n: '1' }));
 		expect(whyNot({ ...found, state: 'refused', error: 'boom' })).toEqual({ text: m.m_firc_found_unknown(), raw: 'boom' });
 		expect(whyNot({ ...found, state: 'refused', code: 'file', arg: 'x.bin', error: 'the file x.bin is missing' })).toEqual({
