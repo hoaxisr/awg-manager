@@ -1,5 +1,5 @@
 <script lang="ts">
-	// Группа туннелей: название, способ выбора, туннели и их порядок.
+	// Группа: название, способ выбора, участники и их порядок.
 	import { tick, untrack } from 'svelte';
 	import { Checkbox, Dropdown, Input } from '$lib/components/ui';
 	import { m } from '$lib/i18n';
@@ -9,8 +9,9 @@
 	import Notice from '$lib/components/routing/Notice.svelte';
 	import type { CoreTunnel, Group, Model, ShoesState } from './api';
 	import { SET_ICONS } from './icons';
-	import { groupUsers, memberKey, memberOf, newTag, proxyOf } from './model';
-	import { tunnelIds, tunnelUse } from './view';
+	import { groupUsers, kindOf, memberKey, memberOf, newTag, proxyOf, type MemberKind } from './model';
+	import { inSections } from './targets';
+	import { ifaceNote, tunnelIds, tunnelUse } from './view';
 	import { KINDS, placesText, tunnelLabel } from './words';
 
 	interface Props {
@@ -35,13 +36,16 @@
 		fallback: m.m_shoes_kind_fallback_hint,
 	};
 
+	/** Список один, ради порядка: чем участник не туннель, сказано у него самого. */
+	const MARKS: Partial<Record<MemberKind, () => string>> = { iface: m.m_shoes_iface_mark, proxy: m.m_shoes_proxy_mark };
+
 	const from = untrack(() => group);
 	let title = $state(from?.title ?? '');
 	let icon = $state(from?.icon);
 	let kind = $state<Group['kind']>(from?.kind ?? 'selector');
 	const before = from?.members.map(memberKey) ?? [];
 	let members = $state.raw(before);
-	/** Порядок строк: отмеченная остаётся на месте, двигают её стрелки. Новые туннели — в конце. */
+	/** Порядок строк: отмеченная остаётся на месте, двигают её стрелки. Новые — в конце. */
 	let order = $state.raw(before);
 	/** Из названия уже ушли: в недописанном ошибку не ищем. */
 	let left = $state(false);
@@ -49,10 +53,10 @@
 
 	const ids = $derived.by(() => {
 		const known = tunnelIds(model, tunnels, members);
-		return [...order.filter((id) => known.includes(id)), ...known.filter((id) => !order.includes(id))];
+		return [...order.filter((id) => known.includes(id)), ...inSections(known.filter((id) => !order.includes(id))).map((x) => x.id)];
 	});
 	const chosen = $derived(ids.filter((id) => members.includes(id)));
-	const proxied = $derived(ids.some((id) => proxyOf(id) !== null));
+	const kinds = $derived(new Set(ids.map(kindOf)));
 	const gone = $derived(chosen.some((id) => proxyOf(id) !== null && tunnelUse(id, s, tunnels) === 'deleted'));
 
 	// Названия у группы могло и не быть: задана не здесь. Тогда его и не требуем.
@@ -130,13 +134,15 @@
 		fullWidth
 	/>
 	<div>
-		<h3>{proxied ? m.m_shoes_group_members() : m.m_shoes_target_tunnels()}</h3>
+		<h3>{kinds.has('iface') ? m.m_shoes_group_members_all() : kinds.has('proxy') ? m.m_shoes_group_members() : m.m_shoes_target_tunnels()}</h3>
 		<ul bind:this={list}>
 			{#each ids as id, i (id)}
 				{@const label = tunnelLabel(id, s, tunnels)}
+				{@const second = ifaceNote(id, tunnels)}
+				{#snippet iface()}{second}{/snippet}
 				<li>
-					<span class="pick"><Checkbox {label} checked={members.includes(id)} onchange={(on) => toggle(id, on)} /></span>
-					{#if proxyOf(id) !== null}<small>{m.m_shoes_proxy_mark()}</small>{/if}
+					<span class="pick"><Checkbox {label} note={second ? iface : undefined} checked={members.includes(id)} onchange={(on) => toggle(id, on)} /></span>
+					{#if MARKS[kindOf(id)]}<small>{MARKS[kindOf(id)]!()}</small>{/if}
 					<MoveButtons
 						up={m.m_shoes_member_up({ name: label })}
 						down={m.m_shoes_member_down({ name: label })}
@@ -148,7 +154,7 @@
 			{/each}
 		</ul>
 		{#if gone}<Notice tone="warn" text={m.m_shoes_proxy_member_gone()}>{m.m_shoes_proxy_member_gone_title()}</Notice>{/if}
-		{#if tunnels?.every((t) => proxyOf(t.id) !== null)}
+		{#if tunnels?.every((t) => kindOf(t.id) !== 'tunnel')}
 			<div class="kv-links"><a href="/tunnels">{m.m_shoes_tunnel_create()}</a></div>
 		{/if}
 	</div>

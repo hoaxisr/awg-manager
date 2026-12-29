@@ -14,6 +14,7 @@
 	import DeleteProxy from './DeleteProxy.svelte';
 	import { probeKey, type ProxyPageStore } from './page.svelte';
 	import { answerOf, badgeOf, cardOf, currentKey, nodeRows, sourceRows } from './rows';
+	import { exitOptions } from '../words';
 	import { skippedText } from './proxyWords';
 	import SourceWindow from './SourceWindow.svelte';
 
@@ -36,7 +37,10 @@
 		new Set([...store.pending].flatMap((k) => (k.startsWith(`node:${proxy.id}:`) ? [k.slice(`node:${proxy.id}:`.length)] : []))),
 	);
 	const busy = $derived(store.pending.has(`write:${proxy.id}`));
-	const tunnels = $derived((store.tunnels ?? []).map((t) => ({ value: t.id, label: t.name })));
+	/** Выбранный остаётся, даже если его уже нет. */
+	const exits = $derived(
+		exitOptions([...new Set([...(store.tunnels ?? []).map((t) => t.id), ...(proxy.uplink ? [proxy.uplink] : [])])], store.state, store.tunnels),
+	);
 
 	/** Окно источника; `id: null` — новый. */
 	let source = $state.raw<{ id: string | null } | null>(null);
@@ -109,7 +113,7 @@
 		<UplinkCard
 			title={m.m_proxy_uplink()}
 			value={proxy.uplink ?? ''}
-			options={[{ value: '', label: m.m_proxy_uplink_auto() }, ...tunnels]}
+			options={[{ value: '', label: m.m_proxy_uplink_auto() }, ...exits]}
 			onchange={(v) => void store.update(proxy.id, { uplink: v || null })}
 		/>
 	{/snippet}

@@ -100,7 +100,7 @@ describe('shoes errors: a refused request', () => {
 		}
 		expect([text({ field: 'rewrites[1].addresses' }), text({ field: 'rules[0].target' })]).toEqual([
 			'Здесь есть неверный адрес',
-			'Такого направления больше нет. Выберите другое',
+			'Это направление недоступно. Выберите другое',
 		]);
 		expect([text({ stage: 'check' }), text({ field: 'later' })]).toEqual(['Движок не принял настройки', 'Настройки не сохранены']);
 	});

@@ -1,11 +1,12 @@
 // Запросы модуля shoes и его типы (rust/crates/awgm-mod-shoes/BEHAVIOR.md, «API and events»).
 import { apiFor, coreFetch } from '$lib/api/core';
 import type { Tunnel } from '$lib/api/tunnels';
+import { memberKey } from './model';
 
 const api = apiFor('shoes');
 
-/** Участник группы. */
-export type Member = { tunnel: string } | { proxy: string };
+/** Участник группы; `iface` — подключение роутера, id его интерфейса (B89). */
+export type Member = { tunnel: string } | { iface: string } | { proxy: string };
 
 export type Target = 'direct' | 'block' | Member | { group: string };
 
@@ -37,7 +38,7 @@ export interface RuleSet {
 	url: string;
 	format: 'srs' | 'json';
 	updateInterval: string | null;
-	/** Туннель, через который список скачивается; `null` — напрямую. */
+	/** Через что список скачивается: id туннеля или `iface:` и id подключения роутера; `null` — напрямую. */
 	via: string | null;
 }
 
@@ -121,7 +122,7 @@ export interface Nodes {
 
 export type DelayResult = { outcome: 'ok' | 'timeout' | 'failed'; delayMs?: number } | { members: Record<string, number> };
 
-/** Туннель ядра — поля, нужные странице. */
+/** Туннель ядра или подключение роутера (`id` — ключ участника) — поля, нужные странице. */
 export type CoreTunnel = Pick<Tunnel, 'id' | 'name' | 'enabled' | 'state' | 'reason'>;
 
 export function getState(): Promise<ShoesState> {
@@ -149,7 +150,7 @@ export function disable(): Promise<void> {
 	return api.post('/disable');
 }
 
-export function testDelay(target: { tunnel: string } | { group: string }): Promise<DelayResult> {
+export function testDelay(target: Member | { group: string }): Promise<DelayResult> {
 	return api.post('/delay', target);
 }
 
@@ -158,7 +159,11 @@ export function select(group: string, member: Member): Promise<void> {
 	return api.post('/select', { group, ...member });
 }
 
-/** Туннели ядра: имена и состояния. */
-export function listTunnels(): Promise<CoreTunnel[]> {
-	return coreFetch('/api/tunnels');
+/** Во что можно направить: туннели ядра и подключения роутера, пригодные или уже выбранные (B90). */
+export async function listTunnels(): Promise<CoreTunnel[]> {
+	const [tunnels, ifaces] = await Promise.all([
+		coreFetch<CoreTunnel[]>('/api/tunnels'),
+		api.get<Pick<CoreTunnel, 'id' | 'name' | 'state'>[]>('/ifaces'),
+	]);
+	return [...tunnels, ...ifaces.map((x) => ({ ...x, id: memberKey({ iface: x.id }), enabled: true }))];
 }

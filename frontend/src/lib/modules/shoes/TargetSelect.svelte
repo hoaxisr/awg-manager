@@ -1,11 +1,11 @@
 <script lang="ts">
-	// Направление правила: группа, туннель, прокси, «Напрямую» или «Заблокировать». `tunnels` — вместе с прокси.
+	// Направление правила: группа, туннель, подключение роутера, прокси, «Напрямую» или «Заблокировать». `tunnels` — все они.
 	import { m } from '$lib/i18n';
 	import { Dropdown, type DropdownOption } from '$lib/components/ui';
 	import type { CoreTunnel, Model, ShoesState, Target } from './api';
 	import { memberKey, noTarget, proxyOf } from './model';
 	import { choiceName, targetChoices, targetKey } from './targets';
-	import { tunnelUse } from './view';
+	import { ifaceNote, tunnelUse } from './view';
 	import { tunnelLabel } from './words';
 
 	interface Props {
@@ -29,7 +29,7 @@
 
 	const choices = $derived(targetChoices(model, tunnels, target));
 	const options = $derived<DropdownOption[]>(
-		choices.map((c) => ({ value: targetKey(c.target), label: choiceName(c, model) ?? tunnelLabel(c.id, s, tunnels), group: c.section })),
+		choices.map((c) => ({ value: targetKey(c.target), label: choiceName(c, model) ?? tunnelLabel(c.id, s, tunnels), description: ifaceNote(c.id, tunnels), group: c.section })),
 	);
 
 	function choose(key: string): void {

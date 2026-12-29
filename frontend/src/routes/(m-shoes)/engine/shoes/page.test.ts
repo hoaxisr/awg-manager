@@ -587,10 +587,10 @@ describe('shoes page', () => {
 		h.putModel.mockRejectedValue(new ApiError('shoes.invalid_model', 'm', 400, { field: 'groups[0].members' }));
 		await press('Сохранить');
 		expect(screen.getByRole('alert')).toHaveTextContent('Группа «Быстрые»: ');
-		expect(screen.getByRole('article', { name: 'Быстрые' })).toHaveTextContent('Одного из участников группы больше нет');
+		expect(screen.getByRole('article', { name: 'Быстрые' })).toHaveTextContent('Один из участников группы недоступен');
 		h.putModel.mockRejectedValue(new ApiError('shoes.invalid_model', 'm', 400, { field: 'ruleSets[0].via' }));
 		await press('Сохранить');
-		expect(button('Telegram')!.closest('li')).toHaveTextContent('Туннеля для скачивания больше нет');
+		expect(button('Telegram')!.closest('li')).toHaveTextContent('Скачать через выбранное подключение нельзя. Выберите другое');
 	});
 
 	// Мутации: не передать группу из адреса.

@@ -63,11 +63,12 @@ describe('shoes api', () => {
 		expect(sent()).toEqual(expected);
 	});
 
-	it('listTunnels asks the core', async () => {
+	it('listTunnels asks the core for tunnels and the module for connections of the router', async () => {
 		const tunnels = [{ id: 't-a', name: 'A', enabled: true, state: 'running' }];
-		fetchMock.mockResolvedValue(answer(JSON.stringify(tunnels)));
-		expect(await listTunnels()).toEqual(tunnels);
-		expect(fetchMock.mock.calls.map(([url]) => url)).toEqual(['/api/tunnels']);
+		const ifaces = [{ id: 'PPPoE0', name: 'Дом', state: 'stopped' }];
+		fetchMock.mockImplementation(async (url: string) => answer(JSON.stringify(url === '/api/tunnels' ? tunnels : ifaces)));
+		expect(await listTunnels()).toEqual([...tunnels, { id: 'iface:PPPoE0', name: 'Дом', enabled: true, state: 'stopped' }]);
+		expect(fetchMock.mock.calls.map(([url]) => url)).toEqual(['/api/tunnels', '/api/m/shoes/ifaces']);
 	});
 
 	it('goes through apiFor: 401 reaches the shell', async () => {

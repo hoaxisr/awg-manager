@@ -399,6 +399,17 @@ describe('shoes page: delays', () => {
 		return { as, early };
 	}
 
+	// Мутации: не слушать `shoes.ifaces`; слать ключ подключения как туннель → красный.
+	it('a connection of the router is read anew by its event and tested by its own id', async () => {
+		const as = (state: CoreTunnel['state']) => h.listTunnels.mockResolvedValue([{ ...TUNNELS[0], id: 'iface:PPPoE0', state }]);
+		as('stopped');
+		await open(ON, model({ fallback: { iface: 'PPPoE0' } }));
+		expect(h.testDelay.mock.calls).toEqual([[{ iface: 'PPPoE0' }]]);
+		as('running');
+		await event('shoes.ifaces');
+		expect(page.tunnels?.[0].state).toBe('running');
+	});
+
 	it('delays are tested once per ready, at most 16 at a time, then nodes are read once', async () => {
 		const answers = holdDelays();
 		await open(ON, many);
