@@ -22,7 +22,7 @@ export const TUNE_FIELDS: TuneField[] = [
 	num('interval', m.m_firc_tune_interval),
 	num('silence', m.m_firc_tune_silence),
 	{ ...num('tolerance', m.m_firc_tune_tolerance), when: byLatency },
-	{ key: 'failback', label: m.m_firc_tune_failback, kind: 'toggle' },
+	{ key: 'failback', label: m.m_firc_tune_failback, kind: 'toggle', when: (t) => !byLatency(t) },
 	{
 		key: 'interrupt',
 		label: m.m_firc_tune_interrupt,
