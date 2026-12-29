@@ -17,7 +17,7 @@ export interface Line {
 
 /** Значок по второму уровню имени: `web.telegram.org` → `telegram`. */
 export function iconOfHost(host: string): string {
-	const name = host.split('.').at(-2) ?? '';
+	const name = host === 't.me' || host.endsWith('.t.me') ? 'telegram' : (host.split('.').at(-2) ?? '');
 	return name !== COMMON_ICON && isIcon(name) ? name : 'globe';
 }
 

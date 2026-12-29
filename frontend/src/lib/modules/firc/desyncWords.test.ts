@@ -12,6 +12,12 @@ import { partWords, wordsOf } from './strategyWords';
 const ways = [way('golden:1', { parts: [{ kind: 'split' }, { kind: 'fake' }, { kind: 'split' }] }), way('user:my', { name: 'my', parts: [{ kind: 'fake' }] })];
 
 describe('строки памяти обхода', () => {
+	// Мутация: короткий адрес Telegram остаётся с общим значком.
+	it('knows Telegram by its short address too', () => {
+		const icons = rowsOf([memoryRow('t.me'), memoryRow('web.telegram.org'), memoryRow('not.me')], [], undefined, '').map((r) => r.icon);
+		expect(icons).toEqual(['telegram', 'telegram', 'globe']);
+	});
+
 	const line = (over: Parameters<typeof memoryRow>[1], fallback?: string) => rowsOf([memoryRow('t.me', over)], ways, fallback, '')[0];
 
 	// Мутация: называть встроенный номером, а не составом; свой — составом, а не именем.
