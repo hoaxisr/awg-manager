@@ -1,5 +1,6 @@
 // Поиск сайтов, которые не открываются (`fircd`, swagger: types.AutolistRes) и его настройки.
 import { v1 } from './api';
+import * as fircd from './settingsApi';
 
 export interface Candidate {
 	/** Что будет добавлено. */
@@ -67,7 +68,7 @@ export const getAutolist = () => v1.get<AutolistState>('/system/autolist');
 export const getHosts = () => v1.get<Hosts>('/system/hosts');
 
 export async function getSettings(): Promise<AutolistSettings> {
-	const { settings } = await v1.get<{ settings: Record<string, unknown> }>('/system/settings');
+	const { settings } = await fircd.getSettings();
 	return {
 		enabled: settings['app.autolist.enabled'] === true,
 		mode: settings['app.autolist.mode'] === 'add' ? 'add' : 'candidates',
@@ -77,7 +78,7 @@ export async function getSettings(): Promise<AutolistSettings> {
 }
 
 export const putSetting = <K extends keyof AutolistSettings>(key: K, value: AutolistSettings[K]) =>
-	v1.put<unknown>('/system/settings', { settings: { [`app.autolist.${key}`]: value } });
+	fircd.putSettings({ [`app.autolist.${key}`]: value });
 
 const candidate = (domain: string) => `/system/autolist/candidates/${encodeURIComponent(domain)}`;
 export const addCandidate = (domain: string) => v1.post<unknown>(`${candidate(domain)}/add`);

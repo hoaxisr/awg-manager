@@ -3,12 +3,14 @@
 	import { goto } from '$app/navigation';
 	import { page } from '$app/stores';
 	import { untrack } from 'svelte';
-	import { Tabs } from '$lib/components/ui';
+	import { LeaveGuard, Tabs } from '$lib/components/ui';
 	import { m } from '$lib/i18n';
 	import { FircFrame } from '$lib/modules/firc';
 	import { AutolistStore } from '$lib/modules/firc/autolist.svelte';
 	import { GroupsStore } from '$lib/modules/firc/groups.svelte';
 	import GroupsTab from '$lib/modules/firc/GroupsTab.svelte';
+	import { SettingsDraft } from '$lib/modules/firc/settingsDraft.svelte';
+	import SettingsTab from '$lib/modules/firc/SettingsTab.svelte';
 	import { badgeCount } from '$lib/modules/firc/unopenedRows';
 	import UnopenedTab from '$lib/modules/firc/UnopenedTab.svelte';
 
@@ -20,6 +22,8 @@
 	];
 
 	const groups = new GroupsStore();
+	/** Здесь, а не в закладке: переход между закладками правки не теряет. */
+	const settings = new SettingsDraft();
 	const autolist = new AutolistStore(groups.load);
 	/** Читаются и на других закладках: их числа — на самих закладках. */
 	const run = () =>
@@ -39,7 +43,7 @@
 </script>
 
 <FircFrame bar description={m.m_firc_desc()}>
-	{#snippet children(view)}
+	{#snippet children(view, frame)}
 		{#if view.on}<span hidden {@attach run}></span>{/if}
 		<Tabs
 			tabs={TABS.map(({ id, label }) => ({
@@ -56,9 +60,19 @@
 			<GroupsTab store={groups} on={view.on} readonly={view.readonly} />
 		{:else if tab === 'unopened'}
 			<UnopenedTab store={autolist} groups={groups.groups ?? []} on={view.on} readonly={view.readonly} />
+		{:else if tab === 'settings'}
+			<SettingsTab
+				draft={settings}
+				on={view.on}
+				readonly={view.readonly}
+				busy={frame.busy !== null || (frame.status?.op.busy ?? false)}
+				onrestart={() => void frame.act('restart')}
+			/>
 		{:else}
-			<!-- Содержимое закладок — задачи 9–10 плана; `view.readonly` они получат свойством. -->
+			<!-- Содержимое «Журнала» — задача 9 плана. -->
 			<p class="kv-muted">{m.m_firc_later()}</p>
 		{/if}
 	{/snippet}
 </FircFrame>
+
+<LeaveGuard dirty={settings.dirty} text={m.m_firc_set_leave()} ondiscard={settings.cancel} />

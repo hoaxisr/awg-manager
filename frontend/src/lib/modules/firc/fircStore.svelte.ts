@@ -1,5 +1,5 @@
 // Общее для сторов страниц FIRC: чтение по событиям модуля и свои действия по одному на ключ.
-import { onResourceInvalidated } from '$lib/stores/storeRegistry';
+import { onFircChange } from './onFircChange';
 
 export abstract class FircStore {
 	/** Отказ своей правки. */
@@ -11,11 +11,7 @@ export abstract class FircStore {
 
 	start(): () => void {
 		void this.load();
-		const off = [
-			onResourceInvalidated('firc.data', () => void this.load()),
-			onResourceInvalidated('firc.status', () => void this.load()),
-		];
-		return () => off.forEach((stop) => stop());
+		return onFircChange(this.load);
 	}
 
 	/** Отказ — в `actionError`; после любого исхода всё перечитывается. */
