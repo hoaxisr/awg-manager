@@ -12,11 +12,9 @@ export interface ReasonView {
 /** Слова ядра — со строчной буквы, а здесь это фраза. */
 const sentence = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
 
-const bare = (text: string) => text.replace(/\.$/, '');
-
 /** Незнакомый код (ядро новее панели) — словами ядра. */
 export function worded(texts: ReasonTexts, { code, message, details }: OpError): ReasonView {
 	const said = sentence(message);
 	const text = Object.hasOwn(texts, code) ? texts[code](details ?? {}) : said;
-	return bare(text) === bare(said) ? { text } : { text, raw: message };
+	return text === said ? { text } : { text, raw: message };
 }
