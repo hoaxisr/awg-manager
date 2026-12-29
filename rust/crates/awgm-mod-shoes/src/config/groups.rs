@@ -18,6 +18,11 @@ pub(super) fn proxy_name(id: &str) -> String {
     format!("{PROXY_PREFIX}{id}")
 }
 
+/// The name of a node in the controller: that of its proxy's group and its key.
+pub(crate) fn node_name(group: &str, key: &str) -> String {
+    format!("{group}.{key}")
+}
+
 /// What a rule or a group can name.
 #[derive(Default)]
 pub(super) struct Known<'a> {

@@ -11,7 +11,9 @@ use std::io::{self, BufReader};
 use std::net::Shutdown;
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Condvar, Mutex, PoisonError};
+use std::thread;
 use std::time::Duration;
 
 use serde::Deserialize;
@@ -91,6 +93,12 @@ pub struct Node {
     /// Members of a group.
     #[serde(default)]
     pub all: Vec<String>,
+    /// Whether UDP goes through it.
+    #[serde(default)]
+    pub udp: bool,
+    /// The member an automatic group uses for UDP.
+    #[serde(default, rename = "udpNow")]
+    pub udp_now: Option<String>,
     /// Up to ten latest delay tests, oldest first. A reload empties it.
     pub history: Vec<Sample>,
 }
@@ -270,6 +278,39 @@ impl Client {
             Err(ControllerError::Refused { status: 503, .. }) => Ok(Delay::Failed),
             Err(error) => Err(error),
         }
+    }
+
+    /// [`Self::delay`] of each of `names`, as many at a time as shoes runs, in
+    /// their order. A failure of the controller fails it all, and whoever meets
+    /// one tests no more.
+    pub fn delays(
+        &self,
+        names: &[String],
+        url: &str,
+        timeout: Duration,
+    ) -> Result<Vec<Delay>, ControllerError> {
+        let next = AtomicUsize::new(0);
+        let work = || -> Result<Vec<(usize, Delay)>, ControllerError> {
+            let mut found = Vec::new();
+            loop {
+                let at = next.fetch_add(1, Ordering::Relaxed);
+                let Some(name) = names.get(at) else {
+                    return Ok(found);
+                };
+                found.push((at, self.delay(name, url, timeout)?));
+            }
+        };
+        let mut found = thread::scope(|scope| {
+            let workers: Vec<_> =
+                (0..names.len().min(PARALLEL_TESTS)).map(|_| scope.spawn(work)).collect();
+            let mut found = Vec::new();
+            for worker in workers {
+                found.extend(worker.join().expect("a test does not panic")?);
+            }
+            Ok::<_, ControllerError>(found)
+        })?;
+        found.sort_unstable_by_key(|(at, _)| *at);
+        Ok(found.into_iter().map(|(_, delay)| delay).collect())
     }
 
     /// Tests every member of a group; members that failed are absent, so an

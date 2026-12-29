@@ -56,11 +56,7 @@ async fn b34_a_choice_survives_a_restart_of_the_module() {
     assert_eq!(h.data()["choices"], json!({"auto": {"tunnel": "t-bbbbbb"}}));
     assert_eq!(m.stop().await, exit::OK);
 
-    // As the core does before a start.
-    std::fs::remove_dir_all(h.path("run")).expect("removed");
-    std::fs::create_dir(h.path("run")).expect("made");
-    std::fs::remove_file(h.path("given")).expect("removed");
-    h.controller = controller(h.path("run"), Arc::clone(&h.streams));
+    h.empty_run_dir();
     let m = h.started().await;
     h.serving().await;
     assert_eq!(h.given(), json!({"version": 1, "selected": {"auto": "via.t-bbbbbb"}}));

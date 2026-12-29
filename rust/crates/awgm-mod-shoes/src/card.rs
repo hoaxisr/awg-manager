@@ -106,13 +106,24 @@ fn groups(found: NodesOut, model: &Model, s: &Snapshot) -> Vec<Row> {
             let Some(now) = group.now else {
                 return Row::new(label, "—");
             };
-            let tunnel = found.tunnels.iter().find(|t| t.id.to_string() == now);
-            let name = tunnel.and_then(|t| t.name.clone()).unwrap_or(now);
+            let (name, delay) = match found.proxies.iter().find(|p| p.id == now) {
+                Some(proxy) => {
+                    let node = proxy.nodes.iter().find(|n| proxy.now.as_ref() == Some(&n.key));
+                    match node {
+                        Some(node) => (format!("{}: {}", proxy.name, node.name), node.delay_ms),
+                        None => (proxy.name.clone(), None),
+                    }
+                }
+                None => {
+                    let tunnel = found.tunnels.iter().find(|t| t.id.to_string() == now);
+                    // Of a tunnel without a connection the delay is about the past.
+                    let delay = tunnel
+                        .filter(|t| !s.unavailable_tunnels.contains(&t.id))
+                        .and_then(|t| t.delay_ms);
+                    (tunnel.and_then(|t| t.name.clone()).unwrap_or(now), delay)
+                }
+            };
             let name = cut(&name, NAME_SHOWN);
-            // Of a tunnel without a connection the delay is about the past.
-            let delay = tunnel
-                .filter(|t| !s.unavailable_tunnels.contains(&t.id))
-                .and_then(|t| t.delay_ms);
             match delay {
                 Some(ms) => Row::new(label, l10n(format!("{name}, {ms} мс"), format!("{name}, {ms} ms"))),
                 None => Row::new(label, name),
