@@ -20,9 +20,8 @@ pub async fn run(get: impl Fn(&str) -> Option<String>, stop: impl Future<Output 
 mod tests {
     use super::*;
     use awgm_devkit::rig::Rig;
-    use awgm_devkit::wired::{foreign_core, refuses_bad_data, wired};
-    use awgm_proto::VERSION;
-    use awgm_proto::manifest::{Capability, Manifest, stamp};
+    use awgm_devkit::wired::{foreign_core, manifest, refuses_bad_data, wired};
+    use awgm_proto::manifest::Capability;
     use serde_json::{Value, json};
 
     async fn rig(name: &str) -> Rig {
@@ -98,9 +97,7 @@ mod tests {
     #[test]
     fn awgserver_manifest_is_valid_and_matches_code() {
         let src = include_bytes!("../manifest.json");
-        let m = Manifest::parse(&stamp(src, VERSION).unwrap()).unwrap();
-        assert_eq!(m.name.as_str(), NAME);
-        assert_eq!(m.bin, env!("CARGO_PKG_NAME"));
+        let m = manifest(src, NAME, env!("CARGO_PKG_NAME"));
         assert_eq!(m.capabilities, [Capability::NdmsRead, Capability::NdmsWrite]);
         assert_eq!(m.resources, ["awgserver.servers", "awgserver.card"]);
         assert_eq!(m.streams, ["awgserver.peers"]);
