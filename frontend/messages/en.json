@@ -2863,6 +2863,8 @@
 	"m_shoes_proxy_delete_text": "The proxy, its sources and nodes will be deleted.",
 	"m_shoes_proxy_source_delete_text": "Its nodes disappear at once.",
 	"m_shoes_proxy_pick_manual": "By hand",
+	"m_shoes_proxy_pick_fastest": "Fastest",
+	"m_shoes_proxy_pick_first": "In order",
 	"m_shoes_proxy_pick_manual_hint": "Tap a node name to use it.",
 	"m_shoes_proxy_pick_fastest_hint": "The engine takes the node that answers fastest.",
 	"m_shoes_proxy_pick_first_hint": "The first answering node in list order is used.",

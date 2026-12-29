@@ -79,13 +79,13 @@ describe('прокси shoes', () => {
 		await open(One);
 		await press('DE-1');
 		expect(h.selectNode).toHaveBeenCalledExactlyOnceWith('p1', '🇩🇪 DE-1');
-		await press(m.m_firc_select_latency());
+		await press(m.m_shoes_proxy_pick_fastest());
 		expect(h.updateProxy).toHaveBeenCalledExactlyOnceWith('p1', { pick: 'fastest' });
 		cleanup();
 		saved = proxy({ nodes: NODES, pick: 'fastest' });
 		await open(One, ON, [saved]);
 		expect(screen.queryByRole('button', { name: 'DE-1' })).toBeNull();
-		await press(m.m_firc_select_order());
+		await press(m.m_shoes_proxy_pick_first());
 		await press(m.m_shoes_proxy_pick_manual());
 		expect(h.updateProxy).toHaveBeenLastCalledWith('p1', { pick: 'manual' });
 	});

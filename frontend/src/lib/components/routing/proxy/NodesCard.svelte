@@ -195,6 +195,11 @@
 		display: block;
 	}
 
+	/* Имя-кнопка переносится, как обычное: слева. */
+	.name :global(.kv-link) {
+		text-align: left;
+	}
+
 	small {
 		display: block;
 		font-size: 13px;

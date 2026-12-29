@@ -2931,6 +2931,8 @@
 	"m_shoes_proxy_delete_text": "Прокси, его источники и узлы будут удалены.",
 	"m_shoes_proxy_source_delete_text": "Его узлы пропадут сразу.",
 	"m_shoes_proxy_pick_manual": "Вручную",
+	"m_shoes_proxy_pick_fastest": "Быстрый",
+	"m_shoes_proxy_pick_first": "Порядок",
 	"m_shoes_proxy_pick_manual_hint": "Нажмите на имя узла, чтобы выбрать его.",
 	"m_shoes_proxy_pick_fastest_hint": "Движок сам берёт узел, который отвечает быстрее всех.",
 	"m_shoes_proxy_pick_first_hint": "Берётся первый отвечающий узел по порядку списка.",

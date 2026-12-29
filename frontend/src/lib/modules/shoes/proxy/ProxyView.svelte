@@ -97,8 +97,8 @@
 			value={proxy.pick}
 			options={[
 				{ value: 'manual', label: m.m_shoes_proxy_pick_manual() },
-				{ value: 'fastest', label: m.m_firc_select_latency() },
-				{ value: 'first', label: m.m_firc_select_order() },
+				{ value: 'fastest', label: m.m_shoes_proxy_pick_fastest() },
+				{ value: 'first', label: m.m_shoes_proxy_pick_first() },
 			]}
 			onchange={(v) => void store.update(proxy.id, { pick: v as Pick })}
 		>
