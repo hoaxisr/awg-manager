@@ -138,12 +138,15 @@ impl Task {
         let dev = self.dev(t);
         let iface = t.link().and_then(|l| map.get(l.ndms()));
         let up = admin_up(t, iface, &dev);
+        // Родитель лежал под работающим и поднялся: заново нужен только путь, на прежнем адресе и без DNS. Адреса
+        // в памяти нет — старт ядра застал родителя лежащим: ребёнка принимает `start`.
+        let rejoined = matches!(ev, Event::ParentUp) && !self.routed && self.mem.borrow().endpoint.is_some();
         // Поднят и запись применена заново — приём (`syncconf`; причину снимет факт старта,
         // ревью I3); повтор причины — старт (ревью T6); иначе — события поднятого.
         if up && reapplied {
             return self.start(t, &map, dev, true, false, false).await;
         }
-        if up && !(trigger && reason.is_some()) {
+        if up && (rejoined || !(trigger && reason.is_some())) {
             return self.running(ev, t, &map).await;
         }
         if !trigger {

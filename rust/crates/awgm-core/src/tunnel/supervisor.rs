@@ -177,6 +177,7 @@ mod tests {
     mod delete;
     mod boot;
     mod hooks;
+    mod parent;
     mod kmod;
     mod view;
     mod events;

@@ -170,6 +170,7 @@ impl Boot {
         }
         for h in batch {
             if let Some((id, _)) = snap.tunnels.iter().find(|(_, t)| t.link().is_some_and(|l| l.ndms() == h.id)) {
+                x.parent_hook(id, &h);
                 let _ = x.send(id, Event::Hook(h));
             }
         }

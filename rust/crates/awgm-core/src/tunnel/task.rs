@@ -73,6 +73,8 @@ pub(in crate::tunnel) enum Event {
     World,
     Wan(WanChange),
     ParentUp,
+    /// Хук `conf` родителя: поднят он или нет.
+    Parent(TunnelId, bool),
     KmodLoaded,
     /// Остановить, намерение не менять.
     Suspend(oneshot::Sender<Result<(), Reason>>),
@@ -301,6 +303,7 @@ impl Target {
 mod tests {
     mod bare_peer;
     mod native_parent;
+    mod parent_hook;
     mod reapply;
     mod swap;
     mod swap_restart;

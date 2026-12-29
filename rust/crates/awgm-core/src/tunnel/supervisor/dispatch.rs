@@ -134,17 +134,30 @@ impl Inner {
         self.w.bus.publish(BusEvent::Invalidated { resource: Resource::RouterTunnels.into(), reason: "ndms".to_owned() });
     }
 
+    /// Событие детям туннеля.
+    fn send_children(&self, parent: &TunnelId, ev: impl Fn() -> Event) {
+        let snap = self.w.store.get();
+        let via = WanRef::Tunnel(parent.clone());
+        for (id, _) in snap.tunnels.iter().filter(|(_, t)| *t.wan() == via) {
+            let _ = self.send(id, ev());
+        }
+    }
+
+    /// Хук `conf` туннеля или его снос — детям (B18): в порядке хуков, чтобы короткое падение не потерялось.
+    pub(super) fn parent_hook(&self, id: &TunnelId, h: &Hook) {
+        let up = match h.kind {
+            HookKind::IfLayerChanged if h.layer == "conf" => h.level == "running",
+            HookKind::IfDestroyed => false,
+            _ => return,
+        };
+        self.send_children(id, || Event::Parent(id.clone(), up));
+    }
+
     /// B18: родитель поднялся — детям `ParentUp`. Наблюдаемое туннеля сменилось (П2) —
     /// `tunnel.changed`.
     pub(super) fn notice(&self, n: Notice) {
         match n {
-            Notice::Up(parent) => {
-                let snap = self.w.store.get();
-                let via = WanRef::Tunnel(parent);
-                for (id, _) in snap.tunnels.iter().filter(|(_, t)| *t.wan() == via) {
-                    let _ = self.send(id, Event::ParentUp);
-                }
-            }
+            Notice::Up(parent) => self.send_children(&parent, || Event::ParentUp),
             Notice::Changed(id) => self.w.bus.publish(BusEvent::Core(CoreEvent::TunnelChanged { id })),
             Notice::Check(id, state) => self.w.bus.publish(BusEvent::Core(CoreEvent::TunnelCheck { id, state })),
         }

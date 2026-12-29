@@ -156,6 +156,8 @@ impl Task {
             }
             Event::Created => {}
             Event::Settle(g) => self.settle(g, t).await,
+            Event::Parent(p, true) => self.parent_raised(p, t).await,
+            Event::Parent(p, false) => self.parent_fell(p, t).await,
             Event::Hook(h) if h.kind == HookKind::IfDestroyed && t.link().is_some_and(|l| l.ndms() == h.id) => {
                 self.destroyed(t, &h.id).await;
             }
