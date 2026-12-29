@@ -35,8 +35,8 @@ fn b87_servers_and_credentials_of_the_nodes_go() {
     );
 }
 
-// Mutations: the public key, the short id or the password of the obfuscation
-// left in; the cover name of REALITY cut; a short credential cut: red.
+// Mutations: the public key, the short id, the password of the obfuscation or
+// the name of REALITY left in; a short credential cut: red.
 #[test]
 fn b87_every_kind_of_credential() {
     let key = "A".repeat(43);
@@ -44,7 +44,7 @@ fn b87_every_kind_of_credential() {
     let hy2 = "hysteria2://hunter22@h.example:443?obfs=salamander&obfs-password=saltsalt&sni=s.example";
     let hidden = learned(&[("a", reality.as_str()), ("b", hy2), ("c", "trojan://pw@short.example:443")]);
     let line = format!("{key} 0123456789ab saltsalt hunter22 s.example cover.example pw");
-    assert_eq!(hidden.hide(&line), "*** *** *** *** px.p1.b cover.example pw");
+    assert_eq!(hidden.hide(&line), "*** *** *** *** px.p1.b px.p1.a pw");
 }
 
 // Mutations: an address beside a server, the one after `TCP connect to`, or in

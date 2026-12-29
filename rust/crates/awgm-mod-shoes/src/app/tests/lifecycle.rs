@@ -177,15 +177,21 @@ fn b40_lines_of_shoes_are_journal_lines() {
     assert!(rx.try_recv().is_err());
 }
 
-// B87. Mutation: a line of shoes reaches the journal with the server of a node:
-// red.
+// B87. Mutations: a line of shoes reaches the journal with the server of a node;
+// the name of a list is read after the hiding; its error is not hidden: red.
 #[test]
 fn b87_lines_of_shoes_do_not_name_the_servers() {
     let spec = crate::link::parse("trojan://s3cretpass@node.example:443").expect("a link");
     let node = crate::config::ProxyNode { key: "k".to_owned(), host: spec.host, port: spec.port, proto: spec.proto };
     let group = crate::config::ProxyGroup { id: "p1".to_owned(), kind: crate::config::GroupKind::Selector, uplink: None, nodes: vec![node] };
-    let host = manager::test_host(std::sync::mpsc::channel().0, &[group]);
+    let (tx, rx) = std::sync::mpsc::channel();
+    let host = manager::test_host(tx, &[group]);
     awgm_proto::log::take_lines();
     host.log("I shoes: Failed to connect to a.test:80: node.example:443 refused s3cretpass");
     assert_eq!(awgm_proto::log::take_lines(), ["I shoes: Failed to connect to a.test:80: px.p1.k:443 refused ***"]);
+    assert!(rx.try_recv().is_err());
+    // A list may be named as a password is: its name is looked up as it is.
+    host.log("W shoes: rule bootstrap s3cretpass: node.example refused");
+    let Ok(manager::Msg::ListFailed { name, error }) = rx.try_recv() else { panic!("no message of the list") };
+    assert_eq!((name.as_str(), error.as_str()), ("s3cretpass", "px.p1.k refused"));
 }

@@ -62,12 +62,13 @@ impl Hidden {
         }
     }
 
-    /// The name of REALITY is that of another site and stays.
     fn layers(&mut self, layers: &Layers, label: &str) {
         match &layers.security {
             Security::None => {}
             Security::Tls(tls) => tls.sni.iter().for_each(|sni| self.host(sni, label)),
             Security::Reality(r) => {
+                // Mostly another site's, but it may be the user's own domain.
+                r.sni.iter().for_each(|sni| self.host(sni, label));
                 self.secret(&r.public_key);
                 r.short_id.iter().chain(&r.mldsa65_verify).for_each(|s| self.secret(s));
             }

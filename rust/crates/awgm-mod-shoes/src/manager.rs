@@ -149,14 +149,15 @@ impl ToManager {
 
 impl Host for ToManager {
     fn log(&self, line: &str) {
-        let line = &self.hide(line);
-        log::info(line.strip_prefix("I ").unwrap_or(line));
+        let shown = self.hide(line);
+        log::info(shown.strip_prefix("I ").unwrap_or(&shown));
+        // The name of a list is looked up, so it is read before the hiding.
         if let Some((name, error)) = rulelist::bootstrap_failure(line) {
-            let (name, error) = (name.to_owned(), error.to_owned());
+            let (name, error) = (name.to_owned(), self.hide(error));
             let _ = self.tx.send(Msg::ListFailed { name, error });
         }
         if let Some((name, error)) = rulelist::cache_failure(line) {
-            let (name, error) = (name.to_owned(), error.to_owned());
+            let (name, error) = (name.to_owned(), self.hide(error));
             let _ = self.tx.send(Msg::ListNotKept { name, error });
         }
     }

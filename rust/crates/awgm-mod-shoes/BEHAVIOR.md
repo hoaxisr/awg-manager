@@ -1394,15 +1394,14 @@ tunnel interfaces that already exist, and never passes through the module itself
 - **B87 - The journal and the state do not name the servers of proxies.** Source:
   P43, P45. A line of shoes (B9) and the words of a failure (`lastError`, the
   refusal of `shoes check`) are cleaned of what the module gave shoes of the
-  nodes: the server, the TLS name, the host of WebSocket and XHTTP become
-  `px.<id>.<key>`; uuid, passwords, keys, the path and headers of the transport,
+  nodes: the server, the TLS or REALITY name, the host of WebSocket and XHTTP
+  become `px.<id>.<key>`; uuid, passwords, keys, the path and headers of the transport,
   of 6 characters or more, become `***`. The address a name was resolved to is
   not known to the module: every public address goes from a line that names a
   server, and from what follows `TCP connect to`. What was learned stays until
-  the module ends, so a removed node stays hidden. Not covered: the name of
-  REALITY (that of another site); shorter values; another spelling of a value;
-  an address shoes says in other words and without the name. Rule lists, DNS
-  servers and tunnels are not touched.
+  the module ends, so a removed node stays hidden. Not covered: shorter values;
+  another spelling of a value; an address shoes says in other words and without
+  the name. Rule lists, DNS servers and tunnels are not touched.
 
 - **B88 - The proxies in the diagnostics report.** Source: P45. `proxyCounts` of
   `GET state`: the number of proxies and sources, of nodes by protocol (of an
@@ -1927,7 +1926,8 @@ are not reviewed yet and belong to later parts.
 | `TestBuildGroupOutbound_CollapsesDuplicateMembers` | B34: refused, not collapsed (B19) |
 | `TestAggregateFallbackDirectFirst` | not ported: `direct` is no member, B34 |
 | `TestCompositeOutboundIdleTimeoutGuard` | not needed: shoes has no idle timeout for groups |
-| `TestBuildMixedInbound`, `TestBuildRouteRule`, `TestBuildGroupOutboundPreservesInputAcrossWANRebuilds` | later: subscriptions |
+| `TestBuildMixedInbound`, `TestBuildRouteRule` | not needed: a proxy is a group of shoes that rules name, without a local port and a rule of its own |
+| `TestBuildGroupOutboundPreservesInputAcrossWANRebuilds` | not needed: the configuration is made anew from the data and changes none of it; of two nodes with one key the first is written |
 | `TestEnsureFakeIPOverlay_StackNoGSOOrEIN`, `TestEnsureFakeIPOverlay_ScalarLockedBits`, `TestEnsureFakeIPOverlay_Idempotent` | not needed: sing-box keys; the file is always written whole |
 | `TestApplyOutboundDomainResolver_*` | not needed: shoes looks a server up by the DNS servers of the TUN, past the rules, B71 |
 | `TestFakeIPPoolCollisions_*` | not ported: the pools are not checked against the router's networks |
