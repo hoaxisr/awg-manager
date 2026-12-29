@@ -2,7 +2,7 @@ import { tick } from 'svelte';
 import { beforeEach, vi, type Mock } from 'vitest';
 import type { FircStatus } from './api';
 import type { AutolistState, Candidate } from './autolistApi';
-import type { Group, GroupList, Iface, Rule } from './groupTypes';
+import type { Catalog, Group, GroupList, Iface, Rule } from './groupTypes';
 import type { SettingsRes } from './settingsApi';
 
 /** Дать отработать ответам подменённых запросов. */
@@ -95,3 +95,11 @@ export async function openGroups() {
 	await store.load();
 	return store;
 }
+
+/** Каталог готовых списков: у `hoaxisr` не всё из того, что есть у `sagernet`. */
+export const catalog = (): Catalog => ({
+	sources: [
+		{ id: 'sagernet', url: 'https://s.example/geosite-{}.srs', names: ['netflix', 'spotify', 'anthropic', 'category-ads-all', 'habr'] },
+		{ id: 'hoaxisr', url: 'https://h.example/srs/{}.srs', names: ['netflix', 'youtube', 'rkn'] },
+	],
+});

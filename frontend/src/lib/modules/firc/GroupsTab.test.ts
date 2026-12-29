@@ -1,7 +1,7 @@
 import '$lib/test-utils/dom';
 import '@testing-library/jest-dom/vitest';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/svelte';
 import { tick } from 'svelte';
 import { m } from '$lib/i18n';
 import { group } from './fixtures.test-helper';
@@ -13,7 +13,7 @@ function show(over: Record<string, unknown> = {}, groups = [group('a', { name: '
 	store.groups = groups;
 	const move = vi.spyOn(store, 'move').mockResolvedValue();
 	const toggle = vi.spyOn(store, 'toggle').mockResolvedValue();
-	render(GroupsTab, { props: { store, on: true, onopen: vi.fn(), onadd: vi.fn(), onbulk: vi.fn(), ...over } });
+	render(GroupsTab, { props: { store, on: true, onopen: vi.fn(), ...over } });
 	return { store, move, toggle };
 }
 const button = (name: string) => screen.queryByRole('button', { name });
@@ -49,11 +49,11 @@ describe('закладка «Группы»', () => {
 	});
 
 	it('offers nothing that leads nowhere', () => {
-		show({ onopen: undefined, onadd: undefined, onbulk: undefined });
+		show({ onopen: undefined }, [group('a', { name: 'Видео' })]);
 		expect(button('Видео')).toBeNull();
 		expect(screen.getByText('Видео')).toBeInTheDocument();
+		// Из одной группы выбирать несколько не из чего.
 		expect(button(m.m_firc_bulk())).toBeNull();
-		expect(button(m.m_firc_group_add())).toBeNull();
 	});
 
 	// Мутация: переставлять и при поиске.
@@ -67,6 +67,31 @@ describe('закладка «Группы»', () => {
 		expect(arrow(false, 1)).toBeDisabled();
 		await search('ничего такого');
 		expect(screen.getByRole('status')).toHaveTextContent(m.m_firc_search_none());
+	});
+
+	// Мутации: переставить при выборе; не выпускать галки при поиске; действовать без выбранных.
+	it('picks several and acts on them', async () => {
+		const { store } = show();
+		const bulk = vi.spyOn(store, 'bulk').mockResolvedValue();
+		await fireEvent.click(button(m.m_firc_bulk())!);
+		expect(button(m.m_firc_bulk_off())).toBeDisabled();
+		await search('игр');
+		expect(screen.getByRole('checkbox', { name: 'Игры' })).toBeEnabled();
+		await fireEvent.click(screen.getByRole('checkbox', { name: 'Игры' }));
+		expect(screen.getByRole('group', { name: m.m_firc_bulk_chosen({ count: 1 }) })).toBeInTheDocument();
+		await fireEvent.click(button(m.m_firc_bulk_off())!);
+		expect(bulk).toHaveBeenCalledOnce();
+		await fireEvent.click(button(m.common_delete())!);
+		expect(screen.getByRole('dialog')).toHaveTextContent('Игры');
+		expect(bulk).toHaveBeenCalledOnce();
+		await fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: m.common_delete() }));
+		expect(bulk).toHaveBeenCalledTimes(2);
+		await fireEvent.click(button(m.common_done())!);
+		expect(screen.queryByRole('group', { name: m.m_firc_bulk_chosen({ count: 1 }) })).toBeNull();
+		// Та же кнопка и открывает, и закрывает.
+		await fireEvent.click(button(m.m_firc_bulk())!);
+		await fireEvent.click(button(m.m_firc_bulk())!);
+		expect(button(m.m_firc_bulk_off())).toBeNull();
 	});
 
 	it('empty, off and refused', async () => {
