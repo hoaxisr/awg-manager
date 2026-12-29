@@ -60,7 +60,7 @@ describe('proxies among targets', () => {
 	// Мутация: прокси в разделе «Туннели» или target без proxy → красный.
 	it('a proxy is chosen as a target from its own section, an off one is marked', async () => {
 		const onchange = vi.fn();
-		render(TargetSelect, { props: { target: 'direct', model: model(), state: null, tunnels: ALL, label: 'Куда', onchange } });
+		render(TargetSelect, { props: { target: 'direct', model: model(), state: null, tunnels: ALL, label: 'Куда', onchange, onnewgroup: vi.fn() } });
 		await fireEvent.click(screen.getByRole('button', { name: 'Куда' }));
 		expect(screen.getByText('Прокси')).toBeInTheDocument();
 		expect(screen.getByRole('option', { name: 'Старый (выключен)' })).toBeInTheDocument();
@@ -70,7 +70,7 @@ describe('proxies among targets', () => {
 
 	// Мутация: не показывать подсказку → красный.
 	it('a deleted proxy says so instead of an empty place', () => {
-		render(TargetSelect, { props: { target: { proxy: 'p9' }, model: model(), state: null, tunnels: ALL, label: 'Куда', onchange: vi.fn() } });
+		render(TargetSelect, { props: { target: { proxy: 'p9' }, model: model(), state: null, tunnels: ALL, label: 'Куда', onchange: vi.fn(), onnewgroup: vi.fn() } });
 		expect(screen.getByText('Прокси (удалён)')).toBeInTheDocument();
 		expect(screen.getByText('Этот прокси удалён — выберите другое направление')).toBeInTheDocument();
 	});

@@ -11,7 +11,7 @@ const TUNNELS: CoreTunnel[] = [{ id: 't-1', name: 'Хельсинки', enabled:
 
 function show(changes: Record<string, unknown> = {}) {
 	const ondone = vi.fn();
-	const props = { model: model(), state: null, tunnels: TUNNELS, ondone, onclose: vi.fn(), ...changes };
+	const props = { model: model(), state: null, tunnels: TUNNELS, ondone, onclose: vi.fn(), onnewgroup: vi.fn(), ...changes };
 	return { ondone, ...render(CatalogDrawer, { props }) };
 }
 const add = () => screen.getByRole<HTMLButtonElement>('button', { name: 'Добавить' });

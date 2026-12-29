@@ -1,3 +1,4 @@
+export { Added } from './added';
 export * from './api';
 export { addFromCatalog, addSets, putRuleWithSets } from './catalog';
 export * from './errors';

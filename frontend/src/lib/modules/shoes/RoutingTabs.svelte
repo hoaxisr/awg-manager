@@ -1,5 +1,6 @@
 <!-- Закладки страницы: правила, группы, списки и настройки одного черновика. -->
 <script lang="ts" module>
+	import type { Target } from './api';
 	import type { Place } from './model';
 
 	export type Section = Exclude<Place['section'], 'model'>;
@@ -71,6 +72,8 @@
 		}),
 	);
 
+	const setFallback = (fallback: Target) => page.edit({ ...draft, model: { ...model, fallback } });
+
 	const view = $derived([page.state, page.nodes, page.tunnels] as const);
 	const unrouted = $derived(page.state && page.noted ? warnings(page.state, page.noted).unroutedByRow : new Map<number, never>());
 </script>
@@ -91,7 +94,8 @@
 		focus={last}
 		onmove={(i, to) => page.edit(moveRule(draft, i, to))}
 		onopen={onrule}
-		onfallback={(fallback) => page.edit({ ...draft, model: { ...model, fallback } })}
+		onfallback={setFallback}
+		onnewgroup={() => onedit({ kind: 'group', tag: null, added: (group) => setFallback({ group }) })}
 	/>
 {:else if tab === 'groups'}
 	<GroupsSection

@@ -32,7 +32,7 @@ describe('router connections among targets', () => {
 	// Мутации: подключение в «Туннелях»; пустой раздел показан; без второй строки → красный.
 	it('they have a section of their own, with the id under the description', async () => {
 		const onchange = vi.fn();
-		const { rerender } = render(TargetSelect, { props: { target: 'direct', model: model(), state: null, tunnels: ALL, label: 'Куда', onchange } });
+		const { rerender } = render(TargetSelect, { props: { target: 'direct', model: model(), state: null, tunnels: ALL, label: 'Куда', onchange, onnewgroup: vi.fn() } });
 		const sections = () => [...new Set(targetChoices(model(), ALL, 'direct').flatMap((c) => c.section ?? []))];
 		expect(sections()).toEqual(['Туннели', 'Подключения роутера', 'Прокси']);
 		await fireEvent.click(screen.getByRole('button', { name: 'Куда' }));
@@ -57,7 +57,7 @@ describe('router connections among targets', () => {
 			'',
 			'нет в роутере',
 		]);
-		render(TargetSelect, { props: { target: iface('L2TP0'), model: model(), state: s, tunnels: ALL, label: 'Куда', onchange: vi.fn() } });
+		render(TargetSelect, { props: { target: iface('L2TP0'), model: model(), state: s, tunnels: ALL, label: 'Куда', onchange: vi.fn(), onnewgroup: vi.fn() } });
 		expect(screen.getByRole('button', { name: 'Куда' })).toHaveTextContent('L2TP0 (нет в роутере)');
 	});
 
