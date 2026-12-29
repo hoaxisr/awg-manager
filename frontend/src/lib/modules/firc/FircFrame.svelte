@@ -97,7 +97,7 @@
 			<p class="kv-muted" role="status">{opText(status.op)}</p>
 		{/if}
 		{#if view.readonly}
-			<OwnPlate {busy} onadopt={() => void store.act('adopt')} />
+			<OwnPlate {busy} stopped={view.stopped} onadopt={() => void store.act('adopt')} />
 		{/if}
 		{@render outcome()}
 		<div class="content">{@render children(view, store)}</div>

@@ -10,7 +10,7 @@
 	import { errorView } from './errors';
 	import FineDrawer from './FineDrawer.svelte';
 	import LanCard from './LanCard.svelte';
-	import PageCard from './PageCard.svelte';
+	import PageCard from '$lib/components/routing/PageCard.svelte';
 	import SettingField from './SettingField.svelte';
 	import { FIELDS, periodText, type FineSet } from './settingKeys';
 	import type { SettingsDraft } from './settingsDraft.svelte';
@@ -72,7 +72,7 @@
 
 {#snippet field(key: string, hint?: string)}
 	<SettingField
-		{key}
+		field={FIELDS[key]}
 		{hint}
 		value={draft.shown(key)}
 		disabled={readonly}

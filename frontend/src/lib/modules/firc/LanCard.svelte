@@ -2,7 +2,7 @@
 <script lang="ts">
 	import { Checkbox } from '$lib/components/ui';
 	import { m } from '$lib/i18n';
-	import PageCard from './PageCard.svelte';
+	import PageCard from '$lib/components/routing/PageCard.svelte';
 	import type { SettingsDraft } from './settingsDraft.svelte';
 
 	let { draft, disabled = false }: { draft: SettingsDraft; disabled?: boolean } = $props();
