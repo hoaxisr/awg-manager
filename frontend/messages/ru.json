@@ -613,7 +613,7 @@
 	"tunnel_speed_failed": "Замер не удался",
 	"tunnel_speed_unready": "Не удалось узнать, готов ли роутер к замеру",
 	"tunnel_speed_lost": "связь с роутером прерывалась, итог замера не дошёл",
-	"tunnel_speed_no_iperf": "Для замера нужна программа iperf3. Установите её в Entware и нажмите «Проверить ещё раз».",
+	"tunnel_speed_no_iperf": "Для замера нужна программа iperf3. Включите компонент «iPerf3» в настройках роутера или установите пакет в Entware, затем нажмите «Проверить ещё раз».",
 	"tunnel_status_uptime": "На связи",
 	"tunnel_status_latency": "Задержка",
 	"tunnel_status_volume": "Принято / передано",

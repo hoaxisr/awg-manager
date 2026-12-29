@@ -66,6 +66,19 @@ async fn availability_is_read_on_request() {
     assert_eq!(x.speed_view().await, json!({ "available": true }));
 }
 
+// Мутации: iperf3 прошивки не виден; берётся раньше пакета Entware.
+#[tokio::test]
+async fn firmware_iperf3_is_the_second_choice() {
+    let x = sx().await;
+    let total = |mbps: &str| format!("echo '[  5]   0.00-2.04   sec   500 KBytes  {mbps} Mbits/sec                  receiver'");
+    x.d.script("root/usr/bin/iperf3", &total("1.50"));
+    assert_eq!(x.speed_view().await, json!({ "available": true }));
+    let mut v = Viewer::new(&x.w.bus);
+    assert_eq!(x.speed(UP, goal("upload")).await.0, 202);
+    assert_eq!(v.next().await["mbps"], 1.5);
+    assert_eq!(x.outcome("upload", &total("2.50")).await["mbps"], 2.5);
+}
+
 // Мутации: аргументы не те; устройство — не из записи; итог приёма — из `sender`.
 #[tokio::test]
 async fn seconds_then_total() {
@@ -166,7 +179,7 @@ async fn failures_are_told_in_words() {
     awgm_devkit::executable(&x.d.join("root/opt/bin/iperf3"), "#!/nonexistent/sh\n");
     let mut v = Viewer::new(&x.w.bus);
     assert_eq!(x.speed(UP, goal("upload")).await.0, 202);
-    assert_eq!(v.next().await["error"], "iperf3 не работает: переустановите пакет");
+    assert_eq!(v.next().await["error"], "iperf3 не запускается: установите его заново");
 }
 
 // Мутации: `claim` раньше проверки туннеля не отпущен; без `is_up`; неизвестное поле принято.
