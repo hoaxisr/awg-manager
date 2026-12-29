@@ -3,8 +3,6 @@ import { fireEvent, screen } from '@testing-library/svelte';
 import { flush } from '$lib/test-utils/flush';
 import type { Node, Preview } from './api';
 
-export { flush };
-
 export const node = (key: string, over: Partial<Node> = {}): Node => ({
 	key,
 	source: 's1',

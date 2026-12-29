@@ -4,7 +4,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/svelte';
 import { invalidateResource, LISTENER_COALESCE_MS } from '$lib/stores/storeRegistry';
 import { m } from '$lib/i18n';
-import { fircStatus, flush, group, live, node, tunnel } from '$lib/modules/firc/fixtures.test-helper';
+import { flush } from '$lib/test-utils/flush';
+import { fircStatus, group, live, node, tunnel } from '$lib/modules/firc/fixtures.test-helper';
 
 const h = vi.hoisted(() => ({ getStatus: vi.fn(), get: vi.fn(), put: vi.fn(), post: vi.fn(), id: 's' }));
 vi.mock('$lib/modules/firc/api', async (orig) =>

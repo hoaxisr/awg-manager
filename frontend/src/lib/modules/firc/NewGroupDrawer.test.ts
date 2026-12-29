@@ -5,7 +5,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/svelte';
 import { ApiError } from '$lib/api/core';
 import { m } from '$lib/i18n';
-import { catalog, flush, group, openGroups } from './fixtures.test-helper';
+import { flush } from '$lib/test-utils/flush';
+import { catalog, group, openGroups } from './fixtures.test-helper';
 import type { Group } from './groupTypes';
 import NewGroupDrawer from './NewGroupDrawer.svelte';
 

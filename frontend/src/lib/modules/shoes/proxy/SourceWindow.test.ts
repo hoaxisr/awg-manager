@@ -6,7 +6,8 @@ import { ApiError } from '$lib/api/core';
 import { m } from '$lib/i18n';
 import { proxy } from '../fixtures.test-helper';
 import type { Source } from './api';
-import { flush, press, previewNode, type } from './harness.test-helper';
+import { flush } from '$lib/test-utils/flush';
+import { press, previewNode, type } from './harness.test-helper';
 import SourceWindow from './SourceWindow.svelte';
 
 const h = vi.hoisted(() => ({

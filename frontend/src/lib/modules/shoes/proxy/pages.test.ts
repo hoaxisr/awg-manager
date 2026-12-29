@@ -8,7 +8,8 @@ import type { ModuleRow } from '$lib/api/coreModules';
 import { m } from '$lib/i18n';
 import manifest from '../../../../../../rust/crates/awgm-mod-shoes/manifest.json';
 import { model, proxy, shoesState } from '../fixtures.test-helper';
-import { flush, node, press } from './harness.test-helper';
+import { flush } from '$lib/test-utils/flush';
+import { node, press } from './harness.test-helper';
 
 const h = vi.hoisted(() => ({
 	listProxies: vi.fn(),
@@ -144,7 +145,7 @@ describe('прокси shoes', () => {
 	it('the tile shows the current node and leads to the proxy', async () => {
 		await open(List);
 		expect(screen.getByRole('link', { name: saved.title })).toHaveAttribute('href', '/engine/shoes/proxy/p1');
-		expect(document.querySelector('[data-node="NL-1"]')).toBeInTheDocument();
+		expect(document.querySelector('[data-node$="NL-1"]')).toBeInTheDocument();
 	});
 
 	// Мутация: убрать пункт из манифеста.

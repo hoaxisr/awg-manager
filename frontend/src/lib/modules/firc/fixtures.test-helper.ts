@@ -1,12 +1,9 @@
 import { beforeEach, vi, type Mock } from 'vitest';
-import { flush } from '$lib/test-utils/flush';
 import type { FircStatus } from './api';
 import type { AutolistState, Candidate } from './autolistApi';
 import type { Catalog, Group, GroupList, Iface, Rule } from './groupTypes';
 import type { SettingsRes } from './settingsApi';
 import type { TunnelConfig, TunnelLive, TunnelNode } from './tunnelTypes';
-
-export { flush };
 
 export function fircStatus(over: Partial<FircStatus> = {}): FircStatus {
 	return { state: 'ready', version: '0.11.0-1', minVersion: '0.10.0', owner: 'awgm', running: true, op: { busy: false }, ...over };

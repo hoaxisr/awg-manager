@@ -27,9 +27,10 @@
 	confirmLabel={used ? m.m_firc_to_routing() : m.common_delete()}
 	variant={used ? 'primary' : 'danger'}
 	onConfirm={() => {
-		const asked = proxy!;
+		// `onclose` обнуляет `proxy`, а с ним и `used` — читаем до него.
+		const [asked, busy] = [proxy!, used];
 		onclose();
-		if (used) void goto('/engine/shoes');
+		if (busy) void goto('/engine/shoes');
 		else onremove(asked);
 	}}
 	onClose={onclose}

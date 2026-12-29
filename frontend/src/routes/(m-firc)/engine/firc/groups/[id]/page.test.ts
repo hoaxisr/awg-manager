@@ -5,7 +5,8 @@ import { describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, screen, within } from '@testing-library/svelte';
 import { ApiError } from '$lib/api/core';
 import { m } from '$lib/i18n';
-import { fircStatus, flush, group, list, rule } from '$lib/modules/firc/fixtures.test-helper';
+import { flush } from '$lib/test-utils/flush';
+import { fircStatus, group, list, rule } from '$lib/modules/firc/fixtures.test-helper';
 import { button, card, choose, groupPage, h, listMenu, menu, mine, press, save, video } from '$lib/modules/firc/groupPage.test-helper';
 
 const { open, show } = groupPage();

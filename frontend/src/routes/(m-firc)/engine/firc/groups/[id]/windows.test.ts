@@ -4,7 +4,8 @@ import '@testing-library/jest-dom/vitest';
 import { describe, expect, it } from 'vitest';
 import { fireEvent, screen, within } from '@testing-library/svelte';
 import { m } from '$lib/i18n';
-import { flush, rule } from '$lib/modules/firc/fixtures.test-helper';
+import { flush } from '$lib/test-utils/flush';
+import { rule } from '$lib/modules/firc/fixtures.test-helper';
 import { button, card, choose, groupPage, h, listMenu, press, save } from '$lib/modules/firc/groupPage.test-helper';
 
 const { open } = groupPage();

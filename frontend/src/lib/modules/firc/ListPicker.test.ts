@@ -4,7 +4,8 @@ import '@testing-library/jest-dom/vitest';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
 import { m } from '$lib/i18n';
-import { flush, group, list } from './fixtures.test-helper';
+import { flush } from '$lib/test-utils/flush';
+import { group, list } from './fixtures.test-helper';
 import ListDrawer from './ListDrawer.svelte';
 import { listCatalog } from './groupsApi';
 

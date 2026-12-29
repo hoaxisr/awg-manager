@@ -4,7 +4,8 @@ import { fireEvent, cleanup, render, screen, within } from '@testing-library/sve
 import { afterEach, beforeEach, vi } from 'vitest';
 import { m } from '$lib/i18n';
 import Page from '../../../routes/(m-firc)/engine/firc/groups/[id]/+page.svelte';
-import { catalog, fircStatus, flush, group, list, rule, settingsRes } from './fixtures.test-helper';
+import { flush } from '$lib/test-utils/flush';
+import { catalog, fircStatus, group, list, rule, settingsRes } from './fixtures.test-helper';
 import type { Group } from './groupTypes';
 
 const mocks = vi.hoisted(() => ({

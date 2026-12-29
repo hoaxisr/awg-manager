@@ -6,7 +6,8 @@ import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
 import { ApiError } from '$lib/api/core';
 import { m } from '$lib/i18n';
 import type { FircStatus } from '$lib/modules/firc';
-import { autolistState, candidate, fircStatus, flush, settingsRes } from '$lib/modules/firc/fixtures.test-helper';
+import { flush } from '$lib/test-utils/flush';
+import { autolistState, candidate, fircStatus, settingsRes } from '$lib/modules/firc/fixtures.test-helper';
 
 const h = vi.hoisted(() => ({
 	getStatus: vi.fn(),

@@ -6,7 +6,8 @@ import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
 import { ApiError } from '$lib/api/core';
 import { m } from '$lib/i18n';
 import { invalidateResource, LISTENER_COALESCE_MS } from '$lib/stores/storeRegistry';
-import { flush, group } from './fixtures.test-helper';
+import { flush } from '$lib/test-utils/flush';
+import { group } from './fixtures.test-helper';
 import type { CaptureRes, DnsStatsRes, DnsStatsRow, JournalEvent } from './journalApi';
 import JournalTab from './JournalTab.svelte';
 
