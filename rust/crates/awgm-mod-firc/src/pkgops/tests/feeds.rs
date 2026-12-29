@@ -42,16 +42,16 @@ fn b31_record_is_read_after_update() {
     let fx = Fx::new("stale");
     let fresh = entry(VERSION, FILENAME, SHA, 5);
     list(&fx, "fresh", &fresh);
-    fx.d.file("fresh-info", format!("{}{fresh}", OTHER.repeat(60)));
-    assert!(OTHER.len() * 60 > OUTPUT_MAX);
+    fx.d.file("fresh-info", info(&format!("{}{fresh}", OTHER.repeat(60))));
+    assert!(info(OTHER).len() * 60 > OUTPUT_MAX);
     publish(&fx, &entry("0.11.0-0", "firc_old.ipk", SHA, 5));
     hook(&fx, "update", "L=\"$D/root/opt/var/opkg-lists\"; mv \"$L/fresh\" \"$L/awgm\"; mv \"$D/fresh-info\" \"$D/info\"");
     fx.install().unwrap();
     assert_eq!(fx.requests()[0].url, URL);
 }
 
-// B31: фид — тот, чей список содержит запись с тем же именем, версией, файлом и суммой;
-// сжаты только списки `src/gz`.
+// B31: фид — тот, чей список содержит запись с тем же именем, версией и файлом; сумма — из
+// него же. Сжаты только списки `src/gz`.
 #[test]
 fn b31_feed_is_found_by_whole_record() {
     let ours = entry(VERSION, FILENAME, SHA, 2244868);
@@ -59,7 +59,6 @@ fn b31_feed_is_found_by_whole_record() {
         ("package", ours.replace("Package: firc\n", "Package: tunvless\n")),
         ("version", ours.replace("Version: 0.11.0-1\n", "Version: 0.11.0-2\n")),
         ("file", ours.replace(FILENAME, "firc_other.ipk")),
-        ("sum", ours.replace(SHA, &"0".repeat(64))),
         // Поля двух соседних записей не складываются в одну.
         ("split", ours.replace("Filename:", "\nFilename:")),
     ] {
@@ -69,11 +68,30 @@ fn b31_feed_is_found_by_whole_record() {
         assert_eq!(fx.requests()[0].url, URL, "{name}");
     }
 
+    // Сумма соседней записи к нашей, где её нет, не прилипает.
+    let fx = Fx::new("neighbour");
+    let near = ours.replace("Package: firc\n", "Package: tunvless\n");
+    list(&fx, "awgm", &format!("{near}{}", ours.replace("SHA256sum", "MD5Sum")));
+    assert!(fx.install().unwrap_err().to_string().contains("SHA256sum пакета в списке фида awgm"));
+
     let fx = Fx::new("plain");
     fx.d.file("root/opt/etc/opkg/awgm.conf", "src awgm http://repo.hoaxisr.ru/mipsel-k3.4/\n");
     fx.d.file("root/opt/var/opkg-lists/awgm", ours.replace('\n', "\r\n").replace(SHA, &SHA.to_uppercase()));
     fx.install().unwrap();
-    assert_eq!(fx.requests()[0].url, URL);
+    assert_eq!((fx.requests()[0].url.as_str(), fx.requests()[0].sha256.as_deref()), (URL, Some(SHA)));
+}
+
+// B31, R115: настоящий вывод `opkg info` на настоящую запись фида. Что он именно такой,
+// проверяет `scripts/lib/opkg-info.sh` тем же файлом.
+#[test]
+fn b31_real_opkg_info_and_list() {
+    let fx = Fx::new("real");
+    list(&fx, "awgm", include_str!("../../../testdata/opkg/Packages"));
+    fx.d.file("info", include_str!("../../../testdata/opkg/info"));
+    fx.install().unwrap();
+    let request = &fx.requests()[0];
+    assert_eq!((request.url.as_str(), request.size), (URL, Some(2757491)));
+    assert_eq!(request.sha256.as_deref(), Some("2c7401dd38e52c964c59f217ce34b4ad300217dac0f5808b37267d9d2d096654"));
 }
 
 // B31: записи нет ни в одном списке — отказ без загрузки; непрочитанные списки — в тексте.

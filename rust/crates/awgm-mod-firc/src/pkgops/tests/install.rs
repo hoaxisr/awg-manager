@@ -11,9 +11,9 @@ fn b31_bad_record_is_refused_before_download() {
         (entry(VERSION, "firc_1.txt", SHA, 5), "недопустимое имя файла"),
         (entry(VERSION, "firc2_1_all.ipk", SHA, 5), "недопустимое имя файла"),
         (entry("", FILENAME, SHA, 5), "версия пакета пуста"),
-        (entry(VERSION, FILENAME, "abc", 5), "SHA256sum пакета — не 64"),
+        (entry(VERSION, FILENAME, "abc", 5), "SHA256sum пакета в списке фида awgm — не 64"),
         (entry(VERSION, FILENAME, SHA, MAX_IPK + 1), "больше предела"),
-        (good.replace("SHA256sum", "MD5Sum"), "нет SHA256sum"),
+        (good.replace("SHA256sum", "MD5Sum"), "SHA256sum пакета в списке фида awgm — не 64"),
         (good.replace("Size: ", "Size: x"), "не является числом"),
         (good.replace("Package: firc\n", "Package: firc2\n"), "нет пакета firc"),
     ] {

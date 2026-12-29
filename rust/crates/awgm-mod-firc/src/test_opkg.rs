@@ -64,7 +64,12 @@ pub fn installs(version: &str) -> String {
 /// Запись — и в нашем фиде, и в `opkg info`.
 pub fn publish(d: &TmpDir, entry: &str) {
     list(d, "awgm", &format!("{OTHER}{entry}"));
-    d.file("info", entry);
+    d.file("info", info(entry));
+}
+
+/// Записи фида, как их печатает `opkg info`: без суммы.
+pub fn info(entries: &str) -> String {
+    entries.split_inclusive('\n').filter(|line| !line.starts_with("SHA256sum:")).collect()
 }
 
 /// Сжатый список фида, как его оставляет `opkg update`.

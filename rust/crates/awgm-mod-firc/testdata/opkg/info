@@ -1,0 +1,14 @@
+Package: firc
+Version: 0.11.0-1
+Depends: libc, libssp, librt, libpthread, libyaml, libpcre2, libmnl, libcurl, libopenssl, zlib, cJSON, socat, ca-bundle
+Provides: firc-any
+Conflicts: tunvless
+Status: unknown ok not-installed
+Section: net
+Architecture: mipsel-3.4
+Maintainer: hoaxisr <https://github.com/hoaxisr>
+Size: 2757491
+Filename: firc_0.11.0-1_entware_mipsel-3.4_kn.ipk
+Source: ateEpoch: 1
+Description: DNS-based routing application for Entware.
+
