@@ -43,7 +43,7 @@
 			onchange={open}
 		/>
 		{#if tab === 'groups'}
-			<GroupsTab store={groups} on={view.on} readonly={view.readonly} />
+			<GroupsTab store={groups} on={view.on} readonly={view.readonly} onopen={(id) => void goto(`/engine/firc/groups/${id}`)} />
 		{:else}
 			<!-- Содержимое закладок — задачи 8–10 плана; `view.readonly` они получат свойством. -->
 			<p class="kv-muted">{m.m_firc_later()}</p>

@@ -6,7 +6,7 @@ import type { Group } from './groupTypes';
 const SHOWN = 3;
 
 /** `…/geosite-youtube.srs` → `youtube`. */
-function nameOfUrl(url: string): string {
+export function nameOfUrl(url: string): string {
 	const file = url.split(/[?#]/)[0].split('/').pop() ?? '';
 	return file.replace(/\.[^.]*$/, '').replace(/^(geosite|geoip)-/i, '').toLowerCase();
 }

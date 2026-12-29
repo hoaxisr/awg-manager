@@ -13,8 +13,11 @@ const TEXTS: Record<string, () => string> = {
 /** Без слов: вход показывает оболочка. */
 const SILENT = ['auth_required', 'session_expired'];
 
+/** В адресе списка или подписки бывает личный ключ: в текст ошибки он не идёт. */
+export const withoutUrls = (text: string) => text.replace(/\b[a-z][a-z0-9+.-]*:\/\/[^\s"'<>]+/gi, '…');
+
 export function errorView(e: unknown): { text: string; details: string | null } | null {
-	const details = e instanceof Error ? e.message : String(e);
+	const details = withoutUrls(e instanceof Error ? e.message : String(e));
 	if (!(e instanceof ApiError)) return { text: m.m_firc_error_other(), details };
 	if (SILENT.includes(e.code)) return null;
 	const holder = e.code === 'conflict' ? (e.details?.lock ?? e.details?.holder) : undefined;

@@ -197,6 +197,13 @@ describe('страница маршрутизации FIRC', () => {
 		expect(h.get).not.toHaveBeenCalled();
 	});
 
+	it('the group name opens its page', async () => {
+		answer([{ id: 'x', name: 'Видео', interface: 'nwg0' }]);
+		await open();
+		await press(button('Видео')!);
+		expect(h.goto).toHaveBeenCalledExactlyOnceWith('/engine/firc/groups/x');
+	});
+
 	it('routing off: says so instead of an error', async () => {
 		await open(fircStatus({ running: false }));
 		expect(screen.getByText(m.m_firc_groups_off())).toBeInTheDocument();

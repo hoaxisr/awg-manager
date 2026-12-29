@@ -1,11 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import { m } from '$lib/i18n';
 import { group } from './fixtures.test-helper';
+import type { RuleType } from './groupTypes';
 import { rowsOf, whatNote } from './groupRows';
 import { iconsOf } from './listIcons';
 
 const ctx = { interfaces: [], tunnels: [], states: [], coreTunnels: [] };
-const rule = (text: string, type = 'namespace') => ({ id: text, type, rule: text, enable: true });
+const rule = (text: string, type: RuleType = 'namespace') => ({ id: text, type, rule: text, enable: true });
 const list = (url: string) => ({ id: url, url });
 const GROUPS = [group('a', { name: 'Видео', rules: [rule('youtube.com')] }), group('b', { name: 'Нейросети', rules: [rule('openai.com', 'domain')] })];
 const found = (search: string) => rowsOf(GROUPS, ctx, search).map((r) => [r.key, r.n]);

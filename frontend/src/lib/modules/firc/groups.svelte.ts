@@ -24,7 +24,7 @@ export class GroupsStore {
 	/** Идёт перестановка: второй нельзя, а чтения со старым порядком не принимаются. */
 	moving = $state(false);
 
-	#loadGroups = latest(
+	loadGroups = latest(
 		() => listGroups(),
 		(groups) => {
 			if (this.moving) return;
@@ -41,7 +41,12 @@ export class GroupsStore {
 		latest(listCoreTunnels, (v) => (this.coreTunnels = v), () => {}),
 	];
 
-	load = () => Promise.all([this.#loadGroups(), ...this.#aux.map((read) => read())]).then(() => {});
+	/** Своя запись или ход скачивания: показать, не дожидаясь чтения. */
+	update(id: string, change: (group: Group) => Group): void {
+		this.groups = this.groups?.map((g) => (g.id === id ? change(g) : g)) ?? null;
+	}
+
+	load = () => Promise.all([this.loadGroups(), ...this.#aux.map((read) => read())]).then(() => {});
 
 	start(): () => void {
 		void this.load();
