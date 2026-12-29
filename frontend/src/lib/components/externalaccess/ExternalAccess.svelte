@@ -13,6 +13,7 @@
 	import DisconnectModal from './DisconnectModal.svelte';
 	import NameCells from './NameCells.svelte';
 	import PanelAccess from './PanelAccess.svelte';
+	import type { ReasonView } from '$lib/utils/reasonView';
 	import { portReason, publicationReason } from './reasons';
 	import RetryRefusal from './RetryRefusal.svelte';
 	import type { AccessState } from './state.svelte';
@@ -65,11 +66,11 @@
 		),
 	);
 
-	function why(item: PublicationRow, route: Route): string | undefined {
+	function why(item: PublicationRow, route: Route): ReasonView | undefined {
 		// Об имени KeenDNS говорит плашка над таблицей.
 		if (noDns) return undefined;
 		if (item.reason) return publicationReason(item.name, item.reason);
-		return route?.running === false ? m.extaccess_reason_stopped() : undefined;
+		return route?.running === false ? { text: m.extaccess_reason_stopped() } : undefined;
 	}
 
 	type Target = { kind: 'port'; row: PortRow } | { kind: 'name'; name: string; address: string };

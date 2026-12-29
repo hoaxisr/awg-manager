@@ -1,11 +1,12 @@
 // «Доступ из интернета»: порты на WAN и имена KeenDNS (docs/rust/behavior/firewall.md, publications.md).
 import { coreFetch } from './core';
+import type { OpError } from './coreModules';
 
 export interface PortRow {
 	proto: 'tcp' | 'udp';
 	port: number;
 	state: 'applied' | 'not_applied' | 'removed';
-	reason?: string;
+	reason?: OpError;
 	module: string;
 }
 
@@ -14,7 +15,7 @@ export interface PublicationRow {
 	/** Нет, пока KeenDNS не настроен. */
 	fqdn?: string;
 	state: 'applied' | 'not_applied';
-	reason?: string;
+	reason?: OpError;
 	/** Пусто — владельцев нет, а запись роутер не дал снять. */
 	routes: { pathPrefix: string; module: string; running: boolean }[];
 }

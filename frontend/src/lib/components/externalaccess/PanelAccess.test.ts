@@ -158,7 +158,7 @@ describe('состояние', () => {
 	});
 
 	it('not working: says why', () => {
-		show(own({ state: 'not_applied', reason: 'имя занято записью роутера' }));
+		show(own({ state: 'not_applied', reason: { code: 'foreign', message: 'имя занято записью роутера' } }));
 		expect(cells()[1]).toBe('Не работает Имя «awgm» уже занято на роутере. Отключите доступ и откройте его с другим именем.');
 	});
 
@@ -169,7 +169,7 @@ describe('состояние', () => {
 		expect(screen.queryByRole('button')).toBeNull();
 		expect(screen.queryByRole('link')).toBeNull();
 		unmount();
-		show({ ...own({ fqdn: undefined, state: 'not_applied', reason: 'KeenDNS не настроен' }), keendns: none });
+		show({ ...own({ fqdn: undefined, state: 'not_applied', reason: { code: 'no_keendns', message: 'KeenDNS не настроен' } }), keendns: none });
 		expect(cells()).toEqual(['awgm', 'Не работает', 'Повторить Отключить']);
 		expect(screen.queryByRole('link')).toBeNull();
 	});
