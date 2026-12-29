@@ -59,7 +59,7 @@ fn proxy_group(group: &ProxyGroup) -> Result<String, ConfigError> {
     for node in &group.nodes {
         new_tag(&node.key, &keys)?;
         keys.push(&node.key);
-        members += &client(&format!("{name}.{}", node.key), uplink, &node.settings());
+        members += &client(&node_name(&name, &node.key), uplink, &node.settings());
     }
     Ok(client_group_of(&name, Some(group.kind), &members))
 }

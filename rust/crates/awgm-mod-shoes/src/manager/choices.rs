@@ -13,11 +13,10 @@ pub(super) fn write_choices(path: &Path, data: &Data) -> io::Result<()> {
     }
     let groups = data.choices.iter();
     let groups = groups.map(|(group, member)| (group.clone(), member.engine_name()));
-    let manual = data.proxies.iter().filter(|proxy| proxy.pick == PickModel::Manual);
-    let nodes = manual.filter_map(|proxy| {
-        let group = Member::Proxy(proxy.id.clone()).engine_name();
-        let node = format!("{group}.{}", proxy.chosen.as_ref()?);
-        Some((group, node))
+    let nodes = data.chosen_nodes().map(|(id, key)| {
+        let group = Member::Proxy(id.to_owned()).engine_name();
+        let node = node_name(&group, key);
+        (group, node)
     });
     let selected: BTreeMap<String, String> = groups.chain(nodes).collect();
     if selected.is_empty() {
@@ -33,4 +32,28 @@ pub(super) fn write_choices(path: &Path, data: &Data) -> io::Result<()> {
             .to_string()
             .as_bytes(),
     )
+}
+
+impl Manager {
+    /// A node chosen while shoes did not have it (no link of the uplink, the
+    /// proxy off, a reload on the way) is told to it once it has it (B85): a
+    /// running shoes goes by what it was told itself, not by the data file.
+    pub(super) fn tell_nodes(&self, runs: &EngineConfig) {
+        // Not while a choice is made: what is read here would be the old one.
+        let _turn = self.block(self.selecting.lock());
+        let data = self.store.get();
+        let client = Client::new(&runs.controller);
+        for (id, key) in data.chosen_nodes() {
+            let has = |group: &ProxyGroup| {
+                group.id == id && group.nodes.iter().any(|node| node.key == key)
+            };
+            if !runs.proxies.iter().any(has) {
+                continue;
+            }
+            let group = Member::Proxy(id.to_owned()).engine_name();
+            if let Err(e) = client.select(&group, &node_name(&group, key)) {
+                log::warn(format_args!("the chosen node of {id} was not given to shoes: {e}"));
+            }
+        }
+    }
 }

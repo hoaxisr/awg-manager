@@ -2,7 +2,7 @@ use awgm_proto::testkit::assert_card;
 use serde_json::{Value, json};
 
 use super::*;
-use crate::api::{GroupNode, TunnelNode};
+use crate::api::{GroupNode, NodeNow, ProxyNodes, TunnelNode};
 use crate::data::GroupKindModel;
 use crate::manager::LastError;
 
@@ -35,6 +35,7 @@ fn found(tags: &[&str], now: Option<&str>, name: &str) -> NodesOut {
                 members: Vec::new(),
             })
             .collect(),
+        proxies: Vec::new(),
     }
 }
 
@@ -94,4 +95,24 @@ fn card_keeps_the_delay_after_a_long_name() {
     assert_card(&card, &[]);
     let value = card["rows"][2]["value"]["ru"].as_str().expect("text");
     assert!(value.ends_with("…, 41 мс"), "{value}");
+}
+
+// B70. Mutations: a proxy said by its id or with the names of shoes; the delay
+// of another node: red.
+#[test]
+fn card_names_a_proxy_and_its_node() {
+    let mut nodes = found(&["a", "b"], Some("p1"), "x");
+    let node = |key: &str, name: &str, delay_ms| NodeNow { key: key.to_owned(), name: name.to_owned(), delay_ms, udp: true };
+    nodes.proxies = vec![ProxyNodes {
+        id: "p1".to_owned(),
+        name: "Подписка".to_owned(),
+        now: Some("k2".to_owned()),
+        udp_now: None,
+        nodes: vec![node("k1", "DE", Some(10)), node("k2", "NL", Some(73))],
+    }];
+    nodes.groups[1].now = Some("p2".to_owned());
+    nodes.proxies.push(ProxyNodes { id: "p2".to_owned(), name: "Пустая".to_owned(), now: None, udp_now: None, nodes: Vec::new() });
+    let card = json_of(rows(true, false, &serving(), &model(&["a", "b"]), Some(nodes)));
+    assert_eq!(card["rows"][2]["value"], json!({"ru": "Подписка: NL, 73 мс", "en": "Подписка: NL, 73 ms"}));
+    assert_eq!(card["rows"][3]["value"], "Пустая");
 }

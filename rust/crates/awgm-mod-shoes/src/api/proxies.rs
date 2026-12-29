@@ -17,6 +17,10 @@ fn no_proxy() -> Fail {
     Fail::module(404, "shoes.no_proxy", "there is no such proxy")
 }
 
+pub(super) fn no_node() -> Fail {
+    Fail::module(404, "shoes.no_node", "the proxy has no such node")
+}
+
 /// The place of the proxy `id` in the list.
 pub(super) fn place(data: &Data, id: &str) -> Result<usize, Fail> {
     data.proxies.iter().position(|p| p.id == id).ok_or_else(no_proxy)

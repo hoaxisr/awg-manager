@@ -16,7 +16,7 @@ mod values;
 
 use conditions::{cidrs, combined, leaf, name_leaves, policy};
 use dns::{FAKE_DNS_GROUP, dns};
-pub(crate) use groups::valid_tag;
+pub(crate) use groups::{node_name, valid_tag};
 use groups::{DIRECT, Known, client, client_group, client_group_of, group_name, new_tag, proxy_name};
 use hosts::hosts;
 use proxy::proxies;

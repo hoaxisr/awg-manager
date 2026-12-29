@@ -238,24 +238,16 @@ fn b24_node_test_outcomes() {
     ));
 }
 
-// B24: at most as many tests as shoes runs at a time are sent; the others
-// follow as places get free. Each group of 16 is answered together.
-#[test]
-fn b24_tests_over_the_limit_wait_here() {
+/// Runs `call` against a controller that answers [`PARALLEL_TESTS`] requests
+/// together, `count` in all. The most it held at once.
+fn most_at_once(count: usize, call: impl FnOnce(&Client) + Send) -> usize {
     let dir = TmpDir::new("controller");
     let (client, listener) = client(&dir);
     let (active, most) = (AtomicUsize::new(0), AtomicUsize::new(0));
     let together = Barrier::new(PARALLEL_TESTS);
     thread::scope(|scope| {
-        for _ in 0..PARALLEL_TESTS * 3 {
-            scope.spawn(|| {
-                assert_eq!(
-                    client.delay("t-1", "http://x", SECOND).expect("a delay"),
-                    Delay::Millis(1)
-                );
-            });
-        }
-        for _ in 0..PARALLEL_TESTS * 3 {
+        scope.spawn(|| call(&client));
+        for _ in 0..count {
             let (mut stream, _) = listener.accept().expect("a connection");
             most.fetch_max(active.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
             let (active, together) = (&active, &together);
@@ -269,7 +261,87 @@ fn b24_tests_over_the_limit_wait_here() {
             });
         }
     });
-    assert_eq!(most.into_inner(), PARALLEL_TESTS);
+    most.into_inner()
+}
+
+// B24: at most as many tests as shoes runs at a time are sent; the others
+// follow as places get free. Each group of 16 is answered together.
+#[test]
+fn b24_tests_over_the_limit_wait_here() {
+    let count = PARALLEL_TESTS * 3;
+    let one = || "t-1".to_owned();
+    let each = |client: &Client| {
+        thread::scope(|scope| {
+            for _ in 0..count {
+                scope.spawn(|| {
+                    let delay = client.delay(&one(), "http://x", SECOND).expect("a delay");
+                    assert_eq!(delay, Delay::Millis(1));
+                });
+            }
+        });
+    };
+    assert_eq!(most_at_once(count, each), PARALLEL_TESTS);
+    // B84: the tests of many nodes keep it, and each has its answer.
+    let all = |client: &Client| {
+        let names = vec![one(); count];
+        let delays = client.delays(&names, "http://x", SECOND).expect("delays");
+        assert_eq!(delays, vec![Delay::Millis(1); count]);
+    };
+    assert_eq!(most_at_once(count, all), PARALLEL_TESTS);
+}
+
+// B84: the results are in the order of the names; a controller that fails ends
+// the tests. Mutations: the order of the answers kept; a failed test counted
+// as a result and the rest sent: red.
+#[test]
+fn b84_delays_are_in_the_order_of_the_names() {
+    let dir = TmpDir::new("controller");
+    let (client, listener) = client(&dir);
+    let names: Vec<String> = (0..PARALLEL_TESTS).map(|n| format!("n{n}")).collect();
+    let delays = thread::scope(|scope| {
+        let call = scope.spawn(|| client.delays(&names, "http://x", SECOND));
+        let mut asked: Vec<_> = (0..names.len())
+            .map(|_| {
+                let (mut stream, _) = listener.accept().expect("a connection");
+                let request = read_request(&mut stream);
+                let n = request.split("/n").nth(1).and_then(|r| r.split('/').next());
+                (n.expect("a name").parse::<u16>().expect("a number"), stream)
+            })
+            .collect();
+        // The last name is answered first.
+        asked.sort_by_key(|(n, _)| std::cmp::Reverse(*n));
+        for (n, mut stream) in asked {
+            let answer = match n {
+                1 => json(503, "{}"),
+                n => json(200, &format!(r#"{{"delay":{}}}"#, n + 100)),
+            };
+            stream.write_all(&answer).expect("the answer is read");
+        }
+        call.join().expect("no panic").expect("delays")
+    });
+    assert_eq!(delays[..3], [Delay::Millis(100), Delay::Failed, Delay::Millis(102)]);
+    assert_eq!(delays.len(), PARALLEL_TESTS);
+
+    let many = vec!["n".to_owned(); PARALLEL_TESTS * 3];
+    let sent = thread::scope(|scope| {
+        let call = scope.spawn(|| client.delays(&many, "http://x", SECOND));
+        // All of them are on their way before one is answered.
+        let asked: Vec<_> = (0..PARALLEL_TESTS)
+            .map(|_| {
+                let (mut stream, _) = listener.accept().expect("a connection");
+                read_request(&mut stream);
+                stream
+            })
+            .collect();
+        for mut stream in asked {
+            stream.write_all(&json(500, "{}")).expect("the answer is read");
+        }
+        let failed = call.join().expect("no panic");
+        assert!(matches!(failed, Err(ControllerError::Refused { status: 500, .. })), "{failed:?}");
+        listener.set_nonblocking(true).expect("set");
+        listener.accept().is_ok()
+    });
+    assert!(!sent, "a test was sent after the failure");
 }
 
 // B25: 504 from a group means that no member answered.

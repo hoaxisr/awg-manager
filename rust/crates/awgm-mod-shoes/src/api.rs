@@ -27,9 +27,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tokio::sync::{RwLock, oneshot};
 
-use crate::config::{GROUP_CHECK_URL, GROUP_PREFIX};
+use crate::config::{GROUP_CHECK_URL, GROUP_PREFIX, PROXY_PREFIX, node_name};
 use crate::controller::{Client, ControllerError, Delay, PATIENCE, latency};
-use crate::data::{Data, GroupKindModel, LIST_ROUTE_LIMIT, Member};
+use crate::data::{Data, GroupKindModel, LIST_ROUTE_LIMIT, Member, PickModel};
 use crate::engine::{Engine, EngineInfo, Feature, missing_features};
 use crate::firc::Firc;
 use crate::manager::{self, Msg, Shared, Snapshot, lock};
@@ -40,9 +40,13 @@ const DELAY_TIMEOUT: Duration = Duration::from_secs(5);
 
 mod model;
 mod proxies;
+mod proxy_nodes;
 mod sources;
 mod right;
 
+#[cfg(test)]
+pub(crate) use proxy_nodes::NodeNow;
+pub(crate) use proxy_nodes::ProxyNodes;
 pub(crate) use right::{RightOut, right};
 
 #[derive(Clone)]
@@ -227,15 +231,18 @@ fn engine_error(error: ControllerError) -> Fail {
     Fail::module(502, "shoes.engine_error", error.to_string())
 }
 
-/// The id behind a name of the controller; the `via.` names stay inside.
-fn tunnel_of(name: &str) -> &str {
-    name.strip_prefix(GROUP_PREFIX).unwrap_or(name)
+/// The id of the tunnel or the proxy behind a name of the controller; the
+/// `via.` and `px.` names stay inside.
+fn id_of(name: &str) -> &str {
+    let id = name.strip_prefix(GROUP_PREFIX);
+    id.or_else(|| name.strip_prefix(PROXY_PREFIX)).unwrap_or(name)
 }
 
 #[derive(Serialize)]
 pub(crate) struct NodesOut {
     pub(crate) tunnels: Vec<TunnelNode>,
     pub(crate) groups: Vec<GroupNode>,
+    pub(crate) proxies: Vec<ProxyNodes>,
 }
 
 #[derive(Serialize)]
@@ -250,8 +257,9 @@ pub(crate) struct TunnelNode {
 pub(crate) struct GroupNode {
     pub(crate) tag: String,
     pub(crate) kind: GroupKindModel,
+    /// The id of a member, as those of `members`.
     pub(crate) now: Option<String>,
-    pub(crate) members: Vec<TunnelId>,
+    pub(crate) members: Vec<String>,
 }
 
 /// B53.
@@ -266,7 +274,9 @@ pub(crate) async fn read_nodes(st: St, patience: Duration) -> Result<NodesOut, F
         .await?
         .map_err(engine_error)?;
     let known = st.core.tunnels().await.map_err(from_core)?;
-    let model = st.store.get().model.clone();
+    let data = st.store.get();
+    let proxies = proxy_nodes::listed(&data, &nodes);
+    let model = data.model.clone();
     let tunnels = model
         .tunnels()
         .into_iter()
@@ -288,13 +298,13 @@ pub(crate) async fn read_nodes(st: St, patience: Duration) -> Result<NodesOut, F
             now: nodes
                 .get(&group.tag)
                 .and_then(|n| n.now.as_deref())
-                .map(|now| tunnel_of(now).to_owned()),
-            members: group.tunnels().cloned().collect(),
+                .map(|now| id_of(now).to_owned()),
+            members: group.members.iter().map(Member::to_string).collect(),
             tag: group.tag,
             kind: group.kind,
         })
         .collect();
-    Ok(NodesOut { tunnels, groups })
+    Ok(NodesOut { tunnels, groups, proxies })
 }
 
 #[derive(Deserialize)]
@@ -302,19 +312,30 @@ pub(crate) async fn read_nodes(st: St, patience: Duration) -> Result<NodesOut, F
 struct DelayIn {
     tunnel: Option<TunnelId>,
     group: Option<String>,
+    proxy: Option<String>,
+    node: Option<String>,
     url: Option<String>,
+}
+
+fn outcome(result: Delay) -> serde_json::Value {
+    match result {
+        Delay::Millis(ms) => json!({ "outcome": "ok", "delayMs": ms }),
+        Delay::TimedOut => json!({ "outcome": "timeout" }),
+        Delay::Failed => json!({ "outcome": "failed" }),
+    }
 }
 
 async fn delay(
     State(st): State<St>,
     raw: Result<Bytes, BytesRejection>,
 ) -> Result<Json<serde_json::Value>, Fail> {
-    let DelayIn { tunnel, group, url } = body::json(raw)?;
+    let DelayIn { tunnel, group, proxy, node, url } = body::json(raw)?;
     let url = url.unwrap_or_else(|| GROUP_CHECK_URL.to_owned());
     let model = st.store.get().model.clone();
     let unknown = || Fail::common(Code::NotFound, "the model has no such tunnel or group");
-    match (tunnel, group) {
-        (Some(id), None) => {
+    match (tunnel, group, proxy, node) {
+        (None, None, Some(id), node) => proxy_nodes::delay(st, id, node, url).await,
+        (Some(id), None, None, None) => {
             if !model.tunnels().contains(&id) {
                 return Err(unknown());
             }
@@ -322,13 +343,9 @@ async fn delay(
             let result = blocking(move || client.delay(&id.to_string(), &url, DELAY_TIMEOUT))
                 .await?
                 .map_err(engine_error)?;
-            Ok(Json(match result {
-                Delay::Millis(ms) => json!({ "outcome": "ok", "delayMs": ms }),
-                Delay::TimedOut => json!({ "outcome": "timeout" }),
-                Delay::Failed => json!({ "outcome": "failed" }),
-            }))
+            Ok(Json(outcome(result)))
         }
-        (None, Some(tag)) => {
+        (None, Some(tag), None, None) => {
             if !model.groups.iter().any(|g| g.tag == tag) {
                 return Err(unknown());
             }
@@ -338,83 +355,133 @@ async fn delay(
                 .map_err(engine_error)?;
             let members: BTreeMap<&str, u16> = result
                 .iter()
-                .map(|(name, ms)| (tunnel_of(name), *ms))
+                .map(|(name, ms)| (id_of(name), *ms))
                 .collect();
             Ok(Json(json!({ "members": members })))
         }
         _ => Err(Fail::common(
             Code::InvalidBody,
-            "give either tunnel or group",
+            "give one of tunnel, group or proxy",
         )),
     }
 }
 
+/// A member of a group, `{group, tunnel}` or `{group, proxy}`, or a node of a
+/// proxy, `{proxy, node}`.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SelectIn {
-    group: String,
-    tunnel: TunnelId,
+    group: Option<String>,
+    tunnel: Option<TunnelId>,
+    proxy: Option<String>,
+    node: Option<String>,
 }
 
 async fn select(
     State(st): State<St>,
     raw: Result<Bytes, BytesRejection>,
 ) -> Result<StatusCode, Fail> {
-    let choice = body::json(raw)?;
-    whole(&st.clone(), choose(st, choice)).await
+    let SelectIn { group, tunnel, proxy, node } = body::json(raw)?;
+    match (group, tunnel, proxy, node) {
+        (Some(group), Some(id), None, None) => {
+            whole(&st.clone(), choose(st, group, Member::Tunnel(id))).await
+        }
+        (Some(group), None, Some(id), None) => {
+            whole(&st.clone(), choose(st, group, Member::Proxy(id))).await
+        }
+        (None, None, Some(id), Some(key)) => {
+            whole(&st.clone(), proxy_nodes::choose(st, id, key)).await
+        }
+        _ => Err(Fail::common(
+            Code::InvalidBody,
+            "give group with tunnel or proxy, or proxy with node",
+        )),
+    }
 }
 
-async fn choose(st: St, SelectIn { group, tunnel }: SelectIn) -> Result<StatusCode, Fail> {
+fn not_selectable(message: &str) -> Fail {
+    Fail::module(400, "shoes.not_selectable", message)
+}
+
+async fn choose(st: St, group: String, chosen: Member) -> Result<StatusCode, Fail> {
     let _turn = st.selecting.lock().await;
     let data = st.store.get();
     let Some(found) = data.model.groups.iter().find(|g| g.tag == group) else {
         return Err(Fail::common(Code::NotFound, "there is no such group"));
     };
     if found.kind != GroupKindModel::Selector {
-        return Err(Fail::module(
-            400,
-            "shoes.not_selectable",
-            "the group chooses its member itself",
-        ));
+        return Err(not_selectable("the group chooses its member itself"));
     }
-    let chosen = Member::Tunnel(tunnel);
     if !found.members.contains(&chosen) {
         return Err(Fail::common(Code::NotFound, "the group has no such member"));
     }
-    let client = client(&st)?;
-    let put = async |member: &Member| {
-        let (client, group) = (Arc::clone(&client), group.clone());
-        let member = member.engine_name();
+    let choices = data.model.choices(&data.choices);
+    let before = choices.get(&group).expect("the group has a member");
+    let taken = Taken {
+        client: client(&st)?,
+        put: Some([chosen.engine_name(), before.engine_name()]),
+        shown: [chosen.to_string(), before.to_string()],
+        group: group.clone(),
+    };
+    let write = move |data: &mut Data| {
+        data.choices.insert(group, chosen);
+        Ok(())
+    };
+    keep(&st, taken, manager::STATE, write).await
+}
+
+/// A choice on its way into shoes and the data file.
+struct Taken {
+    client: Arc<Client>,
+    /// The name of the group in shoes.
+    group: String,
+    /// The member shoes is given and the one it goes back to; `None` when
+    /// shoes does not have the chosen one now.
+    put: Option<[String; 2]>,
+    /// The same two, as a message names them.
+    shown: [String; 2],
+}
+
+/// Gives shoes the choice and writes it with `write`; `resource` is published.
+/// One that is not written is taken back from shoes. The caller has the lock of
+/// the choices.
+async fn keep(
+    st: &St,
+    taken: Taken,
+    resource: &str,
+    write: impl FnOnce(&mut Data) -> Result<(), Fail> + Send + 'static,
+) -> Result<StatusCode, Fail> {
+    let Taken { client, group, put, shown: [chosen, before] } = taken;
+    let give = async |member: &str| {
+        let (client, group, member) = (Arc::clone(&client), group.clone(), member.to_owned());
         blocking(move || client.select(&group, &member)).await
     };
-    put(&chosen).await?.map_err(engine_error)?;
+    if let Some([member, _]) = &put {
+        give(member).await?.map_err(engine_error)?;
+    }
     // What shoes keeps of it is gone with the next start of the module.
-    let (of, to) = (group.clone(), chosen.clone());
-    let kept = st.store.update(move |data| {
-        data.choices.insert(of, to);
-        Ok::<(), std::convert::Infallible>(())
-    });
-    let error = match kept.await {
+    let error = match st.store.update(write).await {
         Ok(_) => {
-            manager::publish_change(&st.core, manager::STATE).await;
+            manager::publish_change(&st.core, resource).await;
             return Ok(StatusCode::NO_CONTENT);
         }
-        Err(UpdateError::Rejected(never)) => match never {},
+        Err(UpdateError::Rejected(e)) => return Err(e),
         Err(UpdateError::Io(e)) => e,
         // The module stops, and shoes with it.
         Err(UpdateError::Closed) => return Err(manager::gone()),
     };
     // The state gives the choice of the file, so shoes goes back to it.
-    let choices = data.model.choices(&data.choices);
-    let before = choices.get(&group).expect("the group has a member");
-    let Err(e) = put(before).await? else {
-        let message = format!("the choice was not written, {before} stays in use: {error}");
-        return Err(Fail::common(Code::Internal, message));
-    };
-    let message = format!(
-        "the choice was not written: {error}. shoes did not go back to {before}: {e}. {chosen} is \
-         in use until routing is disabled and enabled again, or the module is restarted"
-    );
-    log::warn(&message);
-    Err(Fail::module(500, "shoes.choice_not_kept", message))
+    if let Some([_, back]) = &put
+        && let Err(e) = give(back).await?
+    {
+        let message = format!(
+            "the choice was not written: {error}. shoes did not go back to {before}: {e}. \
+             {chosen} is in use until routing is disabled and enabled again, or the module is \
+             restarted"
+        );
+        log::warn(&message);
+        return Err(Fail::module(500, "shoes.choice_not_kept", message));
+    }
+    let message = format!("the choice was not written, {before} stays in use: {error}");
+    Err(Fail::common(Code::Internal, message))
 }

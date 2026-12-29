@@ -51,6 +51,7 @@ pub async fn run(
         .parent()
         .map_or_else(PathBuf::new, Path::to_path_buf);
     let (tx, rx) = mpsc::channel();
+    let selecting = Arc::<tokio::sync::Mutex<()>>::default();
     let setup = Setup {
         core: core.clone(),
         store: store.clone(),
@@ -61,6 +62,7 @@ pub async fn run(
         secret,
         firc: firc.clone(),
         now: Box::new(now),
+        selecting: Arc::clone(&selecting),
     };
     if let Err(e) = manager::spawn(setup, tx.clone(), rx) {
         return fail(exit::CONFIG, e);
@@ -75,7 +77,7 @@ pub async fn run(
         run_dir: env.run_dir.clone(),
         data_dir,
         validating: Arc::default(),
-        selecting: Arc::default(),
+        selecting,
         firc,
         changes: Arc::clone(&changes),
     });
@@ -174,6 +176,7 @@ mod tests {
     mod iface;
     mod choices;
     mod proxies;
+    mod proxy_nodes;
     mod changes;
     mod uninstall;
     mod ntp_router;
