@@ -62,7 +62,7 @@ impl<'de> Deserializer<'de> for Lenient {
 mod tests {
     use super::*;
     use crate::exclusive::ExclusiveState;
-    use crate::ndms::{AclSet, CreatedIface, IfaceOut, WriteReply};
+    use crate::ndms::{AclSet, CreatedIface, Egress, IfaceOut, WriteReply};
     use crate::ports::PortView;
     use crate::publications::PublicationView;
     use crate::tunnel::Tunnel;
@@ -93,6 +93,7 @@ mod tests {
         reads_grown::<Vec<Tunnel>>(&json!([tunnel]));
         reads_grown::<ExclusiveState>(&json!({"group": "engine", "holder": "shoes"}));
         reads_grown::<AclSet>(&json!({"permit": [{"from": "10.0.0.0/24", "to": "0.0.0.0/0"}]}));
+        reads_grown::<Egress>(&json!({"nat": true, "static": ["PPPoE0"], "policy": "Policy0"}));
         reads_grown::<CreatedIface>(&json!({"id": "Wireguard2", "kernel": "nwg2"}));
         reads_grown::<Vec<PortView>>(&json!([{"proto": "tcp", "port": 2053, "state": "applied"}]));
         let route = json!({"pathPrefix": "/", "target": {"port": 8080}});

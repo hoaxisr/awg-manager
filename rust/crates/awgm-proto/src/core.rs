@@ -16,7 +16,7 @@ use crate::error::ErrorBody;
 use crate::exclusive::ExclusiveState;
 use crate::events::{Blocked, CoreEvent, Dep, Publish, Ready};
 use crate::name::ModuleName;
-use crate::ndms::{AclSet, CreateIface, CreatedIface, DescribeIface, IfaceOut, WriteReply, WriteReq};
+use crate::ndms::{AclSet, CreateIface, CreatedIface, DescribeIface, Egress, IfaceOut, WriteReply, WriteReq};
 use crate::ports::{PortState, PortView, Proto};
 use crate::publications::{Label, PublicationPut, PublicationView, Route};
 use crate::tunnel::{Tunnel, TunnelId};
@@ -149,6 +149,11 @@ impl Core {
 
     pub async fn ndms_delete_iface(&self, id: &str) -> Result<(), CoreError> {
         self.call(Method::DELETE, &format!("/ndms/interfaces/{}", path_arg(id)?), None::<&()>).await.map(drop)
+    }
+
+    /// NAT и политика своего интерфейса, как они стоят сейчас.
+    pub async fn ndms_egress(&self, id: &str) -> Result<Egress, CoreError> {
+        self.json(Method::GET, &format!("/ndms/interfaces/{}/egress", path_arg(id)?), None::<&()>).await
     }
 
     /// Новое описание своего интерфейса; метка владельца остаётся.

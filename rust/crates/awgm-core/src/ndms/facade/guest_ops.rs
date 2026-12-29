@@ -93,14 +93,18 @@ impl Ndms {
     /// снятия: запись описания в снятый интерфейс создала бы его заново.
     pub async fn describe_guest(&self, _g: &Granted<NdmsWrite>, module: &ModuleName, id: &str, description: &str) -> Result<(), GuestError> {
         let _flight = self.creation_flight().await;
+        let own = self.own_id(module, id).await?;
+        let label = guest_label(description, module, &own)?;
+        self.write(&forms::describe(id, &label), tolerate_none).await.map(drop).map_err(guest_write)
+    }
+
+    /// `ownId` из метки своего интерфейса по свежей карте: нет интерфейса — `Unknown`, чужой или
+    /// без метки — `NotOwned`.
+    pub(crate) async fn own_id(&self, module: &ModuleName, id: &str) -> Result<OwnId, GuestError> {
         let Some(i) = self.ifaces.confirm(id).await.map_err(guest_rci)? else {
             return Err(GuestError::Unknown(format!("интерфейса {id:?} нет")));
         };
-        let Some((_, own)) = owner_of(&i.description).filter(|(m, _)| m == module) else {
-            return Err(GuestError::NotOwned);
-        };
-        let label = guest_label(description, module, &own)?;
-        self.write(&forms::describe(id, &label), tolerate_none).await.map(drop).map_err(guest_write)
+        owner_of(&i.description).filter(|(m, _)| m == module).map(|(_, own)| own).ok_or(GuestError::NotOwned)
     }
 
     /// Модуль пишет и читает конфигурацию только своих интерфейсов — с меткой

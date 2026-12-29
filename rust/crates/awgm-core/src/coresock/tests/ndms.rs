@@ -208,3 +208,36 @@ async fn coresock_describe_keeps_label() {
     c.core("hello").ndms_describe_iface("Wireguard5", "Дом").await.unwrap();
     assert_eq!(cmds(&c.f), vec![forms::describe("Wireguard5", "Дом [awgm:hello/srv-1]")]);
 }
+
+// Фикстуры — с роутера (5.2.2), по одной чужой строке добавлено: в ответе только свои. Строк нет —
+// пусто; чужой и отсутствующий интерфейс — ни одного чтения настроек; отказ одного из трёх чтений —
+// отказ целиком. Мутации: не отбирать по интерфейсу; читать до сверки владельца; отказ чтения
+// принять за пустую ветвь — красный.
+#[tokio::test]
+async fn coresock_egress_only_own_rows() {
+    const RC: &str = "/rci/show/rc/ip/";
+    let f = FakeNdms::start(KN1810).await;
+    f.set_iface("Wireguard5", json!({"description": "[awgm:hello/srv-1]"}));
+    f.set_iface("Wireguard6", json!({"description": "[awgm:hello/srv-2]"}));
+    f.set_iface("Wireguard7", json!({"description": "[awgm:other/srv-1]"}));
+    f.get_rule("/rci/show/rc/ip/nat", Reply::Raw(include_str!("../../ndms/testdata/rc_ip_nat.json")));
+    f.get_rule("/rci/show/rc/ip/static", Reply::Raw(include_str!("../../ndms/testdata/rc_ip_static.json")));
+    f.get_rule("/rci/show/rc/ip/hotspot", Reply::Raw(include_str!("../../ndms/testdata/rc_ip_hotspot.json")));
+    let c = cx_on(f, None, mods()).await;
+    for (id, want) in [("Wireguard7", (403, "not_owned")), ("Wireguard9", (404, "not_found"))] {
+        let (s, v) = c.call("GET", &format!("/ndms/interfaces/{id}/egress"), "hello", Value::Null).await;
+        assert_eq!((s, err(&v)), want, "{v}");
+    }
+    assert_eq!(c.f.gets(RC), 0);
+    let core = c.core("hello");
+    let own = core.ndms_egress("Wireguard5").await.unwrap();
+    assert_eq!(serde_json::to_value(own).unwrap(), json!({"nat": true, "static": ["PPPoE0"], "policy": "Policy0"}));
+    let none = core.ndms_egress("Wireguard6").await.unwrap();
+    assert_eq!(serde_json::to_value(none).unwrap(), json!({"nat": false, "static": []}));
+    for branch in ["nat", "static", "hotspot"] {
+        c.f.clear_rules();
+        c.f.get_rule(&format!("{RC}{branch}"), Reply::Body("not json"));
+        let (s, v) = c.call("GET", "/ndms/interfaces/Wireguard5/egress", "hello", Value::Null).await;
+        assert_eq!((s, err(&v)), (500, "internal"), "{branch}: {v}");
+    }
+}

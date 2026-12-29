@@ -2,6 +2,7 @@
 //! соединения (`SO_PEERCRED`), права из манифеста (`Granted`), ручки туннелей, событий и NDMS.
 
 mod describe;
+mod egress;
 mod ifaces;
 
 use std::collections::{HashSet, VecDeque};
@@ -105,6 +106,7 @@ pub fn router(s: CoreSock) -> Router {
         .route("/ndms/interfaces/{id}", delete(iface_remove))
         .route("/ndms/interfaces/{id}/acl", put(iface_acl))
         .route("/ndms/interfaces/{id}/description", put(describe::put))
+        .route("/ndms/interfaces/{id}/egress", get(egress::get))
         .route("/ndms/rci/{*path}", get(rci_read))
         .route("/ndms/write", post(ndms_write))
         .fallback(|| async { ApiError::new(Code::NotFound, "нет такого пути") })

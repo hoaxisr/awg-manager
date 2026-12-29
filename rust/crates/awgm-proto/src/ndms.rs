@@ -80,6 +80,18 @@ pub struct DescribeIface {
     pub description: String,
 }
 
+/// Ответ `GET /ndms/interfaces/{id}/egress`: что стоит у своего интерфейса в `ip nat`,
+/// `ip static` и `ip hotspot policy`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Egress {
+    pub nat: bool,
+    /// Выходы, на которые стоит static NAT.
+    pub r#static: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub policy: Option<String>,
+}
+
 /// Пара «откуда — куда» списка доступа интерфейса: IPv4 CIDR без битов узла.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
