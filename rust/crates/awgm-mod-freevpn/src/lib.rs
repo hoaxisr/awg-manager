@@ -18,7 +18,6 @@ pub mod runtime;
 mod scan_route;
 pub mod scanner;
 pub mod scanner_exec;
-mod secret_body;
 pub mod signature;
 mod wan_ifaces;
 pub mod warp;

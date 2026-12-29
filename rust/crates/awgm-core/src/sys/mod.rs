@@ -4,7 +4,7 @@
 pub mod accept;
 pub mod clock;
 pub mod exec;
-pub mod flock;
+pub use awgm_proto::flock;
 pub mod kmod;
 pub mod kmod_table;
 pub mod lines;

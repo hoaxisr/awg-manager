@@ -1,7 +1,6 @@
 //! Запись пакета и фид, из которого её качать.
 
 use super::*;
-use crate::command::OUTPUT_MAX;
 use crate::pkgops::feed::MAX_LIST;
 
 // B31, Q6: до установки — update, info и загрузка по одному разу; установка — только вторым
@@ -10,24 +9,17 @@ use crate::pkgops::feed::MAX_LIST;
 fn b31_two_steps_run_each_command_once() {
     for upgrade in [false, true] {
         let fx = Fx::new("steps");
-        let ops = fx.ops();
-        let action = if upgrade { Action::Upgrade } else { Action::Install };
+        let (ops, op) = (fx.ops(), op());
         let ready = if upgrade {
             fx.install_control("0.9.1-1");
-            ops.prepare_upgrade()
+            ops.prepare_upgrade(&op)
         } else {
-            ops.prepare_install()
+            ops.prepare_install(&op)
         };
         let ready = ready.unwrap();
-        assert_eq!(fx.calls(), fx.whole()[..3]);
-        assert_eq!(fx.left(), ["firc.ipk"]);
-        let going = OpStatus { busy: true, action: Some(action), error: None };
-        assert_eq!(fx.lock.status(), going);
-        let (result, guard) = ready.install();
-        result.unwrap();
-        assert_eq!((fx.left(), fx.lock.status()), (vec![], going));
-        drop(guard);
-        assert_eq!(fx.calls(), fx.whole());
+        assert_eq!((calls(&fx), fx.left()), (fx.whole()[..3].to_vec(), vec![IPK.to_owned()]));
+        ready.install().unwrap();
+        assert_eq!((calls(&fx), fx.left()), (fx.whole(), vec![]));
         assert_eq!(
             fx.requests(),
             [FileRequest {
@@ -41,8 +33,6 @@ fn b31_two_steps_run_each_command_once() {
                 dns: None,
             }]
         );
-        assert!(fx.left().is_empty());
-        assert_eq!(fx.lock.status(), OpStatus::default());
     }
 }
 
@@ -51,11 +41,11 @@ fn b31_two_steps_run_each_command_once() {
 fn b31_record_is_read_after_update() {
     let fx = Fx::new("stale");
     let fresh = entry(VERSION, FILENAME, SHA, 5);
-    fx.list("fresh", &fresh);
+    list(&fx, "fresh", &fresh);
     fx.d.file("fresh-info", format!("{}{fresh}", OTHER.repeat(60)));
     assert!(OTHER.len() * 60 > OUTPUT_MAX);
-    fx.publish(&entry("0.10.0-0", "firc_old.ipk", SHA, 5));
-    fx.hook("update", "L=\"$D/root/opt/var/opkg-lists\"; mv \"$L/fresh\" \"$L/awgm\"; mv \"$D/fresh-info\" \"$D/info\"");
+    publish(&fx, &entry("0.10.0-0", "firc_old.ipk", SHA, 5));
+    hook(&fx, "update", "L=\"$D/root/opt/var/opkg-lists\"; mv \"$L/fresh\" \"$L/awgm\"; mv \"$D/fresh-info\" \"$D/info\"");
     fx.install().unwrap();
     assert_eq!(fx.requests()[0].url, URL);
 }
@@ -74,7 +64,7 @@ fn b31_feed_is_found_by_whole_record() {
         ("split", ours.replace("Filename:", "\nFilename:")),
     ] {
         let fx = Fx::new(name);
-        fx.list("entware", &format!("{near}{OTHER}"));
+        list(&fx, "entware", &format!("{near}{OTHER}"));
         fx.install().unwrap();
         assert_eq!(fx.requests()[0].url, URL, "{name}");
     }
@@ -93,11 +83,11 @@ fn b31_unlisted_record_is_refused_with_read_errors() {
     let refused = |fx: &Fx| {
         let e = fx.install().unwrap_err();
         assert!(matches!(e, PackageOpError::Refused(_)), "{e}");
-        assert_eq!(fx.calls(), LOOKUP);
+        assert_eq!(calls(fx), LOOKUP);
         e.to_string()
     };
     let fx = Fx::new("unlisted");
-    fx.list("awgm", OTHER);
+    list(&fx, "awgm", OTHER);
     let e = refused(&fx);
     assert!(e.contains("0.10.0-1 нет в списках") && !e.contains("не прочитан"), "{e}");
 

@@ -66,8 +66,8 @@ impl Manager {
         let reserve = self.timings.start_cleanup_reserve.min(self.timings.start_budget);
         let ready_deadline = deadline.checked_sub(reserve).unwrap_or(deadline);
         let result = self
-            .recover_pending_start(Some(deadline))
-            .map_err(|error| error.failure)
+            .opkg_idle()
+            .and_then(|()| self.recover_pending_start(Some(deadline)).map_err(|error| error.failure))
             .and_then(|()| {
                 self.reconcile_owned(ready_deadline, deadline, &mut touched)
                     .map(drop)

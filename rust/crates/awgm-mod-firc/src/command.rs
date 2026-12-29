@@ -23,6 +23,8 @@ pub(crate) struct Limits {
     pub(crate) bound: Duration,
     /// Сколько ждать после SIGINT, прежде чем снять SIGKILL; `None` — SIGKILL сразу.
     pub(crate) grace: Option<Duration>,
+    /// Остановка модуля команду не снимает, а только кончает ожидание: `opkg` закончит сам.
+    pub(crate) outlives: bool,
 }
 
 /// Режим сессии запускаемой команды.
@@ -41,6 +43,8 @@ pub(crate) enum OnAbort {
     /// сначала посылается `sig` и ждётся `grace`, затем при необходимости добивается `SIGKILL`.
     Kill {
         signal: Option<(libc::c_int, Duration)>,
+        /// По отмене не снимать: итог — [`RunOutcome::CancelledDetached`].
+        outlives: bool,
     },
     /// Не посылать никаких сигналов ни при ненулевом коде, ни по сроку, ни при отмене.
     /// Перехват дочернего процесса выполняет фоновый поток `firc-reap`.
@@ -99,10 +103,17 @@ impl Output {
 ///
 /// Ввод и вывод — файлы без имени в `dir`, а не трубы: запись в трубу умершего модуля убила бы
 /// `opkg`, а служба, запущенная `postinst`, держала бы трубу открытой и после конца `opkg`.
-pub(crate) fn run(command: Command, request: Option<&[u8]>, limits: Limits, dir: &Path) -> Result<Output, String> {
+pub(crate) fn run(
+    command: Command,
+    request: Option<&[u8]>,
+    limits: Limits,
+    dir: &Path,
+    cancel: &ReadyCancel,
+) -> Result<Output, String> {
     let program = command.get_program().to_string_lossy().into_owned();
     let on_abort = OnAbort::Kill {
         signal: limits.grace.map(|grace| (libc::SIGINT, grace)),
+        outlives: limits.outlives,
     };
     let outcome = run_with(
         command,
@@ -110,7 +121,7 @@ pub(crate) fn run(command: Command, request: Option<&[u8]>, limits: Limits, dir:
         limits.bound,
         Session::Detached,
         on_abort,
-        None,
+        Some(cancel),
         dir,
     )
     .map_err(|e| format!("{program}: {e}"))?;
@@ -124,9 +135,9 @@ pub(crate) fn run(command: Command, request: Option<&[u8]>, limits: Limits, dir:
             out.cut = Some("снята по отмене".to_owned());
             Ok(out)
         }
-        RunOutcome::StillRunning | RunOutcome::CancelledDetached | RunOutcome::CancelledBeforeSpawn => {
-            unreachable!("OnAbort::Kill не возвращает detached-исходы")
-        }
+        RunOutcome::CancelledDetached => Err(format!("{program}: работает дальше без модуля")),
+        RunOutcome::CancelledBeforeSpawn => Err(format!("{program}: не запущена, модуль останавливается")),
+        RunOutcome::StillRunning => unreachable!("OnAbort::Kill по сроку команду снимает"),
     }
 }
 
@@ -200,28 +211,35 @@ pub(crate) fn run_with(
                 PollEvent::Cancelled => Ok(RunOutcome::CancelledDetached),
             }
         }
-        OnAbort::Kill { signal } => {
+        OnAbort::Kill { signal, outlives } => {
             let mut child = command.spawn()?;
             let pid = child.id();
             let deadline = Instant::now() + timeout;
             let group = session == Session::Detached;
-            let poll_res = thread::scope(|scope| {
-                let spawn_res = thread::Builder::new().spawn_scoped(scope, move || {
-                    // Конец процесса со сроком: pidfd на ядрах Keenetic (4.9) нет, поэтому ждёт отдельный поток.
-                    let _ = wait_unreaped(pid);
-                    drop(done_write);
-                });
-                if let Err(error) = spawn_res {
+            let waiter = thread::Builder::new().spawn(move || {
+                // Конец процесса со сроком: pidfd на ядрах Keenetic (4.9) нет, поэтому ждёт отдельный поток.
+                let _ = wait_unreaped(pid);
+                drop(done_write);
+            });
+            let poll_res = match waiter {
+                Ok(waiter) => {
+                    let res = poll_done_or_cancel(done_read.as_raw_fd(), deadline, cancel);
+                    if outlives && matches!(res, Ok(PollEvent::Cancelled)) {
+                        return Ok(RunOutcome::CancelledDetached);
+                    }
+                    if !matches!(res, Ok(PollEvent::Done)) {
+                        abort_target(pid, done_read.as_raw_fd(), group, signal);
+                    }
+                    // До `wait`: подобранный PID мог бы достаться другому процессу.
+                    let _ = waiter.join();
+                    res
+                }
+                Err(error) => {
                     // Поток ожидания не создался: снимаем процесс сразу и возвращаем ошибку.
                     signal_target(pid, libc::SIGKILL, group);
-                    return Err(error);
+                    Err(error)
                 }
-                let res = poll_done_or_cancel(done_read.as_raw_fd(), deadline, cancel);
-                if !matches!(res, Ok(PollEvent::Done)) {
-                    abort_target(pid, done_read.as_raw_fd(), group, signal);
-                }
-                res
-            });
+            };
             let status = child.wait();
             let event = poll_res?;
             let output = Output {
@@ -411,6 +429,7 @@ mod tests {
             Session::Inherit,
             OnAbort::Kill {
                 signal: Some((libc::SIGTERM, Duration::from_secs(1))),
+                outlives: false,
             },
             Some(&cancel),
             &dir,

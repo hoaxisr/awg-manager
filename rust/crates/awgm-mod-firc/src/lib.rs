@@ -19,6 +19,8 @@ mod system;
 #[cfg(test)]
 mod test_ipk;
 #[cfg(test)]
+mod test_opkg;
+#[cfg(test)]
 mod test_script;
 #[cfg(test)]
 mod testutil;
@@ -27,9 +29,9 @@ mod uninstall;
 pub use awgm_proto::spawn::SpawnError;
 pub use data::{Data, FIRC_SCHEMA, Owner, Pending};
 pub use ipk::{IpkError, version_from_ipk};
-pub use manager::{Failure, Manager, Phase, RESOURCE_STATUS, Snapshot};
+pub use manager::{Failure, Manager, Phase, RESOURCE_STATUS, Snapshot, UP_TO_DATE};
 pub use opkg::{MetadataError, PackageRecord, newest_record};
-pub use oplock::{Action, OpGuard, OpLock, OpStatus, OwnedOpGuard};
+pub use oplock::{Action, OpLock, OpStatus, OwnedOpGuard};
 pub use package::{
     MINIMUM_VERSION, PackageInfo, PackageStateError, UnsupportedReason, binary_path,
     compare_versions, detect, is_supported,

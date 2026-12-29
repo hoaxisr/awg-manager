@@ -97,5 +97,4 @@ async fn b36_return_blocked_by_other_engine_reports_clear_message() {
     assert!(!fx.flag());
     assert_eq!(fx.pending(), None, "попытка restart сделана — маркер снят");
     assert_eq!(*fx.holder.lock().unwrap(), Some("shoes".to_owned()));
-    assert!(fx.wait_for_publish("return").await);
 }

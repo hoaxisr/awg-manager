@@ -31,6 +31,6 @@ export const giveBack = () => api.post<void>('/return');
 export const enable = () => api.post<void>('/enable');
 export const disable = () => api.post<void>('/disable');
 export const restart = () => api.post<void>('/restart');
-/** Ручек ещё нет (задача 2 плана): кнопки включает `HAS_PACKAGE_API` в PackagePlate. */
+/** Идут минуты: ответ — в конце, ход — в `op` статуса. */
 export const install = () => api.post<void>('/install');
 export const upgrade = () => api.post<void>('/upgrade');

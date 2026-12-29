@@ -4,9 +4,8 @@
 //! [`ProcessControl`]), держит единственного владельца в файле данных
 //! `awgm-store`, приводит систему к желаемому состоянию на старте и выполняет
 //! изменяющие операции под уже взятым [`OpLock`] (B33). Методы синхронны и
-//! блокирующие: модуль зовёт их из `spawn_blocking`, а пакетный слой D3 — из
-//! своей фоновой задачи под тем же `OwnedOpGuard`. Свой `OpLock` менеджер не
-//! берёт.
+//! блокирующие: модуль зовёт их из `spawn_blocking`. Свой `OpLock` менеджер не
+//! берёт; пакетные операции требуют показать взятый.
 //!
 //! Никаких периодических опросов, TTL-кэшей и таймерных повторов здесь нет:
 //! состояние пакета читается в момент решения (B12), готовность процесса
@@ -119,6 +118,7 @@ impl Default for Timings {
 }
 
 pub use failure::Failure;
+pub use install::UP_TO_DATE;
 pub(crate) use failure::RecoveryFailure;
 pub use state::{Phase, Snapshot};
 use failure::{
@@ -130,6 +130,7 @@ use support::{holder_is_firc, holder_is_firc_value, right_conflict};
 mod converge;
 mod failure;
 mod ownership;
+mod install;
 mod process;
 mod recovery;
 mod replaced;
@@ -211,20 +212,17 @@ impl Manager {
         });
         // Одна фоновая задача публикатора на менеджер: Drop охраны лишь кладёт
         // событие в очередь и безопасен в синхронном и асинхронном контексте.
-        let (status_tx, mut status_rx) = mpsc::unbounded_channel::<(String, String)>();
+        let (status_tx, mut status_rx) = mpsc::unbounded_channel::<String>();
         let publisher_core = core.clone();
         rt.spawn(async move {
-            while let Some((resource, reason)) = status_rx.recv().await {
-                awgm_proto::invalidate::invalidate(&publisher_core, &resource, &reason).await;
+            while let Some(reason) = status_rx.recv().await {
+                awgm_proto::invalidate::invalidate(&publisher_core, RESOURCE_STATUS, &reason).await;
             }
         });
-        lock.set_publisher(Arc::new(move |resource, reason| {
-            if status_tx
-                .send((resource.to_owned(), reason.to_owned()))
-                .is_err()
-            {
+        lock.set_publisher(Arc::new(move |reason| {
+            if status_tx.send(reason.to_owned()).is_err() {
                 log::warn(format_args!(
-                    "событие {resource} ({reason}) не опубликовано: публикатор остановлен"
+                    "событие {RESOURCE_STATUS} ({reason}) не опубликовано: публикатор остановлен"
                 ));
             }
         }));
