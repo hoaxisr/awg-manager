@@ -233,6 +233,19 @@ describe('окна способов', () => {
 		await vi.waitFor(() => expect(screen.getByRole('dialog')).toHaveTextContent(m.m_firc_run_progress({ done: 9, total: 100 })));
 	});
 
+	// Мутации: перезапуск без вопроса; после «Отмена»; согласие не перезапускает.
+	it('restarts the bypass only after a question', async () => {
+		server();
+		await open();
+		await click(m.m_firc_restart());
+		expect(screen.getByRole('dialog')).toHaveTextContent(m.m_firc_restart_text());
+		await confirm(m.common_cancel());
+		expect(h.post).not.toHaveBeenCalled();
+		await click(m.m_firc_restart());
+		await confirm(m.m_firc_restart());
+		expect(h.post).toHaveBeenCalledWith('/tunnels/d/restart');
+	});
+
 	// Мутации: грузить не в base64 или не под именем файла.
 	it('uploads a file and shows the built-in ways', async () => {
 		server();

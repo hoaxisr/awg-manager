@@ -5,7 +5,7 @@
 	import EngineBar from '$lib/components/routing/EngineBar.svelte';
 	import Notice from '$lib/components/routing/Notice.svelte';
 	import { LoadError, LoadingSpinner } from '$lib/components/layout';
-	import { Button, type StatusDotVariant } from '$lib/components/ui';
+	import { Button, ConfirmModal, type StatusDotVariant } from '$lib/components/ui';
 	import Plate from '$lib/components/ui/Plate.svelte';
 	import { m } from '$lib/i18n';
 	import BuiltinDrawer from './BuiltinDrawer.svelte';
@@ -39,6 +39,7 @@
 	/** `text` — с чем открыть добавление: свой способ на проверку. */
 	let open = $state.raw<{ window: Window; text?: string } | null>(null);
 	const close = () => (open = null);
+	let restarting = $state(false);
 </script>
 
 <FircFrame title={tunnel ? titleOf(tunnel) : m.m_firc_desync_name()} back={{ href: '/engine/firc/proxy', label: m.m_firc_proxy_back() }}>
@@ -64,7 +65,7 @@
 						ontoggle={(on) => void store.toggle(on)}
 					>
 						{#if !view.readonly && tunnel.enable}
-							<Button variant="link" disabled={writing} onclick={() => void store.restart()}>{m.m_firc_restart()}</Button>
+							<Button variant="link" disabled={writing} onclick={() => (restarting = true)}>{m.m_firc_restart()}</Button>
 						{/if}
 					</EngineBar>
 				</div>
@@ -97,6 +98,19 @@
 		{/if}
 	{/snippet}
 </FircFrame>
+
+<ConfirmModal
+	open={restarting}
+	title={m.m_firc_restart_title()}
+	message={m.m_firc_restart_text()}
+	confirmLabel={m.m_firc_restart()}
+	variant="primary"
+	onConfirm={() => {
+		restarting = false;
+		void store.restart();
+	}}
+	onClose={() => (restarting = false)}
+/>
 
 <style>
 	.top {
