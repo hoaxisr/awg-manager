@@ -212,6 +212,7 @@ mod tests {
     mod ntp_failures;
     mod clock;
     mod card;
+    mod hidden;
     mod proxy_rig;
     mod proxy_api;
     mod proxy_errors;

@@ -21,6 +21,7 @@ mod lists;
 mod manager;
 mod ntp;
 mod process;
+mod redact;
 mod rulelist;
 mod snapshot;
 pub mod sub;
