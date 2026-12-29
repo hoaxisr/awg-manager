@@ -77,7 +77,9 @@ async fn ports_foreign_listener_refused() {
     assert!(matches!(x.put("hello", 2054).await, Err(Refusal::Internal(_))));
     x.go(Some(PPP), &[PPP, LTE]);
     x.p.converge(None).await;
-    assert_eq!((x.lines().len(), x.state().await.0), (1, PortState::NotApplied));
+    let (state, why) = x.state().await;
+    assert_eq!((x.lines().len(), state), (1, PortState::NotApplied));
+    assert!(why.as_ref().is_some_and(|w| w.code == "listener_unknown" && w.message.contains("кто слушает порт tcp/2053")), "{why:?}");
 }
 
 // Мутации: без сверки держателя; чужой `DELETE` снимает → красный.
@@ -114,7 +116,7 @@ async fn ports_repeated_put_is_silent() {
 async fn ports_stand_on_every_wan() {
     let mut x = px().await;
     x.go(None, &[]);
-    assert_eq!(x.put("hello", 2053).await, Ok((PortState::NotApplied, Some(NO_WAN.to_owned()))));
+    assert_eq!(x.put("hello", 2053).await, Ok((PortState::NotApplied, Some(NO_WAN.into()))));
     x.f.clear();
     let task = x.p.start(true);
     x.until(reads(1)).await;
@@ -160,7 +162,7 @@ async fn ports_state_is_of_current_wan() {
     x.p.converge(None).await;
     let (state, why) = x.state().await;
     assert_eq!(state, PortState::Applied);
-    assert!(why.as_deref().is_some_and(|w| w.starts_with("UsbLte0: ") && w.contains("boom")), "{why:?}");
+    assert!(why.as_ref().is_some_and(|w| w.code == "router" && w.message.starts_with("UsbLte0: ") && w.message.contains("boom")), "{why:?}");
     assert_eq!(x.events(), [PortState::Applied, PortState::Applied]);
     // Отказ в журнале один раз, порт в нём назван. Мутация: текст отказа и у службы → красный.
     let w = warns();

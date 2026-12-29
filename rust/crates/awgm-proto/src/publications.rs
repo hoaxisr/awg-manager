@@ -6,6 +6,8 @@ use std::str::FromStr;
 
 use serde::{Deserialize, Deserializer, Serialize, de::Error};
 
+use crate::error::ErrorBody;
+
 use crate::manifest::plain_path;
 
 /// Метки, занятые прошивкой (B2).
@@ -121,6 +123,26 @@ pub enum PublicationState {
     Removed,
 }
 
+/// Коды `PublicationView::reason`. Перевод каждого — в `externalaccess/reasons.ts` панели; её тест читает список отсюда.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PublicationReason {
+    NoKeendns,
+    Foreign,
+    Drifted,
+    Unchecked,
+    Ownerless,
+    NoRight,
+    /// Отказ или молчание роутера: его слова — в тексте.
+    Router,
+    /// Порт входа занят: чем — в тексте.
+    IngressBusy,
+    /// `core.json` не записан: почему — в тексте.
+    SaveFailed,
+    /// Долгие закачки не включились: почему — в тексте. Бывает и у `applied`.
+    LongUploads,
+}
+
 /// Элемент `GET /publications`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -131,7 +153,7 @@ pub struct PublicationView {
     pub fqdn: Option<String>,
     pub state: PublicationState,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reason: Option<String>,
+    pub reason: Option<ErrorBody>,
     pub routes: Vec<Route>,
 }
 
@@ -161,7 +183,7 @@ mod tests {
         }
         for j in [
             json!({"name": "cloud", "fqdn": "cloud.h.keenetic.pro", "state": "applied", "routes": body["routes"]}),
-            json!({"name": "a-1", "state": "not_applied", "reason": "KeenDNS не настроен", "routes": []}),
+            json!({"name": "a-1", "state": "not_applied", "reason": {"code": "no_keendns", "message": "KeenDNS не настроен"}, "routes": []}),
         ] {
             let v: PublicationView = serde_json::from_value(j.clone()).unwrap();
             assert_eq!(serde_json::to_value(&v).unwrap(), j);

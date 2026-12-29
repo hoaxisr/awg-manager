@@ -2,12 +2,14 @@
 
 use super::*;
 
-pub(super) const NO_KEENDNS: &str = "KeenDNS не настроен";
-pub(super) const FOREIGN: &str = "имя занято записью роутера";
-pub(super) const DRIFTED: &str = "запись в роутере удалили или изменили";
-pub(super) const UNCHECKED: &str = "публикация ещё не проверена";
-pub(super) const OWNERLESS: &str = "владельцев нет, запись ещё не снята";
-pub(super) const NO_RIGHT: &str = "владелец не установлен или без права publications";
+pub(super) type Why = (PublicationReason, &'static str);
+
+pub(super) const NO_KEENDNS: Why = (PublicationReason::NoKeendns, "KeenDNS не настроен");
+pub(super) const FOREIGN: Why = (PublicationReason::Foreign, "имя занято записью роутера");
+pub(super) const DRIFTED: Why = (PublicationReason::Drifted, "запись в роутере удалили или изменили");
+pub(super) const UNCHECKED: Why = (PublicationReason::Unchecked, "публикация ещё не проверена");
+pub(super) const OWNERLESS: Why = (PublicationReason::Ownerless, "владельцев нет, запись ещё не снята");
+pub(super) const NO_RIGHT: Why = (PublicationReason::NoRight, "владелец не установлен или без права publications");
 
 /// Обвязка публикаций.
 pub struct Cfg {
@@ -87,7 +89,7 @@ pub struct Item {
     pub name: Label,
     pub fqdn: Option<String>,
     pub state: PublicationState,
-    pub reason: Option<String>,
+    pub reason: Option<ErrorBody>,
     pub claims: BTreeMap<ModuleName, Vec<Route>>,
 }
 

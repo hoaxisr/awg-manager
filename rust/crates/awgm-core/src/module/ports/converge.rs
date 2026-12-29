@@ -1,5 +1,7 @@
 //! Приведение строк списков доступа роутера к заявкам.
 
+use serde_json::json;
+
 use super::*;
 
 impl Inner {
@@ -205,12 +207,12 @@ impl Inner {
             return;
         }
         let whole = match now.state {
-            PortState::NotApplied => now.reason.as_deref() == Some(NO_WAN),
+            PortState::NotApplied => now.reason.as_ref().is_some_and(|r| r.message == NO_WAN.1),
             PortState::Applied => now.reason.is_none(),
             PortState::Removed => true,
         };
         if !whole {
-            let why = now.reason.as_deref().filter(|_| !told).unwrap_or("роутер отказал");
+            let why = now.reason.as_ref().filter(|_| !told).map_or("роутер отказал", |r| &r.message);
             let what = if now.state == PortState::Applied { "открыт не везде" } else { "не открыт" };
             log::warn(format_args!("модуль {m}: порт {key} {what}: {why}"));
         }
@@ -221,7 +223,7 @@ impl Inner {
     async fn step(&self, key: PortKey, c: &PortClaim, seen: &mut Seen, act: Act, was: Option<&Now>) -> Step {
         let mut n = c.clone();
         let end = |claim, now| Step { claim, now, told: false };
-        let shut = |why: &str| Some(Now::new(PortState::NotApplied, why));
+        let shut = |why: ErrorBody| Some(Now::new(PortState::NotApplied, why));
         if act == Act::Again {
             // Не выйдет сейчас — поставит следующий повод: вернуть уже попросили.
             n.off = false;
@@ -249,7 +251,7 @@ impl Inner {
                     // Удаления могли не заметить: пропавшую строку вернуть уже попросили.
                     n.on.clear();
                 }
-                return end(n, if keep { None } else { shut(e) });
+                return end(n, if keep { None } else { shut((PortReason::Router, e.as_str()).into()) });
             }
             Some(Ok(l)) => l,
         };
@@ -265,21 +267,21 @@ impl Inner {
                 Ok(true) => {
                     match self.take_down(&c.module, key, &r, lists.lines.iter()).await {
                         Ok(()) => n.on.clear(),
-                        Err(e) => log::warn(format_args!("модуль {}: порт {key}: {LISTENING}, правило не снято{}", c.module, if refused(&e) { String::new() } else { format!(": {e}") })),
+                        Err(e) => log::warn(format_args!("модуль {}: порт {key}: {}, правило не снято{}", c.module, LISTENING.1, if refused(&e) { String::new() } else { format!(": {e}") })),
                     }
-                    return end(n, shut(LISTENING));
+                    return end(n, shut(LISTENING.into()));
                 }
-                Err(e) => return end(n, shut(&e)),
+                Err(e) => return end(n, shut(ErrorBody::new(PortReason::ListenerUnknown, e))),
             }
         }
         // WAN без строки: её убрали или изменили; не поставили — почему; `Look` её не ставит.
-        let (mut lost, mut why, mut told, mut unset) = (BTreeMap::new(), None, false, false);
+        let (mut lost, mut why, mut told, mut unset) = (BTreeMap::new(), None::<ErrorBody>, false, false);
         for wan in &seen.wans.all {
             let bound = match lists.bound_in(wan) {
                 Ok(b) => b,
                 Err(e) => {
                     if !n.on.contains(wan) {
-                        why.get_or_insert(e);
+                        why.get_or_insert(ErrorBody::new(PortReason::IfaceUnread, e).with_details(json!({ "wan": wan })));
                     }
                     continue;
                 }
@@ -295,7 +297,7 @@ impl Inner {
             } else if edited || act != Act::Again && (n.on.contains(wan) || n.closed.contains(wan)) {
                 n.on.remove(wan);
                 n.closed.insert(wan.clone());
-                lost.insert(wan, if edited { EDITED } else { GONE });
+                lost.insert(wan, if edited { REWRITTEN } else { GONE });
             } else if act == Act::Look {
                 unset = true;
             } else {
@@ -307,7 +309,7 @@ impl Inner {
                     }
                     Err(e) => {
                         told |= refused(&e);
-                        format!("{wan}: {e}")
+                        ErrorBody::new(PortReason::Router, format!("{wan}: {e}"))
                     }
                 };
                 // Вернуть просили, а строки точно нет: поставит следующий повод.
@@ -319,14 +321,15 @@ impl Inner {
             Some(w) => lost.get(w),
             None => lost.values().next().filter(|_| n.on.is_empty()),
         };
-        let other = why.or_else(|| lost.first_key_value().map(|(wan, e)| format!("{wan}: {e}")));
+        let at = |(wan, (code, e)): (&&String, &Why)| ErrorBody::new(code, format!("{wan}: {e}")).with_details(json!({ "wan": wan }));
+        let other = why.or_else(|| lost.first_key_value().map(at));
         // На текущем WAN порт открыт: беда на запасном — пояснение, модулю переключаться незачем.
         // Текущего нет — открыт, где строка стоит.
         let open_now = seen.wans.now.as_ref().map_or(!n.on.is_empty(), |w| n.on.contains(w));
         let now = match (gone, other) {
-            (Some(e), _) => Some(Now::new(PortState::Removed, e)),
+            (Some(e), _) => Some(Now::new(PortState::Removed, *e)),
             (None, other) if open_now && (other.is_some() || !unset) => Some(Now { reason: other, ..open }),
-            (None, Some(e)) => shut(&e),
+            (None, Some(e)) => shut(e),
             (None, None) if !unset => Some(open),
             // Прежнее «открыт» опровергнуто: строки нет нигде, а когда её убрали, не видели.
             (None, None) => was.filter(|w| w.state == PortState::Applied && n.on.is_empty()).map(|_| Now::new(PortState::NotApplied, UNCHECKED)),

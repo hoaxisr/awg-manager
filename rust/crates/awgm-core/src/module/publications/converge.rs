@@ -106,14 +106,14 @@ impl Inner {
                 }
                 // Запись, которую видели, от ошибки чтения не пропала.
                 Err(_) if was.is_some_and(|w| w.why.is_none()) => continue,
-                Err(e) => Now::new(was.and_then(|w| w.fqdn.clone()), e),
+                Err(e) => Now::new(was.and_then(|w| w.fqdn.clone()), (PublicationReason::Router, e.as_str())),
             };
             next.insert(name.clone(), now);
         }
         // Адрес занимается до команд: запись на закрытый порт дала бы посетителям 502. Панель — мимо входа.
         if let Err(e) = self.ingress.set(self.table(&next)) {
             let p = &d.publications;
-            next.iter_mut().filter(|(n, now)| now.why.is_none() && !p.is_panel(n)).for_each(|(_, now)| now.why = Some(e.clone()));
+            next.iter_mut().filter(|(n, now)| now.why.is_none() && !p.is_panel(n)).for_each(|(_, now)| now.why = Some(ErrorBody::new(PublicationReason::IngressBusy, e.clone())));
             todo.retain(|n| p.is_panel(n));
         }
         // Отказ роутера в журнале уже есть (`warn_rejected`).
@@ -124,13 +124,13 @@ impl Inner {
                 // Перечитано после чужой неудачи: имя мог занять человек.
                 Ok(r) => r.aim(&name, owned),
                 // Роутер замолчал — остальным именам команд нет.
-                Err(e) => Now::new(next[&name].fqdn.clone(), e),
+                Err(e) => Now::new(next[&name].fqdn.clone(), (PublicationReason::Router, e.as_str())),
             };
             if now.why.is_none() && let Err(e) = self.put(&name).await {
                 now.why = match e {
-                    Put::File(e) => Some(e),
+                    Put::File(e) => Some(ErrorBody::new(PublicationReason::SaveFailed, e)),
                     Put::Ndms(e) => {
-                        let why = e.to_string();
+                        let why = ErrorBody::new(PublicationReason::Router, e.to_string());
                         if matches!(e, WriteError::Status { .. }) {
                             told.insert(name.clone());
                         }

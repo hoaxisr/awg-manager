@@ -15,10 +15,11 @@ use std::net::{Ipv4Addr, SocketAddrV4};
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use awgm_proto::error::ErrorBody;
 use awgm_proto::events::CoreEvent;
 use awgm_proto::name::ModuleName;
 use awgm_proto::ports::Proto;
-use awgm_proto::publications::{Label, PathPrefix, PublicationState, PublicationView, Route, Target};
+use awgm_proto::publications::{Label, PathPrefix, PublicationReason, PublicationState, PublicationView, Route, Target};
 use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
 use tokio::task::JoinHandle;
@@ -65,12 +66,12 @@ type States = BTreeMap<Label, Now>;
 pub(super) struct Now {
     fqdn: Option<String>,
     /// Почему не применено; `None` — применено.
-    why: Option<String>,
+    why: Option<ErrorBody>,
 }
 
 impl Now {
-    fn new(fqdn: Option<String>, why: &str) -> Now {
-        Now { fqdn, why: Some(why.to_owned()) }
+    fn new(fqdn: Option<String>, why: impl Into<ErrorBody>) -> Now {
+        Now { fqdn, why: Some(why.into()) }
     }
 
     fn state(&self) -> PublicationState {
@@ -308,7 +309,7 @@ mod tests {
     /// Группа процесса модуля `hello`; у прочих процесса нет.
     const GROUP: i32 = 41;
     const HTTP: &str = "/rci/show/rc/ip/http";
-    const APPLIED: (PublicationState, Option<String>) = (PublicationState::Applied, None);
+    const APPLIED: (PublicationState, Option<ErrorBody>) = (PublicationState::Applied, None);
     const FAIL: Reply = Reply::Http { status: 500, detail: "0x1" };
 
     struct P {
@@ -347,8 +348,16 @@ mod tests {
         v
     }
 
-    fn not(why: &str) -> (PublicationState, Option<String>) {
-        (PublicationState::NotApplied, Some(why.to_owned()))
+    // Мутация: у любой из причин другой код → красный.
+    #[test]
+    fn publications_reason_codes() {
+        for (why, code) in [(NO_KEENDNS, "no_keendns"), (FOREIGN, "foreign"), (DRIFTED, "drifted"), (UNCHECKED, "unchecked"), (OWNERLESS, "ownerless"), (NO_RIGHT, "no_right")] {
+            assert_eq!(ErrorBody::from(why).code, code);
+        }
+    }
+
+    fn not(why: impl Into<ErrorBody>) -> (PublicationState, Option<ErrorBody>) {
+        (PublicationState::NotApplied, Some(why.into()))
     }
 
     pub(super) fn boom() -> GuestError {
@@ -382,7 +391,7 @@ mod tests {
     }
 
     impl P {
-        pub(super) async fn put(&self, by: &str, name: &str, routes: Vec<Route>) -> Result<(PublicationState, Option<String>), Refusal> {
+        pub(super) async fn put(&self, by: &str, name: &str, routes: Vec<Route>) -> Result<(PublicationState, Option<ErrorBody>), Refusal> {
             self.p.claim(&granted(), &m(by), l(name), routes.clone()).await.map(|v| {
                 assert_eq!((&v.name, v.routes), (&l(name), routes));
                 (v.state, v.reason)
@@ -398,7 +407,7 @@ mod tests {
             assert_eq!(self.put("hello", "cloud", paths(a)).await, Ok(APPLIED));
         }
 
-        async fn state(&self, name: &str) -> (PublicationState, Option<String>) {
+        async fn state(&self, name: &str) -> (PublicationState, Option<ErrorBody>) {
             let i = self.p.overview().await.items.into_iter().find(|i| i.name == l(name)).expect("имени нет");
             (i.state, i.reason)
         }

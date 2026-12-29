@@ -15,10 +15,11 @@ use std::path::PathBuf;
 use std::str::FromStr;
 use std::sync::Arc;
 
+use awgm_proto::error::ErrorBody;
 use awgm_proto::events::{CoreEvent, ModuleState};
 use awgm_proto::name::{ModuleName, OwnId};
 use awgm_proto::ndms::{labeled, owner_of};
-use awgm_proto::ports::{PortState, PortView, Proto};
+use awgm_proto::ports::{PortReason, PortState, PortView, Proto};
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 use tokio::sync::{Mutex, watch};
 use tokio::task::JoinHandle;
@@ -57,12 +58,12 @@ struct Inner {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Now {
     state: PortState,
-    reason: Option<String>,
+    reason: Option<ErrorBody>,
 }
 
 impl Now {
-    fn new(state: PortState, reason: &str) -> Now {
-        Now { state, reason: Some(reason.to_owned()) }
+    fn new(state: PortState, reason: impl Into<ErrorBody>) -> Now {
+        Now { state, reason: Some(reason.into()) }
     }
 
     /// Заявка, до которой ещё не дошли.
@@ -369,7 +370,7 @@ mod tests {
     }
 
     impl P {
-        pub(super) async fn put(&self, module: &str, n: u16) -> Result<(PortState, Option<String>), Refusal> {
+        pub(super) async fn put(&self, module: &str, n: u16) -> Result<(PortState, Option<ErrorBody>), Refusal> {
             self.p.claim(&granted(), &m(module), tcp(n)).await.map(|v| {
                 assert_eq!((v.proto, v.port), (Proto::Tcp, port(n)));
                 (v.state, v.reason)
@@ -385,7 +386,7 @@ mod tests {
         }
 
         /// Состояние единственной заявки.
-        async fn state(&self) -> (PortState, Option<String>) {
+        async fn state(&self) -> (PortState, Option<ErrorBody>) {
             let mut l = self.p.list(None).await;
             assert_eq!(l.len(), 1, "{l:?}");
             let v = l.pop().unwrap().1;
@@ -460,11 +461,24 @@ mod tests {
         }
     }
 
-    fn removed(why: &str) -> (PortState, Option<String>) {
+    fn removed(why: Why) -> (PortState, Option<ErrorBody>) {
         (PortState::Removed, Some(why.into()))
     }
 
-    const APPLIED: (PortState, Option<String>) = (PortState::Applied, None);
+    /// Причина, названная с подключением: правила нет не на всех.
+    fn at(wan: &str, (code, why): Why) -> ErrorBody {
+        ErrorBody::new(code, format!("{wan}: {why}")).with_details(json!({ "wan": wan }))
+    }
+
+    // Мутация: у любой из причин другой код → красный.
+    #[test]
+    fn ports_reason_codes() {
+        for (why, code) in [(NO_WAN, "no_wan"), (UNCHECKED, "unchecked"), (LISTENING, "listening"), (GONE, "gone"), (REWRITTEN, "edited"), (CLOSED, "closed")] {
+            assert_eq!(ErrorBody::from(why).code, code);
+        }
+    }
+
+    const APPLIED: (PortState, Option<ErrorBody>) = (PortState::Applied, None);
 
     /// Списки прочитаны не меньше `n` раз.
     fn reads(n: usize) -> impl Fn(&[crate::testutil::Req]) -> bool {

@@ -127,7 +127,7 @@ impl Owner {
             match s.why {
                 Why::Deadline => {
                     let s = READY_BOUND.as_secs();
-                    self.failed(Reason::new(ReasonCode::NotReady, format!("не готов за {s} с")).with(json!({ "seconds": s })));
+                    self.failed(Reason::new(ReasonCode::NotReady, format!("не готов за {s} с")).with_details(json!({ "seconds": s })));
                 }
                 Why::User | Why::Shutdown => self.set(ModuleState::Stopped, None),
             }
@@ -157,7 +157,7 @@ impl Owner {
             // В10: при живом ядре — сбой модуля, перезапуск его не лечит.
             self.failed(Reason::new(ReasonCode::EventsLost, "компонент потерял поток событий"));
         } else {
-            let how = Reason::ended(status);
+            let how = ended_reason(status);
             if r.ready {
                 // Один немедленный перезапуск; новый запуск — без `ready`.
                 log::warn(format_args!("модуль {}: упал после готовности ({}), перезапуск", self.name(), how.message));

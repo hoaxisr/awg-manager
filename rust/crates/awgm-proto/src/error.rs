@@ -92,9 +92,9 @@ impl Code {
     }
 }
 
-/// Тело ошибки. `code` — строка, а не `Code`: доменные коды модуля (`ingress.client_exists`)
-/// идут тем же телом.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+/// Тело ошибки и причина состояния (`reason` в ответах). `code` — строка, а не `Code`: доменные коды
+/// модуля (`ingress.client_exists`) идут тем же телом, а новый код ядра не должен ломать читающего.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ErrorBody {
     pub code: String,
     pub message: String,
@@ -103,13 +103,22 @@ pub struct ErrorBody {
 }
 
 impl ErrorBody {
-    pub fn new(code: Code, message: impl Into<String>) -> ErrorBody {
-        ErrorBody { code: code.as_str().to_owned(), message: message.into(), details: None }
+    /// `code` — `Code` или перечисление кодов причин: на проводе его имя.
+    pub fn new(code: impl Serialize, message: impl Into<String>) -> ErrorBody {
+        let Ok(Value::String(code)) = serde_json::to_value(code) else { unreachable!("код — вариант без полей") };
+        ErrorBody { code, message: message.into(), details: None }
     }
 
     pub fn with_details(mut self, details: Value) -> ErrorBody {
         self.details = Some(details);
         self
+    }
+}
+
+/// Готовая пара «код, текст» причины.
+impl<C: Serialize> From<(C, &str)> for ErrorBody {
+    fn from((code, message): (C, &str)) -> ErrorBody {
+        ErrorBody::new(code, message)
     }
 }
 

@@ -18,7 +18,7 @@ async fn publications_unwritable_core_json() {
     assert!(matches!(x.put("hello", "new", paths(&["/"])).await, Err(Refusal::Internal(e)) if e.contains("core.json")));
     x.p.apply().await;
     let (state, why) = x.state("cloud").await;
-    assert!(state == PublicationState::NotApplied && why.as_ref().is_some_and(|w| w.contains("core.json")), "{why:?}");
+    assert!(state == PublicationState::NotApplied && why.as_ref().is_some_and(|w| w.code == "save_failed" && w.message.contains("core.json")), "{why:?}");
     assert_eq!((x.posts(), x.saved()), (vec![], was));
     broken(false);
     x.applied("cloud").await;
@@ -37,7 +37,7 @@ async fn publications_unwritable_core_json() {
 async fn publications_partly_created_record_is_ours() {
     let x = px().await;
     x.f.rule("proxy", Reply::Partial);
-    assert_eq!(x.put("hello", "cloud", paths(&["/"])).await, Ok(not(r#"ndms: "cloud": invalid upstream port: "9009"."#)));
+    assert_eq!(x.put("hello", "cloud", paths(&["/"])).await, Ok(not((PublicationReason::Router, r#"ndms: "cloud": invalid upstream port: "9009"."#))));
     let mut part = record("cloud");
     part.as_object_mut().unwrap().remove("upstream");
     assert_eq!((x.records(), x.saved()["owned"].clone()), (json!({"cloud": part}), json!(["cloud"])));
@@ -53,7 +53,7 @@ async fn publications_partly_created_record_is_ours() {
     x.f.rule("proxy", Reply::Status("boom"));
     x.f.get_rule(HTTP, FAIL);
     i.settle(&mut st, None, seen).await;
-    assert_eq!((st[&l("cloud")].why.as_deref(), x.saved()["owned"].clone()), (Some("ndms: boom"), json!(["cloud"])));
+    assert_eq!((st[&l("cloud")].why.clone(), x.saved()["owned"].clone()), (Some((PublicationReason::Router, "ndms: boom").into()), json!(["cloud"])));
 }
 
 // Отказ — не потерянный ответ: команда одна, чтение после неё одно, и текст в журнале один. Мутации: читать
@@ -62,7 +62,7 @@ async fn publications_partly_created_record_is_ours() {
 async fn publications_refusal_is_final_and_logged_once() {
     let x = px().await;
     x.f.rule("proxy", Reply::Status("boom"));
-    assert_eq!(x.put("hello", "cloud", paths(&["/"])).await, Ok(not("ndms: boom")));
+    assert_eq!(x.put("hello", "cloud", paths(&["/"])).await, Ok(not((PublicationReason::Router, "ndms: boom"))));
     assert_eq!((x.posts().len(), x.f.gets(HTTP)), (1, 2));
     let w = warns();
     assert_eq!((w.len(), w.iter().filter(|w| w.contains("boom")).count(), w.iter().filter(|w| w.contains("публикация cloud")).count()), (2, 1, 1), "{w:?}");
@@ -129,7 +129,7 @@ async fn publications_read_error_is_not_removal() {
         assert_eq!(x.put("other", "cloud", vec![to("/b", target("b").await)]).await, Ok(APPLIED));
         assert_eq!(x.get(CLOUD, "/b").await, "b");
         let (state, why) = x.put("hello", "new", paths(&["/"])).await.unwrap();
-        assert!(state == PublicationState::NotApplied && why.is_some_and(|w| w.contains("500")), "{path}");
+        assert!(state == PublicationState::NotApplied && why.is_some_and(|w| w.code == "router" && w.message.contains("500")), "{path}");
         assert_eq!((x.owners("new").len(), x.posts()), (1, vec![]));
         x.f.clear_rules();
         x.applied("new").await;

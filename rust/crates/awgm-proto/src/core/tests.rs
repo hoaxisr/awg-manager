@@ -1,4 +1,5 @@
 use super::*;
+use crate::ports::PortReason;
 use crate::sse::FRAME_MAX;
 use crate::{CONTRACT, VERSION};
 use crate::events::{DepKind, HookName};
@@ -104,12 +105,12 @@ async fn core_create_edit_tunnel_paths() {
 async fn core_ports_calls() {
     let (_s, fake, core) = setup().await;
     let port = NonZeroU16::new(2053).unwrap();
-    let view = |state, reason: Option<&str>| PortView { proto: Proto::Tcp, port, state, reason: reason.map(str::to_owned) };
+    let view = |state, reason: Option<(PortReason, &str)>| PortView { proto: Proto::Tcp, port, state, reason: reason.map(ErrorBody::from) };
     fake.rule("GET", "/ports", 200, json!([{"proto":"tcp","port":2053,"state":"removed"}]));
-    fake.rule("PUT", "/ports/", 200, json!({"state":"not_applied","reason":"нет WAN"}));
+    fake.rule("PUT", "/ports/", 200, json!({"state":"not_applied","reason":{"code":"no_wan","message":"нет WAN"}}));
     fake.rule("DELETE", "/ports/", 204, json!(null));
     assert_eq!(core.ports().await.unwrap(), [view(PortState::Removed, None)]);
-    assert_eq!(core.put_port(Proto::Tcp, port).await.unwrap(), view(PortState::NotApplied, Some("нет WAN")));
+    assert_eq!(core.put_port(Proto::Tcp, port).await.unwrap(), view(PortState::NotApplied, Some((PortReason::NoWan, "нет WAN"))));
     core.delete_port(Proto::Udp, port).await.unwrap();
     let got: Vec<(String, String, serde_json::Value)> = fake.requests().into_iter().map(|r| (r.method, r.path, r.body)).collect();
     let want = [("GET", "/ports"), ("PUT", "/ports/tcp/2053"), ("DELETE", "/ports/udp/2053")];

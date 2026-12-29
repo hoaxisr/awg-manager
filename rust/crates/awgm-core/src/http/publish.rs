@@ -39,13 +39,13 @@ pub(crate) fn label(s: &str) -> Result<Label, ApiError> {
     s.parse().map_err(|e: String| ApiError::new(Code::InvalidBody, e))
 }
 
-fn item(name: Label, state: PublicationState, fqdn: Option<String>, reason: Option<String>) -> serde_json::Value {
+fn item(name: Label, state: PublicationState, fqdn: Option<String>, reason: Option<ErrorBody>) -> serde_json::Value {
     let mut v = serde_json::json!({ "name": name, "state": state });
     if let Some(f) = fqdn {
         v["fqdn"] = f.into();
     }
     if let Some(r) = reason {
-        v["reason"] = r.into();
+        v["reason"] = serde_json::json!(r);
     }
     v
 }
