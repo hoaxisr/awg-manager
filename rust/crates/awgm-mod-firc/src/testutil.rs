@@ -1,4 +1,4 @@
-//! Фейковые ответы `GET/POST/DELETE /exclusive` для тестов FIRC.
+//! Фейковые ответы `GET/POST/DELETE /exclusive` и сторона `fircd` для тестов FIRC.
 
 use std::fs;
 use std::path::Path;
@@ -8,6 +8,8 @@ use awgm_devkit::TmpDir;
 
 use awgm_proto::testkit::FakeCore;
 use serde_json::{Value, json};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{UnixListener, UnixStream};
 
 /// Типовой каталог тестового корня FIRC и run-dir (общий для lib- и bin-тестов).
 #[allow(dead_code)]
@@ -101,4 +103,31 @@ pub(crate) async fn wait_until(fake: &FakeCore, ready: impl Fn() -> bool) -> boo
     })
     .await;
     true
+}
+
+/// Поток уведомлений `fircd` (B42).
+pub(crate) const CHANGES: &str = "/api/v1/system/changes";
+
+/// Сторона `fircd`: дождаться запроса к `path` и прочитать его заголовки; прочие запросы оборваны.
+pub(crate) async fn accept(fircd: &UnixListener, path: &str) -> UnixStream {
+    awgm_devkit::within(path, async {
+        loop {
+            let (mut s, _) = fircd.accept().await.unwrap();
+            let mut head = Vec::new();
+            while !head.ends_with(b"\r\n\r\n") {
+                assert!(s.read_buf(&mut head).await.unwrap() > 0, "запрос оборван");
+            }
+            if String::from_utf8(head).unwrap().split(' ').nth(1) == Some(path) {
+                return s;
+            }
+        }
+    })
+    .await
+}
+
+/// [`accept`] и начало ответа `text/event-stream`.
+pub(crate) async fn accept_stream(fircd: &UnixListener, path: &str) -> UnixStream {
+    let mut s = accept(fircd, path).await;
+    s.write_all(b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\n\r\n").await.unwrap();
+    s
 }

@@ -1,10 +1,11 @@
 //! Прокси `/v1/*` за API модуля: пакет, владелец, зритель панели и остановка (B15, B16, B18, B20).
 
 use super::*;
+use crate::testutil::accept_stream;
 use awgm_mod_firc::proxy::SOCKET_PATH;
 use awgm_proto::testkit::FakeCore;
 use std::io::ErrorKind;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::AsyncReadExt;
 use tokio::net::UnixStream;
 use tokio::task::JoinHandle;
 
@@ -12,14 +13,23 @@ const GROUPS: &str = "/api/m/firc/v1/groups";
 const SYNC: &str = "/api/m/firc/v1/groups/g/sync/events";
 
 impl H {
-    fn fircd_sock(&self) -> PathBuf {
+    pub(super) fn fircd_sock(&self) -> PathBuf {
         let sock = self.root.join(SOCKET_PATH);
         fs::create_dir_all(sock.parent().unwrap()).unwrap();
         sock
     }
 
-    fn data_events(&self) -> usize {
-        self.rig.events().iter().filter(|e| e["resource"] == RESOURCE_DATA).count()
+    /// FIRC принадлежит модулю и включён.
+    pub(super) fn owned_by_awgm(&self) {
+        ready_root(&self.root);
+        write_owner(&self.rig.data(), "awgm");
+        install_default_scripts(self);
+        exclusive_rules(&self.rig.fake, Arc::new(std::sync::Mutex::new(Some("firc".to_owned()))), None);
+    }
+
+    /// События о данных, как их получило ядро.
+    pub(super) fn data_events(&self) -> Vec<Value> {
+        self.rig.events().into_iter().filter(|e| e["resource"] == RESOURCE_DATA).collect()
     }
 
     /// Каждый запрос — 409 с `code`; к сокету `fircd` не подключались, события нет.
@@ -34,7 +44,7 @@ impl H {
             let touched = fircd.accept().map(drop).map_err(|e| e.kind());
             assert_eq!(touched, Err(ErrorKind::WouldBlock), "{method} {path} дошёл до сокета");
         }
-        assert_eq!(self.data_events(), 0);
+        assert_eq!(self.data_events(), Vec::<Value>::new());
         fs::remove_file(sock).unwrap();
     }
 }
@@ -78,10 +88,7 @@ async fn v1_is_read_only_for_user_owner() {
 #[tokio::test]
 async fn v1_writes_for_awgm_owner_and_invalidates_data() {
     let h = H::new("v1awgm").await;
-    ready_root(&h.root);
-    write_owner(&h.rig.data(), "awgm");
-    install_default_scripts(&h);
-    exclusive_rules(&h.rig.fake, Arc::new(std::sync::Mutex::new(Some("firc".to_owned()))), None);
+    h.owned_by_awgm();
     let fircd = FakeCore::start(&h.fircd_sock()).await;
     let m = h.started().await;
     for (n, method) in ["PUT", "PATCH", "POST", "DELETE"].into_iter().enumerate() {
@@ -90,7 +97,7 @@ async fn v1_writes_for_awgm_owner_and_invalidates_data() {
         assert_eq!(got, (200, json!({"ok": method})));
         let seen = fircd.requests().pop().unwrap();
         assert_eq!((seen.method.as_str(), seen.path.as_str(), seen.body), (method, "/api/v1/groups/g", json!({"name": "n"})));
-        assert_eq!(h.data_events(), n + 1, "{method}");
+        assert_eq!(h.data_events().len(), n + 1, "{method}");
     }
     assert_eq!(m.stop().await, exit::OK);
 }
@@ -109,17 +116,16 @@ async fn open_stream(h: &H) -> (JoinHandle<(u16, Value)>, UnixStream) {
             }
         }
     });
-    let (mut s, _) = awgm_devkit::within("запрос потока", fircd.accept()).await.unwrap();
-    let mut head = Vec::new();
-    while !head.ends_with(b"\r\n\r\n") {
-        assert!(s.read_buf(&mut head).await.unwrap() > 0, "запрос оборван");
-    }
-    s.write_all(b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\n\r\n").await.unwrap();
-    (panel, s)
+    (panel, accept_stream(&fircd, "/api/v1/groups/g/sync/events").await)
 }
 
-async fn stream_closed((panel, mut fircd): (JoinHandle<(u16, Value)>, UnixStream)) {
+async fn stream_closed((panel, fircd): (JoinHandle<(u16, Value)>, UnixStream)) {
     assert_eq!(awgm_devkit::within("конец потока у панели", panel).await.unwrap(), (200, Value::Null));
+    closed(fircd).await;
+}
+
+/// Модуль закрыл поток.
+pub(super) async fn closed(mut fircd: UnixStream) {
     assert_eq!(awgm_devkit::within("конец потока у fircd", fircd.read(&mut [0])).await.unwrap(), 0);
 }
 
