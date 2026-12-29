@@ -18,6 +18,7 @@ mod model;
 mod net;
 mod proxy;
 mod proxy_check;
+mod proxy_report;
 mod proxy_view;
 mod routes;
 mod unrouted;
@@ -32,6 +33,7 @@ pub use model::{GroupKindModel, Invalid, ListFormat, Member, Model, RuleSetModel
 pub use net::Net;
 pub use proxy::{HeaderModel, PickModel, Profile, ProxyModel, SourceModel, Subscription};
 pub use proxy_check::{NODE_LIMIT, UsedIn, check_proxy, check_subscription, taken, used_in};
+pub use proxy_report::{ProxyReport, report};
 pub use proxy_view::{NodeShown, NodeView, ProxyView, Seen, SourceSeen, SourceView, SubscriptionView, shown, view};
 pub use unrouted::{ListRanges, ListState, OverLimit, Unrouted, UnroutedCode};
 
