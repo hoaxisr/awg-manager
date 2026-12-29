@@ -405,8 +405,9 @@ tunnel interfaces that already exist, and never passes through the module itself
   `shoes` at `bin/shoes`, exclusion group `routing` with the lock
   `/tmp/firc/fircd.lock` titled `FIRC`, capabilities `tunnels.read`, `ndms.read`
   and `ndms.write`, resources `shoes.model`, `shoes.state` and `shoes.card` with a `card`, no streams, no
-  public paths, schema 2. One menu item, `engine` in the section `rules`, and one
-  page, `/engine/shoes`: another engine gets `/engine/<name>`. The title of the
+  public paths, schema 2. Two menu items: `engine` in the section `rules` and `proxy` in
+  the section `internet` (`/engine/shoes/proxy`). One UI route prefix,
+  `/engine/shoes`: another engine gets `/engine/<name>`. The title of the
   module is the label of the item with the engine in brackets, "Маршрутизация
   (shoes)": the set of components shows several engines, and one is chosen
   (ADR-0025). `/routing` is not
