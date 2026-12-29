@@ -54,6 +54,7 @@
 		/>
 		<Toggle
 			size="sm"
+			spinner="overlay"
 			controlled
 			label={m.m_firc_slow()}
 			hint={m.m_firc_slow_hint()}
