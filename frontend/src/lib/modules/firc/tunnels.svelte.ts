@@ -1,5 +1,6 @@
 // Закладка «Прокси»: читается при открытии, по `firc.data` и `firc.status` и после своей правки. Любая правка набора
 // собирается из свежего чтения: иначе чужая потерялась бы.
+import { ApiError } from '$lib/api/core';
 import { list as listCoreTunnels, type Tunnel as CoreTunnel } from '$lib/api/tunnels';
 import { latest } from '$lib/utils/latest';
 import { serverNow } from '$lib/utils/serverClock';
@@ -105,7 +106,11 @@ export class TunnelsStore extends FircStore {
 	remove = (id: string) => this.#write((all) => all.filter((t) => t.id !== id));
 	add = (tunnel: NewTunnel) => this.#write((all) => [...all, addedTunnel(all, tunnel)]);
 	restart = (id: string) => this.act('write', () => restartTunnel(id));
-	refresh = (id: string) => this.act(`refresh:${id}`, () => refreshSubscriptions(id));
+	refresh = (id: string) =>
+		this.act(`refresh:${id}`, async () => {
+			const said = await refreshSubscriptions(id);
+			if (said?.queued === false) throw new ApiError('firc.not_queued', '', 202);
+		});
 	/** Включить или выключить узел: только `exclude`, мимо черновика. */
 	exclude = (id: string, key: string, on: boolean) => this.act(`node:${id}:${key}`, () => this.writeOne(id, (t) => excludeOf(t, key, on)));
 	/** Отвечает, когда проверка кончилась; без `keys` — все узлы. */

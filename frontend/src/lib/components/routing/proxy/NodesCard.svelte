@@ -14,6 +14,8 @@
 		ms?: number;
 		mbps?: number;
 		on: boolean;
+		/** Движок его не берёт: проверять и мерить нечего. */
+		skipped?: boolean;
 		/** Узел, по которому идёт трафик: выключить — с вопросом. */
 		carries?: boolean;
 	}
@@ -30,6 +32,8 @@
 	interface Props {
 		rows: NodeItem[];
 		readonly?: boolean;
+		/** Прокси выключен: проверить и измерить нечем. */
+		off?: boolean;
 		/** Ключи узлов, у которых выключатель пишется. */
 		writing?: ReadonlySet<string>;
 		probing?: boolean;
@@ -43,6 +47,7 @@
 	let {
 		rows,
 		readonly = false,
+		off = false,
 		writing = new Set(),
 		probing = false,
 		empty,
@@ -52,12 +57,16 @@
 	}: Props = $props();
 
 	let leaving = $state.raw<NodeItem | null>(null);
+	/** Последний работающий выключатель: без него прокси останется без узлов. */
+	const last = (row: NodeItem) => row.on && !row.skipped && rows.filter((r) => r.on && !r.skipped).length === 1;
 	const fastest = $derived(Math.max(0, ...rows.map((r) => r.mbps ?? 0)));
 </script>
 
 <PageCard id="nodes" title={m.m_proxy_nodes()}>
 	{#snippet actions()}
-		<Button size="md" loading={probing} disabled={!rows.length} onclick={() => onprobe()}>{m.m_proxy_probe_all()}</Button>
+		{#if !readonly}
+			<Button size="md" loading={probing} disabled={off || !rows.length} onclick={() => onprobe()}>{m.m_proxy_probe_all()}</Button>
+		{/if}
 	{/snippet}
 	{#if !rows.length}
 		<p class="kv-muted">{empty ?? m.m_proxy_no_nodes()}</p>
@@ -97,16 +106,18 @@
 								loading={writing.has(row.key)}
 								disabled={readonly || writing.size > 0}
 								ariaLabel={m.m_proxy_node_toggle({ name: row.name })}
-								onchange={(on) => (!on && row.carries ? (leaving = row) : ontoggle(row.key, on))}
+								onchange={(on) => (!on && (row.carries || last(row)) ? (leaving = row) : ontoggle(row.key, on))}
 							/>
 						</td>
 						<td class="shut">
-							<RowMenu ariaLabel={m.m_proxy_menu({ name: row.name })}>
-								{#snippet menu(close: () => void)}
-									<RowMenuItem {close} disabled={probing || !row.on} onclick={() => onprobe(row.key)}>{m.m_proxy_probe()}</RowMenuItem>
-									<RowMenuItem {close} disabled={!row.on} onclick={() => onmeasure(row.key)}>{m.m_proxy_measure()}</RowMenuItem>
-								{/snippet}
-							</RowMenu>
+							{#if !readonly}
+									<RowMenu ariaLabel={m.m_proxy_menu({ name: row.name })}>
+									{#snippet menu(close: () => void)}
+										<RowMenuItem {close} disabled={off || probing || !row.on || row.skipped} onclick={() => onprobe(row.key)}>{m.m_proxy_probe()}</RowMenuItem>
+										<RowMenuItem {close} disabled={off || !row.on || row.skipped} onclick={() => onmeasure(row.key)}>{m.m_proxy_measure()}</RowMenuItem>
+									{/snippet}
+								</RowMenu>
+								{/if}
 						</td>
 					</tr>
 				{/each}
@@ -118,7 +129,7 @@
 <ConfirmModal
 	open={leaving !== null}
 	title={m.m_proxy_node_off_title({ name: leaving?.name ?? '' })}
-	message={m.m_proxy_node_off_text()}
+	message={leaving && last(leaving) ? m.m_proxy_node_last_text() : m.m_proxy_node_off_text()}
 	confirmLabel={m.m_proxy_node_off()}
 	onConfirm={() => {
 		const key = leaving!.key;

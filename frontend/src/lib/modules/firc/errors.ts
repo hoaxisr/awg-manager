@@ -12,6 +12,7 @@ const TEXTS: Record<string, () => string> = {
 	'firc.launch_failed': m.m_firc_error_launch,
 	'firc.stop_failed': m.m_firc_error_stop,
 	'firc.up_to_date': m.m_firc_up_to_date,
+	'firc.not_queued': m.m_firc_not_queued,
 };
 
 /** Ответа не было: оборвалась сеть или его подменил промежуточный сервер. Чем кончилось дело, он не говорит. */
@@ -43,7 +44,7 @@ export function errorView(e: unknown): ErrorView | null {
 	if (!(e instanceof ApiError) || isLost(e)) return { text: m.m_firc_error_lost(), details, tone: 'error' };
 	const holder = e.code === 'conflict' ? (e.details?.lock ?? e.details?.holder) : undefined;
 	if (typeof holder === 'string') return { text: m.m_firc_error_conflict({ name: holder }), details, tone: 'error' };
-	return { text: (TEXTS[e.code] ?? m.m_firc_error_other)(), details, tone: e.code === 'firc.up_to_date' ? 'info' : 'error' };
+	return { text: (TEXTS[e.code] ?? m.m_firc_error_other)(), details, tone: e.code === 'firc.up_to_date' || e.code === 'firc.not_queued' ? 'info' : 'error' };
 }
 
 /** Поле, которое назвал `fircd` в отказе: `check`, `rules[2].answer`; `null` — отказ не о поле. */

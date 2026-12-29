@@ -8,6 +8,7 @@
 	import Plate from '$lib/components/ui/Plate.svelte';
 	import { m } from '$lib/i18n';
 	import { FircFrame } from '$lib/modules/firc';
+	import DisableConfirm from '$lib/modules/firc/DisableConfirm.svelte';
 	import NodeSpeedModal from '$lib/modules/firc/NodeSpeedModal.svelte';
 	import ProxyTile from '$lib/modules/firc/ProxyTile.svelte';
 	import RestartConfirm from '$lib/modules/firc/RestartConfirm.svelte';
@@ -54,6 +55,16 @@
 	function change(id: string, write: () => Promise<void>) {
 		changing = id;
 		void write().then(() => (changing = null));
+	}
+
+	/** Выключить занятый группами — с вопросом. */
+	let turningOff = $state.raw<{ name: string; groups: string; off: () => void } | null>(null);
+
+	function turn(t: TunnelConfig, on: boolean) {
+		const go = () => change(t.id, () => store.toggle(t.id, on));
+		const groups = on ? [] : usedBy(t, store.groups).map((u) => u.title);
+		if (groups.length) turningOff = { name: titleOf(t), groups: groups.join(', '), off: go };
+		else go();
 	}
 
 	/** Отказ остаётся в окне вместе с введённым. */
@@ -110,7 +121,7 @@
 								busy={writing && changing === t.id}
 								locked={view.readonly || writing}
 								actions={view.readonly ? [] : actionsOf(t)}
-								ontoggle={(on) => change(t.id, () => store.toggle(t.id, on))}
+								ontoggle={(on) => turn(t, on)}
 								onrestart={() => (restarting = () => change(t.id, () => store.restart(t.id)))}
 								onremove={() => (removing = t)}
 							/>
@@ -147,6 +158,7 @@
 {/if}
 
 <RestartConfirm action={restarting} onclose={() => (restarting = null)} />
+<DisableConfirm asked={turningOff} onclose={() => (turningOff = null)} />
 
 <ConfirmModal
 	open={clearing !== null}

@@ -9,13 +9,14 @@
 	import EntityIcon from '$lib/components/ui/EntityIcon.svelte';
 	import { locale, m } from '$lib/i18n';
 	import { serverNow } from '$lib/utils/serverClock';
+	import DisableConfirm from './DisableConfirm.svelte';
 	import { rowsOf } from './nodeRows';
 	import NodeSpeedModal from './NodeSpeedModal.svelte';
 	import PortsDrawer from './PortsDrawer.svelte';
 	import RestartConfirm from './RestartConfirm.svelte';
 	import SelectCard from './SelectCard.svelte';
 	import TuneDrawer from './TuneDrawer.svelte';
-	import { badgeOf, cardOf, titleOf } from './tunnelCards';
+	import { badgeOf, cardOf, titleOf, usedBy } from './tunnelCards';
 	import { TunnelDraft } from './tunnelDraft.svelte';
 	import type { TunnelsStore } from './tunnels.svelte';
 	import type { TunnelConfig } from './tunnelTypes';
@@ -70,6 +71,16 @@
 
 	const indexOf = (key: string) => (tunnel?.sources ?? []).findIndex((s, i) => sourceKey(s, i) === key);
 
+	/** Выключить занятый группами — с вопросом. */
+	let turningOff = $state.raw<{ name: string; groups: string; off: () => void } | null>(null);
+
+	function turn(on: boolean) {
+		const go = () => void store.toggle(id, on);
+		const groups = !on && saved ? usedBy(saved, store.groups).map((u) => u.title) : [];
+		if (groups.length) turningOff = { name: titleOf(saved!), groups: groups.join(', '), off: go };
+		else go();
+	}
+
 	function save(force = false) {
 		const go = () => void draft.save(force);
 		if (saved && tunnel && restarts(saved, tunnel, same)) asking = go;
@@ -88,7 +99,7 @@
 			badge={badgeOf(saved, live)}
 			busy={store.pending.has('write')}
 			locked={readonly || store.saving}
-			ontoggle={(on) => void store.toggle(id, on)}
+			ontoggle={turn}
 		>
 			{#if !readonly && saved.enable}
 				<RowMenu ariaLabel={m.m_proxy_menu({ name: titleOf(saved) })}>
@@ -108,6 +119,7 @@
 			<SourcesCard
 				rows={sources}
 				{readonly}
+				off={!saved.enable}
 				refreshing={store.pending.has(`refresh:${id}`)}
 				problem={problemAt('sources')}
 				onadd={() => (source = { index: null, seen: tunnel })}
@@ -118,6 +130,7 @@
 			<NodesCard
 				rows={nodes}
 				{readonly}
+				off={!saved.enable}
 				{writing}
 				probing={store.pending.has(`probe:${id}`)}
 				onprobe={(key) => void store.probe(id, key ? [key] : undefined)}
@@ -168,7 +181,7 @@
 	{#if measuring}
 		<NodeSpeedModal
 			tunnel={saved}
-			nodes={nodes.filter((n) => n.on)}
+			nodes={nodes.filter((n) => n.on && !n.skipped)}
 			chosen={measuring}
 			onclose={() => (measuring = null, void store.load())}
 		/>
@@ -176,6 +189,7 @@
 {/if}
 
 <RestartConfirm action={asking} onclose={() => (asking = null)} />
+<DisableConfirm asked={turningOff} onclose={() => (turningOff = null)} />
 
 <LeaveGuard dirty={draft.dirty} text={m.m_firc_leave_text()} ondiscard={draft.cancel} />
 

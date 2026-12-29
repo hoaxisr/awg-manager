@@ -15,6 +15,7 @@ export const probeNodes = (id: string, keys?: string[]) => v1.post<{ nodes: Prob
 export const readSpeed = () => v1.get<SpeedState>('/tunnels/speedtest');
 export const startSpeed = (id: string, key: string) => v1.post<SpeedState>('/tunnels/speedtest', { id, key });
 export const stopSpeed = () => v1.del<SpeedState>('/tunnels/speedtest');
-export const refreshSubscriptions = (id: string) => v1.post<unknown>(`/tunnels/${id}/refresh`);
+/** `queued: false` — обновлять некому: запрос не принят, хотя ответ 202. */
+export const refreshSubscriptions = (id: string) => v1.post<{ queued?: boolean }>(`/tunnels/${id}/refresh`);
 /** Штатные заголовки запроса подписки. */
 export const defaultHeaders = () => v1.get<{ headers: { name: string; value: string }[] }>('/tunnels/headers').then((r) => r.headers);

@@ -66,6 +66,7 @@ export function rowsOf(t: TunnelConfig, { live, preview, probes }: NodeSources, 
 			ms: latencyOf({ check }),
 			mbps: node.speed?.mbps || speed || undefined,
 			on,
+			skipped: shown === 'skipped',
 			carries: node.state === 'active',
 		};
 	});

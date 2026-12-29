@@ -24,6 +24,8 @@
 	interface Props {
 		rows: SourceRow[];
 		readonly?: boolean;
+		/** Прокси выключен: обновлять нечем. */
+		off?: boolean;
 		/** Обновление подписок идёт. */
 		refreshing?: boolean;
 		problem?: string;
@@ -33,7 +35,7 @@
 		onremove: (key: string) => void;
 	}
 
-	let { rows, readonly = false, refreshing = false, problem, onadd, onopen, onrefresh, onremove }: Props = $props();
+	let { rows, readonly = false, off = false, refreshing = false, problem, onadd, onopen, onrefresh, onremove }: Props = $props();
 
 	let removing = $state.raw<SourceRow | null>(null);
 </script>
@@ -61,7 +63,7 @@
 			{#if !readonly}
 				{#snippet menu(close: () => void)}
 					{#if row.refreshable}
-						<RowMenuItem {close} disabled={refreshing} onclick={onrefresh}>{m.m_proxy_refresh()}</RowMenuItem>
+						<RowMenuItem {close} disabled={off || refreshing} onclick={onrefresh}>{m.m_proxy_refresh()}</RowMenuItem>
 					{/if}
 					<RowMenuItem {close} onclick={() => onopen(row.key)}>{m.m_proxy_edit()}</RowMenuItem>
 					<RowMenuItem {close} danger divider onclick={() => (removing = row)}>{m.common_delete()}</RowMenuItem>

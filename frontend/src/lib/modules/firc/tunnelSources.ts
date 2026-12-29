@@ -23,8 +23,9 @@ export function nodeName(node: { key: string; name: string }, sources: TunnelSou
 	return host || m.m_proxy_node();
 }
 
-function subNote(sub: SubState | undefined, nowMs: number): string {
-	if (!sub) return m.m_proxy_sub_unsaved();
+function subNote(sub: SubState | undefined, saved: boolean, nowMs: number): string {
+	// Сохранённая без состояния — оно не прочиталось, а не «не загружена».
+	if (!sub) return saved ? m.m_firc_sub_unknown() : m.m_proxy_sub_unsaved();
 	const kind = m.m_proxy_sub_nodes({ count: sub.nodes ?? 0 });
 	const when = sub.fetching
 		? m.m_proxy_sub_fetching()
@@ -46,7 +47,7 @@ export function sourceRows(sources: TunnelSource[], live: TunnelLive | undefined
 			key,
 			icon: 'file',
 			title: hostOf(s.url ?? '') || (s.name ?? ''),
-			note: subNote(sub, nowMs),
+			note: subNote(sub, !!s.id, nowMs),
 			usage: usageOf(sub?.usage, nowMs / 1000, locale),
 			bad: sub?.error ? m.m_proxy_sub_error({ why: withoutUrls(sub.error) }) : undefined,
 			refreshable: !!s.id,
