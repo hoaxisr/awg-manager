@@ -4,17 +4,18 @@ use std::convert::Infallible;
 use std::future::Future;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{self, Sender};
+use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::{Instant, SystemTime};
 
-use awgm_proto::core::Core;
+use awgm_proto::core::Events;
 use awgm_proto::env::Env;
 use awgm_proto::events::{CoreEvent, HookName};
 use awgm_proto::exit;
+use awgm_proto::fetch::client::FetchClient;
 use awgm_proto::module::{Module, until};
 use awgm_proto::start::{self, fail};
-use tokio::sync::{RwLock, oneshot};
+use tokio::sync::{RwLock, oneshot, watch};
 
 use crate::api;
 use crate::config::Secret;
@@ -30,7 +31,7 @@ const NAME: &str = "shoes";
 pub async fn run(
     get: impl Fn(&str) -> Option<String>,
     firc: Firc,
-    now: impl Fn() -> (SystemTime, Instant) + Send + 'static,
+    now: impl Fn() -> (SystemTime, Instant) + Send + Sync + 'static,
     stop: impl Future<Output = ()>,
 ) -> u8 {
     let load = |env: &Env| -> Result<_, String> {
@@ -50,6 +51,10 @@ pub async fn run(
         .data_file
         .parent()
         .map_or_else(PathBuf::new, Path::to_path_buf);
+    let now = Arc::new(now);
+    let clock = Arc::clone(&now);
+    let (stopping, stopped) = watch::channel(false);
+    let fetch = FetchClient::new(env.fetch.clone(), Some(stopped));
     let (tx, rx) = mpsc::channel();
     let selecting = Arc::<tokio::sync::Mutex<()>>::default();
     let setup = Setup {
@@ -61,14 +66,14 @@ pub async fn run(
         data_dir: data_dir.clone(),
         secret,
         firc: firc.clone(),
-        now: Box::new(now),
+        now: Box::new(move || clock()),
         selecting: Arc::clone(&selecting),
     };
     if let Err(e) = manager::spawn(setup, tx.clone(), rx) {
         return fail(exit::CONFIG, e);
     }
     let changes = Arc::new(RwLock::new(()));
-    let app = api::router(api::St {
+    let st = api::St {
         core: core.clone(),
         store,
         tx: tx.clone(),
@@ -80,42 +85,65 @@ pub async fn run(
         selecting,
         firc,
         changes: Arc::clone(&changes),
-    });
-    let server = module.serve(app);
-    let code = until(stop, lifecycle(&core, &tx)).await;
+        downloads: Arc::new(api::Downloads::new(fetch, move || now())),
+    };
+    let server = module.serve(api::router(st.clone()));
+    let code = until(stop, lifecycle(&st)).await;
+    // A download ends here, so that no change waits for one.
+    let _ = stopping.send(true);
     // shoes is stopped before the module ends; the interface stays (B39).
     let (done, stopped) = oneshot::channel();
     let _ = tx.send(Msg::Shutdown(done));
     // No change begins from here on, and those that have are waited for (B66).
     // shoes stops meanwhile, so that none waits for its controller.
     let _ = tokio::join!(changes.write(), stopped);
+    api::keep_times(&st).await;
     // No new connections; a request in flight does not hold the exit up.
     drop(server.close());
     code
 }
 
+fn stopped() -> u8 {
+    fail(exit::CONFIG, "the manager stopped")
+}
+
 /// The steps of `MODULES.md` §4 after the socket, then the events of the core;
 /// only a failure ends it, with the exit code.
-async fn lifecycle(core: &Core, tx: &Sender<Msg>) -> Result<Infallible, u8> {
-    let stopped = || fail(exit::CONFIG, "the manager stopped");
+async fn lifecycle(st: &api::St) -> Result<Infallible, u8> {
+    let (core, tx) = (&st.core, &st.tx);
     let mut events = start::connected(core).await?;
     let (done, converged) = oneshot::channel();
     if tx.send(Msg::Initial(done)).is_err() || converged.await.is_err() {
         return Err(stopped());
     }
     start::ready(core).await?;
+    tokio::select! {
+        ended = follow(st, &mut events) => ended,
+        never = api::schedule(st.clone()) => match never {},
+    }
+}
+
+/// The events of the core, for as long as there are any.
+async fn follow(st: &api::St, events: &mut Events) -> Result<Infallible, u8> {
     loop {
-        let msg = match start::next(&mut events).await? {
-            CoreEvent::Connected { .. } => Msg::Converge,
+        let msg = match start::next(events).await? {
+            CoreEvent::Connected { .. } => {
+                // The clock can have been set with nobody to tell it.
+                st.downloads.wake();
+                Msg::Converge
+            }
             CoreEvent::TunnelChanged { id } | CoreEvent::TunnelDeleted { id } => Msg::Tunnel(id),
-            CoreEvent::ClockSet {} => Msg::ClockSet,
+            CoreEvent::ClockSet {} => {
+                st.downloads.clock_set();
+                Msg::ClockSet
+            }
             CoreEvent::IfaceChanged {
                 id,
                 hook: HookName::IfDestroyed,
             } => Msg::IfaceDestroyed(id),
             _ => continue,
         };
-        tx.send(msg).map_err(|_| stopped())?;
+        st.tx.send(msg).map_err(|_| stopped())?;
     }
 }
 
@@ -184,12 +212,18 @@ mod tests {
     mod ntp_failures;
     mod clock;
     mod card;
+    mod proxy_rig;
     mod proxy_api;
     mod proxy_errors;
+    mod panel;
+    mod downloads;
+    mod preview;
+    mod schedule;
 
     use controller::*;
     use fixtures::*;
     use harness::*;
     use ntp_router::*;
+    use proxy_rig::*;
     use route_router::*;
 }

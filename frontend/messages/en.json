@@ -1923,6 +1923,7 @@
 	"router_card_desc": "Router tunnel: created in the Keenetic interface, where the server, keys and addresses are changed too.",
 	"router_card_server": "Server",
 	"router_card_iface": "Interface",
+	"router_card_open": "Open in Keenetic",
 	"router_card_mask_title": "AmneziaWG obfuscation",
 	"router_card_mask_desc": "S and H values must match the server. Empty fields mean plain WireGuard.",
 	"router_card_awg3": "AmneziaWG 3.x parameters are set and will be kept.",

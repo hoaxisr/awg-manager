@@ -32,6 +32,3 @@ extern crate self as awgm_mod_freevpn;
 #[cfg(test)]
 #[path = "../tests/common/account.rs"]
 mod test_account;
-#[cfg(test)]
-#[path = "../tests/common/fetch.rs"]
-mod test_fetch;

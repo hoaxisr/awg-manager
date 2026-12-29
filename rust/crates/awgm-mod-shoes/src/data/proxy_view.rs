@@ -4,7 +4,7 @@
 use super::engine_proxy::usable;
 use super::*;
 use crate::link::{Note, Unsupported, node_key, scheme_of};
-use crate::sub::{Entry, Item, Rule, Usage};
+use crate::sub::{Entry, Item, Key, Rule, Usage};
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -49,27 +49,37 @@ pub struct SubscriptionView {
 /// What the last download of a subscription told. In memory only (P6).
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct SourceSeen {
-    /// The code of the refusal.
-    pub error: Option<&'static str>,
+    /// The code of the refusal; `usage`, `skipped` and the time are then of the
+    /// last one that was not refused.
+    pub error: Option<String>,
     pub usage: Option<Usage>,
     /// Lines and entries of the body that are no server.
     pub skipped: usize,
+    /// The file has an older time as long as the servers stay the same.
+    #[serde(skip)]
+    pub fetched_at: Option<u64>,
 }
 
-/// By the ids of the proxy and of the source.
-pub type Seen = BTreeMap<(String, String), SourceSeen>;
+pub type Seen = BTreeMap<Key, SourceSeen>;
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct NodeView {
     pub key: String,
     /// The id of the source.
     pub source: String,
+    pub enabled: bool,
+    #[serde(flatten)]
+    pub shown: NodeShown,
+}
+
+/// What is shown of a server, kept or not.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct NodeShown {
     pub name: String,
     /// The scheme of its link or the type of its Clash entry.
     pub protocol: Option<String>,
     /// The host alone; none for a node that cannot be used.
     pub server: Option<String>,
-    pub enabled: bool,
     /// Why shoes does not get it.
     pub unsupported: Option<Reason>,
     /// What of it is not applied.
@@ -89,7 +99,16 @@ pub fn view(model: &Model, proxy: &ProxyModel, seen: &Seen) -> ProxyView {
     let fake = model.fake_ip.ranges();
     let nodes: Vec<NodeView> = sources
         .clone()
-        .flat_map(|source| source.nodes.iter().map(|entry| node(proxy, &source.id, entry, &fake)))
+        .flat_map(|source| source.nodes.iter().map(|entry| (&source.id, entry)))
+        .map(|(source, entry)| {
+            let key = node_key(source, &entry.name);
+            NodeView {
+                enabled: !proxy.disabled.contains(&key),
+                key,
+                source: source.to_owned(),
+                shown: shown(entry, &fake),
+            }
+        })
         .collect();
     ProxyView {
         id: proxy.id.clone(),
@@ -104,14 +123,17 @@ pub fn view(model: &Model, proxy: &ProxyModel, seen: &Seen) -> ProxyView {
                 id: source.id.clone(),
                 kind: if source.subscription.is_some() { "subscription" } else { "links" },
                 nodes: source.nodes.len(),
-                subscription: source.subscription.as_ref().map(|s| SubscriptionView {
-                    host: s.host(),
-                    profile: s.profile,
-                    keep: s.keep.clone(),
-                    drop: s.drop.clone(),
-                    refresh_hours: s.refresh_hours,
-                    fetched_at: s.fetched_at,
-                    seen: seen.get(&(proxy.id.clone(), source.id.clone())).cloned().unwrap_or_default(),
+                subscription: source.subscription.as_ref().map(|s| {
+                    let seen = seen.get(&(proxy.id.clone(), source.id.clone())).cloned().unwrap_or_default();
+                    SubscriptionView {
+                        host: s.host(),
+                        profile: s.profile,
+                        keep: s.keep.clone(),
+                        drop: s.drop.clone(),
+                        refresh_hours: s.refresh_hours,
+                        fetched_at: seen.fetched_at.or(s.fetched_at),
+                        seen,
+                    }
                 }),
             })
             .collect(),
@@ -120,8 +142,8 @@ pub fn view(model: &Model, proxy: &ProxyModel, seen: &Seen) -> ProxyView {
     }
 }
 
-fn node(proxy: &ProxyModel, source: &str, entry: &Entry, fake: &[Net]) -> NodeView {
-    let key = node_key(source, &entry.name);
+/// `fake` are the ranges of Fake DNS.
+pub fn shown(entry: &Entry, fake: &[Net]) -> NodeShown {
     let protocol = match &entry.item {
         Item::Link(link) => scheme_of(link).map(|(scheme, _)| scheme.to_owned()),
         Item::Clash(clash) => clash["type"].as_str().map(str::to_ascii_lowercase),
@@ -130,10 +152,7 @@ fn node(proxy: &ProxyModel, source: &str, entry: &Entry, fake: &[Net]) -> NodeVi
         Ok(spec) => (Some(spec.host), None, spec.notes),
         Err(reason) => (None, Some(reason), Vec::new()),
     };
-    NodeView {
-        enabled: !proxy.disabled.contains(&key),
-        key,
-        source: source.to_owned(),
+    NodeShown {
         name: entry.name.clone(),
         protocol: protocol.map(|p| if p == "hy2" { "hysteria2".to_owned() } else { p }),
         server,

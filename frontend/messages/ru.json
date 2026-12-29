@@ -1973,6 +1973,7 @@
 	"router_card_desc": "Туннель роутера: создан в интерфейсе Keenetic, там же меняются сервер, ключи и адреса.",
 	"router_card_server": "Сервер",
 	"router_card_iface": "Интерфейс",
+	"router_card_open": "Открыть в Keenetic",
 	"router_card_mask_title": "Маскировка AmneziaWG",
 	"router_card_mask_desc": "Значения S и H должны совпадать с сервером. Пустые поля — обычный WireGuard.",
 	"router_card_awg3": "Параметры AmneziaWG 3.x заданы и сохранятся.",

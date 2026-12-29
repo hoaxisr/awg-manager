@@ -117,6 +117,12 @@ impl Subscription {
         parse_host_port(authority, 443).ok().map(|(host, _)| host)
     }
 
+    /// What decides the answer of the server. A download of another request is
+    /// not one of this subscription.
+    pub fn request(&self) -> impl PartialEq + '_ {
+        (&self.url, self.profile, &self.headers, &self.hwid)
+    }
+
     /// The servers of a body to keep (P50, P51).
     pub fn take(&self, entries: &[Entry]) -> Vec<Entry> {
         let names: Vec<&str> = entries.iter().map(|entry| entry.name.as_str()).collect();

@@ -218,7 +218,7 @@ async fn b59_an_old_stream_is_not_listened_to() {
     let store = data::open(env.data_file.clone());
     let shared = Arc::new(Mutex::new(Shared::default()));
     let setup = Setup {
-        core: Core::from_env(&env, NAME.parse().expect("a name")),
+        core: awgm_proto::core::Core::from_env(&env, NAME.parse().expect("a name")),
         store: store.expect("the data"),
         shared: Arc::clone(&shared),
         engine: Arc::new(Engine::new(h.path("mod/bin/shoes"))),

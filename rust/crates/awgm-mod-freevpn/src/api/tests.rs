@@ -18,7 +18,7 @@ use crate::error::FreeVpnError;
 use crate::fetch::FetchClient;
 use crate::scanner_exec::ScannerRuntime;
 use crate::test_account::sample_acct;
-use crate::test_fetch::{FakeReply, FetchServer};
+use awgm_devkit::fetch::{FakeReply, FetchServer};
 use crate::warp::{WARP_PEER_PUBLIC_KEY, WarpAccount};
 
 mod abort;

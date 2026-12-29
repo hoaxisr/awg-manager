@@ -6,12 +6,10 @@
 
 pub mod account;
 pub mod disk;
-pub mod fetch;
 
 use std::io::{BufRead, BufReader, Write};
 use std::ops::{Deref, DerefMut};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
@@ -34,8 +32,6 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::{Notify, mpsc, watch};
 
 use disk::{read_data, write_data};
-use fetch::FakeReply;
-pub use fetch::FetchServer;
 
 pub const TEST_WAIT_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -245,22 +241,6 @@ impl Drop for FifoTap {
         if let Some(handle) = self.reader.take() {
             let _ = handle.join();
         }
-    }
-}
-
-impl FetchServer {
-    /// Фейк на месте `awgm-fetch` модуля.
-    pub fn install(h: &mut H, responder: impl Fn(&Value) -> (u16, String) + Send + 'static) -> Self {
-        static NEXT_FS_ID: AtomicUsize = AtomicUsize::new(1);
-        let dir = h.d.join(format!("fs-{}", NEXT_FS_ID.fetch_add(1, Ordering::Relaxed)));
-        std::fs::create_dir(&dir).unwrap();
-        let fs = Self::start(&dir, move |req| {
-            let (status, body) = responder(req);
-            FakeReply::ok(status, body)
-        });
-        let script = fs.script.to_string_lossy().into_owned();
-        h.env.insert(ev::FETCH, script);
-        fs
     }
 }
 
