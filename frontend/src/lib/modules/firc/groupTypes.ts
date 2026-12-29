@@ -53,6 +53,7 @@ export interface Iface {
 	/** Описание туннеля или интерфейса. */
 	name?: string;
 	ndmsName?: string;
+	role?: 'tunnel' | 'wan' | 'lan' | 'other';
 }
 
 export interface Tunnel {

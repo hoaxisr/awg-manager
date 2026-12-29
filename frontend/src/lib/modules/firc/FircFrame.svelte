@@ -17,7 +17,8 @@
 		description: string;
 		/** Выключатель и меню; без них — только состояние операции. */
 		bar?: boolean;
-		children: Snippet<[BarView]>;
+		/** Второй доводом — действия модуля: «Перезапустить» со страницы. */
+		children: Snippet<[BarView, FircStatusStore]>;
 	}
 
 	let { description, bar = false, children }: Props = $props();
@@ -94,7 +95,7 @@
 			<OwnPlate {busy} onadopt={() => void store.act('adopt')} />
 		{/if}
 		{@render outcome()}
-		<div class="content">{@render children(view)}</div>
+		<div class="content">{@render children(view, store)}</div>
 	{/if}
 </PageContainer>
 

@@ -3,11 +3,10 @@ import '$lib/test-utils/dom';
 import '@testing-library/jest-dom/vitest';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
-import { tick } from 'svelte';
 import { ApiError } from '$lib/api/core';
 import { m } from '$lib/i18n';
 import type { FircStatus } from '$lib/modules/firc';
-import { fircStatus } from '$lib/modules/firc/fixtures.test-helper';
+import { fircStatus, flush, settingsRes } from '$lib/modules/firc/fixtures.test-helper';
 
 const h = vi.hoisted(() => ({
 	getStatus: vi.fn(),
@@ -18,6 +17,7 @@ const h = vi.hoisted(() => ({
 	upgrade: vi.fn(),
 	get: vi.fn(),
 	put: vi.fn(),
+	restart: vi.fn(),
 	goto: vi.fn(),
 }));
 vi.mock('$lib/modules/firc/api', async (orig) => ({
@@ -26,6 +26,7 @@ vi.mock('$lib/modules/firc/api', async (orig) => ({
 	disable: h.disable,
 	adopt: h.adopt,
 	giveBack: h.giveBack,
+	restart: h.restart,
 	install: h.install,
 	upgrade: h.upgrade,
 	v1: { get: h.get, put: h.put },
@@ -44,9 +45,6 @@ import type { Writable } from 'svelte/store';
 const address = location$ as unknown as Writable<{ url: URL }>;
 const goTo = (to: string) => address.set({ url: new URL(to, 'http://localhost') });
 
-async function flush() {
-	for (let i = 0; i < 30; i++) await tick();
-}
 async function open(status: FircStatus = fircStatus()) {
 	h.getStatus.mockResolvedValue(status);
 	const r = render(Page);
@@ -245,6 +243,24 @@ describe('страница маршрутизации FIRC', () => {
 		await open(fircStatus({ running: false }));
 		expect(groupsTab()).not.toHaveTextContent('2');
 		expect(h.get).not.toHaveBeenCalled();
+	});
+
+	// Мутации: не звать действие модуля; потерять правки при переходе между закладками.
+	it('settings: restarts through the module, the draft outlives a tab change', async () => {
+		h.get.mockImplementation(async (path: string) =>
+			path === '/system/settings' ? settingsRes({}, ['app.link']) : { groups: [], interfaces: [], tunnels: [] },
+		);
+		goTo('/engine/firc?tab=settings');
+		await open();
+		await press(screen.getByRole('button', { name: m.m_firc_restart() }));
+		expect(h.restart).toHaveBeenCalledOnce();
+		const url = () => screen.getByRole<HTMLInputElement>('textbox', { name: m.m_firc_set_check_url() });
+		await fireEvent.input(url(), { target: { value: 'http://other.test' } });
+		goTo('/engine/firc');
+		await flush();
+		goTo('/engine/firc?tab=settings');
+		await flush();
+		expect(url()).toHaveValue('http://other.test');
 	});
 
 	it('routing off: says so instead of an error', async () => {
