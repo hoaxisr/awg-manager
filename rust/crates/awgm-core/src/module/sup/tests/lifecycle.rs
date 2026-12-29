@@ -54,9 +54,11 @@ async fn module_pid_registered_while_alive() {
     x.expect("hello", Starting).await;
     let pid = x.up("hello").await;
     assert_eq!(x.m.pid("hello"), Some(pid));
+    assert_eq!(x.m.pids(), [("hello".parse::<ModuleName>().unwrap(), pid)]);
     x.say("hello", "0").await;
     x.expect("hello", Stopped).await;
     assert_eq!(x.m.pid("hello"), None);
+    assert_eq!(x.m.pids(), []);
     assert!(!alive(pid));
     x.fin().await;
 }

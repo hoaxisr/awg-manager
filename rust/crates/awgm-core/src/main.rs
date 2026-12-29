@@ -406,7 +406,12 @@ pub(crate) async fn serve_with(
             let ports = Ports::new(store.clone(), bus.clone(), ndms.clone(), modules.clone(), proc.clone(), tunnels.wans());
             let ports_task = ports.start(env.modules_read);
             let ingress = Ingress::new(ingress::ADDR, ingress::MAX_CONNS, modules.clone());
-            let stats = sys::stats::spawn(proc.clone(), under(&env.root, sys::stats::THERMAL), bus.clone(), ndms.ifaces().clone());
+            let (run_dir, running_modules) = (run.clone(), modules.clone());
+            let procs = move || sys::memory::Procs {
+                supervisor: run::supervised(&run_dir).unwrap_or(false).then(|| std::os::unix::process::parent_id() as i32),
+                modules: running_modules.pids(),
+            };
+            let stats = sys::stats::spawn(proc.clone(), under(&env.root, sys::stats::THERMAL), bus.clone(), ndms.ifaces().clone(), procs);
             let traffic = tunnel::traffic::spawn(w, unix_now);
             let nginx = Nginx::new(env.root, run.clone(), Arc::new(SysRunner { timeout: EXEC_TIMEOUT }));
             let publications = Publications::new(store.clone(), bus.clone(), ndms.clone(), modules.clone(), publications::Cfg { proc, ingress: ingress.clone(), nginx, fixed });
