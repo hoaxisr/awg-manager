@@ -16,6 +16,7 @@ pub(super) struct Ix {
     pub(super) m: Modules,
     pub(super) ex: Exclusive,
     pub(super) inst: Installer,
+    pub(super) access: crate::auth::access::Access,
     pub(super) app: axum::Router,
     pub(super) tap: mpsc::UnboundedReceiver<Arc<Event>>,
     /// Счёт подъёмов WAN.
@@ -179,12 +180,13 @@ pub(super) async fn ix_of(catalog: Catalog, start: fn(Ctx, watch::Receiver<u64>)
     let p = Paths { run: d.join("run"), data: d.join("data"), fetch: d.join("awgm-fetch") };
     let m = crate::module::spawn(reg, p, w.bus.clone(), Some(t.clone()), Boot::Run);
     let cfg = Cfg { modules: d.join("mods"), ndm: d.join("ndm"), data: d.join("data"), catalog: Arc::new(catalog), fetch: d.join("awgm-fetch"), space };
-    let app = crate::testutil::app(&w, &d, t, m.clone(), crate::testutil::access(&w, &d));
+    let access = crate::testutil::access(&w, &d);
+    let app = crate::testutil::app(&w, &d, t, m.clone(), access.clone());
     let wan = watch::channel(0).0;
     let inst = start(Ctx { cfg, modules: m.clone(), exclusive: ex.clone(), ports: app.ports.clone(), publications: app.publications.clone(), ndms: w.ndms.clone(), bus: w.bus.clone() }, wan.subscribe());
     let app = http::router(App { exclusive: ex.clone(), installer: inst.clone(), ..app });
     crate::log::take_lines();
-    Ix { f, d, w, m, ex, inst, app, tap, wan, _fifos: fifos, _hooks: hooks }
+    Ix { f, d, w, m, ex, inst, access, app, tap, wan, _fifos: fifos, _hooks: hooks }
 }
 
 impl Ix {

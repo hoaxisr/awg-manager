@@ -325,6 +325,25 @@ describe('refusal', () => {
 		expect(note).toMatch(/^Нужно 9 МБ, свободно 6 МБ\./);
 	});
 
+	it('explains file upload refusals separately from link refusals', () => {
+		const bad = new ApiError('invalid_body', 'пустое тело', 400);
+		expect(failure(refusal(bad, title, 'file').error)).toEqual({
+			reason: 'файл не подходит, нужен архив .tar.zst',
+			details: 'пустое тело',
+		});
+		expect(failure(refusal(bad, title).error).reason).toBe('ссылка не подходит, нужен адрес https://');
+
+		const big = new ApiError('body_too_large', 'больше 64 МиБ', 413);
+		expect(failure(refusal(big, title, 'file').error)).toEqual({
+			reason: 'файл больше 64 МБ',
+			details: 'больше 64 МиБ',
+		});
+
+		locale.set('en');
+		expect(failure(refusal(bad, title, 'file').error).reason).toBe('the file is not suitable, a .tar.zst archive is needed');
+		expect(failure(refusal(big, title, 'file').error).reason).toBe('the file exceeds 64 MB');
+	});
+
 	it('passes the rest as is', () => {
 		expect(failure(refusal({ code: 'frobnicated', message: 'идёт другая' }, title).error)).toEqual({ reason: 'идёт другая' });
 		const lost = new TypeError('Failed to fetch');

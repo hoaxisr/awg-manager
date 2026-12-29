@@ -59,12 +59,18 @@ export async function coreFetch<T>(path: string, init: CoreInit = {}): Promise<T
 	const sentIn = generation;
 	// Вопросы о самом входе его конец не отменяет: по ним форма узнаёт, что показать.
 	const life = path.startsWith('/api/auth/') ? undefined : inFlight.signal;
+	const payload =
+		body === undefined
+			? {}
+			: body instanceof Blob
+				? { headers: { 'Content-Type': 'application/octet-stream' }, body }
+				: { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) };
 	const res = await fetch(path, {
 		method,
 		credentials: 'same-origin',
 		signal: signal && life ? AbortSignal.any([signal, life]) : (signal ?? life),
 		keepalive,
-		...(body === undefined ? {} : { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }),
+		...payload,
 	});
 	// «Сколько прошло» считается по часам роутера.
 	noteServerDate(res.headers.get('date'));

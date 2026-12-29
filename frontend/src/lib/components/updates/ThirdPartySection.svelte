@@ -1,16 +1,19 @@
-<!-- Сторонний компонент: ссылка → что скачано → установка. Скачанное ядро держит до подтверждения. -->
+<!-- Сторонний компонент: ссылка или файл → что получено → установка. Архив ядро держит до подтверждения. -->
 <script lang="ts">
-	import { onMount, tick } from 'svelte';
+	import { onDestroy, onMount, tick } from 'svelte';
 	import { cancelPending, confirmThirdParty, probeThirdParty, type Pending } from '$lib/api/coreModules';
 	import { locale, m } from '$lib/i18n';
 	import { LoadingSpinner, SaveError } from '$lib/components/layout';
 	import { Button, Input } from '$lib/components/ui';
+	import { formatBytes } from '$lib/utils/format';
 	import type { ComponentsState } from './componentsState.svelte';
 	import { Request } from '$lib/utils/request.svelte';
-	import EngineSwapConfirm from './EngineSwapConfirm.svelte';
-	import { engineText, pendingSwap, type Swap } from './replace';
-	import ThirdPartyDetails from './ThirdPartyDetails.svelte';
-	import { failures, progressText, refusal, thirdFailureTitle, titleOf } from './view';
+	import type { Swap } from './replace';
+	import ThirdPartyDropZone from './ThirdPartyDropZone.svelte';
+	import ThirdPartyFilePick from './ThirdPartyFilePick.svelte';
+	import ThirdPartyPending from './ThirdPartyPending.svelte';
+	import { ThirdPartyUpload } from './thirdPartyUpload.svelte';
+	import { failures, progressText, refusal, THIRD_ARCHIVE_MAX_BYTES, thirdFailureTitle, titleOf } from './view';
 
 	interface Props {
 		state: ComponentsState;
@@ -27,11 +30,6 @@
 	const pending = $derived(catalog?.pending ?? null);
 
 	const title = (name: string) => (catalog ? titleOf(name, components.list ?? [], catalog, locale.current) : name);
-	const swap = $derived(catalog && pending ? pendingSwap(pending, components.list ?? [], catalog) : null);
-	/** Замена, о которой спрашивают. */
-	let asking = $state.raw<Swap | null>(null);
-	const engine = $derived(catalog && pending ? engineText(pending, components.list ?? [], catalog, locale.current) : null);
-	const names = (all: string[]) => all.map(title).join(', ');
 
 	/** Кого обновляли, пока окно открыто: отказ установленного ядро кладёт к отказам компонентов, а не в `probeError`. */
 	let updating = $state<string | null>(null);
@@ -47,6 +45,13 @@
 
 	let url = $state('');
 	const request = new Request();
+	const uploader = new ThirdPartyUpload();
+	let errorAbout = $state<'own' | 'file'>('own');
+
+	const maxArchiveSize = $derived(formatBytes(THIRD_ARCHIVE_MAX_BYTES, 0));
+	const canUpload = $derived(!probing && !pending && !uploader.uploading && !request.busy && operation === null);
+
+	onDestroy(() => uploader.dispose());
 
 	/** Занято, пока ответ не виден на странице: до перечитывания показано прежнее. */
 	function send(call: () => Promise<unknown>): Promise<boolean> {
@@ -64,6 +69,7 @@
 	async function check(link: string, sent?: () => void): Promise<void> {
 		if (!link || operation) return;
 		updating = null;
+		errorAbout = 'own';
 		await send(async () => {
 			await probeThirdParty(link);
 			sent?.();
@@ -76,8 +82,19 @@
 		await check(url, () => (url = ''));
 	}
 
+	async function uploadFile(file: File): Promise<void> {
+		if (!canUpload) return;
+		updating = null;
+		errorAbout = 'file';
+		await uploader.start(file, {
+			maxLabel: maxArchiveSize,
+			run: send,
+			onError: (err) => (request.error = err),
+		});
+	}
+
 	async function confirm({ name, sha256 }: Pending, swap: Swap | null): Promise<void> {
-		asking = null;
+		errorAbout = 'own';
 		const done = await send(async () => {
 			await confirmThirdParty(sha256, swap?.old);
 			updating = name;
@@ -86,19 +103,35 @@
 		if (done) onconfirmed();
 	}
 
-	let section: HTMLElement;
+	let section = $state<HTMLElement>();
 	// Окно открыли ради идущей загрузки или скачанного — а раздел внизу.
 	onMount(() => {
 		// После tick: до него окно ещё переезжает в <body>, а переезд сбрасывает прокрутку.
-		if (probing || pending) void tick().then(() => section.scrollIntoView({ block: 'start' }));
+		if (probing || pending) void tick().then(() => section?.scrollIntoView({ block: 'start' }));
 	});
 </script>
 
-<section class="third" bind:this={section}>
+<ThirdPartyDropZone
+	label={m.components_third_title()}
+	enabled={canUpload}
+	maxLabel={maxArchiveSize}
+	ondropfile={(file) => void uploadFile(file)}
+	bind:element={section}
+>
 	<h3 class="kv-title">{m.components_third_title()}</h3>
 	<p class="kv-desc">{m.components_third_desc()}</p>
 
-	{#if probing}
+	{#if uploader.uploading}
+		<p class="loading" aria-live="polite">
+			<LoadingSpinner size="sm" />
+			<span>{m.components_third_uploading()}</span>
+		</p>
+		<div class="kv-actions">
+			<Button variant="secondary" size="md" onclick={() => uploader.cancel(() => components.reload())}>
+				{m.components_third_cancel()}
+			</Button>
+		</div>
+	{:else if probing}
 		<p class="loading">
 			<LoadingSpinner size="sm" />
 			<span>{components.progress ? progressText(components.progress) : m.components_third_probing()}</span>
@@ -108,30 +141,17 @@
 				{m.components_third_cancel()}
 			</Button>
 		</div>
-	{:else if pending}
-		<ThirdPartyDetails {pending} {title} {engine} />
-		{#if pending.same}
-			<p class="note">{m.components_third_same()}</p>
-		{:else}
-			{#if pending.missing.length}
-				<p class="field-callout-warn">{m.components_third_missing({ names: names(pending.missing) })}</p>
-			{/if}
-			<p class="field-callout-warn">{m.components_third_warning()}</p>
-		{/if}
-		<div class="kv-actions">
-			{#if !pending.same}
-				<Button
-					variant="primary"
-					size="md"
-					loading={request.busy}
-					disabled={operation !== null}
-					onclick={() => (swap ? (asking = swap) : void confirm(pending, null))}>{m.components_third_install()}</Button
-				>
-			{/if}
-			<Button variant="secondary" size="md" disabled={request.busy} onclick={() => void send(cancelPending)}>
-				{m.components_third_cancel()}
-			</Button>
-		</div>
+	{:else if pending && catalog}
+		<ThirdPartyPending
+			{pending}
+			list={components.list ?? []}
+			{catalog}
+			{title}
+			busy={request.busy}
+			operating={operation !== null}
+			onconfirm={(p, s) => void confirm(p, s)}
+			oncancel={() => void send(cancelPending)}
+		/>
 	{:else}
 		{#each listed as e (e.name)}
 			<div class="listed">
@@ -164,31 +184,17 @@
 				{m.common_check()}
 			</Button>
 		</form>
+		<ThirdPartyFilePick disabled={request.busy || operation !== null} maxLabel={maxArchiveSize} onpick={(file) => void uploadFile(file)} />
 		{#if failed && !request.error}
 			<div class="error"><SaveError title={failed.title} {...refusal(failed.error, title, 'third')} /></div>
 		{/if}
 	{/if}
 	{#if request.error}
-		<div class="error"><SaveError title={m.failure_not_done()} {...refusal(request.error, title)} /></div>
+		<div class="error"><SaveError title={m.failure_not_done()} {...refusal(request.error, title, errorAbout)} /></div>
 	{/if}
-</section>
-
-{#if asking && pending}
-	<EngineSwapConfirm
-		swap={asking}
-		title={(name) => (name === pending.name ? pending.title[locale.current] : title(name))}
-		onconfirm={() => void confirm(pending, asking)}
-		onclose={() => (asking = null)}
-	/>
-{/if}
+</ThirdPartyDropZone>
 
 <style>
-	/* Снизу вместе с отступом окна — как по бокам: футера у окна нет. */
-	.third {
-		margin-top: 32px;
-		padding-bottom: 16px;
-	}
-
 	.listed {
 		display: grid;
 		grid-template-columns: minmax(0, 1fr) auto;
@@ -226,16 +232,6 @@
 		gap: 8px;
 		margin: 14px 0 0;
 		font-size: 14px;
-	}
-
-	.note {
-		margin: 12px 0 0;
-		font-size: 14px;
-	}
-
-	.field-callout-warn {
-		margin-top: 12px;
-		font-size: 13px;
 	}
 
 	.kv-actions {

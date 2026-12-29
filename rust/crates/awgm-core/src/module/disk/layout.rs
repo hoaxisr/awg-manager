@@ -2,20 +2,33 @@
 
 use super::*;
 
-/// Каталоги `modules` и `<имя>/`, 0755 (П4). Блокирующее.
-pub(in crate::module) fn make_home(modules: &Path, home: &Path) -> io::Result<()> {
-    for (d, up) in [(modules, modules.parent()), (home, Some(modules))] {
-        match std::fs::create_dir(d) {
-            Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
-            Err(e) => return Err(at(d, e)),
-            Ok(()) => {
-                // `mkdir` режется umask.
-                std::fs::set_permissions(d, std::fs::Permissions::from_mode(0o755)).map_err(|e| at(d, e))?;
-                up.map_or(Ok(()), sync_dir)?;
-            }
+fn ensure_dir(d: &Path, up: Option<&Path>) -> io::Result<()> {
+    match std::fs::create_dir(d) {
+        Err(e) if e.kind() == ErrorKind::AlreadyExists => Ok(()),
+        Err(e) => Err(at(d, e)),
+        Ok(()) => {
+            // `mkdir` режется umask.
+            std::fs::set_permissions(d, std::fs::Permissions::from_mode(0o755)).map_err(|e| at(d, e))?;
+            up.map_or(Ok(()), sync_dir)
         }
     }
-    Ok(())
+}
+
+/// Каталоги `modules` и `<имя>/`, 0755 (П4). Блокирующее.
+pub(in crate::module) fn make_home(modules: &Path, home: &Path) -> io::Result<()> {
+    ensure_dir(modules, modules.parent())?;
+    ensure_dir(home, Some(modules))
+}
+
+/// Файл для потоковой загрузки стороннего архива (в каталоге модулей, рядом с `.staging`).
+/// Блокирующее.
+pub(crate) fn create_upload(modules: &Path, path: &Path) -> io::Result<std::fs::File> {
+    ensure_dir(modules, modules.parent())?;
+    match std::fs::remove_file(path) {
+        Err(e) if e.kind() != ErrorKind::NotFound => return Err(at(path, e)),
+        _ => {}
+    }
+    std::fs::File::options().write(true).create_new(true).mode(0o600).open(path).map_err(|e| at(path, e))
 }
 
 pub(super) fn sync_dir(d: &Path) -> io::Result<()> {

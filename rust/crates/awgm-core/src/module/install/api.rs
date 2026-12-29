@@ -14,9 +14,9 @@ impl Installer {
             return Err(FLAG);
         }
         if let Some(m) = list.iter().find(|m| m.name.as_str() == name && m.name.is_third_party()) {
-            let from = if m.broken() { None } else { origin(&x.root, &m.name).await };
-            let from = from.ok_or(Refused::NoOrigin)?;
-            return self.look(from.url, Some(m.name.clone()));
+            let from = if m.broken() { None } else { origin(&x.root, &m.name).await.and_then(|o| o.url) };
+            let url = from.ok_or(Refused::NoOrigin)?;
+            return self.look(url, Some(m.name.clone()));
         }
         let name = &x.catalog.get(name).ok_or(Refused::NotFound)?.name;
         let todo = plan(&x.catalog, &list, std::slice::from_ref(name));
@@ -88,7 +88,7 @@ impl Installer {
             (v.operation, v.pending, v.probe_error) = (Some((name.clone(), "probe")), None, None);
             let (tx, stop) = watch::channel(());
             h.probe = Some(tx);
-            Ok(Op::Probe { url, name, stop })
+            Ok(Op::Probe { source: ProbeSource::Url(url), name, stop })
         })
     }
 
@@ -132,7 +132,7 @@ impl Installer {
         self.dismiss();
         let x = &self.0;
         let (tx, done) = oneshot::channel();
-        let probing = {
+        let (probing, uploading) = {
             let mut hand = lock(&x.hand);
             let Some(h) = &mut *hand else { return };
             let mut v = lock(&x.view);
@@ -141,10 +141,14 @@ impl Installer {
                 return;
             }
             h.probe = None;
+            let uploading = h.upload.take();
             let _ = h.tx.send(Op::Cancel(tx));
-            probing
+            (probing, uploading)
         };
         x.bus.publish(changed("cancelled"));
+        if let Some(u) = uploading {
+            let _ = u.await;
+        }
         if probing {
             let _ = done.await;
         }

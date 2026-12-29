@@ -39,7 +39,8 @@ struct PendingOut<'a> {
     author: Option<&'a str>,
     version: &'a str,
     title: &'a L10n,
-    source: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    source: Option<&'a str>,
     sha256: &'a str,
     capabilities: &'a [Capability],
     public: &'a [String],
@@ -67,7 +68,7 @@ fn pending_out<'a>(p: &'a Pending, mods: &Modules, ubifs: bool) -> PendingOut<'a
         author: m.author.as_deref(),
         version: &m.version,
         title: &m.title,
-        source: install::shown(&p.url),
+        source: p.url.as_deref().map(install::shown),
         sha256: &p.sha256,
         capabilities: &m.capabilities,
         public: &m.public,

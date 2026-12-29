@@ -130,8 +130,8 @@ pub struct ThirdFailure {
 #[derive(Clone)]
 pub struct Pending {
     pub manifest: Arc<Manifest>,
-    /// Целиком; наружу — только `shown`.
-    pub url: String,
+    /// Целиком; наружу — только `shown`. `None` — архив загружен из локального файла.
+    pub url: Option<String>,
     pub sha256: String,
     pub size: u64,
     pub unpacked_size: u64,

@@ -2,12 +2,14 @@ import { fireEvent, render, screen } from '@testing-library/svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CatalogView, ModuleRow } from '$lib/api/coreModules';
 import { ApiError } from '$lib/api/core';
+import { locale } from '$lib/i18n';
 import { both, catalog, entry, external, pending, row, SHA, single } from './fixtures.test-helper';
 
 const api = vi.hoisted(() => ({
 	listModules: vi.fn(),
 	getCatalog: vi.fn(),
 	probeThirdParty: vi.fn(),
+	probeThirdPartyFile: vi.fn(),
 	confirmThirdParty: vi.fn(),
 	cancelPending: vi.fn(),
 }));
@@ -44,9 +46,10 @@ async function check(link = LINK) {
 
 beforeEach(() => {
 	Element.prototype.scrollIntoView = scrolled;
-	for (const fn of [api.probeThirdParty, api.confirmThirdParty, api.cancelPending]) fn.mockResolvedValue(undefined);
+	for (const fn of [api.probeThirdParty, api.probeThirdPartyFile, api.confirmThirdParty, api.cancelPending]) fn.mockResolvedValue(undefined);
 });
 afterEach(() => {
+	locale.set('ru');
 	scrolled.mockReset();
 	Object.values(api).forEach((fn) => fn.mockReset());
 });
@@ -269,5 +272,151 @@ describe('скачанное', () => {
 		await settled();
 		expect(api.cancelPending).toHaveBeenCalledOnce();
 		expect(field()).toBeTruthy();
+	});
+
+	it('local file preview shows local source and confirms without url', async () => {
+		const { onconfirmed } = await show({ pending: pending({ source: undefined }) });
+		expect(value('Источник')).toBe('Локальный файл');
+		await fireEvent.click(button('Установить'));
+		expect(api.confirmThirdParty).toHaveBeenCalledExactlyOnceWith(SHA, undefined);
+		await settled();
+		expect(onconfirmed).toHaveBeenCalledOnce();
+	});
+
+	it('local file engine swap confirms with replaced engine and no url', async () => {
+		const shoes = row('shoes', { title: both('Движок прокси'), exclusive: { group: 'routing', holder: 'shoes' } });
+		const { onconfirmed } = await show(
+			{ pending: pending({ source: undefined, exclusive: { group: 'routing', locks: [] } }) },
+			[shoes],
+		);
+		expect(value('Источник')).toBe('Локальный файл');
+		await fireEvent.click(button('Установить'));
+		await settled();
+		await fireEvent.click(button('Заменить'));
+		expect(api.confirmThirdParty).toHaveBeenCalledExactlyOnceWith(SHA, 'shoes');
+		await settled();
+		expect(onconfirmed).toHaveBeenCalledOnce();
+	});
+});
+
+describe('локальный файл', () => {
+	const fileInput = () => screen.getByTestId<HTMLInputElement>('third-party-file');
+	const archive = (bytes = [0x28, 0xb5, 0x2f, 0xfd], name = 'x-foo.tar.zst') =>
+		new File([new Uint8Array(bytes)], name, { type: 'application/zstd' });
+	const oversized = () => {
+		const file = archive([1]);
+		Object.defineProperty(file, 'size', { value: 64 * MIB + 1 });
+		return file;
+	};
+
+	it('picking a file uploads raw archive and transitions to pending preview', async () => {
+		await show();
+		const clickSpy = vi.spyOn(fileInput(), 'click');
+		await fireEvent.click(button('Установить из файла'));
+		expect(clickSpy).toHaveBeenCalledOnce();
+
+		const f = archive();
+		answer({ pending: pending({ source: undefined }) });
+		await fireEvent.change(fileInput(), { target: { files: [f] } });
+		await settled();
+
+		expect(api.probeThirdPartyFile).toHaveBeenCalledOnce();
+		expect(api.probeThirdPartyFile.mock.calls[0][0]).toBe(f);
+		expect(api.probeThirdPartyFile.mock.calls[0][1]).toBeInstanceOf(AbortSignal);
+		expect(value('Источник')).toBe('Локальный файл');
+		expect(value('SHA-256')).toBe(SHA);
+	});
+
+	it('drag-and-drop shows overlay and uploads dropped file', async () => {
+		await show();
+		const section = screen.getByRole('region', { name: 'Сторонний компонент' });
+		const f = archive();
+		const dataTransfer = { types: ['Files'], files: [f] };
+
+		await fireEvent.dragEnter(section, { dataTransfer });
+		expect(screen.getByText('Отпустите архив .tar.zst')).toBeTruthy();
+
+		// Вложенный dragenter/dragleave не снимает подсветку.
+		await fireEvent.dragEnter(section, { dataTransfer });
+		await fireEvent.dragLeave(section, { dataTransfer });
+		expect(screen.getByText('Отпустите архив .tar.zst')).toBeTruthy();
+
+		answer({ operation: single(null, 'probe') });
+		await fireEvent.drop(section, { dataTransfer });
+		await settled();
+
+		expect(screen.queryByText('Отпустите архив .tar.zst')).toBeNull();
+		expect(api.probeThirdPartyFile).toHaveBeenCalledOnce();
+		expect(api.probeThirdPartyFile.mock.calls[0][0]).toBe(f);
+	});
+
+	it('rejects empty and oversized files before calling the core', async () => {
+		await show();
+		await fireEvent.change(fileInput(), { target: { files: [archive([])] } });
+		expect(api.probeThirdPartyFile).not.toHaveBeenCalled();
+		expect(screen.getByRole('alert').textContent).toContain('Не выполнено: файл пустой');
+
+		await fireEvent.change(fileInput(), { target: { files: [oversized()] } });
+		expect(api.probeThirdPartyFile).not.toHaveBeenCalled();
+		expect(screen.getByRole('alert').textContent).toContain('Не выполнено: файл больше 64 МБ');
+	});
+
+	it('shows file-specific refusal on 400 invalid_body and 413 body_too_large', async () => {
+		await show();
+		api.probeThirdPartyFile.mockRejectedValueOnce(new ApiError('invalid_body', 'пустое тело', 400));
+		await fireEvent.change(fileInput(), { target: { files: [archive()] } });
+		await settled();
+		expect(screen.getByRole('alert').textContent).toContain('Не выполнено: файл не подходит, нужен архив .tar.zst');
+		expect(screen.getByRole('alert').textContent).not.toContain('https://');
+
+		api.probeThirdPartyFile.mockRejectedValueOnce(new ApiError('body_too_large', 'лимит 64 МиБ', 413));
+		await fireEvent.change(fileInput(), { target: { files: [archive()] } });
+		await settled();
+		expect(screen.getByRole('alert').textContent).toContain('Не выполнено: файл больше 64 МБ');
+	});
+
+	it('shows uploading state and cancels cleanly without an error', async () => {
+		await show();
+		let aborted = false;
+		api.probeThirdPartyFile.mockImplementationOnce(
+			(_file: Blob, signal?: AbortSignal) =>
+				new Promise((_resolve, reject) => {
+					signal?.addEventListener('abort', () => {
+						aborted = true;
+						reject(new DOMException('Aborted', 'AbortError'));
+					});
+				}),
+		);
+
+		await fireEvent.change(fileInput(), { target: { files: [archive()] } });
+		expect(screen.getByText('Загружается файл…')).toBeTruthy();
+
+		await fireEvent.click(button('Отменить'));
+		await settled();
+
+		expect(aborted).toBe(true);
+		expect(api.cancelPending).toHaveBeenCalledOnce();
+		expect(screen.queryByRole('alert')).toBeNull();
+		expect(button('Установить из файла')).toBeTruthy();
+	});
+
+	it('is locked while another operation runs and ignores drops', async () => {
+		await show({ operation: single('firc', 'install') });
+		expect(button('Установить из файла').disabled).toBe(true);
+		const section = screen.getByRole('region', { name: 'Сторонний компонент' });
+		const f = archive();
+		await fireEvent.drop(section, { dataTransfer: { types: ['Files'], files: [f] } });
+		await settled();
+		expect(api.probeThirdPartyFile).not.toHaveBeenCalled();
+	});
+
+	it('renders English labels for file upload and local source', async () => {
+		locale.set('en');
+		await show();
+		expect(button('Install from file')).toBeTruthy();
+		expect(screen.getByText('.tar.zst archive up to 64 MB. You can also drag and drop a file here.')).toBeTruthy();
+
+		await fireEvent.change(fileInput(), { target: { files: [archive([])] } });
+		expect(screen.getByRole('alert').textContent).toContain('the file is empty');
 	});
 });
