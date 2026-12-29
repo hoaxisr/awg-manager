@@ -6,16 +6,14 @@ import { m } from '$lib/i18n';
 import { fircStatus, flush, live, node, tunnel } from '$lib/modules/firc/fixtures.test-helper';
 
 const h = vi.hoisted(() => ({ getStatus: vi.fn(), get: vi.fn(), put: vi.fn(), post: vi.fn(), id: 's' }));
-vi.mock('$lib/modules/firc/api', async (orig) => ({
-	...(await orig<typeof import('$lib/modules/firc/api')>()),
-	getStatus: h.getStatus,
-	v1: { get: h.get, put: h.put, post: h.post },
-}));
+vi.mock('$lib/modules/firc/api', async (orig) =>
+	(await import('$lib/modules/firc/fixtures.test-helper')).mockApi(orig, h),
+);
 vi.mock('$lib/api/tunnels', () => ({ list: async () => [] }));
 vi.mock('$app/navigation', () => ({ goto: vi.fn(), beforeNavigate: vi.fn(), afterNavigate: vi.fn() }));
 vi.mock('$app/stores', async () => {
 	const { readable } = await import('svelte/store');
-	return { page: readable(null, (set) => set({ params: { id: h.id }, url: new URL('http://localhost/') })) };
+	return { page: readable<unknown>(null, (set) => set({ params: { id: h.id }, url: new URL('http://localhost/') })) };
 });
 
 import Page from './+page.svelte';

@@ -2497,7 +2497,6 @@
 	"m_firc_list_6h": "Раз в 6 часов",
 	"m_firc_list_daily": "Раз в сутки",
 	"m_firc_list_weekly": "Раз в неделю",
-	"m_proxy_ms": "{ms} мс",
 	"m_proxy_mbps": "{mbps} Мбит/с",
 	"m_firc_state_stopped": "Остановлен",
 	"m_firc_stopped_title": "FIRC остановлен на роутере.",

@@ -110,18 +110,4 @@
 	i.bad {
 		background: var(--color-error);
 	}
-
-	small {
-		display: block;
-		font-size: 13px;
-		color: var(--color-text-muted);
-	}
-
-	small.warn {
-		color: var(--color-warning);
-	}
-
-	small.bad {
-		color: var(--color-error);
-	}
 </style>

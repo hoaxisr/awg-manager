@@ -33,6 +33,13 @@
 		tried = true;
 		if (!check?.(kind, value)) ondone(kind, value);
 	}
+
+	/** Другой вид — другое поле: прежний ввод не переносится. */
+	function pickKind(next: typeof kind) {
+		kind = next;
+		value = '';
+		tried = false;
+	}
 </script>
 
 <EditDrawer {title} ready={value.trim() !== ''} touched={touched || value !== from.value} ondone={done} {onclose}>
@@ -40,11 +47,7 @@
 		{kind}
 		{value}
 		fixed={source !== null}
-		onkind={(next) => {
-			kind = next;
-			value = '';
-			tried = false;
-		}}
+		onkind={pickKind}
 		onvalue={(v) => (value = v)}
 	/>
 	{#if problem}<Notice tone="error">{problem}</Notice>{/if}

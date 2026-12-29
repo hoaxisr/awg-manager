@@ -2433,7 +2433,6 @@
 	"m_firc_list_6h": "Every 6 hours",
 	"m_firc_list_daily": "Once a day",
 	"m_firc_list_weekly": "Once a week",
-	"m_proxy_ms": "{ms} ms",
 	"m_proxy_mbps": "{mbps} Mbit/s",
 	"m_firc_state_stopped": "Stopped",
 	"m_firc_stopped_title": "FIRC is stopped on the router.",

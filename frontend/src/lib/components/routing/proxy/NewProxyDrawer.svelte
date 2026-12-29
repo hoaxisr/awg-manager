@@ -42,6 +42,13 @@
 		tried = true;
 		if (!check?.(draft)) onsave(draft);
 	}
+
+	/** Другой вид — другое поле: прежний ввод не переносится. */
+	function pickKind(next: typeof kind) {
+		kind = next;
+		value = '';
+		tried = false;
+	}
 </script>
 
 <EditDrawer
@@ -56,11 +63,7 @@
 	<SourceFields
 		{kind}
 		{value}
-		onkind={(next) => {
-			kind = next;
-			value = '';
-			tried = false;
-		}}
+		onkind={pickKind}
 		onvalue={(v) => (value = v)}
 	/>
 	{#if problem}<Notice tone="error">{problem}</Notice>{/if}

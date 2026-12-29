@@ -114,3 +114,8 @@ export const catalog = (): Catalog => ({
 		{ id: 'hoaxisr', url: 'https://h.example/srs/{}.srs', names: ['netflix', 'youtube', 'rkn'] },
 	],
 });
+
+/** Подмена `api` модуля: статус и `v1` из `vi.hoisted` теста. */
+export async function mockApi(orig: () => Promise<unknown>, h: { getStatus: unknown; get: unknown; put: unknown; post: unknown }) {
+	return { ...((await orig()) as object), getStatus: h.getStatus, v1: { get: h.get, put: h.put, post: h.post } };
+}

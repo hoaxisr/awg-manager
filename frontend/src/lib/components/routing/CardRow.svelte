@@ -56,17 +56,17 @@
 		opacity: 0.55;
 	}
 
-	small {
+	.text :global(small) {
 		display: block;
 		font-size: 13px;
 		color: var(--color-text-muted);
 	}
 
-	small.warn {
+	.text :global(small.warn) {
 		color: var(--color-warning);
 	}
 
-	small.bad {
+	.text :global(small.bad) {
 		color: var(--color-error);
 	}
 </style>
