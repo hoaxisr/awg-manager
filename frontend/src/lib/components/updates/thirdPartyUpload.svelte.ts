@@ -1,7 +1,18 @@
 // Загрузка локального архива стороннего компонента: проверка размера, отправка и отмена.
-import { cancelPending, probeThirdPartyFile } from '$lib/api/coreModules';
+import { cancelPending, probeThirdPartyFile, THIRD_ARCHIVE_MAX_BYTES } from '$lib/api/coreModules';
 import { m } from '$lib/i18n';
-import { THIRD_ARCHIVE_MAX_BYTES } from './view';
+
+export const ARCHIVE_ACCEPT = '.tar.zst,.zst,application/zstd,application/octet-stream';
+
+/** Файл, выбранный вне окна («Обновить из файла»): его забирает раздел сторонних, когда откроется. */
+let handed: File | null = null;
+export const handOver = (file: File): void => void (handed = file);
+export const hasHanded = (): boolean => handed !== null;
+export function takeHanded(): File | null {
+	const file = handed;
+	handed = null;
+	return file;
+}
 
 export interface UploadHooks {
 	maxLabel: string;
@@ -40,13 +51,15 @@ export class ThirdPartyUpload {
 		}
 	}
 
-	cancel(reload: () => Promise<void>): void {
+	cancel(reload: () => Promise<void>, onError: (error: unknown) => void): void {
 		const ac = this.#abort;
+		// Второе нажатие: отмена уже ушла.
+		if (!ac) return;
 		this.#abort = null;
-		ac?.abort();
+		ac.abort();
 		// На случай, если ядро уже успело принять поток или начать распаковку.
 		void cancelPending()
-			.catch(() => {})
+			.catch(onError)
 			.finally(() => void reload());
 	}
 

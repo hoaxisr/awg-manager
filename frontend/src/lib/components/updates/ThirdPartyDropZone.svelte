@@ -36,6 +36,14 @@
 		if (enabled && hasFiles(e)) e.preventDefault();
 	}
 
+	/** Файл мимо области браузер открыл бы вместо панели: пока раздел на экране, окно этого не даёт. */
+	function stray(e: DragEvent): void {
+		// Своя область уже ответила.
+		if (e.defaultPrevented || !hasFiles(e)) return;
+		e.preventDefault();
+		if (e.type === 'dragover' && e.dataTransfer) e.dataTransfer.dropEffect = 'none';
+	}
+
 	function drop(e: DragEvent): void {
 		depth = 0;
 		if (!enabled || !hasFiles(e)) return;
@@ -44,6 +52,8 @@
 		if (file) ondropfile(file);
 	}
 </script>
+
+<svelte:window ondragover={stray} ondrop={stray} />
 
 <div
 	class="third"
@@ -76,12 +86,14 @@
 	.drop-overlay {
 		position: absolute;
 		inset: -8px;
+		/* Подпись поля ссылки сама поднята над соседями. */
+		z-index: 2;
 		display: grid;
 		place-content: center;
 		gap: 4px;
 		padding: 16px;
 		text-align: center;
-		background: color-mix(in srgb, var(--color-bg-primary) 88%, transparent);
+		background: color-mix(in srgb, var(--color-bg-primary) 96%, transparent);
 		border: 2px dashed var(--color-accent);
 		border-radius: var(--radius);
 		pointer-events: none;

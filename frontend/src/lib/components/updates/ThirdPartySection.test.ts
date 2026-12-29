@@ -13,10 +13,11 @@ const api = vi.hoisted(() => ({
 	confirmThirdParty: vi.fn(),
 	cancelPending: vi.fn(),
 }));
-vi.mock('$lib/api/coreModules', () => api);
+vi.mock('$lib/api/coreModules', async (real) => ({ ...(await real()), ...api }));
 
 import { ComponentsState } from './componentsState.svelte';
 import ThirdPartySection from './ThirdPartySection.svelte';
+import { handOver, hasHanded } from './thirdPartyUpload.svelte';
 
 const MIB = 1024 * 1024;
 const scrolled = vi.fn();
@@ -418,5 +419,66 @@ describe('локальный файл', () => {
 
 		await fireEvent.change(fileInput(), { target: { files: [archive([])] } });
 		expect(screen.getByRole('alert').textContent).toContain('the file is empty');
+	});
+
+	it('keeps a stray file from leaving the page, without uploading it', async () => {
+		const files = { types: ['Files'], files: [archive()], dropEffect: 'copy' };
+		await show({ operation: single('firc', 'install') });
+		// `fireEvent` отдаёт `false`, когда умолчание браузера отменено.
+		expect(await fireEvent.dragOver(document.body, { dataTransfer: files })).toBe(false);
+		expect(files.dropEffect).toBe('none');
+		expect(await fireEvent.drop(document.body, { dataTransfer: files })).toBe(false);
+		expect(await fireEvent.drop(screen.getByRole('region'), { dataTransfer: files })).toBe(false);
+		expect(api.probeThirdPartyFile).not.toHaveBeenCalled();
+		// Не файл (ссылка, выделенный текст) — не наше дело.
+		expect(await fireEvent.drop(document.body, { dataTransfer: { types: ['text/plain'], files: [] } })).toBe(true);
+	});
+
+	it('the zone itself accepts the drag', async () => {
+		await show();
+		const files = { types: ['Files'], files: [archive()], dropEffect: 'copy' };
+		expect(await fireEvent.dragOver(screen.getByRole('region'), { dataTransfer: files })).toBe(false);
+		expect(files.dropEffect).toBe('copy');
+	});
+
+	it('a failed cancel is shown, and a second press sends nothing', async () => {
+		const { state } = await show();
+		api.probeThirdPartyFile.mockImplementationOnce(
+			(_file: Blob, signal?: AbortSignal) =>
+				new Promise((_resolve, reject) => signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')))),
+		);
+		api.cancelPending.mockRejectedValue(new Error('нет связи'));
+		// Перечитывание держится: кнопка ещё на экране.
+		let release = () => {};
+		vi.spyOn(state, 'reload').mockReturnValue(new Promise<void>((r) => (release = r)));
+
+		await fireEvent.change(fileInput(), { target: { files: [archive()] } });
+		const cancel = button('Отменить');
+		await fireEvent.click(cancel);
+		await fireEvent.click(cancel);
+		release();
+		await settled();
+
+		expect(api.cancelPending).toHaveBeenCalledOnce();
+		expect(screen.getByRole('alert').textContent).toContain('нет связи');
+	});
+
+	it('uploads the handed file on open, replacing a waiting archive', async () => {
+		const f = archive();
+		handOver(f);
+		await show({ pending: pending() });
+		await settled();
+		expect(api.probeThirdPartyFile.mock.calls.map((c) => c[0])).toEqual([f]);
+		expect(hasHanded()).toBe(false);
+		expect(scrolled).toHaveBeenCalled();
+	});
+
+	it('says that a handed file is too large', async () => {
+		handOver(oversized());
+		await show();
+		await settled();
+		expect(screen.getByRole('alert').textContent).toContain('файл больше 64 МБ');
+		expect(api.probeThirdPartyFile).not.toHaveBeenCalled();
+		expect(scrolled).toHaveBeenCalled();
 	});
 });

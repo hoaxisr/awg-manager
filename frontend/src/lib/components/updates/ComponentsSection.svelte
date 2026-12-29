@@ -12,6 +12,7 @@
 	import EngineSwapNotice from './EngineSwapNotice.svelte';
 	import FailureNotice from './FailureNotice.svelte';
 	import { Request } from '$lib/utils/request.svelte';
+	import { handOver } from './thirdPartyUpload.svelte';
 	import { failures, progressText, refusal, tableRows, thirdFailure, titleOf } from './view';
 
 	interface Props {
@@ -99,6 +100,13 @@
 		// Отказ, показанный в этом окне, прочитан.
 		if (actedHere) acts.error = null;
 		openName = null;
+	}
+
+	/** Выбранный файл уходит в окно набора: там загрузка, права и подтверждение. */
+	function updateFromFile(file: File): void {
+		handOver(file);
+		close();
+		onpick();
 	}
 
 	async function act(name: string, action: string, settings: KeepSettings): Promise<void> {
@@ -221,6 +229,7 @@
 		operating={Boolean(catalog?.operation)}
 		{...refusal(actedHere ? acts.error : null, title)}
 		onaction={(action, settings) => void act(openRow.name, action, settings)}
+		fromFile={catalog?.installed[openRow.name]?.relink ? updateFromFile : undefined}
 		onclose={close}
 	/>
 {/if}

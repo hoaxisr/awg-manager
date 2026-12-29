@@ -142,8 +142,11 @@ export interface CatalogView {
 	freeBytes: number | null;
 	/** Запас, который установка обязана оставить. */
 	reserveBytes: number;
-	/** `replacedBytes` — сколько освободит замена версии: её манифест лежит, пока ставится новая. */
-	installed: Record<string, { diskBytes: number; replacedBytes: number }>;
+	/**
+	 * `replacedBytes` — сколько освободит замена версии: её манифест лежит, пока ставится новая.
+	 * `relink` — у стороннего нет ссылки для «Обновить»: новую версию ставят файлом или по ссылке.
+	 */
+	installed: Record<string, { diskBytes: number; replacedBytes: number; relink?: true }>;
 }
 
 /** Поток `modules:progress`; у шага без меры `done` и `total` — 0. */

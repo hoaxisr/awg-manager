@@ -1,7 +1,7 @@
 <!-- Сторонний компонент: ссылка или файл → что получено → установка. Архив ядро держит до подтверждения. -->
 <script lang="ts">
 	import { onDestroy, onMount, tick } from 'svelte';
-	import { cancelPending, confirmThirdParty, probeThirdParty, type Pending } from '$lib/api/coreModules';
+	import { cancelPending, confirmThirdParty, probeThirdParty, THIRD_ARCHIVE_MAX_BYTES, type Pending } from '$lib/api/coreModules';
 	import { locale, m } from '$lib/i18n';
 	import { LoadingSpinner, SaveError } from '$lib/components/layout';
 	import { Button, Input } from '$lib/components/ui';
@@ -12,8 +12,8 @@
 	import ThirdPartyDropZone from './ThirdPartyDropZone.svelte';
 	import ThirdPartyFilePick from './ThirdPartyFilePick.svelte';
 	import ThirdPartyPending from './ThirdPartyPending.svelte';
-	import { ThirdPartyUpload } from './thirdPartyUpload.svelte';
-	import { failures, progressText, refusal, THIRD_ARCHIVE_MAX_BYTES, thirdFailureTitle, titleOf } from './view';
+	import { takeHanded, ThirdPartyUpload } from './thirdPartyUpload.svelte';
+	import { failures, progressText, refusal, thirdFailureTitle, titleOf } from './view';
 
 	interface Props {
 		state: ComponentsState;
@@ -82,8 +82,7 @@
 		await check(url, () => (url = ''));
 	}
 
-	async function uploadFile(file: File): Promise<void> {
-		if (!canUpload) return;
+	async function upload(file: File): Promise<void> {
 		updating = null;
 		errorAbout = 'file';
 		await uploader.start(file, {
@@ -104,10 +103,13 @@
 	}
 
 	let section = $state<HTMLElement>();
-	// Окно открыли ради идущей загрузки или скачанного — а раздел внизу.
+	// Окно открыли ради идущей загрузки, скачанного или выбранного файла — а раздел внизу.
 	onMount(() => {
+		// «Обновить из файла»: выбранное заменяет и ждущее подтверждения, как проверка ссылки.
+		const handed = takeHanded();
+		if (handed) void upload(handed);
 		// После tick: до него окно ещё переезжает в <body>, а переезд сбрасывает прокрутку.
-		if (probing || pending) void tick().then(() => section?.scrollIntoView({ block: 'start' }));
+		if (handed || probing || pending) void tick().then(() => section?.scrollIntoView({ block: 'start' }));
 	});
 </script>
 
@@ -115,7 +117,7 @@
 	label={m.components_third_title()}
 	enabled={canUpload}
 	maxLabel={maxArchiveSize}
-	ondropfile={(file) => void uploadFile(file)}
+	ondropfile={(file) => void upload(file)}
 	bind:element={section}
 >
 	<h3 class="kv-title">{m.components_third_title()}</h3>
@@ -127,7 +129,7 @@
 			<span>{m.components_third_uploading()}</span>
 		</p>
 		<div class="kv-actions">
-			<Button variant="secondary" size="md" onclick={() => uploader.cancel(() => components.reload())}>
+			<Button variant="secondary" size="md" onclick={() => uploader.cancel(() => components.reload(), (e) => (request.error = e))}>
 				{m.components_third_cancel()}
 			</Button>
 		</div>
@@ -184,7 +186,7 @@
 				{m.common_check()}
 			</Button>
 		</form>
-		<ThirdPartyFilePick disabled={request.busy || operation !== null} maxLabel={maxArchiveSize} onpick={(file) => void uploadFile(file)} />
+		<ThirdPartyFilePick disabled={request.busy || operation !== null} maxLabel={maxArchiveSize} onpick={(file) => void upload(file)} />
 		{#if failed && !request.error}
 			<div class="error"><SaveError title={failed.title} {...refusal(failed.error, title, 'third')} /></div>
 		{/if}

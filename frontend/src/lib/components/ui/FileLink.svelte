@@ -1,6 +1,7 @@
 <!-- Выбор файла действием-ссылкой или кнопкой. -->
 <script lang="ts">
-	import Button, { type ButtonSize, type ButtonVariant } from './Button.svelte';
+	import Button from './Button.svelte';
+	import type { ButtonSize, ButtonVariant } from './button';
 
 	interface Props {
 		label: string;

@@ -1,5 +1,5 @@
 // Что показывает страница «Обновления и компоненты»: чистые функции от ответов ядра.
-import type { CatalogEntry, CatalogView, KeepSettings, L10n, ModuleRow, OpError, Progress, Step, ThirdError } from '$lib/api/coreModules';
+import { THIRD_ARCHIVE_MAX_BYTES, type CatalogEntry, type CatalogView, type KeepSettings, type L10n, type ModuleRow, type OpError, type Progress, type Step, type ThirdError } from '$lib/api/coreModules';
 import { locale as currentLocale, m } from '$lib/i18n';
 import { formatBytes } from '$lib/utils/format';
 import { reasonView } from './componentReason';
@@ -41,8 +41,6 @@ export function activeSteps({ operation: op }: CatalogView): Step[] {
 }
 
 const MIB = 1024 * 1024;
-/** Предел размера архива стороннего компонента (`THIRD_ARCHIVE_MAX` в ядре): 64 МиБ. */
-export const THIRD_ARCHIVE_MAX_BYTES = 64 * MIB;
 
 export function progressText(p: Progress): string {
 	switch (p.step) {

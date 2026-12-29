@@ -2,12 +2,21 @@
 	import { onMount } from 'svelte';
 	import { LoadError, LoadingSpinner, PageContainer, PageHeader } from '$lib/components/layout';
 	import { ComponentSetModal, ComponentsSection, ComponentsState } from '$lib/components/updates';
+	import { hasHanded, takeHanded } from '$lib/components/updates/thirdPartyUpload.svelte';
 	import { m } from '$lib/i18n';
 
 	const components = new ComponentsState();
-	let picking = $state(false);
+	// Файл выбран на странице компонента («Обновить из файла») — окно открывается сразу.
+	let picking = $state(hasHanded());
 
-	onMount(() => components.start());
+	onMount(() => {
+		const stop = components.start();
+		return () => {
+			stop();
+			// Окно так и не открылось (страница не загрузилась): файл не всплывёт в следующий раз.
+			takeHanded();
+		};
+	});
 </script>
 
 <PageContainer width="full">
@@ -22,6 +31,6 @@
 	{/if}
 </PageContainer>
 
-{#if picking}
+{#if picking && components.catalog}
 	<ComponentSetModal state={components} onclose={() => (picking = false)} />
 {/if}

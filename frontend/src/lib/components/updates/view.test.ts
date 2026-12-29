@@ -215,7 +215,7 @@ describe('failures', () => {
 
 	it('a conflict that will not pass by itself says what to do', () => {
 		const at = (details: Record<string, unknown>) => one({ code: 'conflict', message: 'x', details });
-		expect(at({ relink: true })).toMatchObject({ text: 'ссылка на архив не сохранилась', hint: 'Поставьте компонент заново по ссылке.' });
+		expect(at({ relink: true })).toMatchObject({ text: 'ссылки на архив нет', hint: 'Поставьте компонент заново из файла или по ссылке.' });
 		expect(at({ name: 'tg' })).toMatchObject({ text: 'набор изменился, проверьте «Телеграм»', hint: '' });
 		expect(at({ state: 'running' })).toMatchObject({ text: 'сейчас это сделать нельзя', hint: '' });
 	});

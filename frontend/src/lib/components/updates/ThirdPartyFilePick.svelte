@@ -2,6 +2,7 @@
 <script lang="ts">
 	import { FileLink } from '$lib/components/ui';
 	import { m } from '$lib/i18n';
+	import { ARCHIVE_ACCEPT } from './thirdPartyUpload.svelte';
 
 	interface Props {
 		disabled: boolean;
@@ -17,7 +18,7 @@
 		variant="secondary"
 		size="md"
 		label={m.components_third_from_file()}
-		accept=".tar.zst,.zst,application/zstd,application/octet-stream"
+		accept={ARCHIVE_ACCEPT}
 		{disabled}
 		testId="third-party-file"
 		{onpick}
