@@ -2747,6 +2747,8 @@
 	"m_firc_tune_tcp_off": "Сейчас не работает: {why}",
 	"m_firc_restart_title": "Перезапустить прокси?",
 	"m_firc_restart_text": "Соединения через него прервутся на несколько секунд.",
+	"m_firc_headers_default": "Штатные:",
+	"m_firc_preview_unfetched": "Список узлов появится после сохранения",
 	"m_firc_port_delete": "Удалить порт {n}",
 	"m_firc_port_n": "Порт {n}",
 	"m_firc_skip_limit": "Больше 256 узлов — этот не поместился",

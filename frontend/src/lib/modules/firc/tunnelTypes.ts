@@ -132,6 +132,8 @@ export interface PreviewRow {
 	source?: string;
 	excluded?: boolean;
 	skipReason?: string;
+	/** Сверх 256 узлов: в туннель не попал. */
+	overCap?: boolean;
 	/** Последний замер iperf3, по запросу пользователя. */
 	speed?: { down: number | null; up: number | null; downWhy?: string; upWhy?: string };
 }

@@ -1,8 +1,9 @@
 <!-- Источник узлов прокси FIRC: адрес или ссылка, а у подписки — имя, заголовки, через что и как часто качать,
 отбор узлов по имени и предпросмотр того, что получится. -->
 <script lang="ts">
+	import { onMount, tick } from 'svelte';
 	import { SourceDrawer, type SourceKind } from '$lib/components/routing/proxy';
-	import MoveButtons from '$lib/components/routing/MoveButtons.svelte';
+	import MoveButtons, { focusMoved } from '$lib/components/routing/MoveButtons.svelte';
 	import Notice from '$lib/components/routing/Notice.svelte';
 	import { Button, Dropdown, Input } from '$lib/components/ui';
 	import { m } from '$lib/i18n';
@@ -13,8 +14,8 @@
 	import { isLink, linesOf, sourcesOf } from './tunnelEdit';
 	import { same } from './tunnelSame';
 	import { sourceProblem } from './tunnelSources';
-	import { previewTunnel } from './tunnelsApi';
-	import type { PreviewRow, TunnelConfig, TunnelSource } from './tunnelTypes';
+	import { defaultHeaders, previewTunnel } from './tunnelsApi';
+	import type { PreviewRow, TunnelConfig, TunnelPreview, TunnelSource } from './tunnelTypes';
 	import { fetchViaOptions } from './uplinkChoice';
 
 	interface Props {
@@ -53,6 +54,14 @@
 	const opened = { filter, filterNot };
 	let touched = $state(false);
 	let preview = $state.raw<PreviewRow[] | null>(null);
+	/** Подписку ещё не качали: `fircd` показывает только скачанное. */
+	let unfetched = $state(false);
+	let standard = $state.raw<{ name: string; value: string }[]>([]);
+	let list = $state<HTMLOListElement>();
+	/** Узел, который туннель не возьмёт: исключён, непригоден или сверх предела. */
+	const unused = (r: PreviewRow) => !!(r.excluded || r.skipReason || r.overCap);
+	// Без них поле заголовков остаётся с подсказкой.
+	onMount(() => void defaultHeaders().then((v) => (standard = v), () => {}));
 	let failed = $state.raw<unknown>(null);
 	let looking = $state(false);
 
@@ -104,8 +113,13 @@
 	async function look(kind: SourceKind, value: string) {
 		looking = true;
 		failed = null;
+		unfetched = false;
 		try {
-			preview = (await previewTunnel({ ...tunnel, ...patchOf(kind, value) })).nodes;
+			const draft = { ...tunnel, ...patchOf(kind, value) };
+			const got: TunnelPreview = await previewTunnel(draft);
+			preview = got.nodes;
+			const mine = kind === 'subscription' ? built(kind, value)[0].name : undefined;
+			unfetched = got.subscriptions?.find((s) => s.name === mine)?.cached === false;
 		} catch (e) {
 			failed = e;
 			preview = null;
@@ -113,13 +127,18 @@
 		looking = false;
 	}
 
-	function move(i: number, by: -1 | 1) {
+	/** `fircd` держит порядок не длиннее 1024 ключей. */
+	const MAX_ORDER = 1024;
+
+	async function move(i: number, by: -1 | 1) {
 		const keys = preview!.map((r) => r.key);
 		[keys[i], keys[i + by]] = [keys[i + by], keys[i]];
 		preview = keys.map((k) => preview!.find((r) => r.key === k)!);
-		order = keys;
+		order = keys.slice(0, MAX_ORDER);
 		moved = true;
 		change();
+		await tick();
+		focusMoved(list?.children[i + by], by);
 	}
 
 	const source = saved && {
@@ -148,6 +167,9 @@
 			/>
 			<Input label={m.m_firc_source_hours()} inputmode="numeric" bind:value={hours} oninput={changeSource} fullWidth />
 			<Input label={m.m_firc_headers()} hint={m.m_firc_headers_hint()} rows={3} spellcheck={false} bind:value={headers} oninput={changeSource} fullWidth />
+			{#if standard.length}
+				<p class="kv-muted standard">{m.m_firc_headers_default()} {#each standard as h (h.name)}<span>{h.name}: {h.value}</span>{/each}</p>
+			{/if}
 			<div class="presets">
 				{#each HEADER_PRESETS as preset (preset.label)}
 					<Button variant="link" onclick={() => ((headers = headersText(preset.headers(Math.floor(Date.now() / 1000)))), changeSource())}>
@@ -161,11 +183,14 @@
 		<div><Button size="md" loading={looking} disabled={!value.trim()} onclick={() => void look(kind, value)}>{m.m_firc_preview()}</Button></div>
 		{#if refusal}<Notice tone="error" details={refusal.details}>{refusal.text}</Notice>{/if}
 		{#if preview}
-			<p class="kv-muted">{m.m_firc_preview_count({ count: preview.filter((r) => !r.excluded && !r.skipReason).length, total: preview.length })}</p>
-			<ol>
+			{#if unfetched}<p class="kv-muted">{m.m_firc_preview_unfetched()}</p>{/if}
+			{#if preview.length || !unfetched}
+				<p class="kv-muted">{m.m_firc_preview_count({ count: preview.filter((r) => !unused(r)).length, total: preview.length })}</p>
+			{/if}
+			<ol bind:this={list}>
 				{#each preview as row, i (row.key)}
-					{@const skip = row.skipReason ? skipOf(row.skipReason) : null}
-					<li class:off={row.excluded || !!row.skipReason}>
+					{@const skip = row.overCap ? skipOf('over the 256-node limit') : row.skipReason ? skipOf(row.skipReason) : null}
+					<li class:off={unused(row)}>
 						<span>
 							{row.name}{skip ? ` — ${skip.why}` : ''}
 							{#if skip?.whyMore}<small>{skip.whyMore}</small>{/if}
@@ -189,6 +214,15 @@
 		display: flex;
 		flex-wrap: wrap;
 		gap: 6px 14px;
+	}
+
+	.standard {
+		margin: 0;
+		overflow-wrap: anywhere;
+	}
+
+	.standard span {
+		display: block;
 	}
 
 	ol {

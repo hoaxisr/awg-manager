@@ -2681,6 +2681,8 @@
 	"m_firc_tune_tcp_off": "Not working now: {why}",
 	"m_firc_restart_title": "Restart the proxy?",
 	"m_firc_restart_text": "Connections through it drop for a few seconds.",
+	"m_firc_headers_default": "Standard:",
+	"m_firc_preview_unfetched": "The node list appears after saving",
 	"m_firc_port_delete": "Delete port {n}",
 	"m_firc_port_n": "Port {n}",
 	"m_firc_skip_limit": "Over the limit of 256 nodes — this one did not fit",
