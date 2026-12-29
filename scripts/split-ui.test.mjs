@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, w
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { splitFiles } from './split-ui.mjs';
+import { ownerOfFeed, splitFiles } from './split-ui.mjs';
 
 const SCRIPT = fileURLToPath(new URL('./split-ui.mjs', import.meta.url));
 
@@ -273,4 +273,19 @@ test('cli refuses precompressed build and keeps previous build-modules', (t) => 
 	renameSync(n1, `${n1}.gz`);
 	assert.throws(() => split(dir), /нет в build\/: _app\/immutable\/n1\.js/);
 	assert.ok(has('build-modules/hello/ui/_app/immutable/old.js') && has('build/_app/immutable/n1.css'));
+});
+
+test('a module feed the shell imports dynamically goes to the module', () => {
+	const feed = 'src/lib/modules/hello/OverviewProxies.svelte';
+	const got = splitFiles(
+		{
+			'node/0': { file: 'n0.js', isEntry: true, dynamicImports: [feed] },
+			'hello/1': { file: 'h1.js', isEntry: true },
+			[feed]: { file: 'feed.js', isDynamicEntry: true, imports: ['own'] },
+			own: { file: 'own.js' },
+		},
+		(key) => moduleOfEntry(key) ?? ownerOfFeed(key),
+	);
+	assert.deepEqual(got, { shell: ['n0.js'], modules: { hello: ['feed.js', 'h1.js', 'own.js'] } });
+	assert.equal(ownerOfFeed('src/lib/modules/hello/api.ts'), null);
 });

@@ -5,6 +5,7 @@ import { list as listCoreTunnels, type Tunnel as CoreTunnel } from '$lib/api/tun
 import { latest } from '$lib/utils/latest';
 import { serverNow } from '$lib/utils/serverClock';
 import { FircStore } from './fircStore.svelte';
+import type { ByPart } from './onFircChange';
 import { listGroups, listInterfaces } from './groupsApi';
 import type { Group, Iface } from './groupTypes';
 import { excludeOf, type Probed } from './nodeRows';
@@ -68,7 +69,7 @@ export class TunnelsStore extends FircStore {
 		latest(listCoreTunnels, (v) => (this.coreTunnels = v), () => {}),
 	];
 	// Задержек узлов здесь нет: о них `fircd` не уведомляет (B42).
-	protected byPart = {
+	protected byPart: ByPart = {
 		tunnels: () => Promise.all([this.loadTunnels(), this.#readStates()]),
 		groups: this.#readGroups,
 		speedtest: this.#readPreviews,

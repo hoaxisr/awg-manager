@@ -2,20 +2,28 @@
 	import { PageContainer, PageHeader } from '$lib/components/layout';
 	import {
 		CORE_CARDS,
+		FEEDS,
 		ModuleCard,
 		OverviewCard,
 		OverviewGrid,
 		overviewOrder,
+		ProxiesCard,
+		ProxiesFeed,
 		SystemCard,
 		TrafficCard,
 		TunnelsCard,
 	} from '$lib/components/overview';
 	import { Button } from '$lib/components/ui';
+	import type { OverviewProxies } from '$lib/components/routing/proxy/overview';
 	import { modules } from '$lib/stores/modules';
 	import { locale, m } from '$lib/i18n';
 
 	const cards = $derived(($modules.data ?? []).filter((r) => r.card));
-	const ids = $derived([...CORE_CARDS, ...cards.map((r) => r.name)]);
+	/** Движок маршрутизации, что сейчас работает: у него берутся прокси. */
+	const engine = $derived($modules.data?.find((r) => r.state === 'running' && r.name in FEEDS)?.name);
+	let proxies = $state.raw<OverviewProxies | null>(null);
+	// `null` от движка — прокси нет, и карточки нет.
+	const ids = $derived([...CORE_CARDS, ...(proxies ? ['proxies'] : []), ...cards.map((r) => r.name)]);
 </script>
 
 <PageContainer width="full">
@@ -27,11 +35,17 @@
 	</div>
 </PageContainer>
 
+{#if engine}
+	{#key engine}<ProxiesFeed name={engine} report={(view) => (proxies = view)} />{/key}
+{/if}
+
 {#snippet card(id: string)}
 	{#if id === 'tunnels'}
 		<OverviewCard {id} title={m.overview_title_tunnels()} href="/tunnels"><TunnelsCard /></OverviewCard>
 	{:else if id === 'traffic'}
 		<OverviewCard {id} title={m.overview_title_traffic()}><TrafficCard /></OverviewCard>
+	{:else if id === 'proxies' && proxies}
+		<OverviewCard {id} title={m.overview_title_proxies()} href={proxies.href}><ProxiesCard view={proxies} /></OverviewCard>
 	{:else if id === 'system'}
 		<OverviewCard {id} title={m.overview_title_system()}><SystemCard /></OverviewCard>
 	{:else}
