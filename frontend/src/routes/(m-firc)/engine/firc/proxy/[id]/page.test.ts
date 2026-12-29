@@ -178,4 +178,25 @@ describe('страница прокси с узлами', () => {
 		await press(m.common_done());
 		expect(screen.getByRole('button', { name: m.common_save() })).toBeDisabled();
 	});
+
+	// Мутации: отдельной службе дать «Проверить все»; выключенному — проверку; «не принято» обновление проглотить.
+	it('offers nothing that would be refused, and says when a refresh was not taken', async () => {
+		await open();
+		h.post.mockResolvedValue({ queued: false });
+		await press(m.m_proxy_menu({ name: 'sub.example' }));
+		await fireEvent.click(screen.getByRole('menuitem', { name: m.m_proxy_refresh() }));
+		await flush();
+		expect(screen.getByText(m.m_firc_not_queued())).toBeInTheDocument();
+		cleanup();
+		server = { ...SERVER, enable: false };
+		await open();
+		expect(button(m.m_proxy_probe_all())).toBeDisabled();
+		cleanup();
+		server = SERVER;
+		h.getStatus.mockResolvedValue(fircStatus({ owner: 'user', running: false }));
+		render(Page);
+		await flush();
+		expect(screen.queryByRole('button', { name: m.m_proxy_probe_all() })).toBeNull();
+		expect(screen.queryByRole('button', { name: m.m_proxy_menu({ name: 'NL-1' }) })).toBeNull();
+	});
 });

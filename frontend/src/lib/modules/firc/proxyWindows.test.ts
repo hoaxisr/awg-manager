@@ -141,4 +141,10 @@ describe('поля страницы', () => {
 		expect(screen.getByLabelText(m.m_firc_active())).toHaveValue('');
 		expect(screen.getByText(m.m_firc_slow_min_default({ mbps: 50 }))).toBeInTheDocument();
 	});
+
+	// Мутация: показать код вместо слов.
+	it('words why the kernel path is off', () => {
+		render(TuneDrawer, { tunnel: tunnel('t'), tcpOff: 'kernel', onedit: () => {}, onclose: () => {} });
+		expect(screen.getByText(m.m_firc_tune_tcp_off({ why: m.m_firc_tcp_off_kernel() }))).toBeInTheDocument();
+	});
 });
