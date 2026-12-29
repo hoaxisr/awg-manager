@@ -13,6 +13,7 @@ const TEXTS: Record<string, () => string> = {
 	'freevpn.router_refused': m.m_freevpn_err_router_refused,
 	'freevpn.tunnel_error': m.m_freevpn_err_tunnel_error,
 	'freevpn.not_connected': m.m_freevpn_err_not_connected,
+	'freevpn.key_not_renewed': m.m_freevpn_err_key_not_renewed,
 	'freevpn.no_account': m.m_freevpn_err_no_account,
 	'freevpn.key_in_use': m.m_freevpn_err_key_in_use,
 	'freevpn.address_in_use': m.m_freevpn_err_address_in_use,

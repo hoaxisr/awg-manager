@@ -145,6 +145,8 @@ export interface SwapRecord {
 	verdict?: 'works' | 'not_working';
 	/** Сервер сменили раньше, чем проверка о нём сказала: итога не будет. */
 	closed?: boolean;
+	/** Cloudflare не принял прежний ключ: вместе с сервером подключение получило новый. */
+	newKey?: boolean;
 }
 
 export interface AutoswapRow {

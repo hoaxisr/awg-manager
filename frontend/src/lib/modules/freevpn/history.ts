@@ -18,6 +18,8 @@ export interface HistoryRow {
 	/** Нет — сервер остался прежним. */
 	to: Place | null;
 	why: string;
+	/** Вместе с сервером сменился ключ. */
+	newKey?: boolean;
 	outcome: { dot: StatusDotVariant | null; text: string };
 }
 
@@ -103,6 +105,7 @@ export function historyRows(auto: AutoswapRow, now: Now, locale: string): Histor
 		from: serverPlace(s.oldColo ?? '', s.oldEndpoint, locale),
 		to: serverPlace(s.colo ?? '', s.newEndpoint, locale),
 		why: swapWhy(s, locale),
+		newKey: s.newKey,
 		outcome: outcome(s, now.unchecked),
 	}));
 	const empty = emptySearch(auto);
