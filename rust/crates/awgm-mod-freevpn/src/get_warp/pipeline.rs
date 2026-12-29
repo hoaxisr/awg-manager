@@ -88,8 +88,10 @@ pub(super) async fn run_get_warp_pipeline(
         let target_id = &args.req.target_id;
         let plan = plan_auto_scan_account(&data, snapshot.tunnels(), outer_warp.as_ref(), target_id);
         // Связь есть, а ключа, кроме туннельного, нет: такой поиск её рвёт, и за обрыв он один (B68).
-        let link = matches!(run.cause, Some(CheckCause::SkippedPlace | CheckCause::NotWarp));
+        let link = has_link(run.cause);
+        let key = args.auto.as_ref().and_then(|t| t.before.as_ref()?.tunnel.public_key.clone());
         plan.and_then(|(acct, own)| {
+            st.auto().book.search_key(target_id, key.as_deref().unwrap_or_default(), !own && !link);
             if st.auto().book.key_turn(target_id, own, link) {
                 return Ok(Some(acct));
             }
@@ -133,6 +135,7 @@ pub(super) async fn run_get_warp_pipeline(
     let mut filters = build_get_warp_filters(&args.req, &data.config.exclude_colos);
     if let Some(run) = &auto {
         filters.adaptive = run.search.masking();
+        found.put_last(data.dead_servers(id));
         if let Some(t) = &mut target {
             t.endpoints.extend(run.tried.iter().cloned());
             t.endpoints.sort_unstable();
@@ -287,7 +290,6 @@ pub(super) async fn run_get_warp_pipeline(
             FreeVpnError::NoWorkingAttempt("подходящий сервер WARP не найден".to_owned()),
         );
     }
-    let candidates: Vec<Hit> = hits.iter().take(CONNECT_ATTEMPTS).cloned().collect();
 
     // Маскировку, которую нашёл подбор, получает и туннель. Найденная автоподменой — только он:
     // общие настройки меняет человек. Своя подошла — в записи её нет, туннель остаётся при ней.
@@ -309,121 +311,13 @@ pub(super) async fn run_get_warp_pipeline(
     };
 
     runtime.update_get_warp(|gw| {
-        gw.set_selection(run_id, hits, selected_awg.clone());
+        gw.set_selection(run_id, hits.clone(), selected_awg.clone());
     });
 
     if *args.cancel_rx.borrow() {
         return StepOutcome::Cancelled;
     }
 
-    // ── Стадия 4: смена сервера у туннеля `targetId` либо создание включённого туннеля. Сервер, с
-    // которым туннель не соединился, сменяет следующая находка — у того же туннеля ──
-    let (stage, mode) = match &target {
-        Some(t) => (GetWarpStage::Swap, t.mode),
-        None => (GetWarpStage::Create, args.req.mode),
-    };
-    publish_stage(&runtime, &st, run_id, stage).await;
-    let mut written: Option<ApplyResult> = None;
-    for hit in candidates {
-        // Подписка — до записи: событие, пришедшее раньше её ответа, не теряется.
-        let mut changes = st.tunnel_changes();
-        let target_id = written
-            .as_ref()
-            .map_or(args.req.target_id.as_str(), |w| w.tunnel_id.as_str());
-        let outcome = if target_id.is_empty() {
-            create_warp_tunnel_stage(
-                &runtime,
-                &st,
-                run_id,
-                &args.req,
-                effective_api_route.clone(),
-                &hit,
-                &selected_awg,
-                scrubber.clone(),
-                &mut args.cancel_rx,
-            )
-            .await
-        } else {
-            let req = ApplyRequest {
-                action: "swap".to_owned(),
-                endpoint: hit.endpoint.clone(),
-                colo: hit.colo.clone(),
-                mode,
-                target_id: target_id.to_owned(),
-                name: String::new(),
-                address_v4: String::new(),
-                protocol: if put_awg.is_some() { "awg".to_owned() } else { String::new() },
-                awg: put_awg.clone(),
-                reuse_account: false,
-            };
-            let st_put = st.clone();
-            let by = SwapBy::GetWarp {
-                cancel: args.cancel_rx.clone(),
-                ping_ms: hit.ping_ms,
-                step: match (&target, &written) {
-                    (None, _) => SwapStep::Created,
-                    (_, None) => SwapStep::First,
-                    (_, Some(_)) => SwapStep::Next,
-                },
-                auto: args.auto.as_ref().map(|task| AutoPut {
-                    cause: task.run.cause,
-                    moved_to: task.run.moved_to.clone(),
-                    mask: task.mask.clone(),
-                }),
-            };
-            write_tunnel_stage(
-                &runtime,
-                &st,
-                run_id,
-                stage,
-                &hit,
-                async move { api::warp_swap_unified(&st_put, req, by).await },
-                scrubber.clone(),
-                &mut args.cancel_rx,
-            )
-            .await
-        };
-        let StepOutcome::Done(mut result) = outcome else {
-            return outcome;
-        };
-        if let Some(task) = &mut args.auto {
-            task.written = Some(result.endpoint.clone());
-            if let Some(awg) = &put_awg {
-                let awg = runtime::proto_awg_from_warp(awg, Some(Protocol::Awg));
-                task.mask = runtime::mask_print(&awg);
-            }
-        }
-        // Смена сервера о создании не знает: это из первой записи.
-        if let Some(first) = written.take() {
-            result.account_reused = first.account_reused;
-            result.warnings = first.warnings;
-            result.before.enabled = first.before.enabled;
-        }
-        let snap = runtime.update_get_warp(|gw| {
-            gw.set_written(run_id, &hit, result.clone());
-            gw.status().clone()
-        });
-        st.publish("get_warp_stage").await;
-        if st.should_publish_streams() {
-            st.publish_get_warp_stream(&snap).await;
-        }
-        match await_connection(&st, &result, &mut changes, &mut args.cancel_rx).await {
-            Ok(Connection::Up) => return StepOutcome::Done(result),
-            Ok(Connection::Cancelled) => return StepOutcome::Cancelled,
-            // Автоподмена повторяет поиск, пока туннель лежит: о неудаче говорит строка об операции.
-            Ok(Connection::Silent) if auto.is_some() => {}
-            Ok(Connection::Silent) => log::warn(format_args!(
-                "туннель {} не подключился к серверу {}",
-                result.tunnel_id, result.endpoint
-            )),
-            Err(e) => return StepOutcome::Failed(stage, e),
-        }
-        written = Some(result);
-    }
-    StepOutcome::Failed(
-        stage,
-        FreeVpnError::NotConnected(
-            "серверы нашлись, но туннель ни к одному не подключился".to_owned(),
-        ),
-    )
+    let chosen = Found { hits, awg: selected_awg, put_awg };
+    place_found(args, scrubber, target.map(|t| t.mode), chosen, effective_api_route).await
 }

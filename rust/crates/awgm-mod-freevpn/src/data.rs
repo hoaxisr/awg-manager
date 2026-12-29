@@ -21,6 +21,7 @@ use crate::warp::{
 };
 
 mod history;
+mod rekey;
 pub use history::{HISTORY_MAX, Place, SwapLog, SwapRecord, Verdict};
 pub(crate) use history::HISTORY_SPARE;
 
@@ -101,6 +102,9 @@ pub struct ModuleData {
     pub autoswap_off: BTreeSet<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pending_create: Option<PendingCreate>,
+    /// Новые ключи туннелей, о которых ядро ещё не сказало, встали ли они; ключ — id туннеля.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub pending_rekeys: BTreeMap<String, WarpAccount>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pending_retire: Vec<WarpAccount>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -123,6 +127,7 @@ impl Default for ModuleData {
             swaps: BTreeMap::new(),
             autoswap_off: BTreeSet::new(),
             pending_create: None,
+            pending_rekeys: BTreeMap::new(),
             pending_retire: Vec::new(),
             proton: None,
         }
@@ -251,9 +256,12 @@ impl ModuleData {
             .into_iter()
             .partition(|ta| gone(&ta.tunnel_id));
         self.tunnel_accounts = kept;
+        let ids: Vec<String> = self.pending_rekeys.keys().filter(|id| gone(id)).cloned().collect();
+        let fresh = ids.iter().filter_map(|id| self.pending_rekeys.remove(id));
+        let left: Vec<_> = removed.into_iter().map(|ta| ta.account).chain(fresh).collect();
         let mut added = false;
-        for ta in removed {
-            added |= self.push_pending_retire(ta.account);
+        for account in left {
+            added |= self.push_pending_retire(account);
         }
         added
     }
@@ -323,6 +331,7 @@ mod tests {
             verdict: None,
             closed: false,
             unsure: false,
+            new_key: false,
         }
     }
 

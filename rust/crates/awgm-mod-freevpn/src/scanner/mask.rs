@@ -15,13 +15,13 @@ pub struct MaskRun {
 }
 
 impl MaskRun {
-    fn on_event(&mut self, ev: &EngineEvent, params: &ScanParams) {
+    fn on_event(&mut self, ev: &EngineEvent, params: &ScanParams, last: &BTreeSet<String>) {
         match ev.kind.as_str() {
             "progress" => self.scanned = ev.done,
             "done" => self.scanned = ev.scanned,
             "hit" if !ev.endpoint.trim().is_empty() => {
                 self.answered += 1;
-                upsert_hit(&mut self.hits, ev.to_hit(), params.max_hits as usize);
+                upsert_hit(&mut self.hits, ev.to_hit(), params.max_hits as usize, last);
             }
             // `socket_error` — пакет не ушёл; остальные причины движок называет после рукопожатия.
             "reject" if ev.reason != "socket_error" => {
@@ -78,9 +78,15 @@ pub struct MaskSearch {
     base: Option<AwgParams>,
     best: MaskRun,
     current: MaskRun,
+    /// Эти серверы — после всех остальных находок.
+    last: BTreeSet<String>,
 }
 
 impl MaskSearch {
+    pub fn put_last(&mut self, servers: BTreeSet<String>) {
+        self.last = servers;
+    }
+
     /// Начинает прогон с маскировкой `awg`.
     pub fn begin(&mut self, awg: Option<AwgParams>) {
         if self.base.is_none() {
@@ -97,7 +103,7 @@ impl MaskSearch {
     }
 
     pub fn on_event(&mut self, ev: &EngineEvent, params: &ScanParams) {
-        self.current.on_event(ev, params);
+        self.current.on_event(ev, params, &self.last);
     }
 
     pub fn current(&self) -> &MaskRun {

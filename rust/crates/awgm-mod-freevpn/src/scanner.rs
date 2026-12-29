@@ -388,20 +388,14 @@ pub struct Hit {
     pub tg_ok: bool,
 }
 
-/// Сортирует находки по возрастанию `ping_ms`; записи с `ping_ms == 0` уходят в конец (B24).
-pub fn sort_hits(hits: &mut [Hit]) {
-    let rank = |ms: u32| if ms == 0 { u32::MAX } else { ms };
-    hits.sort_by(|a, b| {
-        rank(a.ping_ms)
-            .cmp(&rank(b.ping_ms))
-            .then_with(|| a.handshake_ms.cmp(&b.handshake_ms))
-    });
+/// Порядок находок: по возрастанию `ping_ms`; записи с `ping_ms == 0` — в конце (B24).
+fn rank(h: &Hit) -> (u32, u32) {
+    (if h.ping_ms == 0 { u32::MAX } else { h.ping_ms }, h.handshake_ms)
 }
 
-/// Добавляет или обновляет находку по адресу (выбирая меньший ненулевой `ping_ms`,
-/// затем меньший `handshake_ms`), сортирует и ограничивает список до `max_hits`.
-pub fn upsert_hit(hits: &mut Vec<Hit>, hit: Hit, max_hits: usize) {
-    let rank = |h: &Hit| (if h.ping_ms == 0 { u32::MAX } else { h.ping_ms }, h.handshake_ms);
+/// Добавляет или обновляет находку по адресу (выбирая меньший ненулевой `ping_ms`, затем меньший
+/// `handshake_ms`), сортирует и ограничивает список до `max_hits`. Серверы из `last` — за всеми остальными.
+fn upsert_hit(hits: &mut Vec<Hit>, hit: Hit, max_hits: usize, last: &BTreeSet<String>) {
     if let Some(existing) = hits.iter_mut().find(|h| h.endpoint == hit.endpoint) {
         if rank(&hit) < rank(existing) {
             *existing = hit;
@@ -409,8 +403,6 @@ pub fn upsert_hit(hits: &mut Vec<Hit>, hit: Hit, max_hits: usize) {
     } else {
         hits.push(hit);
     }
-    sort_hits(hits);
-    if hits.len() > max_hits {
-        hits.truncate(max_hits);
-    }
+    hits.sort_by_key(|h| (last.contains(&h.endpoint), rank(h)));
+    hits.truncate(max_hits);
 }

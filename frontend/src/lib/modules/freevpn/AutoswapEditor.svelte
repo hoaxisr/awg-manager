@@ -56,7 +56,7 @@
 </script>
 
 <DraftDrawer open title={m.m_freevpn_if_down()} dirty={edited} {saving} onsave={save} {onclose}>
-	<p>{m.m_freevpn_if_down_desc()}</p>
+	<p>{m.m_freevpn_if_down_desc()} {m.m_freevpn_if_down_new_key()}</p>
 	<FormToggle size="sm" label={m.m_freevpn_if_down_toggle()} bind:checked={enabled} disabled={saving} />
 	{#if !initial.checked}
 		<WarpNotice tone="warn" text={enabled ? m.m_freevpn_if_down_check_on() : ''}>{m.m_freevpn_if_down_check_off()}</WarpNotice>

@@ -4,7 +4,7 @@ use crate::data::ModuleData;
 use crate::error::FreeVpnError;
 use crate::module;
 use crate::runtime::SnapshotDir;
-use crate::warp::WarpCreatePlan;
+use crate::warp::WarpAccount;
 use crate::warp_http;
 use super::Route;
 use super::st::St;
@@ -84,18 +84,42 @@ pub(super) async fn reconcile_pending_register_if_any(
     Ok(())
 }
 
-/// Единый откат неудавшегося создания туннеля: делегирует `warp_http::rollback_and_clear_pending_create`
-/// и при переносе в `pendingRetire` будит фоновое снятие.
+/// Хвост `pending_create` от прежнего сбоя для операций, которые `op_lock` поверх сети не держат: сводит
+/// его с ядром, затем перечитывает состояние и снимок.
+pub(super) async fn reconcile_draft_if_any(
+    st: &St,
+    data: &mut ModuleData,
+    snapshot: &mut SnapshotDir,
+    route: Route,
+) -> Result<(), FreeVpnError> {
+    if data.pending_create.is_none() {
+        return Ok(());
+    }
+    let snap_rec = snapshot.clone();
+    let queued = {
+        let _short_lock = st.op_lock.lock().await;
+        st.update(move |d| Ok(module::reconcile_pending_create(d, &snap_rec))).await?
+    };
+    if queued {
+        st.wake_retire(route);
+    }
+    *data = st.data();
+    *snapshot = st.snapshot(data).await?;
+    Ok(())
+}
+
+/// Единый откат записи туннеля, до которой дело не дошло: `temp` — её временная регистрация. Делегирует
+/// `warp_http::rollback_and_clear_pending_create` и при переносе в `pendingRetire` будит фоновое снятие.
 pub(super) async fn abort_pending_create(
     st: &St,
-    plan: &WarpCreatePlan,
+    temp: Option<&WarpAccount>,
     create_route: Route,
     move_to_retire_on_fail: bool,
 ) {
     let queued = warp_http::rollback_and_clear_pending_create(
         &st.fetch,
         &st.store,
-        plan.temp_created().then(|| plan.tunnel_account()),
+        temp,
         create_route.clone(),
         move_to_retire_on_fail,
         move_to_retire_on_fail.then_some(&st.op_lock),

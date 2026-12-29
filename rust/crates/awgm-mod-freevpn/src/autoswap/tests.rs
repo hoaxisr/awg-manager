@@ -1,5 +1,7 @@
 use super::*;
 
+mod rekey;
+
 const A: &str = "t-a";
 const B: &str = "t-b";
 const S: &str = "s0";

@@ -10,7 +10,7 @@ use crate::data::{Place, SwapRecord, exclusions_for};
 use crate::error::FreeVpnError;
 use crate::get_warp::Before;
 use crate::runtime::{self, CoreWriteError};
-use crate::warp::{ApplyRequest, ApplyResult, AwgParams, BeforeWrite, PreparedWarpSwap};
+use crate::warp::{ApplyRequest, ApplyResult, AwgParams, BeforeWrite, PreparedWarpSwap, WarpAccount};
 use super::unix_now;
 use super::st::St;
 use super::guards::{ensure_not_getting_warp, ensure_primary_key_not_scanning, reconcile_pending_if_any};
@@ -29,12 +29,14 @@ pub(crate) enum SwapBy {
     /// `/apply`.
     User,
     /// Операция «Получить WARP».
-    GetWarp {
-        cancel: watch::Receiver<bool>,
-        ping_ms: u32,
-        step: SwapStep,
-        auto: Option<AutoPut>,
-    },
+    GetWarp(GetWarpPut),
+}
+
+pub(crate) struct GetWarpPut {
+    pub cancel: watch::Receiver<bool>,
+    pub ping_ms: u32,
+    pub step: SwapStep,
+    pub auto: Option<AutoPut>,
 }
 
 /// Операцию начала автоподмена.
@@ -44,6 +46,15 @@ pub(crate) struct AutoPut {
     /// Отпечаток маскировки, с которой операция туннель застала или которую поставила сама. Другую
     /// поставил человек.
     pub mask: String,
+    /// Туннель получает и новый ключ.
+    pub key: Option<Box<NewKey>>,
+}
+
+/// Новый ключ туннеля; его регистрация уже лежит в `pendingCreate`.
+pub(crate) struct NewKey {
+    pub account: WarpAccount,
+    /// Открытый ключ, который Cloudflare не принял. У туннеля другой — его поставил человек.
+    pub old: String,
 }
 
 /// Единый путь смены сервера для `/apply` (`action="swap"`) и стадии `swap` операции «Получить
@@ -52,16 +63,18 @@ pub(crate) struct AutoPut {
 /// может ещё идти. От чужих правок на время `PUT` её защищает `mark_create_in_flight`, поэтому
 /// `op_lock` она отпускает: остальные получают отказ сразу, а не ждут ядро (B48).
 /// `None` — операция отменена до отправки `PUT`, туннель не тронут; у автоподмены — ещё и когда
-/// туннель к этому времени ожил, выключен либо выключена она сама.
+/// туннель к этому времени ожил, выключен либо выключена она сама. Новый ключ тогда остаётся в
+/// `pendingCreate`: его снимает тот, кто получил.
 pub(crate) async fn warp_swap_unified(
     st: &St,
     mut put: ApplyRequest,
     by: SwapBy,
 ) -> Result<Option<ApplyResult>, FreeVpnError> {
-    let (get_warp_cancel, ping_ms, step, auto) = match by {
+    let (get_warp_cancel, ping_ms, step, mut auto) = match by {
         SwapBy::User => (None, 0, SwapStep::First, None),
-        SwapBy::GetWarp { cancel, ping_ms, step, auto } => (Some(cancel), ping_ms, step, auto),
+        SwapBy::GetWarp(GetWarpPut { cancel, ping_ms, step, auto }) => (Some(cancel), ping_ms, step, auto),
     };
+    let key = auto.as_mut().and_then(|a| a.key.take());
     let created = step == SwapStep::Created;
     let result = {
         let lock = st.op_lock.lock().await;
@@ -100,6 +113,7 @@ pub(crate) async fn warp_swap_unified(
             prepared.new_name.as_deref(),
             &prepared.swap_opts,
             exclusions_for(&data.config, colo.as_deref()),
+            key.as_ref().map(|k| &k.account),
         );
         let body = serde_json::to_value(&body)
             .map_err(|e| FreeVpnError::InvalidInput(format!("тело PUT: {e}")))?;
@@ -107,16 +121,30 @@ pub(crate) async fn warp_swap_unified(
         if get_warp_cancel.as_ref().is_some_and(|c| *c.borrow())
             || auto.is_some()
                 && !(autoswap::wanted(&data, &raw_t, step != SwapStep::First)
+                    && key.as_ref().is_none_or(|k| raw_t.public_key.as_ref() == Some(&k.old))
                     && st.auto().book.placing(target_id, old, &prepared.target_endpoint))
         {
             return Ok(None);
         }
+        // С этого места регистрация — туннеля, а не черновик: чей ключ у него в итоге, скажет ядро.
+        if let Some(key) = &key {
+            let (id, account) = (prepared.target_id.clone(), key.account.clone());
+            let begun = st.update(move |d| {
+                d.begin_rekey(&id, account);
+                Ok(())
+            });
+            if let Err(e) = begun.await {
+                st.auto().book.not_placed(target_id);
+                return Err(e);
+            }
+        }
+        let new_key = key.as_ref().map(|k| k.account.public_key.as_str());
         let lock = get_warp_cancel.is_none().then_some(lock);
         let written = match st.core.edit_tunnel(&tunnel_id, &body).await.map_err(runtime::write_error) {
             Ok(()) => Ok(()),
             Err(CoreWriteError::Definite(err)) => Err(err),
             Err(CoreWriteError::Ambiguous(err)) => {
-                check_swap_applied(st, &prepared, &raw_t.peer.endpoint, err).await
+                check_swap_applied(st, &prepared, &raw_t.peer.endpoint, new_key, err).await
             }
         };
         let unsure = match written {
@@ -127,6 +155,16 @@ pub(crate) async fn warp_swap_unified(
             Err(e) => {
                 if auto.is_some() {
                     st.auto().book.not_placed(target_id);
+                }
+                if let Some(key) = &key {
+                    let _lock = st.op_lock.lock().await;
+                    let (mode, id, old) = (prepared.target_mode, prepared.target_id.clone(), key.old.clone());
+                    match st.update(move |d| Ok(d.settle_key(mode, &id, &old))).await {
+                        Ok(true) => st.wake_retire(None),
+                        Ok(false) => {}
+                        // Сведёт следующее чтение туннелей.
+                        Err(e) => log::warn(format_args!("новый ключ туннеля {target_id} не убран: {e}")),
+                    }
                 }
                 return Err(e);
             }
@@ -144,7 +182,7 @@ pub(crate) async fn warp_swap_unified(
         let id = prepared.target_id.clone();
         // Тот же сервер — правка одной маскировки, а не смена.
         let swapped = raw_t.peer.endpoint != prepared.target_endpoint;
-        let record = (swapped && !created).then(|| SwapRecord {
+        let record = ((swapped || key.is_some()) && !created).then(|| SwapRecord {
             at: now,
             auto: auto.is_some(),
             cause: auto.as_ref().and_then(|a| a.cause),
@@ -157,6 +195,7 @@ pub(crate) async fn warp_swap_unified(
             verdict: None,
             closed: false,
             unsure: unsure.is_some(),
+            new_key: key.is_some(),
         });
         // Снаружи `None` — маскировку смена не трогала.
         let opts = &prepared.swap_opts;
@@ -167,7 +206,9 @@ pub(crate) async fn warp_swap_unified(
             (None, None) => None,
         };
         let mask = mask.filter(|_| unsure.is_none());
-        if let Err(e) = st
+        let mode = prepared.target_mode;
+        let new_key = new_key.filter(|_| unsure.is_none()).map(str::to_owned);
+        let saved = st
             .update(move |d| {
                 d.set_place(&id, place);
                 if let Some(record) = record {
@@ -176,14 +217,16 @@ pub(crate) async fn warp_swap_unified(
                 if let Some(mask) = mask {
                     d.set_mask(&id, mask);
                 }
-                Ok(())
+                Ok(new_key.is_some_and(|key| d.settle_key(mode, &id, &key)))
             })
-            .await
-        {
-            log::warn(format_args!(
+            .await;
+        match saved {
+            Ok(true) => st.wake_retire(None),
+            Ok(false) => {}
+            Err(e) => log::warn(format_args!(
                 "история, место сервера и отпечаток маскировки туннеля {} не записаны: {e}",
                 prepared.target_id
-            ));
+            )),
         }
         if let Some(e) = unsure {
             return Err(e);
@@ -249,11 +292,13 @@ pub(crate) async fn return_server(
     .await
 }
 
-/// Исход `PUT` неизвестен (обрыв, 5xx): один раз перечитывает туннель. `Ok` — сервер сменён.
+/// Исход `PUT` неизвестен (обрыв, 5xx): один раз перечитывает туннель. `Ok` — сервер сменён. Уходил и
+/// новый ключ — решает он: по нему видно и судьбу регистраций.
 async fn check_swap_applied(
     st: &St,
     prepared: &PreparedWarpSwap,
     old_endpoint: &str,
+    new_key: Option<&str>,
     err: FreeVpnError,
 ) -> Result<(), FreeVpnError> {
     let unknown = |why: &str| {
@@ -267,6 +312,10 @@ async fn check_swap_applied(
         )
     };
     let t = st.reread_tunnel(prepared.target_mode, &prepared.target_id, &unknown).await?;
+    if let Some(new_key) = new_key {
+        let key = t.public_key.as_deref().ok_or_else(|| unknown("ключа туннеля ядро не назвало"))?;
+        return if key == new_key { Ok(()) } else { Err(err) };
+    }
     let applied = t.peer.endpoint == prepared.target_endpoint;
     if applied && old_endpoint == prepared.target_endpoint {
         return Err(unknown("прежний и новый адрес совпадают"));

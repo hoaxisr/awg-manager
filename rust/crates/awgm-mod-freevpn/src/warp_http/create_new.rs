@@ -126,166 +126,19 @@ pub(crate) async fn prepare_create_new_account_with_options(
         return Ok(None);
     }
 
-    let bases = bases_for_request_relay(&relay_base);
-    let mut fresh = match register_new_persisted(
-        fetch,
-        store,
-        NewRegInput {
-            bases: &bases,
-            secret: params.secret,
-            now_unix: params.now_unix,
-            route: params.route.as_ref(),
-            target: PersistTarget::PendingTunnel {
-                custom_ipv4: Some(address_v4.clone()),
-            },
-        },
-    )
-    .await
-    {
-        Ok(res) => res,
-        Err((err, abandoned, wrote_disk)) => {
-            cleanup_failed_new_registration(
-                fetch,
-                store,
-                PendingSlot::Create,
-                abandoned,
-                wrote_disk,
-                params.route.clone(),
-            )
-            .await;
-            return Err(err);
-        }
+    let draft = DraftParams {
+        relay_base: &relay_base,
+        secret: params.secret,
+        now_unix: params.now_unix,
+        route: params.route,
+        address_v4: address_v4.clone(),
+        donor: Some(&primary),
+        cancel_rx,
+        move_to_retire_on_fail,
+        op_lock,
     };
-    fresh.address_v4 = address_v4.clone();
-
-    if cancel_rx.is_some_and(|c| *c.borrow()) {
-        rollback_and_clear_pending_create(
-            fetch,
-            store,
-            Some(&fresh),
-            params.route,
-            move_to_retire_on_fail,
-            op_lock,
-        )
-        .await;
+    let Some((tunnel_account, warnings)) = register_draft(fetch, store, draft).await? else {
         return Ok(None);
-    }
-
-    let mut warnings = Vec::new();
-    if warp::should_carry_license(Some(&primary)) {
-        let fresh_origin = fresh.token_origin.clone();
-        match put_license_with_fallback(
-            fetch,
-            &fresh,
-            &primary.license,
-            &fresh_origin,
-            params.route.as_ref(),
-        )
-        .await
-        {
-            Err(err) => warnings.push(err.license_warning()),
-            Ok((lic_bases, put_idx)) => {
-                // PUT уже принят Cloudflare: фиксируем ключ в pendingCreate до подтверждения GET.
-                warp::apply_license_meta(&mut fresh, &primary.license, None);
-                let unverified = PendingCreate {
-                    account: fresh.clone(),
-                    temp_created: true,
-                };
-                if let Err(ue) = update_store(store, move |d| {
-                    d.pending_create = Some(unverified);
-                    Ok(())
-                })
-                .await
-                {
-                    log::warn(format_args!(
-                        "не удалось обновить лицензию в pendingCreate: {ue}"
-                    ));
-                }
-
-                if cancel_rx.is_some_and(|c| *c.borrow()) {
-                    rollback_and_clear_pending_create(
-                        fetch,
-                        store,
-                        Some(&fresh),
-                        params.route,
-                        move_to_retire_on_fail,
-                        op_lock,
-                    )
-                    .await;
-                    return Ok(None);
-                }
-
-                let get_meta = verify_license_meta(
-                    fetch,
-                    &lic_bases,
-                    put_idx,
-                    &fresh,
-                    params.route.as_ref(),
-                )
-                .await;
-                if fetch.is_stopped() {
-                    return Err(CloudflareApiError::from_fetch_error(FetchError::Cancelled)
-                        .to_domain_error());
-                }
-                if get_meta.is_some() {
-                    warp::apply_license_meta(&mut fresh, &primary.license, get_meta.as_ref());
-                    let verified = PendingCreate {
-                        account: fresh.clone(),
-                        temp_created: true,
-                    };
-                    if let Err(ue) = update_store(store, move |d| {
-                        d.pending_create = Some(verified);
-                        Ok(())
-                    })
-                    .await
-                    {
-                        log::warn(format_args!(
-                            "не удалось обновить лицензию в pendingCreate: {ue}"
-                        ));
-                    }
-                }
-                if fresh.license_unverified {
-                    warnings.push(LicenseWarning::Unverified);
-                } else if !fresh.warp_plus {
-                    warnings.push(LicenseWarning::FreeTier);
-                }
-            }
-        }
-    } else if primary.warp_plus || primary.license_unverified {
-        warnings.push(LicenseWarning::NoKey);
-    }
-
-    if cancel_rx.is_some_and(|c| *c.borrow()) {
-        rollback_and_clear_pending_create(
-            fetch,
-            store,
-            Some(&fresh),
-            params.route,
-            move_to_retire_on_fail,
-            op_lock,
-        )
-        .await;
-        return Ok(None);
-    }
-
-    if fetch.is_stopped() {
-        return Err(CloudflareApiError::from_fetch_error(FetchError::Cancelled).to_domain_error());
-    }
-
-    let clean_fresh = match warp::validate_account_for_conf(&fresh) {
-        Ok(clean) => clean,
-        Err(err) => {
-            rollback_and_clear_pending_create(
-                fetch,
-                store,
-                Some(&fresh),
-                params.route,
-                move_to_retire_on_fail,
-                op_lock,
-            )
-            .await;
-            return Err(err);
-        }
     };
     Ok(Some(WarpCreatePlan {
         mode: req.mode,
@@ -294,7 +147,7 @@ pub(crate) async fn prepare_create_new_account_with_options(
         protocol,
         awg,
         endpoint: req.endpoint.trim().to_owned(),
-        tunnel_account: clean_fresh,
+        tunnel_account,
         account_reused: false,
         warnings,
         temp_created: true,
