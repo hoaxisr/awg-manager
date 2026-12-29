@@ -115,6 +115,8 @@ export interface Tunnel {
 	defaultRoute: boolean;
 	wan: WanRef;
 	publicKey?: string;
+	/** Задан ли `presharedKey`; самого ключа ядро не отдаёт. */
+	hasPresharedKey: boolean;
 	interface: TunnelInterface;
 	peer: TunnelPeer;
 	link: { ndms: string; kernel: string } | null;

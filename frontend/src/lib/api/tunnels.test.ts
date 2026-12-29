@@ -21,6 +21,7 @@ describe('api/tunnels', () => {
 			defaultRoute: false,
 			wan: { iface: 'PPPoE0' },
 			publicKey: 'BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBA=',
+			hasPresharedKey: false,
 			interface: {
 				addresses: ['10.8.0.2/32'],
 				mtu: 1280,

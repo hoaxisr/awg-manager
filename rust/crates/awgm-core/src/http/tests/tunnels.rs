@@ -59,6 +59,8 @@ async fn http_tunnels_secrets_never_returned() {
         let (s, text) = x.raw("GET", &path, "").await;
         assert_eq!(s, StatusCode::OK);
         assert!(text.contains(KEY), "публичный ключ должен быть в ответе: {text}");
+        // Признак есть, самого ключа нет. Мутация: `has_preshared_key: false` → красный.
+        assert!(text.contains(r#""hasPresharedKey":true"#), "{path}: {text}");
         for secret in [PRIV, PSK, "privateKey", "presharedKey"] {
             assert!(!text.contains(secret), "{secret} в ответе {path}: {text}");
         }
@@ -233,6 +235,8 @@ async fn create_and_edit_from_conf() {
     let t = x.disk()["tunnels"][&id].clone();
     assert_eq!((&t["name"], &t["interface"]["addresses"]), (&json!("c"), &json!(["10.0.0.8/32"])), "{t}");
     assert!(t["peer"].get("presharedKey").is_none(), "{t}");
+    // Мутация: `has_preshared_key: true` → красный.
+    assert_eq!(x.call("GET", &format!("/api/tunnels/{id}"), None).await.1["hasPresharedKey"], false);
 }
 
 // Мутация: при обоих берётся одно из двух.
