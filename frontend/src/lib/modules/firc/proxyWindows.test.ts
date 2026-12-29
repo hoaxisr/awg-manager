@@ -3,7 +3,8 @@ import '@testing-library/jest-dom/vitest';
 import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { m } from '$lib/i18n';
-import { flush, tunnel } from './fixtures.test-helper';
+import { flush } from '$lib/test-utils/flush';
+import { tunnel } from './fixtures.test-helper';
 import type { TunnelConfig, TunnelInbound } from './tunnelTypes';
 
 const h = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn() }));
@@ -103,19 +104,15 @@ describe('окно источника', () => {
 		expect(screen.queryByText(m.m_firc_preview_count({ count: 0, total: 0 }))).toBeNull();
 	});
 
-	// Мутации: считать узлы сверх предела рабочими; не обрезать порядок до 1024.
-	it('counts out the nodes over the limit and keeps the order within it', async () => {
-		const nodes = Array.from({ length: 1030 }, (_, i) => ({ key: `k${i}`, name: `n${i}`, overCap: i >= 256 }));
+	// Мутации: считать узлы сверх предела рабочими; дать менять порядок в окне.
+	it('counts out the nodes over the limit and only shows them', async () => {
+		const nodes = Array.from({ length: 300 }, (_, i) => ({ key: `k${i}`, name: `n${i}`, overCap: i >= 256 }));
 		h.post.mockResolvedValue({ nodes, subscriptions: [{ name: 'S', cached: true }] });
-		const { onedit } = await open(tunnel('t', { sources: [SUB] }), 0);
+		await open(tunnel('t', { sources: [SUB] }), 0);
 		await press(m.m_firc_preview());
-		expect(screen.getByText(m.m_firc_preview_count({ count: 256, total: 1030 }))).toBeInTheDocument();
-		await press(m.m_firc_node_down({ name: 'n0' }));
-		expect(document.activeElement).toHaveAttribute('aria-label', m.m_firc_node_down({ name: 'n0' }));
-		await press(m.common_done());
-		expect(onedit.mock.calls[0][0].order).toHaveLength(1024);
-		expect(onedit.mock.calls[0][0]).not.toHaveProperty('sources');
-	}, 30_000);
+		expect(screen.getByText(m.m_firc_preview_count({ count: 256, total: 300 }))).toBeInTheDocument();
+		expect(screen.getAllByRole('listitem')[0].querySelector('button')).toBeNull();
+	});
 });
 
 describe('поля страницы', () => {

@@ -14,9 +14,21 @@ pub struct RouterIface {
     id: String,
 }
 
-/// Запись Wireguard не наша: ни туннеля ядра (и создаваемого сейчас), ни модуля.
+/// Запись Wireguard не наша.
 pub fn foreign(ndms: &Ndms, records: &Records, i: &Iface) -> bool {
-    i.kind == IfaceClass::Wireguard.as_str() && !labelled(&i.description) && !link::taken_by_tunnels(records, &i.id) && !ndms.imported(&i.id)
+    i.kind == IfaceClass::Wireguard.as_str() && !owned(ndms, records, i)
+}
+
+/// Интерфейс заведён панелью: он туннеля ядра (и создаваемого сейчас), модуля или FIRC.
+pub fn owned(ndms: &Ndms, records: &Records, i: &Iface) -> bool {
+    labelled(&i.description) || of_fircd(i) || link::taken_by_tunnels(records, &i.id) || ndms.imported(&i.id)
+}
+
+/// Интерфейсы FIRC заводит сам fircd, без метки ядра: описание `firc:<id>`, дальше конец или пробел.
+fn of_fircd(i: &Iface) -> bool {
+    let id = i.description.strip_prefix("firc:").and_then(|rest| rest.split(' ').next());
+    let known = |b: u8| b.is_ascii_alphanumeric() || b == b'-' || b == b'_';
+    i.kind == IfaceClass::OpkgTun.as_str() && id.is_some_and(|id| !id.is_empty() && id.bytes().all(known))
 }
 
 fn labelled(description: &str) -> bool {

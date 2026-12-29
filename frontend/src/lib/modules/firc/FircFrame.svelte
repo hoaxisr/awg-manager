@@ -2,8 +2,9 @@
 <script lang="ts">
 	import { onMount, type Snippet } from 'svelte';
 	import Notice from '$lib/components/routing/Notice.svelte';
-	import { LoadError, LoadingSpinner, PageContainer, PageHeader } from '$lib/components/layout';
-	import { BackLink, ConfirmModal } from '$lib/components/ui';
+	import PageTop from '$lib/components/routing/PageTop.svelte';
+	import { LoadError, LoadingSpinner, PageContainer } from '$lib/components/layout';
+	import { ConfirmModal } from '$lib/components/ui';
 	import { m } from '$lib/i18n';
 	import { errorView } from './errors';
 	import FircBar, { type BarAction } from './FircBar.svelte';
@@ -78,8 +79,7 @@
 </script>
 
 <PageContainer>
-	{#if back}<div class="back"><BackLink href={back.href} label={back.label} /></div>{/if}
-	<PageHeader {title} {description} />
+	<PageTop {title} {back} {description} />
 
 	{#if store.error}
 		<LoadError title={m.m_firc_load_status()} error={store.error} onretry={store.load} />
@@ -142,11 +142,6 @@
 />
 
 <style>
-	/* Отступ внутри ссылки: стрелка — по левому краю заголовка. */
-	.back {
-		margin: 0 0 6px -10px;
-	}
-
 	.content {
 		margin-top: 18px;
 	}

@@ -31,6 +31,7 @@ const NAME: &str = "shoes";
 pub async fn run(
     get: impl Fn(&str) -> Option<String>,
     firc: Firc,
+    net: PathBuf,
     now: impl Fn() -> (SystemTime, Instant) + Send + Sync + 'static,
     stop: impl Future<Output = ()>,
 ) -> u8 {
@@ -66,6 +67,7 @@ pub async fn run(
         data_dir: data_dir.clone(),
         secret,
         firc: firc.clone(),
+        net: net.clone(),
         now: Box::new(move || clock()),
         selecting: Arc::clone(&selecting),
     };
@@ -84,6 +86,7 @@ pub async fn run(
         validating: Arc::default(),
         selecting,
         firc,
+        net: net.into(),
         changes: Arc::clone(&changes),
         downloads: Arc::new(api::Downloads::new(fetch, move || now())),
     };
@@ -137,10 +140,7 @@ async fn follow(st: &api::St, events: &mut Events) -> Result<Infallible, u8> {
                 st.downloads.clock_set();
                 Msg::ClockSet
             }
-            CoreEvent::IfaceChanged {
-                id,
-                hook: HookName::IfDestroyed,
-            } => Msg::IfaceDestroyed(id),
+            CoreEvent::IfaceChanged { id, hook } => Msg::Iface(id, hook == HookName::IfDestroyed),
             _ => continue,
         };
         st.tx.send(msg).map_err(|_| stopped())?;
@@ -198,6 +198,7 @@ mod tests {
     mod errors;
     mod follow;
     mod route_router;
+    mod router_ifaces;
     mod routes;
     mod ordering;
     mod model;
@@ -215,6 +216,7 @@ mod tests {
     mod hidden;
     mod proxy_rig;
     mod proxy_api;
+    mod order;
     mod proxy_errors;
     mod panel;
     mod downloads;

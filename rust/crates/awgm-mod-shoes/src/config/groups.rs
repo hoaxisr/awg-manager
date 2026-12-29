@@ -3,6 +3,7 @@
 use std::fmt::Write as _;
 
 use super::*;
+use crate::data::Exit;
 
 const GROUP_CHECK_INTERVAL_SECS: u32 = 60;
 const URL_TEST_TOLERANCE_MS: u16 = 50;
@@ -58,12 +59,25 @@ pub(super) fn new_tag(tag: &str, taken: &[&str]) -> Result<(), ConfigError> {
             tag: tag.to_owned(),
         });
     }
+    free_tag(tag, taken)
+}
+
+fn free_tag(tag: &str, taken: &[&str]) -> Result<(), ConfigError> {
     if taken.contains(&tag) {
         return Err(ConfigError::DuplicateTunnelTag {
             tag: tag.to_owned(),
         });
     }
     Ok(())
+}
+
+/// [`new_tag`] of what is bound to a device: a connection of the router has a
+/// name of its own form, which is no tag (B89).
+pub(super) fn new_exit(tag: &str, taken: &[&str]) -> Result<(), ConfigError> {
+    match tag.parse() {
+        Ok(Exit::Iface(_)) => free_tag(tag, taken),
+        _ => new_tag(tag, taken),
+    }
 }
 
 /// The shoes group of a user's group: the groups of its members.

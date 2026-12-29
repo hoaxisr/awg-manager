@@ -1,7 +1,8 @@
 // Стор прокси: что читает и что пишет.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { invalidateResource, LISTENER_COALESCE_MS } from '$lib/stores/storeRegistry';
-import { flush, live, tunnel } from './fixtures.test-helper';
+import { flush } from '$lib/test-utils/flush';
+import { live, tunnel } from './fixtures.test-helper';
 import type { TunnelConfig, TunnelLive } from './tunnelTypes';
 
 const h = vi.hoisted(() => ({ get: vi.fn(), put: vi.fn(), post: vi.fn() }));

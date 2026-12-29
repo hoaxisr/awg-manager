@@ -112,7 +112,7 @@ describe('shoes rule page: frame', () => {
 			let touched = false;
 			render(RuleEditor, {
 				props: {
-					rule: null, model: M, base: M, state: null, nodes: null, tunnels: TUNNELS, ondone: vi.fn(), oncancel: vi.fn(), onaddlist: vi.fn(),
+					rule: null, model: M, base: M, state: null, nodes: null, tunnels: TUNNELS, ondone: vi.fn(), oncancel: vi.fn(), onaddlist: vi.fn(), onnewgroup: vi.fn(),
 					get touched() { return touched; },
 					set touched(v: boolean) { touched = v; },
 				},

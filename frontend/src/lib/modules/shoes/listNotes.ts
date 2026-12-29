@@ -3,7 +3,7 @@ import { m } from '$lib/i18n';
 import type { CoreTunnel, Model, RuleSet, ShoesState } from './api';
 import { tooOften, type Draft } from './model';
 import { listStatus, tunnelName, tunnelUse } from './view';
-import { intervalText, USE_NOTES } from './words';
+import { intervalText, useNote } from './words';
 
 /** `bad` — то, что надо исправить, `sr-only` — то, что видно по точке. */
 export type ListNote = { text: string; tone?: 'bad' | 'warned' | 'sr-only' };
@@ -12,7 +12,7 @@ export function listNotes(set: RuleSet, base: Model, draft: Draft, s: ShoesState
 	const through = () => {
 		if (set.via === null) return '';
 		const text = m.m_shoes_list_through({ name: tunnelName(set.via, tunnels) });
-		const note = USE_NOTES[tunnelUse(set.via, s, tunnels)]?.();
+		const note = useNote(tunnelUse(set.via, s, tunnels), set.via);
 		return note ? `${text}, ${note}` : text;
 	};
 	const status = listStatus(set, base, draft, s);

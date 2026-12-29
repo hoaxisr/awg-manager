@@ -76,7 +76,7 @@ impl Manager {
             self.rt.block_on(invalidate(&self.core, STATE, CHANGED));
         }
         // Of a tunnel the card shows the name, and only while shoes serves.
-        let named = touched.is_some_and(|id| ready && self.store.get().model.tunnels().contains(&id));
+        let named = touched.is_some_and(|id| ready && self.store.get().model.exits().contains(&Exit::Tunnel(id)));
         if moved || command || named {
             self.rt.block_on(invalidate(&self.core, CARD, CHANGED));
         }

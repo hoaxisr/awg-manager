@@ -8,13 +8,15 @@
   "group": "rules",
   "exclusive": {"group": "routing", "locks": [{"path": "/tmp/firc/fircd.lock", "title": "FIRC"}]},
   "capabilities": ["tunnels.read", "ndms.read", "ndms.write"],
-  "resources": ["shoes.model", "shoes.state", "shoes.card", "shoes.proxies"],
+  "resources": ["shoes.model", "shoes.state", "shoes.card", "shoes.proxies", "shoes.ifaces"],
   "card": {},
   "streams": [],
   "public": [],
   "menu": [
     {"section": "rules", "id": "engine", "href": "/engine/shoes",
-     "label": {"ru": "Маршрутизация", "en": "Routing"}, "order": 10}
+     "label": {"ru": "Маршрутизация", "en": "Routing"}, "order": 10},
+    {"section": "internet", "id": "proxy", "href": "/engine/shoes/proxy",
+     "label": {"ru": "Прокси", "en": "Proxies"}, "order": 200}
   ],
   "ui": {"routes": ["/engine/shoes"]},
   "diagnostics": true,

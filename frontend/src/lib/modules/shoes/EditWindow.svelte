@@ -4,7 +4,7 @@
 	import { focusRow } from '$lib/components/routing/focusRow';
 	/** Открытое окно правки. `tag` или `index` `null` — новое. */
 	export type Editing =
-		| { kind: 'group'; tag: string | null }
+		| { kind: 'group'; tag: string | null; added?: (tag: string) => void }
 		| { kind: 'list'; tag: string | null; focus?: 'via'; added?: (tags: string[]) => void }
 		| { kind: 'rewrite'; index: number | null }
 		| { kind: 'dns'; index: number | null }
@@ -14,6 +14,7 @@
 
 <script lang="ts">
 	// Окна правки экрана: берут из черновика и кладут в него же функциями модели.
+	import type { Added } from './added';
 	import type { Target } from './api';
 	import { addFromCatalog, addSets } from './catalog';
 	import CatalogDrawer from './CatalogDrawer.svelte';
@@ -22,16 +23,23 @@
 	import { putDns, putGroup, putRewrite, removeDns, removeGroup, removeList, removeRewrite, saveList, type Draft } from './model';
 	import RewriteDrawer from './RewriteDrawer.svelte';
 	import type { ShoesPage } from './state.svelte';
+	// Окно группы поверх готовых наборов — это же окно правки вторым слоем.
+	import EditWindow from './EditWindow.svelte';
 
 	interface Props {
 		page: ShoesPage;
 		draft: Draft;
 		editing: Editing;
+		/** Что отменяется вместе с неприменённым. */
+		added: Added;
 		touched: boolean;
 		onclose: () => void;
 	}
 
-	let { page, draft, editing, touched = $bindable(), onclose }: Props = $props();
+	let { page, draft, editing, added: kept, touched = $bindable(), onclose }: Props = $props();
+
+	/** Окно поверх готовых наборов. */
+	let over = $state.raw<Editing | null>(null);
 
 	const model = $derived(draft.model);
 	const common = $derived({ model, state: page.state, tunnels: page.tunnels, busy: page.saving, onclose });
@@ -49,7 +57,10 @@
 	}
 
 	function applySets(added: ((tags: string[]) => void) | undefined, ids: string[], target: Target, via: string | null) {
-		if (!added) return apply(addFromCatalog(draft, ids, target, via));
+		if (!added) {
+			kept.accept();
+			return apply(addFromCatalog(draft, ids, target, via));
+		}
 		const { draft: next, tags } = addSets(draft, ids, via);
 		apply(next);
 		added([...tags.values()]);
@@ -62,7 +73,12 @@
 		{...common}
 		{group}
 		bind:touched
-		ondone={(g) => apply(putGroup(draft, g))}
+		ondone={(g) => {
+			// До закрытия: после него `editing` уже нет.
+			const { added } = editing;
+			apply(putGroup(draft, g));
+			added?.(g.tag);
+		}}
 		ondelete={() => group && remove(removeGroup(draft, group.tag), model.groups.indexOf(group))}
 	/>
 {:else if editing.kind === 'sets'}
@@ -73,7 +89,20 @@
 		{taken}
 		bind:touched
 		ondone={(ids, target, via) => applySets(added, ids, target, via)}
+		onclose={() => {
+			// Из правила закрытие набора ничего не отменяет: это сделает само правило.
+			if (!added) kept.undo();
+			onclose();
+		}}
+		onnewgroup={(pick) => {
+			kept.keep(draft);
+			over = { kind: 'group', tag: null, added: pick };
+		}}
 	/>
+	{#if over}
+		<!-- Своё «введено» наружу не отдаёт: направление выбирают после отметки набора, окно под ним уже тронуто. -->
+		<EditWindow {page} {draft} editing={over} added={kept} touched={false} onclose={() => (over = null)} />
+	{/if}
 {:else if editing.kind === 'dns'}
 	{@const { index } = editing}
 	{@const servers = model.dnsServers}

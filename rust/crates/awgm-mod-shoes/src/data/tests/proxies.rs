@@ -30,7 +30,7 @@ fn b72_a_proxy_is_kept_whole() {
 
 // B73. The whole answer, so that a field more is seen here. Mutations: `url` or
 // `nodes` of the source in the view; a switched off node as enabled; a choice
-// that is gone: red.
+// that is gone; `hasHeaders` whatever the headers: red.
 #[test]
 fn b73_the_answer_has_no_secret() {
     let model = model(json!({"fallback": {"proxy": "p1"}}));
@@ -56,7 +56,7 @@ fn b73_the_answer_has_no_secret() {
             "sources": [
                 {"id": "s1", "kind": "subscription", "nodes": 3, "host": "sub.example.org", "profile": "happ",
                  "keep": [{"country": "NL"}, {"word": "fast"}], "drop": [{"server": "NL-2"}],
-                 "refreshHours": 24, "fetchedAt": 1798000000, "error": "shoes.sub_tls",
+                 "refreshHours": 24, "fetchedAt": 1798000000, "hasHeaders": true, "error": "shoes.sub_tls",
                  "usage": {"used": 5, "total": 10, "expire": null}, "skipped": 2},
                 {"id": "s2", "kind": "links", "nodes": 2}
             ],
@@ -67,12 +67,16 @@ fn b73_the_answer_has_no_secret() {
                 node("s2", "NL-1", "hysteria2", json!({"server": "192.0.2.8", "enabled": false})),
                 node("s2", "ss", "ss", json!({"unsupported": "bad_link"}))
             ],
+            "nodeOrder": [],
             "usedIn": {"rules": [], "groups": [], "fallback": true}
         })
     );
     for secret in SECRETS {
         assert!(!answer.to_string().contains(secret), "{secret}");
     }
+    proxy.sources[0].subscription.as_mut().expect("a subscription").headers.clear();
+    let bare = serde_json::to_value(view(&model, &proxy, &seen)).expect("serializes");
+    assert_eq!(bare["sources"][0]["hasHeaders"], false);
     proxy.sources.remove(0);
     assert_eq!(view(&model, &proxy, &seen).chosen, None);
 }
@@ -111,6 +115,6 @@ fn b72_a_proxy_is_a_choice() {
     assert_eq!(model.choices(&BTreeMap::new()), chosen(proxy("p1")));
     assert_eq!(model.choices(&chosen(proxy("p2"))), chosen(proxy("p2")));
     assert_eq!(model.choices(&chosen(proxy("p3"))), chosen(proxy("p1")));
-    assert_eq!(model.tunnels().len(), 1);
+    assert_eq!(model.exits().len(), 1);
     assert_eq!((proxy("p1").engine_name(), proxy("p1").to_string()), ("px.p1".to_owned(), "p1".to_owned()));
 }

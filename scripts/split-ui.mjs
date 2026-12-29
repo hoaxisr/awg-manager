@@ -11,6 +11,9 @@ import { fileURLToPath } from 'node:url';
 
 const MANIFEST = '.svelte-kit/output/client/.vite/manifest.json';
 const NODE_KEY = /^\.svelte-kit\/generated\/client-optimized\/nodes\/\d+\.js$/;
+// Кусок модуля, который оболочка подгружает сама (карточка «Прокси» на «Обзоре»): уезжает в модуль,
+// хоть и достижим из оболочки динамическим импортом.
+export const ownerOfFeed = (key) => /^src\/lib\/modules\/([a-z][a-z0-9]{1,15})\/OverviewProxies\.svelte$/.exec(key)?.[1] ?? null;
 
 /**
  * Делит файлы манифеста Vite. Файл уходит в модуль, только если достижим из узлов ровно одного
@@ -60,7 +63,7 @@ function planOf(dir) {
 	const owners = new Map();
 	for (const key of Object.keys(manifest).filter((k) => NODE_KEY.test(k)))
 		owners.set(key, /src\/routes\/\(m-([a-z][a-z0-9]{1,15})\)\//.exec(readFileSync(join(dir, key), 'utf8'))?.[1] ?? null);
-	const plan = splitFiles(manifest, (key) => owners.get(key) ?? null);
+	const plan = splitFiles(manifest, (key) => owners.get(key) ?? ownerOfFeed(key));
 
 	// Группы — из дерева маршрутов, а не из плана: если SvelteKit сменит форму узлов,
 	// план модулей не увидит и промолчит.

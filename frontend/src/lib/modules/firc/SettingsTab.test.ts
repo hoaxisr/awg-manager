@@ -4,7 +4,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/svelte';
 import { ApiError } from '$lib/api/core';
 import { m } from '$lib/i18n';
-import { settingsServer, flush, settingsRes } from './fixtures.test-helper';
+import { flush } from '$lib/test-utils/flush';
+import { settingsServer, settingsRes } from './fixtures.test-helper';
 import { SettingsDraft } from './settingsDraft.svelte';
 import SettingsTab from './SettingsTab.svelte';
 

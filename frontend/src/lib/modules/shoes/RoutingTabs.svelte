@@ -1,5 +1,6 @@
 <!-- Закладки страницы: правила, группы, списки и настройки одного черновика. -->
 <script lang="ts" module>
+	import type { Target } from './api';
 	import type { Place } from './model';
 
 	export type Section = Exclude<Place['section'], 'model'>;
@@ -31,12 +32,14 @@
 		refused: Place | null;
 		/** Правило, из которого вернулись. */
 		last: number | 'new' | null;
+		/** Группа из адреса — к ней и ведёт ссылка. */
+		group?: string | null;
 		ontab: (tab: Section) => void;
 		onrule: (i: number | 'new') => void;
 		onedit: (what: Editing) => void;
 	}
 
-	let { page, draft, tab, refused, last, ontab, onrule, onedit }: Props = $props();
+	let { page, draft, tab, refused, last, group = null, ontab, onrule, onedit }: Props = $props();
 
 	const model = $derived(draft.model);
 	const base = $derived(page.base ?? model);
@@ -69,6 +72,8 @@
 		}),
 	);
 
+	const setFallback = (fallback: Target) => page.edit({ ...draft, model: { ...model, fallback } });
+
 	const view = $derived([page.state, page.nodes, page.tunnels] as const);
 	const unrouted = $derived(page.state && page.noted ? warnings(page.state, page.noted).unroutedByRow : new Map<number, never>());
 </script>
@@ -89,7 +94,8 @@
 		focus={last}
 		onmove={(i, to) => page.edit(moveRule(draft, i, to))}
 		onopen={onrule}
-		onfallback={(fallback) => page.edit({ ...draft, model: { ...model, fallback } })}
+		onfallback={setFallback}
+		onnewgroup={() => onedit({ kind: 'group', tag: null, added: (group) => setFallback({ group }) })}
 	/>
 {:else if tab === 'groups'}
 	<GroupsSection
@@ -100,6 +106,7 @@
 		choosing={page.choosing}
 		chooseError={page.chooseError}
 		error={errorIn('groups')}
+		focus={group}
 		onopen={(tag) => onedit({ kind: 'group', tag })}
 		onchoose={(group, tunnel) => page.choose(group, tunnel)}
 	/>

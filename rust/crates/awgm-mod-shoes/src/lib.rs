@@ -13,6 +13,7 @@ mod config;
 mod controller;
 pub mod data;
 mod engine;
+mod exits;
 mod firc;
 mod http;
 pub mod link;
@@ -33,5 +34,6 @@ mod uninstall;
 
 pub use app::run;
 pub use config::{GroupKind, ProxyGroup, ProxyNode};
+pub use exits::NET;
 pub use firc::Firc;
 pub use uninstall::uninstall;

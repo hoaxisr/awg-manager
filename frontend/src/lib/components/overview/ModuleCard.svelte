@@ -12,7 +12,7 @@
 	import { reasonView } from '$lib/components/updates/componentReason';
 	import { refusal, stateStatus } from '$lib/components/updates/view';
 	import { onResourceInvalidated, type ResourceKey } from '$lib/stores/storeRegistry';
-	import { modules } from '$lib/stores/modules';
+	import { modules, moduleTitle } from '$lib/stores/modules';
 	import { tunnels } from '$lib/stores/tunnels';
 	import { Loaded } from '$lib/utils/loaded.svelte';
 	import { Request } from '$lib/utils/request.svelte';
@@ -35,7 +35,7 @@
 		}),
 	);
 
-	const titleFor = (name: string) => $modules.data?.find((r) => r.name === name)?.title[locale.current] ?? name;
+	const titleFor = (name: string) => moduleTitle($modules.data, name, locale.current);
 	const shown = $derived(stateStatus(row, titleFor, $tunnels.data?.find((t) => t.id === row.waitingFor?.id)?.name));
 
 	// Вывод компонента — на его странице, сюда он не помещается.

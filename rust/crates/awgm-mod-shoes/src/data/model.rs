@@ -77,9 +77,22 @@ pub enum TargetModel {
     Direct,
     Block,
     Tunnel(TunnelId),
+    /// A connection the user made in the router (B89).
+    Iface(IfaceId),
     Group(String),
     /// The id of one of [`Data::proxies`].
     Proxy(String),
+}
+
+impl TargetModel {
+    fn member(&self) -> Option<Member> {
+        match self {
+            TargetModel::Tunnel(id) => Some(Member::Tunnel(id.clone())),
+            TargetModel::Iface(id) => Some(Member::Iface(id.clone())),
+            TargetModel::Proxy(id) => Some(Member::Proxy(id.clone())),
+            TargetModel::Direct | TargetModel::Block | TargetModel::Group(_) => None,
+        }
+    }
 }
 
 /// What a group holds and a selector chooses.
@@ -87,6 +100,8 @@ pub enum TargetModel {
 #[serde(rename_all = "camelCase")]
 pub enum Member {
     Tunnel(TunnelId),
+    /// As [`TargetModel::Iface`].
+    Iface(IfaceId),
     /// As [`TargetModel::Proxy`].
     Proxy(String),
 }
@@ -95,8 +110,26 @@ impl Member {
     /// The group of shoes that stands for it (B14, P8).
     pub fn engine_name(&self) -> String {
         match self {
-            Member::Tunnel(id) => format!("{GROUP_PREFIX}{id}"),
+            Member::Tunnel(_) | Member::Iface(_) => format!("{GROUP_PREFIX}{self}"),
             Member::Proxy(id) => format!("{PROXY_PREFIX}{id}"),
+        }
+    }
+
+    /// The device it stands for; a proxy is none.
+    pub fn exit(&self) -> Option<Exit> {
+        match self {
+            Member::Tunnel(id) => Some(Exit::Tunnel(id.clone())),
+            Member::Iface(id) => Some(Exit::Iface(id.clone())),
+            Member::Proxy(_) => None,
+        }
+    }
+}
+
+impl From<Exit> for Member {
+    fn from(exit: Exit) -> Member {
+        match exit {
+            Exit::Tunnel(id) => Member::Tunnel(id),
+            Exit::Iface(id) => Member::Iface(id),
         }
     }
 }
@@ -105,6 +138,7 @@ impl std::fmt::Display for Member {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Member::Tunnel(id) => id.fmt(f),
+            Member::Iface(id) => f.write_str(&id.tag()),
             Member::Proxy(id) => f.write_str(id),
         }
     }
@@ -152,17 +186,8 @@ pub struct GroupModel {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub icon: Option<String>,
     pub kind: GroupKindModel,
-    /// In the user's order, tunnels and proxies together.
+    /// In the user's order, of all kinds together.
     pub members: Vec<Member>,
-}
-
-impl GroupModel {
-    pub fn tunnels(&self) -> impl Iterator<Item = &TunnelId> {
-        self.members.iter().filter_map(|member| match member {
-            Member::Tunnel(id) => Some(id),
-            Member::Proxy(_) => None,
-        })
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -187,8 +212,8 @@ pub struct RuleSetModel {
     pub url: String,
     pub format: ListFormat,
     pub update_interval: Option<String>,
-    /// The tunnel the list is downloaded through; `None` is direct.
-    pub via: Option<TunnelId>,
+    /// What the list is downloaded through; `None` is direct.
+    pub via: Option<Exit>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -294,17 +319,14 @@ impl Model {
         }
     }
 
-    /// Every tunnel and proxy the model names, with the places that name it.
+    /// Every tunnel, connection of the router and proxy the model names, with the
+    /// places that name it.
     pub fn named(&self) -> Vec<(String, Member)> {
         let mut named = Vec::new();
         let targets = self.rules.iter().enumerate();
         let targets = targets.map(|(index, rule)| (format!("rules[{index}].target"), &rule.target));
         for (place, target) in targets.chain([("fallback".to_owned(), &self.fallback)]) {
-            match target {
-                TargetModel::Tunnel(id) => named.push((place, Member::Tunnel(id.clone()))),
-                TargetModel::Proxy(id) => named.push((place, Member::Proxy(id.clone()))),
-                TargetModel::Direct | TargetModel::Block | TargetModel::Group(_) => {}
-            }
+            named.extend(target.member().map(|member| (place, member)));
         }
         for (index, group) in self.groups.iter().enumerate() {
             let place = || format!("groups[{index}].members");
@@ -312,18 +334,14 @@ impl Model {
         }
         for (index, set) in self.rule_sets.iter().enumerate() {
             let via = set.via.iter();
-            named.extend(via.map(|id| (format!("ruleSets[{index}].via"), Member::Tunnel(id.clone()))));
+            named.extend(via.map(|exit| (format!("ruleSets[{index}].via"), exit.clone().into())));
         }
         named
     }
 
-    /// Every tunnel the model names.
-    pub fn tunnels(&self) -> BTreeSet<TunnelId> {
-        let tunnel = |(_, member)| match member {
-            Member::Tunnel(id) => Some(id),
-            Member::Proxy(_) => None,
-        };
-        self.named().into_iter().filter_map(tunnel).collect()
+    /// Every tunnel and connection of the router the model names.
+    pub fn exits(&self) -> BTreeSet<Exit> {
+        self.named().into_iter().filter_map(|(_, member)| member.exit()).collect()
     }
 
     /// The member each selector uses (B34): the one the user chose while the

@@ -51,6 +51,7 @@ const tunnel = (over: Partial<Tunnel> = {}): Tunnel => ({
 	defaultRoute: true,
 	wan: 'auto',
 	publicKey: KEY,
+	hasPresharedKey: false,
 	interface: { addresses: ['10.0.0.2/32'], mtu: 1280, dns: [], awg: { qlen: 0, jc: 4, jmin: 40, jmax: 70, s1: 0, s2: 0, s3: 0, s4: 0, h1: '1', h2: '2', h3: '3', h4: '4' } },
 	peer: { publicKey: KEY, endpoint: 'de.example:51820', allowedIps: ['0.0.0.0/0'], persistentKeepalive: '25' },
 	link: null,
@@ -70,6 +71,10 @@ const set = (data: Tunnel[] | null, status = 'fresh', error: unknown = null) => 
 const field = (label: string) => screen.getByLabelText<HTMLInputElement>(label);
 const type = (label: string, value: string) => fireEvent.input(field(label), { target: { value } });
 const saveButton = () => screen.getByRole<HTMLButtonElement>('button', { name: 'Сохранить' });
+const PSK = m.tunnel_card_psk();
+/** Состояние ключа — в самом поле, пояснение — за «?». */
+const pskState = () => field(PSK).placeholder;
+const click = (name: string) => fireEvent.click(screen.getByRole('button', { name }));
 const tab = (name: string) => fireEvent.click(screen.getByRole('button', { name }));
 const sentBody = () => h.edit.mock.calls[0][1];
 
@@ -94,11 +99,9 @@ beforeEach(() => {
 describe('карточка туннеля', () => {
 	it('у тумблеров нет отступа под спиннер — край общий с полями', async () => {
 		const { container } = render(Page);
-		for (const name of ['Основное', 'Проверка']) {
-			await tab(name);
-			expect(container.querySelector('.tab-form .toggle-container')).not.toBeNull();
-			expect(container.querySelector('.tab-form .toggle-spinner-slot')).toBeNull();
-		}
+		await tab('Проверка');
+		expect(container.querySelector('.tab-form .toggle-container')).not.toBeNull();
+		expect(container.querySelector('.tab-form .toggle-spinner-slot')).toBeNull();
 	});
 
 	it('card_put_only_changed_blocks: правка имени шлёт только имя', async () => {
@@ -130,16 +133,43 @@ describe('карточка туннеля', () => {
 		expect(saveButton().disabled).toBe(true);
 	});
 
-	it('общий ключ: не трогали — поля нет, «Снять» — пустая строка', async () => {
+	it('общий ключ задан: «Убрать» шлёт пустую строку, «Вернуть» — отменяет', async () => {
+		set([tunnel({ hasPresharedKey: true })]);
 		render(Page);
+		expect(pskState()).toBe(m.tunnel_card_key_set());
 		await type('Endpoint', 'nl.example:51820');
+		await type(PSK, KEY);
+		await click(m.tunnel_card_psk_remove());
+		expect(field(PSK).disabled).toBe(true);
+		expect(field(PSK).value).toBe('');
+		expect(pskState()).toBe(m.tunnel_card_psk_removing());
+		await click(m.tunnel_card_psk_restore());
+		expect(field(PSK).disabled).toBe(false);
 		await save();
 		expect(sentBody().peer).not.toHaveProperty('presharedKey');
 		expect(sentBody()).not.toHaveProperty('interface');
 		h.edit.mockClear();
-		await fireEvent.click(screen.getByRole('checkbox', { name: 'Снять общий ключ' }));
+		await click(m.tunnel_card_psk_remove());
+		// Свежий ответ ядра после сохранения: ключа больше нет.
+		h.refetch.mockImplementation(async () => set([tunnel()]));
 		await save();
 		expect(sentBody().peer.presharedKey).toBe('');
+		await waitFor(() => expect(pskState()).toBe(m.tunnel_card_psk_unset()));
+		expect(field(PSK).disabled).toBe(false);
+		expect(screen.queryByRole('button', { name: m.tunnel_card_psk_remove() })).toBeNull();
+		expect(screen.queryByRole('button', { name: m.tunnel_card_psk_restore() })).toBeNull();
+	});
+
+	it('общий ключ не задан: ссылки нет, новый ключ уходит и поле пустеет', async () => {
+		render(Page);
+		expect(pskState()).toBe(m.tunnel_card_psk_unset());
+		expect(screen.queryByRole('button', { name: m.tunnel_card_psk_remove() })).toBeNull();
+		await type(PSK, KEY);
+		h.refetch.mockImplementation(async () => set([tunnel({ hasPresharedKey: true })]));
+		await save();
+		expect(sentBody().peer.presharedKey).toBe(KEY);
+		await waitFor(() => expect(pskState()).toBe(m.tunnel_card_key_set()));
+		expect(field(PSK).value).toBe('');
 	});
 
 	it('ошибка числового поля маскировки видна у него', async () => {

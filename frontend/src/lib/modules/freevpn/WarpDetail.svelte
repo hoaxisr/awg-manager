@@ -1,9 +1,10 @@
 <!-- Одно подключение WARP: выключатель, состояние, сервер, счётчики. -->
 <script lang="ts">
 	import type { Snippet } from 'svelte';
-	import { ChevronDown, ChevronUp, Copy } from 'lucide-svelte';
+	import { Copy } from 'lucide-svelte';
 	import type { L10n } from '$lib/api/coreModules';
 	import { m } from '$lib/i18n';
+	import MoreSettings from '$lib/components/routing/MoreSettings.svelte';
 	import { Badge, Button, IconButton, Toggle } from '$lib/components/ui';
 	import { copyNotify } from '$lib/utils/copyNotify';
 	import { formatBytes } from '$lib/utils/format';
@@ -64,8 +65,6 @@
 		if (row.account.licenseUnverified) return m.m_freevpn_plan_unverified();
 		return row.account.warpPlus ? 'WARP+' : m.m_freevpn_plan_free();
 	});
-
-	let more = $state(false);
 </script>
 
 {#snippet autoOff()}
@@ -172,11 +171,7 @@
 {/if}
 
 <div class="more">
-	<Button variant="link" class="editor-more" ariaExpanded={more} onclick={() => (more = !more)}>
-		{more ? m.m_freevpn_less() : m.m_freevpn_more()}
-		{#if more}<ChevronUp size={16} aria-hidden="true" />{:else}<ChevronDown size={16} aria-hidden="true" />{/if}
-	</Button>
-	{#if more}{@render children()}{/if}
+	<MoreSettings>{@render children()}</MoreSettings>
 </div>
 
 <style>

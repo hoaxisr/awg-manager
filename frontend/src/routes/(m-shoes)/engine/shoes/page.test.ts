@@ -1,130 +1,16 @@
-// Страница целиком: запросы — подменой, стор и компоненты — настоящие.
-import '$lib/test-utils/dom';
-import '@testing-library/jest-dom/vitest';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
+// Страница целиком; окружение — в `page.test-helper.ts`.
+import {
+	A, address, B, button, chip, edit, flush, goTo, group, h, here, HOME, listProxies, navigate, note, mount, OFF, open, press, reset, tab, type Nav,
+} from './page.test-helper';
+import { describe, expect, it, vi } from 'vitest';
+import { cleanup, fireEvent, screen } from '@testing-library/svelte';
 import { tick } from 'svelte';
 import { ApiError } from '$lib/api/core';
 import { m } from '$lib/i18n';
-import { ShoesPage, type Model } from '$lib/modules/shoes';
+import type { Model } from '$lib/modules/shoes';
 import { members, model, rule, shoesState } from '$lib/modules/shoes/fixtures.test-helper';
 
-interface Nav {
-	willUnload: boolean;
-	type: string;
-	delta?: number;
-	from: { route: { id: string } };
-	to: { route: { id: string }; url: URL } | null;
-	cancel: () => void;
-}
-const h = vi.hoisted(() => ({
-	getState: vi.fn(),
-	getModel: vi.fn(),
-	putModel: vi.fn(),
-	getNodes: vi.fn(),
-	listTunnels: vi.fn(),
-	select: vi.fn(),
-	enable: vi.fn(),
-	disable: vi.fn(),
-	goto: vi.fn(),
-	leave: undefined as undefined | ((nav: unknown) => void),
-}));
-const listProxies = vi.hoisted(() => vi.fn());
-vi.mock('$lib/modules/shoes/proxy/api', async (orig) => ({ ...(await orig<typeof import('$lib/modules/shoes/proxy/api')>()), listProxies }));
-vi.mock('$lib/modules/shoes/api', async (orig) => ({
-	...(await orig<typeof import('$lib/modules/shoes/api')>()),
-	getState: h.getState,
-	getModel: h.getModel,
-	putModel: h.putModel,
-	getNodes: h.getNodes,
-	listTunnels: h.listTunnels,
-	select: h.select,
-	enable: h.enable,
-	disable: h.disable,
-}));
-vi.mock('$app/navigation', () => ({ goto: h.goto, beforeNavigate: (fn: (nav: unknown) => void) => (h.leave = fn) }));
-vi.mock('$app/stores', async () => {
-	const { writable } = await import('svelte/store');
-	return { page: writable({ url: new URL('http://localhost/engine/shoes') }) };
-});
-
-import Page from './+page.svelte';
-import { page as location$ } from '$app/stores';
-import type { Writable } from 'svelte/store';
-
-const HOME = 'http://localhost/engine/shoes';
-/** Адресная строка: переходы по своей странице меняют её, как в браузере. */
-const address = location$ as unknown as Writable<{ url: URL }>;
-let here = new URL(HOME);
-const goTo = (to: string | URL) => address.set({ url: (here = new URL(to, HOME)) });
-/** Переход, каким его видит страница: остановленный вопросом не случается. Возвращает, остановлен ли. */
-function navigate(to: string | URL, changes: { type?: string; delta?: number } = {}): boolean {
-	const url = new URL(to, HOME);
-	let stopped = false;
-	h.leave?.({
-		willUnload: false,
-		type: 'link',
-		from: { route: { id: here.pathname }, url: here },
-		to: { route: { id: url.pathname }, url },
-		cancel: () => (stopped = true),
-		...changes,
-	});
-	if (!stopped) goTo(url);
-	return stopped;
-}
-
-const OFF = shoesState({ running: false, ready: false, right: { held: false, holder: null, lock: null, error: null } });
-const A = model({ rules: [rule({ domainSuffixes: ['a.example'] }), rule({ domainSuffixes: ['b.example'] })] });
-const B = model({ rules: [rule({ domainSuffixes: ['foreign.example'] })] });
-
-async function flush() {
-	for (let i = 0; i < 30; i++) await tick();
-}
-async function open(state = OFF, saved: Model = A) {
-	h.getState.mockResolvedValue(state);
-	h.getModel.mockResolvedValue(saved);
-	const r = render(Page);
-	await flush();
-	return r;
-}
-const button = (name: string) => screen.queryByRole<HTMLButtonElement>('button', { name });
-const press = async (name: string) => {
-	await fireEvent.click(screen.getByRole('button', { name }));
-	await flush();
-};
-const edit = () => press('Правило 1: ниже');
-/** Закладка: у имени — счётчик или то, что на ней не так. */
-const chip = (name: string) => screen.getByRole('button', { name: new RegExp(`^${name}( |$)`) });
-const tab = async (name: string) => {
-	await fireEvent.click(chip(name));
-	await flush();
-};
-const group = (title: string) => `Изменить группу «${title}»`;
-const note = () => screen.queryByText(m.m_shoes_save_note());
-
-beforeEach(() => {
-	for (const fn of Object.values(h)) if (vi.isMockFunction(fn)) fn.mockReset();
-	h.getNodes.mockResolvedValue({ tunnels: [], proxies: [], groups: [] });
-	h.listTunnels.mockResolvedValue([]);
-	listProxies.mockReset().mockResolvedValue([]);
-	h.putModel.mockResolvedValue(undefined);
-	h.select.mockResolvedValue(undefined);
-	h.leave = undefined;
-	// Как kit: `beforeNavigate` — не сразу, а когда всё изменённое в обработчике уже дошло до компонентов.
-	h.goto.mockImplementation(async (to: string | URL) => {
-		await tick();
-		navigate(to, { type: 'goto' });
-	});
-	goTo(HOME);
-});
-afterEach(() => {
-	cleanup();
-	// Правки переживают снятую страницу — и достались бы следующему тесту.
-	const left = new ShoesPage();
-	const stop = left.start();
-	left.cancel();
-	stop();
-});
+reset();
 
 describe('shoes page', () => {
 	it('FIRC stopped from the console: «Проверить» frees the toggle', async () => {
@@ -139,7 +25,7 @@ describe('shoes page', () => {
 	it('a failed read is an ordinary load error', async () => {
 		h.getState.mockRejectedValue(new ApiError('module_unavailable', 'm', 503, { state: 'starting' }));
 		h.getModel.mockRejectedValue(new ApiError('module_unavailable', 'm', 503, { state: 'starting' }));
-		render(Page);
+		mount();
 		await flush();
 		expect(screen.getAllByRole('button', { name: m.common_retry() })).not.toHaveLength(0);
 		expect(screen.queryByRole('heading', { level: 2 })).toBeNull();
@@ -156,7 +42,7 @@ describe('shoes page', () => {
 		h.getState.mockResolvedValue(OFF);
 		h.getModel.mockRejectedValue(new ApiError('version_mismatch', 'm', 409));
 		h.enable.mockResolvedValue(undefined);
-		render(Page);
+		mount();
 		await flush();
 		expect(screen.getByRole('alert')).toHaveTextContent('не получены: обновите страницу: панель и компонент разных версий');
 		await fireEvent.click(screen.getByRole('checkbox'));
@@ -587,10 +473,17 @@ describe('shoes page', () => {
 		h.putModel.mockRejectedValue(new ApiError('shoes.invalid_model', 'm', 400, { field: 'groups[0].members' }));
 		await press('Сохранить');
 		expect(screen.getByRole('alert')).toHaveTextContent('Группа «Быстрые»: ');
-		expect(screen.getByRole('article', { name: 'Быстрые' })).toHaveTextContent('Одного из участников группы больше нет');
+		expect(screen.getByRole('article', { name: 'Быстрые' })).toHaveTextContent('Один из участников группы недоступен');
 		h.putModel.mockRejectedValue(new ApiError('shoes.invalid_model', 'm', 400, { field: 'ruleSets[0].via' }));
 		await press('Сохранить');
-		expect(button('Telegram')!.closest('li')).toHaveTextContent('Туннеля для скачивания больше нет');
+		expect(button('Telegram')!.closest('li')).toHaveTextContent('Скачать через выбранное подключение нельзя. Выберите другое');
+	});
+
+	// Мутации: не передать группу из адреса.
+	it('a link to a group opens the groups on it', async () => {
+		goTo('?tab=groups&group=g');
+		await open(OFF, C);
+		expect(document.activeElement).toBe(screen.getByRole('article', { name: FAST.title }));
 	});
 
 	it('the tab is in the address; an unknown one is the rules; the draft is one for all', async () => {
@@ -842,7 +735,7 @@ describe('shoes page', () => {
 		// Пока настроек нет, неизвестно, есть ли такая строка.
 		goTo('?rule=0');
 		h.getModel.mockReturnValue(new Promise(() => {}));
-		render(Page);
+		mount();
 		await flush();
 		expect(h.goto).not.toHaveBeenCalled();
 	});

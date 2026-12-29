@@ -6,10 +6,12 @@ use awgm_proto::ndms::IfaceOut;
 
 use super::*;
 use crate::ndms::facade::guest_rci;
+use crate::tunnel::own::foreign::owned;
 
 pub(super) async fn list(State(st): State<St>, _g: Granted<NdmsRead>) -> Result<Json<Vec<IfaceOut>>, ApiError> {
     let ifaces = st.s.ndms.ifaces();
     let map = ifaces.snapshot(Duration::MAX).await.map_err(|e| guest_error(guest_rci(e)))?;
+    let data = st.s.store.get();
     Ok(Json(
         map.values()
             .map(|i| IfaceOut {
@@ -23,6 +25,7 @@ pub(super) async fn list(State(st): State<St>, _g: Granted<NdmsRead>) -> Result<
                 mask: i.mask.clone(),
                 kernel: ifaces.kernel_name(i),
                 global: i.global,
+                own: owned(&st.s.ndms, &data.tunnels, i),
             })
             .collect(),
     ))

@@ -6,7 +6,7 @@
 	import type { GroupEdit } from './groupsApi';
 	import type { Group, GroupList, Hosts, Policy } from './groupTypes';
 	import ListDrawer from './ListDrawer.svelte';
-	import NameIconDrawer from './NameIconDrawer.svelte';
+	import NameIconDrawer from '$lib/components/routing/NameIconDrawer.svelte';
 	import type { TargetContext } from './targets';
 
 	/** Что открыто; список — правка его. */
@@ -35,7 +35,7 @@
 </script>
 
 {#if open === 'name'}
-	<NameIconDrawer {group} ondone={done} {onclose} />
+	<NameIconDrawer name={group.name} icon={group.icon} ondone={done} {onclose} />
 {:else if open === 'rules'}
 	<AddRulesDrawer {group} {desync} ondone={(rules) => done({ rules: [...(group.rules ?? []), ...rules] })} {onclose} />
 {:else if open === 'lists'}

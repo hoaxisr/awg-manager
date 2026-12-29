@@ -9,6 +9,7 @@ use super::preview::{Preview, preview_of};
 use super::proxies::{answer, changed, new_id, no_node, place};
 use super::*;
 use crate::data::{HeaderModel, Invalid, ProxyModel, ProxyView, SourceModel, Subscription, taken};
+use crate::link::node_key;
 use crate::sub::{Body, Entry, Item, Key, Rule, parse_body};
 
 fn no_source() -> Fail {
@@ -230,7 +231,8 @@ pub(super) async fn remove_source(
         let of = sid.clone();
         let take = move |proxy: &mut ProxyModel| {
             let at = proxy.sources.iter().position(|s| s.id == of).ok_or_else(no_source)?;
-            proxy.sources.remove(at);
+            let gone = proxy.sources.remove(at);
+            proxy.order.retain(|key| !gone.nodes.iter().any(|node| node_key(&gone.id, &node.name) == *key));
             proxy.forget_gone();
             Ok(())
         };

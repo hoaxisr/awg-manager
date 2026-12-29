@@ -23,13 +23,18 @@ pub struct ProxyModel {
     pub enabled: bool,
     pub pick: PickModel,
     /// The tunnel its servers are reached through; `None` is as the router goes.
-    pub uplink: Option<TunnelId>,
+    pub uplink: Option<Exit>,
     pub sources: Vec<SourceModel>,
     /// Keys of the nodes that are switched off (`link::node_key`).
     pub disabled: BTreeSet<String>,
     /// The key of the node the user chose. Here and not in [`Data::choices`],
     /// whose keys are tags of groups: an id may be the same word.
     pub chosen: Option<String>,
+    /// The keys of the nodes the user put first, in their order. A key of a
+    /// server a download no longer has stays, so that it comes back to its
+    /// place.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub order: Vec<String>,
 }
 
 /// Which node a proxy uses.
@@ -146,6 +151,37 @@ impl ProxyModel {
         sources
             .flat_map(|source| source.nodes.iter().map(|node| node_key(&source.id, &node.name)))
             .collect()
+    }
+
+    /// Every node with the id of its source and its key, in the order of the
+    /// proxy: those of `order` first, the others as they came. The one order
+    /// for shoes and for the panel.
+    pub fn ordered(&self) -> Vec<(&str, &Entry, String)> {
+        let sources = self.sources.iter();
+        let mut nodes: Vec<(&str, &Entry, String)> = sources
+            .flat_map(|source| {
+                let nodes = source.nodes.iter();
+                nodes.map(|node| (source.id.as_str(), node, node_key(&source.id, &node.name)))
+            })
+            .collect();
+        nodes.sort_by_key(|(_, _, key)| self.order.iter().position(|k| k == key).unwrap_or(usize::MAX));
+        nodes
+    }
+
+    /// Takes the order the user made. A key is of a node the proxy has, or was
+    /// in the order before; those it has no node of now are dropped, or the
+    /// list would only grow.
+    pub fn pin(&mut self, order: Vec<String>) -> Result<(), Invalid> {
+        let there = self.node_keys();
+        let mut seen = BTreeSet::new();
+        for (index, key) in order.iter().enumerate() {
+            if !seen.insert(key) || !(there.contains(key) || self.order.contains(key)) {
+                let message = "a key of a node of the proxy, used once";
+                return Err(Invalid::at(format!("nodeOrder[{index}]"), message));
+            }
+        }
+        self.order = order.into_iter().filter(|key| there.contains(key)).collect();
+        Ok(())
     }
 
     /// Forgets the switch and the choice of the nodes that are gone (P20).

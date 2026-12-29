@@ -152,6 +152,10 @@ pub struct Tunnel {
     /// Не в `interface`: его возвращают в `PUT` как есть.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub public_key: Option<String>,
+    /// Задан ли `presharedKey` пира; самого ключа в ответе нет.
+    /// Не в `peer`: по той же причине, что `publicKey`.
+    #[serde(default)]
+    pub has_preshared_key: bool,
     pub interface: TunnelInterface,
     pub peer: TunnelPeer,
     /// `null`, пока объекта в системе нет.
@@ -252,6 +256,7 @@ mod tests {
             default_route: true,
             wan: WanRef::Auto,
             public_key: None,
+            has_preshared_key: false,
             interface: TunnelInterface { addresses: vec![], mtu: 1420, dns: vec![], awg: AwgParams::default() },
             peer: TunnelPeer { public_key: "k".into(), endpoint: "e:1".into(), allowed_ips: vec![], persistent_keepalive: None },
             link: None,
@@ -269,7 +274,7 @@ mod tests {
         };
         let want = concat!(
             r#"{"id":"t-aaaaaa","name":"n","enabled":false,"backend":"nativewg","defaultRoute":true,"wan":"auto","#,
-            r#""interface":{"addresses":[],"mtu":1420,"dns":[],"awg":{"qlen":0,"jc":0,"jmin":0,"jmax":0,"#,
+            r#""hasPresharedKey":false,"interface":{"addresses":[],"mtu":1420,"dns":[],"awg":{"qlen":0,"jc":0,"jmin":0,"jmax":0,"#,
             r#""s1":0,"s2":0,"s3":0,"s4":0,"h1":"","h2":"","h3":"","h4":""}},"#,
             r#""peer":{"publicKey":"k","endpoint":"e:1","allowedIps":[]},"link":null,"state":"stopped","#,
             r#""rx":1,"tx":2,"stale":true,"check":{"settings":{"enabled":true,"method":"http","target":"","intervalSec":45,"#,

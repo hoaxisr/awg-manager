@@ -1,6 +1,6 @@
 <!-- Вкладка «Основное» карточки туннеля. -->
 <script lang="ts">
-	import { Input, Toggle } from '$lib/components/ui';
+	import { Button, Input } from '$lib/components/ui';
 	import type { Tunnel } from '$lib/api/tunnels';
 	import { keepaliveHint } from '$lib/utils/keepalive';
 	import { numberOf, type TunnelForm, type TunnelFormErrors } from './model';
@@ -17,6 +17,14 @@
 
 	const keepaliveApplied = $derived(keepaliveHint(tunnel.backend, form.persistentKeepalive));
 	const err = (field: string) => errors[field]?.join(', ');
+	const pskState = $derived(
+		form.pskRemove ? m.tunnel_card_psk_removing() : tunnel.hasPresharedKey ? m.tunnel_card_key_set() : m.tunnel_card_psk_unset(),
+	);
+
+	function togglePskRemove(): void {
+		form.pskRemove = !form.pskRemove;
+		if (form.pskRemove) form.presharedKey = '';
+	}
 </script>
 
 <form class="tab-form" onsubmit={(e) => { e.preventDefault(); onsubmit(); }}>
@@ -30,7 +38,7 @@
 	<section class="kv-section">
 		<h2 class="kv-title">{m.tunnel_detail_section_interface()}</h2>
 		<div class="kv-fields">
-			<Input id="private-key" type="password" autocomplete="new-password" label={m.tunnel_card_private_key()} hint={m.tunnel_card_private_key_hint()} error={err('privateKey')} fullWidth bind:value={form.privateKey} />
+			<Input id="private-key" type="password" autocomplete="new-password" label={m.tunnel_card_private_key()} placeholder={m.tunnel_card_key_set()} help={m.tunnel_card_private_key_help()} error={err('privateKey')} fullWidth bind:value={form.privateKey} />
 			{#if tunnel.publicKey}
 				<div class="kv-row">
 					<span class="kv-label">{m.tunnel_card_our_key()}</span>
@@ -63,16 +71,14 @@
 			{:else if form.persistentKeepalive.trim() === ''}
 				<p class="kv-desc">{m.tunnel_card_keepalive_off()}</p>
 			{/if}
-			<Input id="psk" type="password" autocomplete="new-password" label={m.tunnel_card_psk()} hint={m.tunnel_card_psk_hint()} error={err('presharedKey')} disabled={form.pskRemove} fullWidth bind:value={form.presharedKey} />
-			<Toggle
-				checked={form.pskRemove}
-				onchange={(on) => {
-					form.pskRemove = on;
-					if (on) form.presharedKey = '';
-				}}
-				label={m.tunnel_card_psk_remove()}
-				spinner="none"
-			/>
+			<div>
+				<Input id="psk" type="password" autocomplete="new-password" label={m.tunnel_card_psk()} placeholder={pskState} help={m.tunnel_card_psk_help()} error={err('presharedKey')} disabled={form.pskRemove} fullWidth bind:value={form.presharedKey} />
+				{#if form.pskRemove || tunnel.hasPresharedKey}
+					<div class="kv-links">
+						<Button variant="link" onclick={togglePskRemove}>{form.pskRemove ? m.tunnel_card_psk_restore() : m.tunnel_card_psk_remove()}</Button>
+					</div>
+				{/if}
+			</div>
 		</div>
 	</section>
 </form>

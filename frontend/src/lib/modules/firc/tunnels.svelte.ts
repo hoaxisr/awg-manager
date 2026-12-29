@@ -5,6 +5,7 @@ import { list as listCoreTunnels, type Tunnel as CoreTunnel } from '$lib/api/tun
 import { latest } from '$lib/utils/latest';
 import { serverNow } from '$lib/utils/serverClock';
 import { FircStore } from './fircStore.svelte';
+import type { ByPart } from './onFircChange';
 import { listGroups, listInterfaces } from './groupsApi';
 import type { Group, Iface } from './groupTypes';
 import { excludeOf, type Probed } from './nodeRows';
@@ -68,7 +69,7 @@ export class TunnelsStore extends FircStore {
 		latest(listCoreTunnels, (v) => (this.coreTunnels = v), () => {}),
 	];
 	// Задержек узлов здесь нет: о них `fircd` не уведомляет (B42).
-	protected byPart = {
+	protected byPart: ByPart = {
 		tunnels: () => Promise.all([this.loadTunnels(), this.#readStates()]),
 		groups: this.#readGroups,
 		speedtest: this.#readPreviews,
@@ -92,9 +93,9 @@ export class TunnelsStore extends FircStore {
 		return this.writeSet((all) => all.map((t) => (t.id === id ? { ...t, ...change(t) } : t)));
 	}
 
-	/** Идёт запись набора или узла: проверка и обновление подписки ей не мешают. */
+	/** Идёт запись набора, узла или порядка: проверка и обновление подписки ей не мешают. */
 	get saving(): boolean {
-		return [...this.pending].some((k) => k === 'write' || k.startsWith('node:'));
+		return [...this.pending].some((k) => k === 'write' || k.startsWith('node:') || k.startsWith('order:'));
 	}
 
 	/** Один ключ на выключатели и добавление: повторное нажатие не пишет дважды. */
@@ -115,6 +116,8 @@ export class TunnelsStore extends FircStore {
 		});
 	/** Включить или выключить узел: только `exclude`, мимо черновика. */
 	exclude = (id: string, key: string, on: boolean) => this.act(`node:${id}:${key}`, () => this.writeOne(id, (t) => excludeOf(t, key, on)));
+	/** Порядок узлов: только `order`, мимо черновика. Туннель он не перезапускает. */
+	reorder = (id: string, order: string[]) => this.act(`order:${id}`, () => this.writeOne(id, () => ({ order })));
 	/** Отвечает, когда проверка кончилась; без `keys` — все узлы. */
 	/** По id туннеля и ключу узла: что сказала проверка по просьбе. */
 	probes = $state.raw<Record<string, Record<string, Probed>>>({});

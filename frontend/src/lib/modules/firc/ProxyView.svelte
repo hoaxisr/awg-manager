@@ -4,7 +4,7 @@
 	import ConflictNotice from '$lib/components/routing/ConflictNotice.svelte';
 	import EngineBar from '$lib/components/routing/EngineBar.svelte';
 	import Notice from '$lib/components/routing/Notice.svelte';
-	import { NodesCard, SourcesCard } from '$lib/components/routing/proxy';
+	import { NodesCard, nodeOrderOf, SourcesCard } from '$lib/components/routing/proxy';
 	import { LeaveGuard, RowMenu, RowMenuItem, SaveBar } from '$lib/components/ui';
 	import EntityIcon from '$lib/components/ui/EntityIcon.svelte';
 	import { locale, m } from '$lib/i18n';
@@ -16,7 +16,7 @@
 	import RestartConfirm from './RestartConfirm.svelte';
 	import SelectCard from './SelectCard.svelte';
 	import TuneDrawer from './TuneDrawer.svelte';
-	import { badgeOf, cardOf, offQuestion, titleOf } from './tunnelCards';
+	import { badgeOf, cardOf, titleOf, turnTunnel, type OffQuestion } from './tunnelCards';
 	import { TunnelDraft } from './tunnelDraft.svelte';
 	import type { TunnelsStore } from './tunnels.svelte';
 	import type { TunnelConfig } from './tunnelTypes';
@@ -72,12 +72,11 @@
 	const indexOf = (key: string) => (tunnel?.sources ?? []).findIndex((s, i) => sourceKey(s, i) === key);
 
 	/** Выключить занятый группами — с вопросом. */
-	let turningOff = $state.raw<{ name: string; groups: string; off: () => void } | null>(null);
+	let turningOff = $state.raw<OffQuestion | null>(null);
 
 	function turn(on: boolean) {
 		const go = () => void store.toggle(id, on);
-		turningOff = !on && saved ? offQuestion(saved, store.groups, go) : null;
-		if (!turningOff) go();
+		if (saved) turningOff = turnTunnel(saved, store.groups, on, go);
 	}
 
 	function save(force = false) {
@@ -93,7 +92,7 @@
 		<EngineBar
 			{lead}
 			on={saved.enable}
-			title={saved.enable ? m.m_firc_proxy_on() : m.tunnel_state_off()}
+			title={saved.enable ? m.m_proxy_on() : m.tunnel_state_off()}
 			label={m.m_proxy_toggle({ name: titleOf(saved) })}
 			badge={badgeOf(saved, live)}
 			busy={store.pending.has('write')}
@@ -134,6 +133,14 @@
 				probing={store.pending.has(`probe:${id}`)}
 				onprobe={(key) => void store.probe(id, key ? [key] : undefined)}
 				onmeasure={(key) => (measuring = key)}
+				order={(saved.select ?? 'order') === 'order'
+					? nodeOrderOf(
+							nodes.map((n) => n.key),
+							saved.order ?? [],
+							store.saving,
+							(next) => store.reorder(id, next),
+						)
+					: undefined}
 				ontoggle={(key, on) => void store.exclude(id, key, on)}
 			/>
 		{/snippet}

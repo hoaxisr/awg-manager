@@ -1,10 +1,10 @@
 // Вид экрана маршрутизации — чистые функции от снимков состояния, модели, узлов движка и туннелей ядра.
 // Слов здесь нет (кроме имени неизвестного прокси): виды и числа, слова — в компонентах.
-// `tunnels` — туннели и прокси (`withProxies`).
+// `tunnels` — туннели, подключения роутера и прокси (`withProxies`).
 import { m } from '$lib/i18n';
 import type { CoreTunnel, Group, Model, Nodes, Rule, RuleSet, ShoesState, Target } from './api';
 import { ruleIcons } from './icons';
-import { groupTunnels, listUsers, memberKey, noTarget, proxyOf, type Draft } from './model';
+import { groupTunnels, ifaceOf, listUsers, memberKey, noTarget, proxyOf, type Draft } from './model';
 
 export type Mode = 'off' | 'busy' | 'starting' | 'on' | 'failed' | 'noEngine';
 
@@ -87,10 +87,19 @@ export function tunnelIds(m: Model, tunnels: CoreTunnel[] | null, own: string[])
 }
 
 const namedTunnels = (m: Model) =>
-	[...m.rules.map((r) => r.target), m.fallback].flatMap((t) => (typeof t === 'object' && 'tunnel' in t && !noTarget(t) ? [t.tunnel] : []));
+	[...m.rules.map((r) => r.target), m.fallback].flatMap((t) => {
+		if (typeof t !== 'object' || 'group' in t || 'proxy' in t || noTarget(t)) return [];
+		return [memberKey(t)];
+	});
 
 export function tunnelName(id: string, tunnels: CoreTunnel[] | null): string {
-	return tunnels?.find((t) => t.id === id)?.name ?? (proxyOf(id) === null ? id : m.m_shoes_proxy_unnamed());
+	return tunnels?.find((t) => t.id === id)?.name ?? (proxyOf(id) === null ? (ifaceOf(id) ?? id) : m.m_shoes_proxy_unnamed());
+}
+
+/** Вторая строка подключения роутера: его id, если имя — описание. */
+export function ifaceNote(id: string, tunnels: CoreTunnel[] | null): string | undefined {
+	const iface = ifaceOf(id);
+	return iface === null || iface === tunnelName(id, tunnels) ? undefined : iface;
 }
 
 export function titleOf(x: { tag: string; title?: string }): string {

@@ -1,4 +1,3 @@
-import { tick } from 'svelte';
 import type { Writable } from 'svelte/store';
 import { beforeEach, vi, type Mock } from 'vitest';
 import type { FircStatus } from './api';
@@ -7,11 +6,6 @@ import type { CheckRes, MemoryRow, Strategy } from './desyncTypes';
 import type { Catalog, Group, GroupList, Iface, Rule } from './groupTypes';
 import type { SettingsRes } from './settingsApi';
 import type { TunnelConfig, TunnelLive, TunnelNode } from './tunnelTypes';
-
-/** Дать отработать ответам подменённых запросов. */
-export async function flush() {
-	for (let i = 0; i < 30; i++) await tick();
-}
 
 export function fircStatus(over: Partial<FircStatus> = {}): FircStatus {
 	return { state: 'ready', version: '0.11.0-1', minVersion: '0.11.0', owner: 'awgm', running: true, op: { busy: false }, ...over };

@@ -1,9 +1,8 @@
 //! The state of the module as the API reads it from the manager.
 
-use awgm_proto::tunnel::TunnelId;
 use serde::Serialize;
 
-use crate::data::{ListState, OverLimit, Unrouted};
+use crate::data::{Exit, ListState, OverLimit, Unrouted};
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -18,7 +17,8 @@ pub struct Snapshot {
     /// without a delay history (B23), once the module has read of it.
     pub applied: u64,
     pub interface: Option<InterfaceState>,
-    pub unavailable_tunnels: Vec<TunnelId>,
+    /// Connections of the router too (B89).
+    pub unavailable_tunnels: Vec<Exit>,
     pub last_error: Option<LastError>,
     /// Routes that are still to be added or removed.
     pub pending_routes: usize,
@@ -66,5 +66,5 @@ pub struct LastError {
 pub struct FailedList {
     pub tag: String,
     pub url: String,
-    pub via: Option<TunnelId>,
+    pub via: Option<Exit>,
 }

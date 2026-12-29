@@ -132,7 +132,8 @@ tunnel interfaces that already exist, and never passes through the module itself
   is 1-32 characters of `[A-Za-z0-9_-]`, unique, and not `DIRECT`, `REJECT` or
   `GLOBAL`, which the controller reserves. Rules reach it through a group named
   `via.<tag>`, because a client and a group share one namespace.
-  The other outbound is a proxy: B71.
+  A connection of the router is an outbound of the same kind (B89). The other one
+  is a proxy: B71.
 
 - **B15 - Rules keep their order; the first match decides.** Source:
   `internal/singbox/router/types.go`, shoes `src/client_proxy_selector.rs`.
@@ -404,9 +405,10 @@ tunnel interfaces that already exist, and never passes through the module itself
 - **B38 - Manifest.** Source: `MODULES.md` §2, §3, Q3. Name `shoes`, executor
   `shoes` at `bin/shoes`, exclusion group `routing` with the lock
   `/tmp/firc/fircd.lock` titled `FIRC`, capabilities `tunnels.read`, `ndms.read`
-  and `ndms.write`, resources `shoes.model`, `shoes.state` and `shoes.card` with a `card`, no streams, no
-  public paths, schema 2. One menu item, `engine` in the section `rules`, and one
-  page, `/engine/shoes`: another engine gets `/engine/<name>`. The title of the
+  and `ndms.write`, resources `shoes.model`, `shoes.state`, `shoes.proxies`, `shoes.ifaces` (B91) and `shoes.card` with a `card`, no streams, no
+  public paths, schema 2. Two menu items: `engine` in the section `rules` and `proxy` in
+  the section `internet` (`/engine/shoes/proxy`). One UI route prefix,
+  `/engine/shoes`: another engine gets `/engine/<name>`. The title of the
   module is the label of the item with the engine in brackets, "Маршрутизация
   (shoes)": the set of components shows several engines, and one is chosen
   (ADR-0025). `/routing` is not
@@ -436,9 +438,11 @@ tunnel interfaces that already exist, and never passes through the module itself
   when there is none; the module does not know which names have a picture.
   Neither is in the configuration of shoes, so changing them alone does not touch
   shoes (B10); the tag stays the name in the model, in the API and in shoes. A tunnel
-  is named by its core id. A target is `direct`, `block`, a tunnel, a proxy or a group; a member of a
-  group and a choice are a tunnel or a proxy: `{"tunnel": id}`, `{"proxy": id}`; a
-  rule set names the tunnel its list is downloaded through, or none. Defaults: no
+  is named by its core id. A target is `direct`, `block`, a tunnel, a connection of
+  the router (B89), a proxy or a group; a member of a
+  group and a choice are a tunnel, a connection or a proxy: `{"tunnel": id}`,
+  `{"iface": id}`, `{"proxy": id}`; a
+  rule set names the tunnel or the connection its list is downloaded through, or none. Defaults: no
   rules, groups, sets or rewrites, everything direct, the upstreams
   `https://1.1.1.1/dns-query` and `https://8.8.8.8/dns-query` (B67)
   and Fake DNS on with the pools `198.18.0.0/15` and `fc00::/18`
@@ -454,10 +458,10 @@ tunnel interfaces that already exist, and never passes through the module itself
 - **B42 - A model is accepted whole or not at all.** Source: `MODULES.md` §4,
   B19. `PUT` is refused with 400 and the file is not written when a field is
   unknown, a tunnel id is malformed, a tunnel is neither known to the core nor
-  already in the stored model, a proxy is not there, a rule names a missing group or rule set, a tag is
+  already in the stored model, a connection of the router is not one of B90, a proxy is not there, a rule names a missing group or rule set, a tag is
   repeated, a title is empty, too long or has a control character, an icon is not a name (B41), the configuration does not render, or `shoes check` refuses it (when
   the binary is ready). A stored tunnel that the user has deleted since stays
-  valid (B47).
+  valid (B47), and so does a stored connection that is of no use now.
 
   The answer is `shoes.invalid_model` with `details.field`, the place in the model
   by its own names and zero-based indices:
@@ -466,7 +470,7 @@ tunnel interfaces that already exist, and never passes through the module itself
   |---|---|
   | an unknown group | `rules[i].target`, `fallback` |
   | an unknown proxy | `rules[i].target`, `fallback`, `groups[i].members` |
-  | an unknown tunnel | `rules[i].target`, `fallback`, `groups[i].members`, `ruleSets[i].via` |
+  | an unknown tunnel, a connection of the router that cannot be used (B90) | `rules[i].target`, `fallback`, `groups[i].members`, `ruleSets[i].via` |
   | a rule without a condition | `rules[i]` |
   | a wrong value or an unknown rule set in a condition | `rules[i].domains`, `.domainSuffixes`, `.ipCidrs`, `.sources`, `.ruleSets` |
   | a group without members, a member twice, a wrong or taken tag | `groups[i]`, of two with one tag the later |
@@ -504,8 +508,10 @@ tunnel interfaces that already exist, and never passes through the module itself
   right that was not given back.
 
 - **B45 - Convergence.** Source: `MODULES.md` §4 step 4, `rust/AGENTS.md`. On
-  start, on `connected`, on `tunnel.changed` and `tunnel.deleted`, and after a
-  change of the model the module asks for the right, reads the tunnels and brings
+  start, on `connected`, on `tunnel.changed` and `tunnel.deleted`, on
+  `iface.changed` of a connection in use (B91), and after a
+  change of the model the module asks for the right, reads the tunnels, and the
+  interfaces of the router when a connection of it is in use, and brings
   interface, configuration and routes to what they give. shoes is touched only
   when the rendered configuration differs (B10). When the read of the status
   failed, after a start or after a reload, the next of these reasons that finds
@@ -548,8 +554,9 @@ tunnel interfaces that already exist, and never passes through the module itself
   `awgm.nolink`, a device that does not exist: what rules, groups and list
   downloads send to it fails, as through a tunnel that is down. Nothing else in
   the configuration changes. A stopped tunnel whose device exists stays bound to
-  that device. The state lists the tunnels of the model, and those that proxies are
-  reached through, that have no link. A proxy that cannot be used is never direct
+  that device. A connection of the router without a device is treated the same way
+  (B89). The state lists the tunnels and the connections of the model, and those
+  that proxies are reached through, that have no link (`unavailableTunnels`). A proxy that cannot be used is never direct
   either (B71).
 
 - **B48 - A rule list that cannot be downloaded is named.** Source: decision of
@@ -577,8 +584,8 @@ tunnel interfaces that already exist, and never passes through the module itself
   lock, error), the member of each selector (`choices`), whether shoes runs and
   has answered, whether it is on its way (`starting`), the number of its
   configuration (`applied`), the interface, the DNS
-  address for clients (`clientDns`, B52, always there), the tunnels without a
-  link and the last error, the number of routes still to be written and why some
+  address for clients (`clientDns`, B52, always there), the tunnels and the
+  connections of the router without a link (B47) and the last error, the number of routes still to be written and why some
   cannot be (B61), what became of each rule list that sends its addresses
   somewhere (B60, B62) and why the lists are not followed, if they are not (B59), or not kept (B56), the lists the route limit leaves out
   (`listsOverLimit`, B62) and the limit (`listRouteLimit`),
@@ -694,8 +701,8 @@ tunnel interfaces that already exist, and never passes through the module itself
   the servers module and is not here (Q19).
 
 - **B53 - Nodes, delay tests and selection.** Source: B23-B26. `nodes` lists the
-  tunnels by id and the groups with their members and choice; `delay` tests a
-  tunnel or a group; `select` chooses a member of a selector and publishes
+  tunnels and the connections of the router (`iface:<id>`, B89) by id and the groups with their members and choice; `delay` tests a
+  tunnel, a connection or a group; `select` chooses a member of a selector and publishes
   `shoes.state` once the choice is written, so that other windows read it. Not
   running: 409. `delayMs` of a tunnel is its latest test, `null` when that one
   failed. shoes keeps a test under the name it was made by: `POST delay` with a
@@ -1151,17 +1158,15 @@ tunnel interfaces that already exist, and never passes through the module itself
 
 - **B70 - The card of the overview.** Source: `MODULES.md` §6. `GET card`: the
   state of the page (off, working, starting, not working) with its tone and, with
-  the right, the number of rules, a row per proxy (R105) and, while shoes
-  serves, a row per group. A proxy, under its title, is `Off`, or `No nodes`
-  without one that is on and usable (B71), or the node in use with its delay,
-  or `—` while shoes has not told of it. A group has the server it uses and its
-  delay, none for a tunnel without a connection; of a
+  the right, the number of rules and, while shoes serves, a row per group. The
+  proxies are not here: the overview has a card of theirs (R105). A group has
+  the server it uses and its delay, none for a tunnel without a connection; of a
   proxy the server is said as its title and the node in use (`Title: node`), with
   the delay of that node, or as the title alone while it has none. Without
   the right it is the one row, and shoes is not asked. The groups are waited for
   2 s; a shoes that is silent or broken leaves the card without them. A long name
-  or title is cut so that the delay stays. The proxies come before the groups;
-  more of them than rows left end in a row that counts them. `shoes.card` is published with a saved model, a choice
+  or title is cut so that the delay stays. More groups than rows left end in a
+  row that counts them. `shoes.card` is published with a saved model, a choice
   (B34, B85), a saved change of proxies or sources, a command, a change or a
   removal of a tunnel of the model while shoes
   serves, and a change of what the card shows of the state (running, starting,
@@ -1176,8 +1181,10 @@ tunnel interfaces that already exist, and never passes through the module itself
   node is a client `px.<id>.<key>` in it. Ids and keys follow the rules of a tag
   (B14). The key is made of the source and the name of the node, not of its
   credentials, so a server that changes its keys stays the same node. The nodes
-  keep the order they are given in. A node goes out by the router's own routing,
-  or with `bind_interface` through a tunnel. A TCP protocol is written inside its
+  are in the order of the proxy: those the user put first (`order`, their keys),
+  then the others as they came; the answer of B73 has the same order
+  (`nodeOrder` beside it), whatever `pick`. A node goes out by the router's own routing,
+  or with `bind_interface` through a tunnel or a connection of the router (B89). A TCP protocol is written inside its
   transport and that inside TLS or REALITY; Hysteria2 and TUIC have
   `quic_settings` beside them. A pinned certificate is written with
   `verify: false`: shoes would ask for a known authority as well. An empty value
@@ -1242,7 +1249,8 @@ tunnel interfaces that already exist, and never passes through the module itself
   use (`usedIn`).
 
 - **B73 - What is answered of a proxy.** Source: R104. Another type than what is
-  kept, without its secrets: of a subscription the host alone, its settings, and
+  kept, without its secrets: of a subscription the host alone, its settings,
+  whether it has headers of its own (`hasHeaders`, no name and no value), and
   what the last download told (`error`, `usage`, `skipped`; B82); of a
   node its key, source, name, protocol, host, whether it is on, why shoes does not
   get it (`unsupported`: what shoes cannot do, `bad_link`, or `fake_range` for an
@@ -1253,8 +1261,15 @@ tunnel interfaces that already exist, and never passes through the module itself
   name and icon, is on, chooses by hand and goes out as the router does; the
   module gives the id, random, never one used before. An edit assigns what it
   sends and nothing else; `null` takes `icon` or `uplink` away, `order` is the new
-  place in the list, from 0, past the end meaning the end. An `uplink` the core
-  does not know is refused (`details.field` `uplink`), one that is stored and gone
+  place in the list, from 0, past the end meaning the end. `nodeOrder` is the
+  whole list of the keys of the nodes to put first: a key twice, or one that is
+  neither of a node of the proxy nor in the order before, is refused
+  (`details.field` `nodeOrder[i]`); the keys without a node are then dropped, so
+  the list does not grow. A download leaves it: a server that comes back takes
+  its place again. A removed source takes the keys of its nodes with it. An
+  `uplink` the core
+  does not know, or a connection of the router that B90 leaves out, is refused
+  (`details.field` `uplink`), one that is stored and gone
   since holds no edit up, as in B42. A proxy in use (B72) is not removed: 409
   `shoes.proxy_in_use` with `details.rules` (indices), `details.groups` (tags) and
   `details.fallback`, asked in the mutator that removes, so that a model written
@@ -1362,7 +1377,8 @@ tunnel interfaces that already exist, and never passes through the module itself
   `nodes` has `proxies`: each proxy of the data file with its `id`, `name` (the
   title), `now` (the key of the node in use), `udpNow` (that of an automatic
   group for UDP) and the nodes shoes has, in its order: `key`, `name`, `delayMs`
-  (the latest test, `null` when there is none or it failed) and `udp`. A node that
+  (the latest test, `null` when there is none or it failed), `failed` (there was one
+  and it did not get through) and `udp`. A node that
   is off, cannot be used or is not yet with shoes is not listed (B73 has all);
   the stand-in of a group without nodes (B71) is no node.
 
@@ -1407,6 +1423,50 @@ tunnel interfaces that already exist, and never passes through the module itself
   `GET state`: the number of proxies and sources, of nodes by protocol (of an
   unknown type as `other`), of those shoes does not get by the reason, and the
   codes of the refused downloads (B82). No name, server or address.
+
+- **B89 - A connection of the router is an exit like a tunnel.** Source: R119. What
+  the user made in the router itself (WireGuard, OpenVPN, SSTP, L2TP, PPPoE) can be
+  a target, a member of a group, the way a list is downloaded (`via`) and the way to
+  the servers of a proxy (`uplink`). Its name is the id of the NDMS interface,
+  `Wireguard0` or `WifiMaster0/WifiStation0`: `{"iface": id}` where a tunnel is
+  `{"tunnel": id}`, and `iface:<id>` where a tunnel is its bare id (`via`, `uplink`,
+  `unavailableTunnels`, the nodes) and in the configuration of shoes. An id is a
+  letter, then letters, digits, `/`, `.`, `_` and `-`, 64 in all; no tag has a
+  colon. The values of tunnels keep their form, so a file from before is read as it
+  is and the schema stays 2.
+
+  The device is the `kernel` of `GET /ndms/interfaces` and nothing else: it is not
+  made from the id (`PPPoE0` is `ppp0`, `Wireguard0` is `nwg0`) and is not written
+  to the data file. Without one, without the interface, or without the device
+  in `/sys/class/net`, B47 holds: `awgm.nolink`, never direct. A device whose flags
+  do not suit (B90) counts as none.
+
+  The interfaces are read only while a connection of the router is in use: a
+  module that uses tunnels alone does not depend on the answer of the router.
+
+- **B90 - Which connections can be chosen.** Source: R119. An interface with
+  `global` that is not `own` (`MODULES.md`, "Чтение": tunnels of the core,
+  interfaces of modules and of FIRC) and whose device has `IFF_POINTOPOINT` (0x10) or
+  `IFF_NOARP` (0x80) in `/sys/class/net/<kernel>/flags`. The kind and the name are
+  not looked at. shoes sends UDP from a socket that is bound and not connected, and
+  through Ethernet such a datagram does not find the gateway of the interface
+  (measured in network namespaces, 2026-12-29), so Ethernet, VLAN and a Wi-Fi
+  client are left out.
+
+  `GET ifaces` lists them, `{"id","name","state"}`: `name` is the description, or
+  the id without one; `state` is in the words of a tunnel: `stopped` for an
+  interface that is switched off, `error` for a device that does not suit, `running`
+  with a device and a link, `starting` otherwise. One in use is listed for as long
+  as the router has it, whatever became of it. Another one in a model (B42) or an
+  uplink (B74) is refused with the reason in the message.
+
+- **B91 - Events of the router's interfaces.** Source: R119, B46. The hooks of every
+  interface arrive as `iface.changed`. Those of an interface nobody uses do
+  nothing: no reads, no reload, no write, no publication. One of a connection in use, any
+  hook, converges (B45) and publishes `shoes.ifaces`; shoes is reloaded only when
+  the device is another one, as after the connection was made again. There is no
+  hook for a new description, and none is told of a connection that was just
+  made: the page reads the list again when the user returns to it.
 
 ## Start, stop, removal
 
@@ -1461,13 +1521,14 @@ Under `/api/m/shoes`:
 | `POST enable`, `POST disable` | 204 (B44) | 409 `shoes.not_ready`, 409 `conflict` with `details.holder` or `details.lock`, 502 `shoes.teardown_failed`, the codes of B55 |
 | `GET model`, `PUT model` | the model / 204 (B42) | 400 `invalid_body`, 400 `shoes.invalid_model` with `details.field` or `details.stage` (B42) |
 | `GET nodes` | B53, B83 | 409 `shoes.not_running`, 502 `shoes.engine_error` |
-| `POST delay` `{"tunnel"\|"group"\|"proxy", "node"?, "url"?}` (`node` with `proxy` only) | `{"outcome","delayMs"?}` or `{"members":{…}}` | 409 `shoes.not_running`, 502 `shoes.engine_error`, 404, 404 `shoes.no_proxy`, `shoes.no_node`, 400 `shoes.node_unused` (B84) |
-| `POST select` `{"group","tunnel"}` or `{"group","proxy"}` | 204, `shoes.state` is published | 409 `shoes.not_running`, 502 `shoes.engine_error`, 404, 400 `shoes.not_selectable`, 500 `shoes.choice_not_kept` (B34) |
+| `GET ifaces` | the connections of the router to choose from and those in use (B90) | |
+| `POST delay` `{"tunnel"\|"iface"\|"group"\|"proxy", "node"?, "url"?}` (`node` with `proxy` only) | `{"outcome","delayMs"?}` or `{"members":{…}}` | 409 `shoes.not_running`, 502 `shoes.engine_error`, 404, 404 `shoes.no_proxy`, `shoes.no_node`, 400 `shoes.node_unused` (B84) |
+| `POST select` `{"group","tunnel"}`, `{"group","iface"}` or `{"group","proxy"}` | 204, `shoes.state` is published | 409 `shoes.not_running`, 502 `shoes.engine_error`, 404, 400 `shoes.not_selectable`, 500 `shoes.choice_not_kept` (B34) |
 | `POST select` `{"proxy","node"}` | 204, `shoes.proxies` is published | as above, 404 `shoes.no_proxy`, `shoes.no_node`, 400 `shoes.node_unused` (B85) |
 
 | `GET proxies` | the proxies (B73) | |
 | `POST proxies` `{"title","icon"?}` | 201, the proxy | 400 `invalid_body`, 400 `shoes.invalid_proxy` |
-| `PUT proxies/{id}` `{"title"?,"icon"?,"enabled"?,"pick"?,"uplink"?,"order"?}` | the proxy (B74) | 404 `shoes.no_proxy`, 400 `shoes.invalid_proxy` |
+| `PUT proxies/{id}` `{"title"?,"icon"?,"enabled"?,"pick"?,"uplink"?,"order"?,"nodeOrder"?}` | the proxy (B74) | 404 `shoes.no_proxy`, 400 `shoes.invalid_proxy` |
 | `DELETE proxies/{id}` | 204 | 404, 409 `shoes.proxy_in_use` (B74) |
 | `POST sources/preview` `{"url","profile"?,"headers"?,"keep"?,"drop"?}`, `{"proxy","source",…}` or `{"preview","keep"?,"drop"?}` | `{"preview","usage","skipped","nodes"}` (B78) | 400 `invalid_body`, `shoes.sub_https_only`, `shoes.invalid_source`, 404 `shoes.no_proxy`, `shoes.no_source`, 409 `shoes.preview_gone`, the 502 of B77 |
 | `POST proxies/{id}/sources` `{"kind":"subscription","preview","keep"?,"drop"?,"refreshHours"?}` or `{"kind":"links","text"}` | 201, the proxy; for links with `skipped`, `skippedLines` | 404, 400 `invalid_body`, `shoes.invalid_source`, `shoes.no_links`, 409 `shoes.preview_gone`, `shoes.sub_none_kept`, `shoes.too_many_nodes` |
@@ -1477,11 +1538,12 @@ Under `/api/m/shoes`:
 | `GET proxies/{id}/sources/{sid}/reveal` | `{"url","headers"}` or `{"links"}` (B76) | 404 |
 | `PUT proxies/{id}/nodes/{key}` `{"enabled"}` | the proxy | 404 `shoes.no_proxy`, `shoes.no_node` |
 
-Resources: `shoes.state`, `shoes.model`, `shoes.card` (B70), `shoes.proxies` (B74). Streams: none. `public`: none.
+Resources: `shoes.state`, `shoes.model`, `shoes.card` (B70), `shoes.proxies` (B74), `shoes.ifaces` (B91). Streams: none. `public`: none.
 
 ## What the core has to provide
 
-- `tunnels.read` for tunnels and their kernel names; `ndms.read` to find the
+- `tunnels.read` for tunnels and their kernel names; `ndms.read` for the
+  connections of the router (`global`, `own`, `kernel`, B90), to find the
   module's interface, its routes (`ip/route`, `ipv6/route`) and the time servers
   (`ntp`); `ndms.write` to create it, set it up and route to it, and for the time
   servers.
@@ -1499,7 +1561,8 @@ Resources: `shoes.state`, `shoes.model`, `shoes.card` (B70), `shoes.proxies` (B7
 - `AWGM_FETCH`: `awgm-fetch request` for the subscriptions (B77). `clock.set` for
   B69 and B81.
 - Files outside the module's directories: none are written. `fircd` of another
-  package is run (B55), and whether its lock is held is read (B49).
+  package is run (B55), and whether its lock is held is read (B49); so are the
+  flags of a device (B90).
 - Executor `shoes`: configuration and secret in a 0600 file, no TCP ports.
 
 ## Dropped

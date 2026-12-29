@@ -185,6 +185,36 @@ async fn coresock_ifaces_report_global() {
     assert_eq!(list.iter().find(|i| i.id == "Wireguard5").unwrap().mask, "255.255.255.0");
 }
 
+// Чей интерфейс: туннеля (по метке и по записи, когда метки ещё нет), модуля, FIRC, остальные — человека.
+// Мутации: `own` всегда `false`; без сверки с записями туннелей; без FIRC; FIRC у любого типа → красный.
+#[tokio::test]
+async fn coresock_ifaces_tell_ours_from_the_routers() {
+    let mut d = CoreData::default();
+    let id: TunnelId = "t-aaaaaa".parse().unwrap();
+    record::create(&mut d, id, serde_json::from_value::<TunnelCreate>(create_body("tun")).unwrap(), None, 1).unwrap();
+    let mut seed = serde_json::to_value(&d).unwrap();
+    seed["tunnels"]["t-aaaaaa"]["owned"] = json!({"creating": "OpkgTun7"});
+    let f = FakeNdms::start(KN1810).await;
+    let ifaces = [
+        ("OpkgTun7", "OpkgTun", "", true),
+        ("OpkgTun8", "OpkgTun", "nl [awgm:t-bbbbbb]", true),
+        ("OpkgTun9", "OpkgTun", "firc:nl_1 Дом", true),
+        ("Wireguard5", "Wireguard", "srv [awgm:hello/srv-1]", true),
+        ("OpkgTun10", "OpkgTun", "firc: дом", false),
+        ("Wireguard6", "Wireguard", "firc:nl", false),
+        ("Wireguard7", "Wireguard", "Офис", false),
+        ("SSTP0", "SSTP", "", false),
+    ];
+    for (id, kind, description, _) in ifaces {
+        f.set_iface(id, json!({"type": kind, "description": description}));
+    }
+    let c = cx_on(f, Some(seed), mods()).await;
+    let list = c.core("hello").ndms_interfaces().await.unwrap();
+    for (id, _, _, own) in ifaces {
+        assert_eq!(list.iter().find(|i| i.id == id).unwrap().own, own, "{id}");
+    }
+}
+
 // Описание своего интерфейса: один POST с новым текстом и прежней меткой; чужой, отсутствующий
 // и негодный текст — без POST. Мутации: метка с другим `ownId`; не сверять владельца;
 // отсутствующий — писать; не проверять текст — красный.

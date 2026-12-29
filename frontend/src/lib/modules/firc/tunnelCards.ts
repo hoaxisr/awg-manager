@@ -26,9 +26,9 @@ export const titleOf = (t: TunnelConfig) =>
 function noteOf(t: TunnelConfig): string {
 	if (t.desync) return m.m_firc_desync_note();
 	const kinds = new Set(t.sources?.map((s) => s.kind));
-	if (kinds.size > 1) return m.m_firc_proxy_by_both();
-	if (kinds.has('link')) return m.m_firc_proxy_by_link();
-	return m.m_firc_proxy_by_sub();
+	if (kinds.size > 1) return m.m_proxy_by_both();
+	if (kinds.has('link')) return m.m_proxy_by_link();
+	return m.m_proxy_by_sub();
 }
 
 export const cardOf = (t: TunnelConfig) => ({ icon: t.desync ? 'shield' : 'layers', title: titleOf(t), note: noteOf(t) });
@@ -152,6 +152,15 @@ export const fallbackOf = (t: TunnelConfig, ctx: TargetContext): { code: string 
 export function offQuestion(t: TunnelConfig, groups: Group[], off: () => void) {
 	const names = usedBy(t, groups).map((u) => u.title);
 	return names.length ? { name: titleOf(t), groups: names.join(', '), off } : null;
+}
+
+export type OffQuestion = NonNullable<ReturnType<typeof offQuestion>>;
+
+/** Переключить прокси: выключение занятого — сначала вопрос, он и возвращается. */
+export function turnTunnel(t: TunnelConfig, groups: Group[], on: boolean, go: () => void): OffQuestion | null {
+	const asked = on ? null : offQuestion(t, groups, go);
+	if (!asked) go();
+	return asked;
 }
 
 export const usedBy = (t: TunnelConfig, groups: Group[]): ProxyUse[] =>

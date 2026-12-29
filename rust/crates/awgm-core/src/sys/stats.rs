@@ -1,5 +1,5 @@
 //! ЦП и память для «Обзора» (system B17): замер раз в `STEP` идёт всегда, кольцо живёт в памяти,
-//! событие `system.stats` — только пока открыта панель. Читает четыре файла `/proc` и датчик,
+//! событие `system.stats` — только пока открыта панель. Читает `/proc` и датчик (память — `sys/memory`),
 //! на диск не пишет ничего. Температуры Wi-Fi — из общего списка интерфейсов, только при зрителе.
 
 use axum::Json;
@@ -13,6 +13,7 @@ use tokio::sync::watch;
 use tokio::task::JoinSet;
 use tokio::time::{Instant, MissedTickBehavior, interval};
 
+use super::memory::{self, Memory, ModuleMem, Procs};
 use super::procfs::{kb, parse_stat, parse_uptime};
 use super::sampler::Sampler;
 use crate::bus::{Bus, Event};
@@ -36,8 +37,13 @@ pub struct Sample {
     pub mem_total_kb: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mem_available_kb: Option<u32>,
+    /// Панель: оба процесса ядра.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rss_kb: Option<u32>,
+    /// Панель и модули.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub total_kb: Option<u32>,
+    pub modules: Vec<ModuleMem>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub uptime_sec: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -50,20 +56,20 @@ pub struct Sample {
 struct History {
     cpu: VecDeque<u8>,
     mem_used_kb: VecDeque<u32>,
-    rss_kb: VecDeque<u32>,
+    total_kb: VecDeque<u32>,
 }
 
 impl History {
     fn push(&mut self, s: &Sample) {
-        let (Some(cpu), Some(total), Some(available), Some(rss)) = (s.cpu, s.mem_total_kb, s.mem_available_kb, s.rss_kb) else { return };
+        let (Some(cpu), Some(total), Some(available), Some(own)) = (s.cpu, s.mem_total_kb, s.mem_available_kb, s.total_kb) else { return };
         if self.cpu.len() == RING {
             self.cpu.pop_front();
             self.mem_used_kb.pop_front();
-            self.rss_kb.pop_front();
+            self.total_kb.pop_front();
         }
         self.cpu.push_back(cpu);
         self.mem_used_kb.push_back(total.saturating_sub(available));
-        self.rss_kb.push_back(rss);
+        self.total_kb.push_back(own);
     }
 }
 
@@ -115,12 +121,12 @@ pub async fn get_view(State(s): State<Stats>) -> Json<Value> {
     Json(s.view())
 }
 
-/// `proc` — `/proc`, `thermal` — файл `temp` датчика процессора.
-pub fn spawn(proc: PathBuf, thermal: PathBuf, bus: Bus, ifaces: Ifaces) -> Stats {
-    Sampler::spawn(|view| run(proc, thermal, bus, ifaces, view))
+/// `proc` — `/proc`, `thermal` — файл `temp` датчика процессора, `procs` — чью память считать.
+pub fn spawn(proc: PathBuf, thermal: PathBuf, bus: Bus, ifaces: Ifaces, procs: impl Fn() -> Procs + Send + 'static) -> Stats {
+    Sampler::spawn(|view| run(proc, thermal, bus, ifaces, procs, view))
 }
 
-async fn run(proc: PathBuf, thermal: PathBuf, bus: Bus, ifaces: Ifaces, view: watch::Sender<Value>) {
+async fn run(proc: PathBuf, thermal: PathBuf, bus: Bus, ifaces: Ifaces, procs: impl Fn() -> Procs, view: watch::Sender<Value>) {
     let started = Instant::now();
     let read = |p: &Path| std::fs::read_to_string(p).unwrap_or_default();
     let mut prev = None;
@@ -136,11 +142,16 @@ async fn run(proc: PathBuf, thermal: PathBuf, bus: Bus, ifaces: Ifaces, view: wa
         let t = tick.tick().await;
         let cpu_now = parse_stat(&read(&proc.join("stat")));
         let mem = read(&proc.join("meminfo"));
+        let own = memory::measure(&proc, &procs());
+        let total_kb = own.total_kb();
+        let Memory { panel_kb, modules } = own;
         let sample = Sample {
             cpu: prev.zip(cpu_now).and_then(|(p, n)| cpu_percent(p, n)),
             mem_total_kb: kb(&mem, "MemTotal"),
             mem_available_kb: kb(&mem, "MemAvailable"),
-            rss_kb: kb(&read(&proc.join("self/status")), "VmRSS"),
+            rss_kb: panel_kb,
+            total_kb,
+            modules,
             uptime_sec: parse_uptime(&read(&proc.join("uptime"))).map(|s| s as u64),
             cpu_temp_c: parse_temp(&read(&thermal)),
         };
@@ -178,7 +189,9 @@ mod tests {
     use crate::bus::SubKind;
     use crate::testutil::{FakeNdms, TmpDir, streamed};
     use crate::tunnel::world::{World, test_world};
+    use awgm_proto::name::ModuleName;
     use serde_json::json;
+    use std::sync::{Arc, Mutex};
     use tokio::time::sleep;
 
     const KN1810: &str = include_str!("../ndms/testdata/show_interface_kn1810.json");
@@ -189,6 +202,7 @@ mod tests {
         d: TmpDir,
         w: World,
         cpu: (u64, u64),
+        modules: Arc<Mutex<Vec<(ModuleName, i32)>>>,
     }
 
     impl Hx {
@@ -213,7 +227,9 @@ mod tests {
         }
 
         fn spawn(&self) -> Stats {
-            spawn(self.d.join("proc"), self.d.join("temp"), self.w.bus.clone(), self.w.ndms.ifaces().clone())
+            let modules = self.modules.clone();
+            let procs = move || Procs { supervisor: Some(1), modules: modules.lock().unwrap().clone() };
+            spawn(self.d.join("proc"), self.d.join("temp"), self.w.bus.clone(), self.w.ndms.ifaces().clone(), procs)
         }
 
         /// Сборщик после первого замера.
@@ -230,7 +246,7 @@ mod tests {
         prep(&f);
         let d = TmpDir::new("stats");
         let (w, ..) = test_world(&f, &d).await;
-        let x = Hx { f, d, w, cpu: (1000, 800) };
+        let x = Hx { f, d, w, cpu: (1000, 800), modules: Default::default() };
         std::fs::create_dir_all(x.d.join("proc/self")).unwrap();
         x.put("meminfo", "MemTotal:  255000 kB\nMemFree: 1 kB\nMemAvailable:  117000 kB\n");
         x.put("self/status", "Name:\tawgm-core\nVmRSS:\t    4300 kB\n");
@@ -277,7 +293,7 @@ mod tests {
         let s = x.start().await;
         x.step(10).await;
         let v = s.view();
-        for k in ["memTotalKb", "memAvailableKb", "rssKb", "uptimeSec"] {
+        for k in ["memTotalKb", "memAvailableKb", "rssKb", "totalKb", "uptimeSec"] {
             assert!(v.get(k).is_none(), "{k}: {v}");
         }
         assert_eq!((&v["cpuPercent"], len(&v)), (&json!(10), 0), "{v}");
@@ -295,11 +311,11 @@ mod tests {
             x.step(i).await;
         }
         let v = s.view();
-        for k in ["cpu", "memUsedKb", "rssKb"] {
+        for k in ["cpu", "memUsedKb", "totalKb"] {
             assert_eq!(v["history"][k].as_array().unwrap().len(), RING, "{k}");
         }
         assert_eq!((&v["history"]["cpu"][0], &v["history"]["cpu"][52]), (&json!(8), &json!(60)));
-        assert_eq!((&v["history"]["memUsedKb"][0], &v["history"]["rssKb"][0]), (&json!(138000), &json!(4300)));
+        assert_eq!((&v["history"]["memUsedKb"][0], &v["history"]["totalKb"][0]), (&json!(138000), &json!(4300)));
     }
 
     // Мутации: публиковать всегда; не мерить без зрителя; стирать кольцо на смене зрителя.
@@ -383,6 +399,30 @@ mod tests {
         assert_eq!(s.view()["history"]["cpu"], json!([1, 2, 3, 4]));
     }
 
+    // Мутации: список модулей раз при старте; сумма без модулей или без родителя.
+    #[tokio::test(start_paused = true)]
+    async fn stats_memory_follows_running_modules() {
+        let mut x = hx().await;
+        std::fs::create_dir_all(x.d.join("proc/1")).unwrap();
+        x.put("1/status", "VmRSS:\t3000 kB\n");
+        let pid = std::process::id() as i32;
+        // SAFETY: getpgrp(2) без указателей.
+        let group = unsafe { libc::getpgrp() };
+        std::fs::create_dir_all(x.d.join(format!("proc/{pid}"))).unwrap();
+        x.put(&format!("{pid}/status"), "VmRSS:\t500 kB\n");
+        let s = x.start().await;
+        x.step(1).await;
+        assert_eq!((&s.view()["rssKb"], &s.view()["totalKb"], &s.view()["modules"]), (&json!(7300), &json!(7300), &json!([])));
+        x.modules.lock().unwrap().push(("firc".parse::<ModuleName>().unwrap(), group));
+        x.step(2).await;
+        let v = s.view();
+        assert_eq!((&v["rssKb"], &v["totalKb"], &v["modules"]), (&json!(7300), &json!(7800), &json!([{"name": "firc", "rssKb": 500}])), "{v}");
+        assert_eq!(v["history"]["totalKb"], json!([7300, 7800]));
+        x.modules.lock().unwrap().clear();
+        x.step(3).await;
+        assert_eq!(s.view()["modules"], json!([]));
+    }
+
     // Мутации: лишний или пропавший ключ; `null` не до первого замера.
     #[tokio::test(start_paused = true)]
     async fn http_system_stats_shape() {
@@ -400,8 +440,8 @@ mod tests {
         let keys = |v: &Value| v.as_object().unwrap().keys().cloned().collect::<Vec<_>>();
         assert_eq!(
             keys(&v),
-            ["coreUptimeSec", "cpuPercent", "cpuTempC", "history", "memAvailableKb", "memTotalKb", "rssKb", "uptimeSec", "wifi24TempC"]
+            ["coreUptimeSec", "cpuPercent", "cpuTempC", "history", "memAvailableKb", "memTotalKb", "modules", "rssKb", "totalKb", "uptimeSec", "wifi24TempC"]
         );
-        assert_eq!(keys(&v["history"]), ["cpu", "memUsedKb", "rssKb"]);
+        assert_eq!(keys(&v["history"]), ["cpu", "memUsedKb", "totalKb"]);
     }
 }

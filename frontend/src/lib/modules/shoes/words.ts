@@ -4,8 +4,9 @@ import { formatMs } from '$lib/utils/format';
 import type { CoreTunnel, Group, Model, ShoesState } from './api';
 import type { DropdownOption, StatusDotVariant } from '$lib/components/ui';
 import type { Parsed, Place, ProblemKind } from './model';
-import { proxyOf } from './model';
-import { titleOf, tunnelIds, tunnelName, tunnelUse, type TunnelUse } from './view';
+import { kindOf, type MemberKind } from './model';
+import { inSections } from './targets';
+import { ifaceNote, titleOf, tunnelIds, tunnelName, tunnelUse, type TunnelUse } from './view';
 
 const LABELS: Partial<Record<TunnelUse, (x: { name: string }) => string>> = {
 	starting: m.m_shoes_target_starting,
@@ -19,7 +20,7 @@ const LABELS: Partial<Record<TunnelUse, (x: { name: string }) => string>> = {
 export const delayText = (ms: number | null) => (ms === null ? '' : formatMs(ms));
 
 /** О туннеле, через который сейчас не пройти; о работающем и неизвестном говорить нечего. */
-export const USE_NOTES: Partial<Record<TunnelUse, () => string>> = {
+const TUNNEL_NOTES: Partial<Record<TunnelUse, () => string>> = {
 	starting: m.m_shoes_tunnel_starting,
 	stopped: m.m_shoes_tunnel_stopped,
 	failed: m.m_shoes_tunnel_failed,
@@ -32,7 +33,17 @@ const PROXY_NOTES: Partial<Record<TunnelUse, () => string>> = {
 	deleted: m.m_shoes_proxy_deleted,
 };
 
-export const useNote = (use: TunnelUse, id: string) => (proxyOf(id) === null ? USE_NOTES : PROXY_NOTES)[use]?.();
+/** И о подключении роутера: включают и чинят его там же. */
+const IFACE_NOTES: Partial<Record<TunnelUse, () => string>> = {
+	starting: m.m_shoes_iface_starting,
+	stopped: m.m_shoes_iface_stopped,
+	failed: m.m_shoes_iface_failed,
+	deleted: m.m_shoes_iface_deleted,
+};
+
+const NOTES: Record<MemberKind, Partial<Record<TunnelUse, () => string>>> = { tunnel: TUNNEL_NOTES, iface: IFACE_NOTES, proxy: PROXY_NOTES };
+
+export const useNote = (use: TunnelUse, id: string) => NOTES[kindOf(id)][use]?.();
 
 /** Точка у туннеля; о неизвестном её нет. */
 export const USE_DOTS: Partial<Record<TunnelUse, StatusDotVariant>> = {
@@ -47,7 +58,10 @@ export const USE_DOTS: Partial<Record<TunnelUse, StatusDotVariant>> = {
 /** Туннель в выборе: имя, а у неработающего — и почему. */
 export function tunnelLabel(id: string, s: ShoesState | null, tunnels: CoreTunnel[] | null): string {
 	const name = tunnelName(id, tunnels);
-	return LABELS[tunnelUse(id, s, tunnels)]?.({ name }) ?? name;
+	const use = tunnelUse(id, s, tunnels);
+	if (kindOf(id) !== 'iface') return LABELS[use]?.({ name }) ?? name;
+	const note = useNote(use, id);
+	return note ? `${name} (${note})` : name;
 }
 
 export const KINDS: Record<Group['kind'], () => string> = {
@@ -115,15 +129,17 @@ export function fieldErrors(errors: Parsed['errors'], line: (e: Parsed['errors']
 	return errors.slice(0, SHOWN).map((e) => line(e)).join('; ') + (more > 0 ? ` ${m.m_shoes_and_more({ count: more })}` : '');
 }
 
+/** Туннели и подключения роутера для выбора, по разделам. */
+export function exitOptions(ids: string[], s: ShoesState | null, tunnels: CoreTunnel[] | null): DropdownOption[] {
+	const exits = inSections(ids.filter((id) => kindOf(id) !== 'proxy'));
+	return exits.map(({ id, section }) => ({ value: id, label: tunnelLabel(id, s, tunnels), description: ifaceNote(id, tunnels), group: section }));
+}
+
 /** Через что скачивать список: пусто — напрямую. `via` — уже выбранный: остаётся, даже если туннель удалён. */
 export function viaOptions(model: Model, s: ShoesState | null, tunnels: CoreTunnel[] | null, via: string | null): DropdownOption[] {
 	return [
 		{ value: '', label: m.m_shoes_target_direct() },
 		// Список через прокси не скачивается.
-		...tunnelIds(model, tunnels, via ? [via] : []).filter((id) => proxyOf(id) === null).map((id) => ({
-			value: id,
-			label: tunnelLabel(id, s, tunnels),
-			group: m.m_shoes_target_tunnels(),
-		})),
+		...exitOptions(tunnelIds(model, tunnels, via ? [via] : []), s, tunnels),
 	];
 }
