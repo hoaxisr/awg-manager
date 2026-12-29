@@ -2,6 +2,22 @@
 
 use std::net::IpAddr;
 
+/// Адрес из интернета: не частный, не служебный и не за NAT провайдера.
+pub fn is_public(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(ip) => {
+            let [a, b, ..] = ip.octets();
+            // 100.64/10 — адреса за NAT провайдера (RFC 6598).
+            let shared = a == 100 && (64..128).contains(&b);
+            !(ip.is_private() || ip.is_loopback() || ip.is_link_local() || ip.is_multicast() || a == 0 || ip.is_broadcast() || shared)
+        }
+        IpAddr::V6(ip) => match ip.to_ipv4_mapped() {
+            Some(v4) => is_public(v4.into()),
+            None => !(ip.is_unspecified() || ip.is_loopback() || ip.is_multicast() || ip.is_unique_local() || ip.is_unicast_link_local()),
+        },
+    }
+}
+
 /// An address range with its host bits cleared.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Net {
@@ -66,6 +82,17 @@ pub fn masked(address: IpAddr, prefix: u8) -> IpAddr {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Мутации: снята любая из проверок (частные, 100.64/10, v4-в-v6, ULA) → красный.
+    #[test]
+    fn is_public_b21_only_addresses_of_the_internet() {
+        let public = |s: &str| is_public(s.parse().expect("адрес"));
+        assert!(public("93.184.216.34") && public("2606:4700::1111") && public("::ffff:93.184.216.34") && public("100.128.0.1"));
+        for no in ["10.0.0.1", "172.16.0.1", "192.168.1.1", "127.0.0.1", "169.254.1.1", "224.0.0.1", "0.1.2.3", "255.255.255.255",
+                   "100.64.0.1", "100.127.255.255", "::", "::1", "fe80::1", "fd00::1", "ff02::1", "::ffff:10.0.0.1"] {
+            assert!(!public(no), "{no}");
+        }
+    }
 
     // Mutations: host bits kept; `overlaps` by the longer prefix; `contains` without the prefix check: red.
     #[test]

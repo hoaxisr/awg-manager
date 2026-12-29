@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
+use awgm_proto::net::is_public;
 use serde_json::Value;
 
 #[derive(Default)]
@@ -122,18 +123,7 @@ fn mac(s: &str) -> bool {
 }
 
 fn public(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(ip) => {
-            let [a, b, ..] = ip.octets();
-            // 100.64/10 — адреса за NAT провайдера (RFC 6598).
-            let shared = a == 100 && (64..128).contains(&b);
-            !(ip.is_private() || ip.is_loopback() || ip.is_link_local() || ip.is_multicast() || a == 0 || ip.is_broadcast() || shared || netmask(ip))
-        }
-        IpAddr::V6(ip) => match ip.to_ipv4_mapped() {
-            Some(v4) => public(v4.into()),
-            None => !(ip.is_unspecified() || ip.is_loopback() || ip.is_multicast() || ip.is_unique_local() || ip.is_unicast_link_local()),
-        },
-    }
+    is_public(ip) && !matches!(ip.to_canonical(), IpAddr::V4(v4) if netmask(v4))
 }
 
 /// `255.255.255.0`: маска, а не адрес.
