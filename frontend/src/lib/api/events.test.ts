@@ -183,7 +183,7 @@ describe('startEvents', () => {
 		const [tunnels, modules] = [listen('tunnels'), listen('modules')];
 		last().emit('resource:invalidated', { resource: 'tunnels', reason: 'changed' });
 		settle();
-		expect(tunnels.mock.calls).toEqual([['changed']]);
+		expect(tunnels.mock.calls).toEqual([[new Set(['changed'])]]);
 		expect(modules).not.toHaveBeenCalled();
 	});
 
