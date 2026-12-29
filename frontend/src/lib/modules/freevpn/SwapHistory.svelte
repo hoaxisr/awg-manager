@@ -43,7 +43,10 @@
 						{#if row.from}{@render server(row.from)}{:else}—{/if}
 						{#if row.to}<span class="arrow">→</span> {@render server(row.to)}{/if}
 					</td>
-					<td>{row.why}</td>
+					<td>
+						{row.why}
+						{#if row.newKey}<div class="kv-muted">{m.m_freevpn_swap_new_key()}</div>{/if}
+					</td>
 					<td>
 						<div class="outcome">
 							{#if row.outcome.dot}<StatusDot variant={row.outcome.dot} />{/if}
