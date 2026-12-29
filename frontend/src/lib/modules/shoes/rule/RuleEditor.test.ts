@@ -167,7 +167,11 @@ describe('shoes rule page: ready lists', () => {
 		const { ondone } = show(null, { model: known, base: known });
 		expect(screen.queryByRole('checkbox', { name: 'Моё видео' })).toBeNull();
 		await fireEvent.click(box('YouTube'));
+		await fireEvent.click(box('YouTube'));
 		await fireEvent.click(radio('Напрямую'));
+		// Снятая плитка снимает и список: отмеченной она была по нему.
+		expect(done()).toBeDisabled();
+		await fireEvent.click(box('YouTube'));
 		await fireEvent.click(done());
 		expect(sent(ondone)).toEqual([rule({ ruleSets: ['mine'] }), []]);
 	});

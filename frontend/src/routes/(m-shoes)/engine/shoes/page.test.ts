@@ -503,6 +503,24 @@ describe('shoes page', () => {
 		]);
 	});
 
+	// Мутация: правило без тегов новых списков → красный.
+	it('a set ticked in a new rule comes to the draft with the rule; cancelled, it does not', async () => {
+		await open();
+		await press('Добавить правило');
+		await fireEvent.click(screen.getByRole('checkbox', { name: 'YouTube' }));
+		await press('Отмена');
+		expect(button('Сохранить')).toBeNull();
+
+		await press('Добавить правило');
+		await fireEvent.click(screen.getByRole('checkbox', { name: 'YouTube' }));
+		await fireEvent.click(screen.getByRole('radio', { name: 'Напрямую' }));
+		await press('Готово');
+		await press('Сохранить');
+		const sent = h.putModel.mock.calls[0][0] as Model;
+		expect(sent.ruleSets.map((x) => x.tag)).toEqual(['youtube']);
+		expect(sent.rules.at(-1)!.ruleSets).toEqual(['youtube']);
+	});
+
 	it('the plate of a failed download opens that list at «Скачивать через»; a list already removed cannot be opened', async () => {
 		const failed = shoesState({ lastError: { code: 'shoes.rule_list', message: 'm', ruleList: { tag: 'tg', url: TG.url, via: null } } });
 		await open(failed, C);

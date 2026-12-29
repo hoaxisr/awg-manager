@@ -1,33 +1,5 @@
-<script lang="ts" module>
-  import type { Snippet } from 'svelte';
-  export type ButtonVariant = 'primary' | 'secondary' | 'ghost' | 'danger' | 'success' | 'outline-danger' | 'outline-primary' | 'link' | 'link-danger';
-  export type ButtonSize = 'sm' | 'md';
-</script>
-
 <script lang="ts">
-  interface Props {
-    variant?: ButtonVariant;
-    size?: ButtonSize;
-    type?: 'button' | 'submit' | 'reset';
-    disabled?: boolean;
-    loading?: boolean;
-    fullWidth?: boolean;
-    href?: string;
-    target?: string;
-    rel?: string;
-    iconBefore?: Snippet;
-    iconAfter?: Snippet;
-    onclick?: (e: MouseEvent) => void;
-    title?: string;
-    ariaLabel?: string;
-    /** Только у `link`: раскрытие и своя раскладка строки. */
-    class?: string;
-    ariaExpanded?: boolean;
-    ariaControls?: string;
-    /** Кнопка раскрывает меню. */
-    ariaHaspopup?: 'menu';
-    children: Snippet;
-  }
+  import type { ButtonProps } from './button';
 
   let {
     variant = 'secondary',
@@ -49,7 +21,7 @@
     ariaControls,
     ariaHaspopup,
     children,
-  }: Props = $props();
+  }: ButtonProps = $props();
 
   const isDisabled = $derived(disabled || loading);
 
