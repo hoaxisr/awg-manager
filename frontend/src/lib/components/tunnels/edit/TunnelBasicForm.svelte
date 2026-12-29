@@ -62,10 +62,8 @@
 				<span class="kv-value kv-mono">{tunnel.peer.publicKey}</span>
 			</div>
 			<Input id="endpoint" label={m.tunnel_card_endpoint()} placeholder={m.tunnel_detail_endpoint_placeholder()} error={err('endpoint')} fullWidth bind:value={form.endpoint} />
-			<div class="kv-fields-row">
-				<Input id="allowedIPs" label={m.tunnel_card_allowed_ips()} help={m.tunnel_card_allowed_ips_help()} error={err('allowedIPs')} fullWidth bind:value={form.allowedIPs} />
-				<Input id="persistentKeepalive" label={m.tunnel_card_keepalive()} help={m.tunnel_card_keepalive_help()} error={err('persistentKeepalive')} fullWidth bind:value={form.persistentKeepalive} />
-			</div>
+			<Input id="allowedIPs" label={m.tunnel_card_allowed_ips()} help={m.tunnel_card_allowed_ips_help()} error={err('allowedIPs')} fullWidth bind:value={form.allowedIPs} />
+			<Input id="persistentKeepalive" label={m.tunnel_card_keepalive()} help={m.tunnel_card_keepalive_help()} error={err('persistentKeepalive')} fullWidth bind:value={form.persistentKeepalive} />
 			{#if keepaliveApplied !== null}
 				<p class="kv-desc">{m.tunnel_detail_keepalive_applied({ seconds: keepaliveApplied })}</p>
 			{:else if form.persistentKeepalive.trim() === ''}
