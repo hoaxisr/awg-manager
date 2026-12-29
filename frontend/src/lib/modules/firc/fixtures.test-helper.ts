@@ -2,7 +2,7 @@ import { tick } from 'svelte';
 import { beforeEach, vi, type Mock } from 'vitest';
 import type { FircStatus } from './api';
 import type { AutolistState, Candidate } from './autolistApi';
-import type { Group, GroupList, Iface, Rule } from './groupTypes';
+import type { Catalog, Group, GroupList, Iface, Rule } from './groupTypes';
 import type { SettingsRes } from './settingsApi';
 import type { TunnelConfig, TunnelLive, TunnelNode } from './tunnelTypes';
 
@@ -106,3 +106,11 @@ export function live(id: string, over: Partial<TunnelLive> = {}): TunnelLive {
 }
 
 export const node = (name: string, state: TunnelNode['state'], over: Partial<TunnelNode> = {}): TunnelNode => ({ key: name, name, state, ...over });
+
+/** Каталог готовых списков: у `hoaxisr` не всё из того, что есть у `sagernet`. */
+export const catalog = (): Catalog => ({
+	sources: [
+		{ id: 'sagernet', url: 'https://s.example/geosite-{}.srs', names: ['netflix', 'spotify', 'anthropic', 'category-ads-all', 'habr'] },
+		{ id: 'hoaxisr', url: 'https://h.example/srs/{}.srs', names: ['netflix', 'youtube', 'rkn'] },
+	],
+});

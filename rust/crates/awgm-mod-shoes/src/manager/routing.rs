@@ -153,7 +153,7 @@ impl Manager {
             || !self.routes.removal_failed && self.routes.to_remove().next().is_some();
         if more {
             if !std::mem::replace(&mut self.routes.queued, true) {
-                let _ = self.host.0.send(Msg::Routes);
+                let _ = self.host.tx.send(Msg::Routes);
             }
             return;
         }

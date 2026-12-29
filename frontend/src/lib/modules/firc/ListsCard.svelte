@@ -25,9 +25,8 @@
 		onedit: (change: GroupEdit) => void;
 		/** Что стало со списками: ответ на «Обновить сейчас» и ход скачивания. */
 		onlists: (lists: GroupList[]) => void;
-		/** Без них кнопки и пункта меню нет. */
-		onadd?: () => void;
-		onchange?: (list: GroupList) => void;
+		onadd: () => void;
+		onchange: (list: GroupList) => void;
 	}
 
 	let { group, saved, now, readonly, problem, onedit, onlists, onadd, onchange }: Props = $props();
@@ -50,7 +49,7 @@
 
 <PageCard id="lists" title={m.m_firc_card_lists()} {problem}>
 	{#snippet actions()}
-		{#if onadd && !readonly}<Button size="md" onclick={onadd}>{m.m_firc_list_add()}</Button>{/if}
+		{#if !readonly}<Button size="md" onclick={onadd}>{m.m_firc_list_add()}</Button>{/if}
 	{/snippet}
 	{#if refusal}<Notice tone="error" details={refusal.details}>{m.m_firc_sync_failed()}</Notice>{/if}
 	{#each lists as list (list.id)}
@@ -73,7 +72,7 @@
 						>
 							{m.m_firc_list_refresh()}
 						</RowMenuItem>
-						{#if onchange}<RowMenuItem {close} onclick={() => onchange(list)}>{m.common_edit()}</RowMenuItem>{/if}
+						<RowMenuItem {close} onclick={() => onchange(list)}>{m.common_edit()}</RowMenuItem>
 						<RowMenuItem {close} danger divider onclick={() => onedit({ lists: lists.filter((l) => l !== list) })}>
 							{m.common_delete()}
 						</RowMenuItem>

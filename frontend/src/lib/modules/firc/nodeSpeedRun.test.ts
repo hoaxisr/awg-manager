@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { invalidateResource, LISTENER_COALESCE_MS } from '$lib/stores/storeRegistry';
 import { tunnel } from './fixtures.test-helper';
 
 const h = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn(), del: vi.fn() }));
@@ -24,26 +25,35 @@ afterEach(() => {
 });
 
 const reads = () => h.get.mock.calls.length;
+/** `fircd` назвал часть `speedtest`. */
+const told = async () => {
+	invalidateResource('firc.data', 'speedtest');
+	await vi.advanceTimersByTimeAsync(LISTENER_COALESCE_MS);
+};
 
 describe('замер скорости узла', () => {
-	// Мутации: читать без замера; не остановиться по окончании; не взять итог; брать чужой замер за свой.
+	// Мутации: читать без замера или по таймеру; читать после окончания; не взять итог; брать чужой замер за свой.
 	it('reads the state only while its test runs and takes the result from the preview', async () => {
 		const run = new NodeSpeedRun(T);
-		run.watch();
+		const close = run.watch();
+		await told();
 		await vi.advanceTimersByTimeAsync(5000);
 		expect(reads()).toBe(1);
 		state.running = { tunnel: 't', key: 'k', phase: 'download' };
 		await run.start('k');
 		expect(h.post).toHaveBeenCalledWith('/tunnels/speedtest', { id: 't', key: 'k' });
-		await vi.advanceTimersByTimeAsync(1000);
+		await vi.advanceTimersByTimeAsync(5000);
+		expect(reads()).toBe(1);
+		await told();
 		expect(run.phase).toBe('download');
 		state.running = { tunnel: 'other', key: 'k', phase: 'download' };
-		await vi.advanceTimersByTimeAsync(1000);
+		await told();
 		expect(run.phase).toBeNull();
 		expect(run.result).toEqual({ down: 7, up: 3 });
 		const after = reads();
-		await vi.advanceTimersByTimeAsync(5000);
+		await told();
 		expect(reads()).toBe(after);
+		close();
 	});
 
 	// Мутации: не отменять при закрытии; отменять, когда замера нет.
@@ -56,7 +66,7 @@ describe('замер скорости узла', () => {
 		await run.start('k');
 		close();
 		expect(h.del).toHaveBeenCalledExactlyOnceWith('/tunnels/speedtest');
-		await vi.advanceTimersByTimeAsync(3000);
+		await told();
 		expect(run.phase).toBeNull();
 	});
 

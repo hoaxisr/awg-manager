@@ -1,5 +1,5 @@
 // «Для кого» из ответов fircd: устройства, политики и выбор группы.
-import type { Audience, AudienceDevice, AudiencePolicy } from '$lib/utils/audience';
+import { normalized, type Audience, type AudienceDevice, type AudiencePolicy } from '$lib/utils/audience';
 import type { DeviceSelector, Hosts, Policy } from './groupTypes';
 
 export function devicesOf({ hosts, peers = [] }: Hosts): AudienceDevice[] {
@@ -18,3 +18,12 @@ export function audienceOf({ allow = [], deny = [] }: DeviceSelector = {}): { va
 	if (allow.length) return { value: { mode: 'only', entries: allow }, except: deny };
 	return { value: { mode: deny.length ? 'except' : 'all', entries: deny }, except: [] };
 }
+
+/** Обратно: исключения при «только эти» правка из панели не держит. */
+export function selectorOf({ mode, entries }: Audience): DeviceSelector {
+	if (mode === 'only') return { allow: entries };
+	return mode === 'except' ? { deny: entries } : {};
+}
+
+/** «Готово» без перемен не должно ничего писать. */
+export const sameAudience = (a: Audience, b: Audience) => a.mode === b.mode && a.entries.join() === normalized(b.entries).join();

@@ -1,8 +1,9 @@
 import '$lib/test-utils/dom';
 import '@testing-library/jest-dom/vitest';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte';
 import { m } from '$lib/i18n';
+import { invalidateResource } from '$lib/stores/storeRegistry';
 import { tunnel } from './fixtures.test-helper';
 
 const h = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn(), del: vi.fn() }));
@@ -23,6 +24,8 @@ afterEach(() => {
 	cleanup();
 	vi.resetAllMocks();
 });
+
+beforeEach(() => void h.del.mockResolvedValue({}));
 
 describe('окно замера узла', () => {
 	// Мутации: не предупредить об iperf3; оставить «Начать» без него.
@@ -69,7 +72,9 @@ describe('окно замера узла', () => {
 		show();
 		await waitFor(() => screen.getByRole('button', { name: m.tunnel_speed_start() }));
 		await fireEvent.click(screen.getByRole('button', { name: m.tunnel_speed_start() }));
-		await waitFor(() => expect(document.body).toHaveTextContent('no …'), { timeout: 3000 });
+		await waitFor(() => expect(screen.getByRole('button', { name: m.tunnel_speed_stop() })).toBeInTheDocument());
+		invalidateResource('firc.data', 'speedtest');
+		await waitFor(() => expect(document.body).toHaveTextContent('no …'));
 		expect(document.body.innerHTML).not.toContain('secret');
 	});
 });

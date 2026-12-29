@@ -32,37 +32,47 @@ export class TunnelsStore extends FircStore {
 		},
 		(e) => (this.error = e),
 	);
+	// Остальное — подписи на карточках: без него прокси не прячутся.
+	#readStates = latest(
+		async () => {
+			const states = await readStates();
+			const up = states.filter((s) => s.desyncKeys !== undefined && s.status === 'up');
+			const desync = await Promise.all(up.map(async (s) => [s.id, await desyncRows(s.id).catch(() => [])] as const));
+			return { states, desync: Object.fromEntries(desync) };
+		},
+		({ states, desync }) => {
+			this.states = states;
+			this.desync = desync;
+		},
+		() => {},
+	);
+	// Замеры лежат в предпросмотре узлов, не в состоянии туннеля.
+	#readPreviews = latest(
+		async () => {
+			await this.loadTunnels();
+			const nodes = (this.tunnels ?? []).filter((t) => !t.desync);
+			const rows = await Promise.all(nodes.map(async (t) => [t.id, await previewTunnel(t).then((p) => p.nodes, () => [])] as const));
+			return Object.fromEntries(rows);
+		},
+		(v) => (this.previews = v),
+		() => {},
+	);
+	#readGroups = latest(() => listGroups(false), (v) => (this.groups = v), () => {});
 	#reads = [
 		this.loadTunnels,
-		// Остальное — подписи на карточках: без него прокси не прячутся.
-		latest(
-			async () => {
-				const states = await readStates();
-				const up = states.filter((s) => s.desyncKeys !== undefined && s.status === 'up');
-				const desync = await Promise.all(up.map(async (s) => [s.id, await desyncRows(s.id).catch(() => [])] as const));
-				return { states, desync: Object.fromEntries(desync) };
-			},
-			({ states, desync }) => {
-				this.states = states;
-				this.desync = desync;
-			},
-			() => {},
-		),
-		// Замеры лежат в предпросмотре узлов, не в состоянии туннеля.
-		latest(
-			async () => {
-				await this.loadTunnels();
-				const nodes = (this.tunnels ?? []).filter((t) => !t.desync);
-				const rows = await Promise.all(nodes.map(async (t) => [t.id, await previewTunnel(t).then((p) => p.nodes, () => [])] as const));
-				return Object.fromEntries(rows);
-			},
-			(v) => (this.previews = v),
-			() => {},
-		),
-		latest(() => listGroups(false), (v) => (this.groups = v), () => {}),
+		this.#readStates,
+		this.#readPreviews,
+		this.#readGroups,
 		latest(listInterfaces, (v) => (this.interfaces = v), () => {}),
 		latest(listCoreTunnels, (v) => (this.coreTunnels = v), () => {}),
 	];
+	// Задержек узлов здесь нет: о них `fircd` не уведомляет (B42).
+	protected byPart = {
+		tunnels: () => Promise.all([this.loadTunnels(), this.#readStates()]),
+		groups: this.#readGroups,
+		speedtest: this.#readPreviews,
+		strategies: this.#readStates,
+	};
 
 	load = () => Promise.all(this.#reads.map((read) => read())).then(() => {});
 

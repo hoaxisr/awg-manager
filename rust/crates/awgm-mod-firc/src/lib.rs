@@ -25,6 +25,7 @@ mod test_script;
 #[cfg(test)]
 mod testutil;
 mod uninstall;
+mod watch;
 
 pub use awgm_proto::spawn::SpawnError;
 pub use data::{Data, FIRC_SCHEMA, Owner, Pending};
@@ -47,3 +48,4 @@ pub use system::{
     run_release, set_disabled, start_standalone, stop_standalone,
 };
 pub use uninstall::{uninstall, uninstall_at};
+pub use watch::Watch;
