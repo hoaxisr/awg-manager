@@ -72,8 +72,8 @@ const field = (label: string) => screen.getByLabelText<HTMLInputElement>(label);
 const type = (label: string, value: string) => fireEvent.input(field(label), { target: { value } });
 const saveButton = () => screen.getByRole<HTMLButtonElement>('button', { name: 'Сохранить' });
 const PSK = m.tunnel_card_psk();
-/** Текст «ключ задан» есть и у приватного ключа — подсказка берётся по id. */
-const pskHint = () => document.getElementById('psk-hint')?.textContent;
+/** Состояние ключа — в самом поле, пояснение — за «?». */
+const pskState = () => field(PSK).placeholder;
 const click = (name: string) => fireEvent.click(screen.getByRole('button', { name }));
 const tab = (name: string) => fireEvent.click(screen.getByRole('button', { name }));
 const sentBody = () => h.edit.mock.calls[0][1];
@@ -136,13 +136,13 @@ describe('карточка туннеля', () => {
 	it('общий ключ задан: «Убрать» шлёт пустую строку, «Вернуть» — отменяет', async () => {
 		set([tunnel({ hasPresharedKey: true })]);
 		render(Page);
-		expect(pskHint()).toBe(m.tunnel_card_psk_set());
+		expect(pskState()).toBe(m.tunnel_card_key_set());
 		await type('Endpoint', 'nl.example:51820');
 		await type(PSK, KEY);
 		await click(m.tunnel_card_psk_remove());
 		expect(field(PSK).disabled).toBe(true);
 		expect(field(PSK).value).toBe('');
-		expect(pskHint()).toBe(m.tunnel_card_psk_removing());
+		expect(pskState()).toBe(m.tunnel_card_psk_removing());
 		await click(m.tunnel_card_psk_restore());
 		expect(field(PSK).disabled).toBe(false);
 		await save();
@@ -154,7 +154,7 @@ describe('карточка туннеля', () => {
 		h.refetch.mockImplementation(async () => set([tunnel()]));
 		await save();
 		expect(sentBody().peer.presharedKey).toBe('');
-		await waitFor(() => expect(pskHint()).toBe(m.tunnel_card_psk_unset()));
+		await waitFor(() => expect(pskState()).toBe(m.tunnel_card_psk_unset()));
 		expect(field(PSK).disabled).toBe(false);
 		expect(screen.queryByRole('button', { name: m.tunnel_card_psk_remove() })).toBeNull();
 		expect(screen.queryByRole('button', { name: m.tunnel_card_psk_restore() })).toBeNull();
@@ -162,13 +162,13 @@ describe('карточка туннеля', () => {
 
 	it('общий ключ не задан: ссылки нет, новый ключ уходит и поле пустеет', async () => {
 		render(Page);
-		expect(pskHint()).toBe(m.tunnel_card_psk_unset());
+		expect(pskState()).toBe(m.tunnel_card_psk_unset());
 		expect(screen.queryByRole('button', { name: m.tunnel_card_psk_remove() })).toBeNull();
 		await type(PSK, KEY);
 		h.refetch.mockImplementation(async () => set([tunnel({ hasPresharedKey: true })]));
 		await save();
 		expect(sentBody().peer.presharedKey).toBe(KEY);
-		await waitFor(() => expect(pskHint()).toBe(m.tunnel_card_psk_set()));
+		await waitFor(() => expect(pskState()).toBe(m.tunnel_card_key_set()));
 		expect(field(PSK).value).toBe('');
 	});
 

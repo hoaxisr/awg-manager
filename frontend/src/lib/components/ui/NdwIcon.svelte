@@ -27,10 +27,12 @@
 	import cli_S from './icons/ndw/cli_S.svg?raw';
 	import external_link_L from './icons/ndw/external_link_L.svg?raw';
 	import external_link_S from './icons/ndw/external_link_S.svg?raw';
+	import question_L from './icons/ndw/question_L.svg?raw';
+	import question_S from './icons/ndw/question_S.svg?raw';
 	import sign_out_L from './icons/ndw/sign_out_L.svg?raw';
 	import sign_out_S from './icons/ndw/sign_out_S.svg?raw';
 
-	export type NdwIconName = 'stat' | 'globe' | 'router' | 'lan' | 'shield' | 'settings' | 'menu_burger' | 'bell_on' | 'close' | 'left_narrow' | 'right_narrow' | 'cli' | 'external_link' | 'sign_out';
+	export type NdwIconName = 'stat' | 'globe' | 'router' | 'lan' | 'shield' | 'settings' | 'menu_burger' | 'bell_on' | 'close' | 'left_narrow' | 'right_narrow' | 'cli' | 'external_link' | 'question' | 'sign_out';
 
 	const ICONS: Record<NdwIconName, Record<16 | 24, string>> = {
 		stat: { 24: stat_L, 16: stat_S },
@@ -46,6 +48,7 @@
 		right_narrow: { 24: right_narrow_L, 16: right_narrow_S },
 		cli: { 24: cli_L, 16: cli_S },
 		external_link: { 24: external_link_L, 16: external_link_S },
+		question: { 24: question_L, 16: question_S },
 		sign_out: { 24: sign_out_L, 16: sign_out_S },
 	};
 

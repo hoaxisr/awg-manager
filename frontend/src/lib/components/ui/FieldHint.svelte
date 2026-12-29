@@ -1,5 +1,8 @@
+<!-- Значок «?» с подсказкой. Вид и поведение — как у роутера (ndw-ui-kit, core/components/tooltip):
+     открывается наведением, на телефоне касанием; щелчок закрепляет. -->
 <script lang="ts">
-	import { tick } from 'svelte';
+	import { onDestroy, tick } from 'svelte';
+	import NdwIcon from './NdwIcon.svelte';
 	import { portal } from './portal';
 
 	interface Props {
@@ -19,16 +22,41 @@
 
 	const VIEWPORT_PADDING = 12;
 	const POPUP_GAP = 6;
+	const SHOW_DELAY = 300;
+	const HIDE_DELAY = 200;
 
-	function toggle() {
-		open = !open;
+	const popupId = $props.id();
+	let pinned = false;
+	let timer: ReturnType<typeof setTimeout> | undefined;
+
+	function close() {
+		clearTimeout(timer);
+		open = false;
+		pinned = false;
 	}
+
+	// Щелчок по подсказке, открытой наведением, оставляет её; повторный — закрывает.
+	function toggle() {
+		if (pinned) return close();
+		clearTimeout(timer);
+		open = true;
+		pinned = true;
+	}
+
+	// У касания наведения нет: событие enter приходит вместе с щелчком.
+	function hover(e: PointerEvent, over: boolean) {
+		if (e.pointerType === 'touch' || pinned) return;
+		clearTimeout(timer);
+		timer = setTimeout(() => (open = over), over ? SHOW_DELAY : HIDE_DELAY);
+	}
+
+	onDestroy(() => clearTimeout(timer));
 
 	function closeOnOutside(e: MouseEvent) {
 		if (!open || !rootEl) return;
 		const target = e.target as Node;
 		if (rootEl.contains(target) || popupEl?.contains(target)) return;
-		open = false;
+		close();
 	}
 
 	// Esc снимает только подсказку. Перехват на window раньше всех и полная
@@ -37,7 +65,7 @@
 		if (e.key !== 'Escape') return;
 		e.preventDefault();
 		e.stopImmediatePropagation();
-		open = false;
+		close();
 	}
 
 	$effect(() => {
@@ -50,10 +78,10 @@
 		if (!open || !triggerEl) return;
 
 		const rect = triggerEl.getBoundingClientRect();
-		const popupWidth = popupEl?.offsetWidth ?? Math.min(288, window.innerWidth - VIEWPORT_PADDING * 2);
+		const popupWidth = popupEl?.offsetWidth ?? Math.min(300, window.innerWidth - VIEWPORT_PADDING * 2);
 		const popupHeight = popupEl?.offsetHeight ?? 0;
 
-		let left = rect.left;
+		let left = rect.left + (rect.width - popupWidth) / 2;
 		left = Math.max(
 			VIEWPORT_PADDING,
 			Math.min(left, window.innerWidth - popupWidth - VIEWPORT_PADDING),
@@ -106,27 +134,23 @@
 		class="param-help-trigger hit-area"
 		aria-label={ariaLabel ?? text}
 		aria-expanded={open}
+		aria-describedby={open ? popupId : undefined}
 		bind:this={triggerEl}
 		onclick={toggle}
+		onpointerenter={(e) => hover(e, true)}
+		onpointerleave={(e) => hover(e, false)}
 	>
-		<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
-			<circle cx="8" cy="8" r="7" fill="none" stroke="currentColor" stroke-width="1.4" />
-			<path
-				d="M6.15 6.05c0-1.05 0.85-1.95 1.95-1.95 1.05 0 1.85 0.65 1.85 1.75 0 0.85-0.45 1.35-1.25 1.85-0.85 0.55-1.05 0.95-1.05 1.75v0.25"
-				fill="none"
-				stroke="currentColor"
-				stroke-width="1.25"
-				stroke-linecap="round"
-			/>
-			<circle cx="8" cy="12.15" r="0.8" fill="currentColor" />
-		</svg>
+		<NdwIcon name="question" size={16} />
 	</button>
 </span>
 
 {#if open}
 	<div
+		id={popupId}
 		class="param-help-popup"
 		role="tooltip"
+		onpointerenter={(e) => hover(e, true)}
+		onpointerleave={(e) => hover(e, false)}
 		bind:this={popupEl}
 		use:portal
 		style:top="{popupTop}px"
@@ -176,16 +200,16 @@
 		position: fixed;
 		z-index: var(--z-floating);
 		width: max-content;
-		max-width: min(18rem, calc(100vw - 1.5rem));
-		padding: 0.55rem 0.7rem;
-		border: 1px solid var(--color-border);
+		max-width: min(300px, calc(100vw - 24px));
+		box-sizing: border-box;
+		padding: 8px 12px;
 		border-radius: var(--radius-sm);
-		background: var(--color-bg-secondary);
-		box-shadow: 0 8px 24px rgba(0, 0, 0, 0.25);
-		font-size: 0.75rem;
-		line-height: 1.4;
+		background: var(--ndwu-color-gray-70);
+		color: var(--ndwu-color-gray-0);
+		font-size: 12px;
+		line-height: 17px;
 		font-weight: 400;
-		color: var(--color-text-primary);
+		overflow-wrap: break-word;
 		white-space: normal;
 		text-align: left;
 		cursor: default;
