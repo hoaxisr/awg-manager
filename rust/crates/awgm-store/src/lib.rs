@@ -19,6 +19,9 @@ pub enum StoreError {
     /// файл руками, нужен текст «что не так», а не «нет поля».
     #[error("{}: {}, ожидалась schema {want}", path.display(), schema_text(*found, raw.as_deref()))]
     Schema { path: PathBuf, found: Option<u32>, raw: Option<String>, want: u32 },
+    /// Шаги прошли, но поднятое — не состояние модуля: места в файле нет, строка и колонка были бы чужие.
+    #[error("{}: подъём со schema {found} до {want}: {msg}", path.display())]
+    Upgrade { path: PathBuf, found: u32, want: u32, msg: String },
     /// Состояние не сериализуется — ошибка программы, а не диска: файл не тронут.
     #[error("{}: кодирование: {msg}", path.display())]
     Encode { path: PathBuf, msg: String },
@@ -84,20 +87,51 @@ fn part_path(path: &Path) -> PathBuf {
     s.into()
 }
 
+/// Шаг подъёма схемы: правит корень файла. `schema` ставит [`load_upgrading`]; чего шаг не узнал, то
+/// оставляет — откажет разбор состояния.
+pub type Step = fn(&mut serde_json::Map<String, serde_json::Value>);
+
 /// Читает файл и запускает задачу-владельца (нужен tokio-рантайм). Файла нет —
 /// `T::default()`, файл не создаётся. Любой другой сбой — ошибка, файл не трогаем.
 pub fn load<T>(path: PathBuf, schema: u32, warn: Warn) -> Result<StoreHandle<T>, StoreError>
 where
     T: Serialize + DeserializeOwned + Default + Clone + Send + Sync + 'static,
 {
+    open(path, schema, &[], warn)
+}
+
+/// [`load`] для файла, схема которого менялась: `steps[n - 1]` поднимает схему n до n + 1, своя схема —
+/// `steps.len() + 1`. Поднятое сразу записывается. Записать нельзя — предупреждение, а файл заменит первая
+/// правка: из-за полного диска модуль не остаётся без настроек.
+pub fn load_upgrading<T>(path: PathBuf, steps: &[Step], warn: Warn) -> Result<StoreHandle<T>, StoreError>
+where
+    T: Serialize + DeserializeOwned + Default + Clone + Send + Sync + 'static,
+{
+    open(path, steps.len() as u32 + 1, steps, warn)
+}
+
+fn open<T>(path: PathBuf, schema: u32, steps: &[Step], warn: Warn) -> Result<StoreHandle<T>, StoreError>
+where
+    T: Serialize + DeserializeOwned + Default + Clone + Send + Sync + 'static,
+{
     // Файл `.part` не наш: след оборванной записи (его снимет первая правка) или запись другого
     // процесса в эту минуту.
-    let state = match std::fs::read(&path) {
-        Ok(bytes) => parse::<T>(&path, &bytes, schema)?,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => T::default(),
+    let (state, upgraded) = match std::fs::read(&path) {
+        Ok(bytes) => parse::<T>(&path, &bytes, schema, steps)?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (T::default(), false),
         Err(e) => return Err(io_err(&path)(e)),
     };
-    let bytes = serde_json::to_vec_pretty(&state).map_err(encode_err(&path))?;
+    let mut bytes = serde_json::to_vec_pretty(&state).map_err(encode_err(&path))?;
+    if upgraded {
+        match write_atomic(&path, &bytes) {
+            Ok(()) => sync_dir(&path, warn),
+            Err(e) => {
+                warn(&format_args!("store: поднятая схема {schema} не записана: {e}"));
+                // На диске не это: равные байты первую правку не остановят.
+                bytes.clear();
+            }
+        }
+    }
     Ok(spawn(state, bytes, Some(path), warn))
 }
 
@@ -130,24 +164,51 @@ fn spawn<T: Send + Sync + 'static>(state: T, mut bytes: Vec<u8>, path: Option<Pa
     StoreHandle { jobs, snap, warn }
 }
 
-fn parse<T: DeserializeOwned>(path: &Path, bytes: &[u8], want: u32) -> Result<T, StoreError> {
+/// Второе — поднято ли: такое состояние ещё не на диске.
+fn parse<T: DeserializeOwned>(path: &Path, bytes: &[u8], want: u32, steps: &[Step]) -> Result<(T, bool), StoreError> {
     let parse_err = |e: serde_json::Error| StoreError::Parse {
         path: path.to_owned(),
         line: e.line(),
         column: e.column(),
-        msg: e.to_string(),
+        msg: without_values(e.to_string()),
     };
     // Map, а не структура-проба: serde принимает массив как struct (visit_seq) и обошёл бы
     // deny_unknown_fields; корень обязан быть объектом.
-    let probe: serde_json::Map<String, serde_json::Value> =
+    let mut root: serde_json::Map<String, serde_json::Value> =
         serde_json::from_slice(bytes).map_err(parse_err)?;
-    let field = probe.get("schema");
+    let field = root.get("schema");
     let found = field.and_then(|v| v.as_u64()).and_then(|v| u32::try_from(v).ok());
-    if found != Some(want) {
+    if found == Some(want) {
+        return Ok((serde_json::from_slice(bytes).map_err(parse_err)?, false));
+    }
+    let ahead = found.and_then(|n| steps.get(n.checked_sub(1)? as usize..)).filter(|s| !s.is_empty());
+    let (Some(found), Some(ahead)) = (found, ahead) else {
         let raw = field.filter(|_| found.is_none()).map(|v| v.to_string());
         return Err(StoreError::Schema { path: path.to_owned(), found, raw, want });
+    };
+    for step in ahead {
+        step(&mut root);
     }
-    serde_json::from_slice(bytes).map_err(parse_err)
+    root.insert("schema".to_owned(), want.into());
+    let state = T::deserialize(serde_json::Value::Object(root)).map_err(|e| StoreError::Upgrade {
+        path: path.to_owned(),
+        found,
+        want,
+        msg: without_values(e.to_string()),
+    })?;
+    Ok((state, true))
+}
+
+/// Текст serde без процитированной строки: отказ идёт в журнал, а в файлах лежат ключи и пароли.
+/// Имя неизвестного поля и неизвестное слово перечисления остаются: это не секреты, а что править.
+fn without_values(mut msg: String) -> String {
+    const BEFORE: &str = "string \"";
+    if let (Some(from), Some(to)) = (msg.find(BEFORE), msg.rfind("\", expected"))
+        && from + BEFORE.len() <= to
+    {
+        msg.replace_range(from + BEFORE.len()..to, "…");
+    }
+    msg
 }
 
 impl<T> StoreHandle<T>

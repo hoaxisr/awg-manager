@@ -1,12 +1,12 @@
 <script lang="ts">
-    import { Badge, Modal, Button, Input, type StatusDotVariant } from '$lib/components/ui';
+    import { Badge, Modal, Button, Input } from '$lib/components/ui';
     import TunnelConfigImportPanel from './TunnelConfigImportPanel.svelte';
     import { edit, type Tunnel } from '$lib/api/tunnels';
     import { notifications } from '$lib/stores/notifications';
     import { backendLabel } from '$lib/utils/backendAvailability';
     import { notifyFailure, reasonText } from '$lib/utils/failure';
     import { ApiError } from '$lib/api/core';
-    import { tunnelStatus } from '$lib/utils/tunnelState';
+    import { badgeState, tunnelStatus } from '$lib/utils/tunnelState';
     import { isVpnLink } from '$lib/utils/vpnlink';
     import { tunnelNameError } from '$lib/utils/tunnelName';
     import { m, uiText, type UiText } from '$lib/i18n';
@@ -22,7 +22,6 @@
 
     let { open, tunnel, dirty, onclose, onreplaced }: Props = $props();
 
-    const BADGE: Partial<Record<StatusDotVariant, 'ok' | 'warn' | 'err'>> = { success: 'ok', warning: 'warn', error: 'err' };
 
     let loading = $state(false);
     let importContent = $state('');
@@ -89,7 +88,7 @@
         <span class="replace-dot">&middot;</span>
         <span>{backendLabel(tunnel.backend)}</span>
         <span class="replace-dot">&middot;</span>
-        <Badge state={BADGE[st.tone] ?? 'off'}>{st.text()}</Badge>
+        <Badge state={badgeState(st.tone)}>{st.text()}</Badge>
     </div>
 
     <p class="field-callout-warn replace-warning">

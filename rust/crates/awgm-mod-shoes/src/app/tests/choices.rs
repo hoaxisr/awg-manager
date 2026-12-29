@@ -9,26 +9,26 @@ async fn b49_choices_are_in_the_state_without_shoes() {
     let h = H::new().await;
     let groups = |auto: &[&str]| {
         model(json!({"groups": [
-            {"tag": "auto", "kind": "selector", "members": auto},
-            {"tag": "untouched", "kind": "selector", "members": ["t-bbbbbb", "t-aaaaaa"]},
-            {"tag": "best", "kind": "urlTest", "members": ["t-aaaaaa"]}
+            {"tag": "auto", "kind": "selector", "members": members(auto)},
+            {"tag": "untouched", "kind": "selector", "members": members(&["t-bbbbbb", "t-aaaaaa"])},
+            {"tag": "best", "kind": "urlTest", "members": members(&["t-aaaaaa"])}
         ]}))
     };
-    let data = json!({"schema": 1, "model": groups(&["t-aaaaaa", "t-bbbbbb"]),
+    let data = json!({"schema": SCHEMA, "model": groups(&["t-aaaaaa", "t-bbbbbb"]),
                       "owned": {"tun": null, "routes": []},
-                      "choices": {"auto": "t-bbbbbb", "best": "t-aaaaaa", "gone": "t-aaaaaa"}});
+                      "choices": {"auto": {"tunnel": "t-bbbbbb"}, "best": {"tunnel": "t-aaaaaa"}, "gone": {"tunnel": "t-aaaaaa"}}});
     std::fs::write(h.path("data/shoes.json"), data.to_string()).expect("written");
     let m = h.started().await;
     let state = h.get("state").await.1;
     assert_eq!((&state["right"]["held"], &state["running"]), (&json!(false), &json!(false)));
     assert_eq!(
         state["choices"],
-        json!({"auto": "t-bbbbbb", "untouched": "t-bbbbbb"})
+        json!({"auto": {"tunnel": "t-bbbbbb"}, "untouched": {"tunnel": "t-bbbbbb"}})
     );
     assert_eq!(h.put_model(&groups(&["t-aaaaaa"])).await.0, 204);
     assert_eq!(
         h.get("state").await.1["choices"],
-        json!({"auto": "t-aaaaaa", "untouched": "t-bbbbbb"})
+        json!({"auto": {"tunnel": "t-aaaaaa"}, "untouched": {"tunnel": "t-bbbbbb"}})
     );
     assert_eq!(m.stop().await, exit::OK);
 }
@@ -41,7 +41,7 @@ async fn b34_a_choice_survives_a_restart_of_the_module() {
     use std::os::unix::fs::PermissionsExt;
     let mut h = H::holder().await;
     let grouped = model(json!({
-        "groups": [{"tag": "auto", "kind": "selector", "members": ["t-aaaaaa", "t-bbbbbb"]}],
+        "groups": [{"tag": "auto", "kind": "selector", "members": members(&["t-aaaaaa", "t-bbbbbb"])}],
         "fallback": {"group": "auto"}
     }));
     h.store(&grouped);
@@ -53,7 +53,7 @@ async fn b34_a_choice_survives_a_restart_of_the_module() {
     );
     let choice = json!({"group": "auto", "tunnel": "t-bbbbbb"});
     assert_eq!(h.post("select", choice).await.0, 204);
-    assert_eq!(h.data()["choices"], json!({"auto": "t-bbbbbb"}));
+    assert_eq!(h.data()["choices"], json!({"auto": {"tunnel": "t-bbbbbb"}}));
     assert_eq!(m.stop().await, exit::OK);
 
     // As the core does before a start.
@@ -63,11 +63,7 @@ async fn b34_a_choice_survives_a_restart_of_the_module() {
     h.controller = controller(h.path("run"), Arc::clone(&h.streams));
     let m = h.started().await;
     h.serving().await;
-    let given = std::fs::read_to_string(h.path("given")).expect("written");
-    assert_eq!(
-        serde_json::from_str::<Value>(&given).expect("json"),
-        json!({"version": 1, "selected": {"auto": "via.t-bbbbbb"}})
-    );
+    assert_eq!(h.given(), json!({"version": 1, "selected": {"auto": "via.t-bbbbbb"}}));
     let mode = std::fs::metadata(h.path("run/selections.json"))
         .expect("there")
         .permissions()
@@ -75,7 +71,7 @@ async fn b34_a_choice_survives_a_restart_of_the_module() {
     assert_eq!(mode & 0o777, 0o600);
 
     assert_eq!(h.put_model(&one_rule()).await.0, 204);
-    assert_eq!(h.data()["choices"], json!({"auto": "t-bbbbbb"}));
+    assert_eq!(h.data()["choices"], json!({"auto": {"tunnel": "t-bbbbbb"}}));
     assert_eq!(m.stop().await, exit::OK);
 }
 
@@ -84,8 +80,8 @@ async fn b34_a_choice_survives_a_restart_of_the_module() {
 async fn b53_nodes_delay_and_select() {
     let mut h = H::holder().await;
     h.store(&model(json!({
-        "groups": [{"tag": "auto", "kind": "selector", "members": ["t-aaaaaa", "t-bbbbbb"]},
-                   {"tag": "best", "kind": "urlTest", "members": ["t-aaaaaa"]}],
+        "groups": [{"tag": "auto", "kind": "selector", "members": members(&["t-aaaaaa", "t-bbbbbb"])},
+                   {"tag": "best", "kind": "urlTest", "members": members(&["t-aaaaaa"])}],
         "fallback": {"group": "auto"}
     })));
     let m = h.started().await;
@@ -154,7 +150,7 @@ async fn b53_select_publishes_state() {
     let mut h = H::holder().await;
     h.store(&model(json!({
         "fakeIp": {"enabled": false, "ipv4Range": "198.18.0.0/15", "ipv6Range": null},
-        "groups": [{"tag": "auto", "kind": "selector", "members": ["t-aaaaaa", "t-bbbbbb"]}]
+        "groups": [{"tag": "auto", "kind": "selector", "members": members(&["t-aaaaaa", "t-bbbbbb"])}]
     })));
     let m = h.started().await;
     h.serving().await;
@@ -174,11 +170,11 @@ async fn b53_select_publishes_state() {
     assert_eq!(h.post("select", choice).await.0, 204);
     assert_eq!(
         told.try_recv(),
-        Ok((json!("shoes.state"), json!({"auto": "t-bbbbbb"})))
+        Ok((json!("shoes.state"), json!({"auto": {"tunnel": "t-bbbbbb"}})))
     );
     assert_eq!(
         h.get("state").await.1["choices"],
-        json!({"auto": "t-bbbbbb"})
+        json!({"auto": {"tunnel": "t-bbbbbb"}})
     );
     assert_eq!(m.stop().await, exit::OK);
 }
@@ -203,7 +199,7 @@ async fn b34_a_choice_that_is_not_written_is_undone() {
     assert!(message.contains("t-bbbbbb stays in use"), "{message}");
     let sent: Vec<_> = h.controller.try_iter().collect();
     assert_eq!(sent, [put("t-aaaaaa"), put("t-bbbbbb")]);
-    assert_eq!(h.get("state").await.1["choices"], json!({"auto": "t-bbbbbb"}));
+    assert_eq!(h.get("state").await.1["choices"], json!({"auto": {"tunnel": "t-bbbbbb"}}));
 
     std::fs::write(h.path("stuck"), "via.t-bbbbbb").expect("written");
     let (status, body) = h.post("select", first).await;
@@ -237,8 +233,8 @@ async fn b34_choices_are_made_one_at_a_time() {
     assert_eq!((one.0, other.0), (204, 204));
     let at_put: Value =
         serde_json::from_slice(&std::fs::read(h.path("at_put")).expect("a file")).expect("json");
-    assert_eq!(at_put["choices"], json!({"auto": "t-aaaaaa"}));
-    assert_eq!(h.data()["choices"], json!({"auto": "t-bbbbbb"}));
+    assert_eq!(at_put["choices"], json!({"auto": {"tunnel": "t-aaaaaa"}}));
+    assert_eq!(h.data()["choices"], json!({"auto": {"tunnel": "t-bbbbbb"}}));
     assert_eq!(m.stop().await, exit::OK);
 }
 
@@ -247,9 +243,8 @@ async fn b34_choices_are_made_one_at_a_time() {
 #[tokio::test]
 async fn b53_delay_comes_from_group_checks() {
     let mut h = H::holder().await;
-    let members = ["t-aaaaaa", "t-bbbbbb", "t-cccccc", "t-dddddd"];
     h.store(&model(json!({
-        "groups": [{"tag": "best", "kind": "urlTest", "members": members}]
+        "groups": [{"tag": "best", "kind": "urlTest", "members": members(&["t-aaaaaa", "t-bbbbbb", "t-cccccc", "t-dddddd"])}]
     })));
     let node = |tests: &[(&str, u16)]| {
         let history: Vec<Value> = tests

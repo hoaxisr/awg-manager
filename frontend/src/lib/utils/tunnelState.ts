@@ -11,6 +11,8 @@ export interface TunnelStatus {
 	note?: () => string;
 }
 
+const BADGE: Partial<Record<StatusDotVariant, 'ok' | 'warn' | 'err'>> = { success: 'ok', warning: 'warn', error: 'err' };
+
 const BY_STATE: Record<TunnelState, TunnelStatus> = {
 	running: { text: () => m.tunnel_state_up(), tone: 'success' },
 	starting: { text: () => m.tunnel_state_connecting(), tone: 'warning' },
@@ -20,6 +22,12 @@ const BY_STATE: Record<TunnelState, TunnelStatus> = {
 };
 
 const NO_LINK: TunnelStatus = { text: () => m.tunnel_state_no_link(), tone: 'error' };
+
+/** Текст и цвет одного состояния — там, где проверки связи и пометок нет (туннели роутера). */
+export const stateStatus = (state: TunnelState): TunnelStatus => BY_STATE[state];
+
+/** Цвет плашки `Badge state` по тону состояния. */
+export const badgeState = (tone: StatusDotVariant) => BADGE[tone] ?? 'off';
 
 export function tunnelStatus(t: Tunnel): TunnelStatus {
 	// Ядро не выводит провал проверки в `state`: у поднятого туннеля он виден только здесь.

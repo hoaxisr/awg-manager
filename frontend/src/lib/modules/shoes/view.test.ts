@@ -1,9 +1,9 @@
 // @vitest-environment node
 import { describe, expect, it } from 'vitest';
 import type { CoreTunnel, Group, Nodes, ShoesState, Unrouted } from './api';
-import { model, rule, shoesState, STATE_LIST_FAILED } from './fixtures.test-helper';
+import { members, model, rule, shoesState, STATE_LIST_FAILED } from './fixtures.test-helper';
 import { draftOf, moveRule, putRule, removeRule, saveList, type Draft } from './model';
-import { delayTargets, groupNow, listStatus, mode, passable, ruleRow, tunnelUse, warnings } from './view';
+import { delayTargets, groupNow, listStatus, mode, passable, ruleRow, tunnelIds, tunnelUse, warnings } from './view';
 
 const FREE = { held: false, holder: null, lock: null, error: null };
 const HELD = { held: true, holder: 'shoes', lock: null, error: null };
@@ -110,9 +110,9 @@ describe('shoes view: tunnels', () => {
 				rule({ target: 'block' }),
 			],
 			groups: [
-				{ tag: 'g', kind: 'selector', members: ['t-hand', 't-spare', 't-rule'] },
-				{ tag: 'h', kind: 'urlTest', members: ['t-fast'] },
-				{ tag: 'i', kind: 'fallback', members: ['t-spare'] },
+				{ tag: 'g', kind: 'selector', members: members('t-hand', 't-spare', 't-rule') },
+				{ tag: 'h', kind: 'urlTest', members: members('t-fast') },
+				{ tag: 'i', kind: 'fallback', members: members('t-spare') },
 			],
 			ruleSets: [{ ...list('a'), via: 't-via' }, list('b')],
 			fallback: { tunnel: 't-rest' },
@@ -122,8 +122,8 @@ describe('shoes view: tunnels', () => {
 });
 
 describe('shoes view: groups', () => {
-	const manual: Group = { tag: 'tv', kind: 'selector', members: ['t-a', 't-b'] };
-	const fast: Group = { tag: 'fast', kind: 'urlTest', members: ['t-a', 't-b'] };
+	const manual: Group = { tag: 'tv', kind: 'selector', members: members('t-a', 't-b') };
+	const fast: Group = { tag: 'fast', kind: 'urlTest', members: members('t-a', 't-b') };
 	const nodes: Nodes = {
 		tunnels: [],
 		groups: [
@@ -134,7 +134,7 @@ describe('shoes view: groups', () => {
 
 	// Мутация: первый участник вместо choices → красный.
 	it('groupNow shows the saved choice of a manual group while the engine is off, and nothing for the others', () => {
-		const off = shoesState({ ready: false, choices: { tv: 't-b' } });
+		const off = shoesState({ ready: false, choices: { tv: { tunnel: 't-b' } } });
 		// Прежний ответ движка остался у страницы: он не в счёт.
 		for (const n of [null, nodes]) {
 			expect(groupNow(manual, off, n)).toEqual({ tunnel: 't-b', live: false });
@@ -143,8 +143,19 @@ describe('shoes view: groups', () => {
 		expect(groupNow(manual, null, null)).toEqual({ tunnel: null, live: false });
 	});
 
+	// Мутации: прокси как туннель в `tunnelUse` или в `groupTunnels` → красный.
+	it('a proxy is shown by its id, is never a deleted tunnel and is not measured as one', () => {
+		const mixed: Group = { ...manual, members: [{ proxy: 'p1' }, ...members('t-a')] };
+		const m = model({ groups: [mixed], rules: [rule({ target: { proxy: 'p1' } }), rule({ target: { proxy: '' } })] });
+		const off = shoesState({ ready: false, choices: { tv: { proxy: 'p1' } } });
+		const shown = { kind: 'tunnel', name: 'p1', use: 'unknown', delayMs: null };
+		expect(m.rules.map((r) => ruleRow(r, m, off, null, []).target)).toMatchObject([shown, { kind: 'none' }]);
+		expect(ruleRow(rule({ target: { group: 'tv' } }), m, off, null, []).target).toMatchObject({ now: shown });
+		expect([tunnelIds(m, null, []), delayTargets(m)]).toEqual([['t-a'], ['t-a']]);
+	});
+
 	it('groupNow follows the engine while it answers', () => {
-		const on = shoesState({ choices: { tv: 't-b' } });
+		const on = shoesState({ choices: { tv: { tunnel: 't-b' } } });
 		expect([groupNow(manual, on, nodes), groupNow(fast, on, nodes)]).toEqual([
 			{ tunnel: 't-a', live: true },
 			{ tunnel: 't-b', live: true },
@@ -156,7 +167,7 @@ describe('shoes view: groups', () => {
 
 describe('shoes view: rules', () => {
 	const m = model({
-		groups: [{ tag: 'group-1', title: 'Fastest', icon: 'zap', kind: 'urlTest', members: ['t-a'] }],
+		groups: [{ tag: 'group-1', title: 'Fastest', icon: 'zap', kind: 'urlTest', members: members('t-a') }],
 		ruleSets: [list('list-1', undefined, 'Telegram'), list('ads')],
 	});
 	const nodes: Nodes = {

@@ -6,10 +6,10 @@ import { m } from '$lib/i18n';
 import { downloadText } from './download';
 import { notifyDeleteFailure, notifyFailure } from './failure';
 
-export async function checkLink({ id, name }: Tunnel): Promise<void> {
+export async function checkLink({ id, name }: Pick<Tunnel, 'id' | 'name'>, owner?: api.TunnelOwner): Promise<void> {
 	const failed = (reason: string) => m.tunnel_check_failed({ name, reason });
 	try {
-		const r = await api.testConnectivity(id);
+		const r = await api.testConnectivity(id, owner);
 		if (r.ok) notifications.success(m.tunnels_check_ok({ name, ms: r.latencyMs ?? 0 }));
 		else notifications.error(failed(r.reason ?? m.tunnel_state_no_link()));
 	} catch (e) {

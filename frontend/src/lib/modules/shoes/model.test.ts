@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Model, Rule } from './api';
-import { model, rule } from './fixtures.test-helper';
+import { members, model, rule } from './fixtures.test-helper';
 import {
 	parseAddresses,
 	putDns,
@@ -49,7 +49,7 @@ const withForeign = {
 		{ ...rule({ sources: ['192.168.1.5'], ruleSets: ['ads', 'tg'], quic: true, target: { tunnel: 't-a' } }), note: 'r1' },
 		{ ...rule({ ruleSets: ['ads'], target: 'block' }), note: 'r2' },
 	],
-	groups: [{ tag: 'g', title: 'G', kind: 'selector', members: ['t-a'], weight: 3 }],
+	groups: [{ tag: 'g', title: 'G', kind: 'selector', members: members('t-a'), weight: 3 }],
 	ruleSets: [
 		{ ...set('ads'), etag: 'x' },
 		{ ...set('tg'), etag: 'y' },
@@ -267,10 +267,10 @@ describe('shoes model: lists and groups', () => {
 	// Мутация: удалить и поставить direct → красный.
 	it('removeGroup refuses while a rule or the fallback points to it', () => {
 		const groups: Model['groups'] = [
-			{ tag: 'a', kind: 'selector', members: ['t-a'] },
-			{ tag: 'b', kind: 'urlTest', members: ['t-a'] },
+			{ tag: 'a', kind: 'selector', members: members('t-a') },
+			{ tag: 'b', kind: 'urlTest', members: members('t-a') },
 			// Тег группы — не id туннеля.
-			{ tag: 'c', kind: 'urlTest', members: ['t-a'] },
+			{ tag: 'c', kind: 'urlTest', members: members('t-a') },
 		];
 		const m = model({ groups, rules: [rule(), rule({ target: { group: 'a' } }), rule({ target: { tunnel: 'c' } })], fallback: { group: 'b' } });
 		const d = draftOf(m);

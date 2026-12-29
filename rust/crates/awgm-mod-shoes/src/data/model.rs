@@ -1,6 +1,10 @@
 //! What the user sets up, and why a model is refused.
 
+use awgm_proto::fail::Fail;
+use serde_json::json;
+
 use super::*;
+use crate::config::{GROUP_PREFIX, PROXY_PREFIX};
 
 /// What the user sets up. `PUT model` replaces it whole.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -59,6 +63,14 @@ pub struct Pools {
     pub ipv6_range: Option<String>,
 }
 
+impl Pools {
+    /// The ranges in use.
+    pub(super) fn ranges(&self) -> Vec<Net> {
+        let ranges = self.ipv6_range.iter().chain([&self.ipv4_range]);
+        ranges.filter(|_| self.enabled).filter_map(|range| Net::parse(range)).collect()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub enum TargetModel {
@@ -66,6 +78,36 @@ pub enum TargetModel {
     Block,
     Tunnel(TunnelId),
     Group(String),
+    /// The id of one of [`Data::proxies`].
+    Proxy(String),
+}
+
+/// What a group holds and a selector chooses.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Member {
+    Tunnel(TunnelId),
+    /// As [`TargetModel::Proxy`].
+    Proxy(String),
+}
+
+impl Member {
+    /// The group of shoes that stands for it (B14, P8).
+    pub fn engine_name(&self) -> String {
+        match self {
+            Member::Tunnel(id) => format!("{GROUP_PREFIX}{id}"),
+            Member::Proxy(id) => format!("{PROXY_PREFIX}{id}"),
+        }
+    }
+}
+
+impl std::fmt::Display for Member {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Member::Tunnel(id) => id.fmt(f),
+            Member::Proxy(id) => f.write_str(id),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -110,7 +152,17 @@ pub struct GroupModel {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub icon: Option<String>,
     pub kind: GroupKindModel,
-    pub members: Vec<TunnelId>,
+    /// In the user's order, tunnels and proxies together.
+    pub members: Vec<Member>,
+}
+
+impl GroupModel {
+    pub fn tunnels(&self) -> impl Iterator<Item = &TunnelId> {
+        self.members.iter().filter_map(|member| match member {
+            Member::Tunnel(id) => Some(id),
+            Member::Proxy(_) => None,
+        })
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -173,35 +225,44 @@ pub struct Invalid {
 }
 
 impl Invalid {
-    pub(super) fn at(field: impl Into<String>, message: impl Into<String>) -> Invalid {
+    pub(crate) fn at(field: impl Into<String>, message: impl Into<String>) -> Invalid {
         Invalid {
             field: Some(field.into()),
             message: message.into(),
         }
     }
+
+    /// The answer of the API, with the place in `details.field`.
+    pub fn fail(self, code: &str) -> Fail {
+        let fail = Fail::module(400, code, self.to_string());
+        match self.field {
+            Some(field) => fail.with_details(json!({ "field": field })),
+            None => fail,
+        }
+    }
 }
 
-/// The title of `of`, a place in the model.
-pub(super) fn check_title(title: Option<&str>, of: &str) -> Result<(), Invalid> {
+/// The title at `field`.
+pub(super) fn check_title(title: Option<&str>, field: impl Into<String>) -> Result<(), Invalid> {
     let valid = |t: &str| (1..=64).contains(&t.chars().count()) && !t.chars().any(char::is_control);
     if title.is_none_or(valid) {
         return Ok(());
     }
     Err(Invalid::at(
-        format!("{of}.title"),
+        field,
         "a title is 1-64 characters, none of them a control one",
     ))
 }
 
-/// The icon of `of`, a place in the model. Which icons there are, the page
-/// knows: it shows a common one for a name it does not have.
-pub(super) fn check_icon(icon: Option<&str>, of: &str) -> Result<(), Invalid> {
+/// The icon at `field`. Which icons there are, the page knows: it shows a common
+/// one for a name it does not have.
+pub(super) fn check_icon(icon: Option<&str>, field: impl Into<String>) -> Result<(), Invalid> {
     let known = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-';
     if icon.is_none_or(|i| (1..=32).contains(&i.len()) && i.bytes().all(known)) {
         return Ok(());
     }
     Err(Invalid::at(
-        format!("{of}.icon"),
+        field,
         "an icon is 1-32 characters of a-z, 0-9 and -",
     ))
 }
@@ -233,37 +294,41 @@ impl Model {
         }
     }
 
-    /// Every tunnel the model names, with the places that name it.
-    pub fn named_tunnels(&self) -> Vec<(String, &TunnelId)> {
+    /// Every tunnel and proxy the model names, with the places that name it.
+    pub fn named(&self) -> Vec<(String, Member)> {
         let mut named = Vec::new();
-        for (index, rule) in self.rules.iter().enumerate() {
-            if let TargetModel::Tunnel(id) = &rule.target {
-                named.push((format!("rules[{index}].target"), id));
+        let targets = self.rules.iter().enumerate();
+        let targets = targets.map(|(index, rule)| (format!("rules[{index}].target"), &rule.target));
+        for (place, target) in targets.chain([("fallback".to_owned(), &self.fallback)]) {
+            match target {
+                TargetModel::Tunnel(id) => named.push((place, Member::Tunnel(id.clone()))),
+                TargetModel::Proxy(id) => named.push((place, Member::Proxy(id.clone()))),
+                TargetModel::Direct | TargetModel::Block | TargetModel::Group(_) => {}
             }
-        }
-        if let TargetModel::Tunnel(id) = &self.fallback {
-            named.push(("fallback".to_owned(), id));
         }
         for (index, group) in self.groups.iter().enumerate() {
             let place = || format!("groups[{index}].members");
-            named.extend(group.members.iter().map(|id| (place(), id)));
+            named.extend(group.members.iter().map(|member| (place(), member.clone())));
         }
         for (index, set) in self.rule_sets.iter().enumerate() {
             let via = set.via.iter();
-            named.extend(via.map(|id| (format!("ruleSets[{index}].via"), id)));
+            named.extend(via.map(|id| (format!("ruleSets[{index}].via"), Member::Tunnel(id.clone()))));
         }
         named
     }
 
     /// Every tunnel the model names.
     pub fn tunnels(&self) -> BTreeSet<TunnelId> {
-        let named = self.named_tunnels();
-        named.into_iter().map(|(_, id)| id.clone()).collect()
+        let tunnel = |(_, member)| match member {
+            Member::Tunnel(id) => Some(id),
+            Member::Proxy(_) => None,
+        };
+        self.named().into_iter().filter_map(tunnel).collect()
     }
 
     /// The member each selector uses (B34): the one the user chose while the
     /// group has it, else the first, as shoes takes them.
-    pub fn choices(&self, chosen: &BTreeMap<String, TunnelId>) -> BTreeMap<String, TunnelId> {
+    pub fn choices(&self, chosen: &BTreeMap<String, Member>) -> BTreeMap<String, Member> {
         let selectors = self
             .groups
             .iter()
@@ -272,7 +337,7 @@ impl Model {
             .filter_map(|group| {
                 let kept = chosen.get(&group.tag);
                 let used = kept
-                    .filter(|id| group.members.contains(id))
+                    .filter(|member| group.members.contains(member))
                     .or(group.members.first())?;
                 Some((group.tag.clone(), used.clone()))
             })

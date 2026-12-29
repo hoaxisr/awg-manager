@@ -11,7 +11,7 @@ mod app;
 mod card;
 mod config;
 mod controller;
-mod data;
+pub mod data;
 mod engine;
 mod firc;
 mod http;
@@ -31,5 +31,6 @@ mod tun;
 mod uninstall;
 
 pub use app::run;
+pub use config::{GroupKind, ProxyGroup, ProxyNode};
 pub use firc::Firc;
 pub use uninstall::uninstall;

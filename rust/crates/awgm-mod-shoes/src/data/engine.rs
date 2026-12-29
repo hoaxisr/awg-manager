@@ -2,8 +2,8 @@
 
 use super::*;
 use crate::config::{
-    Controller, Dns, EngineConfig, FakeIp, Group, GroupKind, Rewrite, Rule, RuleSet,
-    RuleSetFormat, Secret, Target, Tun, Tunnel, render_placed, valid_url,
+    Controller, Dns, EngineConfig, FakeIp, Group, GroupKind, GroupMember, Rewrite, Rule, RuleSet,
+    RuleSetFormat, Secret, Target, Tun, Tunnel, render_placed, valid_tag, valid_url,
 };
 
 /// Seconds of an `updateInterval` in the form shoes takes. Another form is
@@ -20,11 +20,17 @@ fn seconds(interval: &str) -> Option<u64> {
     number.parse::<u64>().ok()?.checked_mul(factor)
 }
 
+/// The kernel name of every tunnel that has a link.
+pub fn links(tunnels: Vec<awgm_proto::tunnel::Tunnel>) -> BTreeMap<TunnelId, String> {
+    let named = |t: awgm_proto::tunnel::Tunnel| Some((t.id, t.link?.kernel));
+    tunnels.into_iter().filter_map(named).collect()
+}
+
 impl Model {
-    /// The configuration shoes gets. `links` has the kernel name of every
-    /// tunnel that has one.
+    /// The configuration shoes gets with these proxies and [`links`].
     pub fn engine_config(
         &self,
+        proxies: &[ProxyModel],
         links: &BTreeMap<TunnelId, String>,
         device: &str,
         run_dir: &Path,
@@ -34,18 +40,13 @@ impl Model {
         let mut sets = BTreeMap::new();
         for (index, set) in self.rule_sets.iter().enumerate() {
             let field = || format!("ruleSets[{index}]");
-            let tag_ok = (1..=32).contains(&set.tag.len())
-                && set
-                    .tag
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
-            if !tag_ok {
+            if !valid_tag(&set.tag) {
                 return Err(Invalid::at(
                     field(),
                     "a tag is 1-32 of A-Z, a-z, 0-9, - and _",
                 ));
             }
-            check_title(set.title.as_deref(), &field())?;
+            check_title(set.title.as_deref(), format!("{}.title", field()))?;
             if !valid_url(&set.url) {
                 return Err(Invalid::at(field(), "the URL is not an HTTP(S) URL"));
             }
@@ -97,8 +98,8 @@ impl Model {
         }
         for (index, group) in self.groups.iter().enumerate() {
             let of = format!("groups[{index}]");
-            check_title(group.title.as_deref(), &of)?;
-            check_icon(group.icon.as_deref(), &of)?;
+            check_title(group.title.as_deref(), format!("{of}.title"))?;
+            check_icon(group.icon.as_deref(), format!("{of}.icon"))?;
         }
         let mut rewrites = Vec::new();
         for (index, rewrite) in self.rewrites.iter().enumerate() {
@@ -120,6 +121,7 @@ impl Model {
             TargetModel::Block => Target::Block,
             TargetModel::Tunnel(id) => Target::Tunnel(id.to_string()),
             TargetModel::Group(tag) => Target::Group(tag.clone()),
+            TargetModel::Proxy(id) => Target::Proxy(id.clone()),
         };
         let mut rules = Vec::new();
         for (index, rule) in self.rules.iter().enumerate() {
@@ -145,6 +147,11 @@ impl Model {
                 target: target(&rule.target),
             });
         }
+        let member = |member: &Member| match member {
+            Member::Tunnel(id) => GroupMember::Tunnel(id.to_string()),
+            Member::Proxy(id) => GroupMember::Proxy(id.clone()),
+        };
+        let fake = self.fake_ip.ranges();
         let rule_cache_dir = self.cache_dir(data_dir)?;
         let config = EngineConfig {
             tun: Tun {
@@ -174,6 +181,7 @@ impl Model {
                     tag: id.to_string(),
                 })
                 .collect(),
+            proxies: proxies.iter().map(|proxy| proxy.engine_group(links, &fake)).collect(),
             groups: self
                 .groups
                 .iter()
@@ -184,7 +192,7 @@ impl Model {
                         GroupKindModel::UrlTest => GroupKind::UrlTest,
                         GroupKindModel::Fallback => GroupKind::Fallback,
                     },
-                    members: group.members.iter().map(TunnelId::to_string).collect(),
+                    members: group.members.iter().map(member).collect(),
                 })
                 .collect(),
             rules,

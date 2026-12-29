@@ -116,7 +116,7 @@ async fn b42_a_bad_model_is_not_written() {
 async fn b41_a_title_is_given_back_and_shoes_is_left_alone() {
     let mut h = H::holder().await;
     let mut titled = one_list();
-    titled["groups"] = json!([{"tag": "auto", "kind": "selector", "members": ["t-aaaaaa"]}]);
+    titled["groups"] = json!([{"tag": "auto", "kind": "selector", "members": members(&["t-aaaaaa"])}]);
     h.store(&titled);
     let m = h.started().await;
     h.serving().await;
@@ -140,8 +140,8 @@ async fn b42_bad_title_is_refused() {
     let h = H::new().await;
     let m = h.started().await;
     let mut titled = one_list();
-    titled["groups"] = json!([{"tag": "a", "kind": "selector", "members": ["t-aaaaaa"]},
-                              {"tag": "b", "kind": "selector", "members": ["t-aaaaaa"]}]);
+    titled["groups"] = json!([{"tag": "a", "kind": "selector", "members": members(&["t-aaaaaa"])},
+                              {"tag": "b", "kind": "selector", "members": members(&["t-aaaaaa"])}]);
     let long = "ы".repeat(65);
     for (list, index) in [("groups", 1), ("ruleSets", 0)] {
         for bad in ["", " \t ", &long, "a\nb"] {
@@ -173,8 +173,8 @@ async fn b42_an_icon_is_given_back_and_a_bad_one_is_refused() {
     let h = H::new().await;
     let m = h.started().await;
     let mut model = one_list();
-    model["groups"] = json!([{"tag": "a", "kind": "selector", "members": ["t-aaaaaa"]},
-                             {"tag": "b", "icon": "flag-nl", "kind": "selector", "members": ["t-aaaaaa"]}]);
+    model["groups"] = json!([{"tag": "a", "kind": "selector", "members": members(&["t-aaaaaa"])},
+                             {"tag": "b", "icon": "flag-nl", "kind": "selector", "members": members(&["t-aaaaaa"])}]);
     assert_eq!(h.put_model(&model).await.0, 204);
     model["groups"][1]["icon"] = json!("Flag NL");
     let (status, body) = h.put_model(&model).await;
@@ -207,9 +207,9 @@ async fn b42_refusals_name_the_field() {
         }
         json!({"rules": [{"domains": ["a.example"], "target": known}, second]})
     };
-    let group = |tag: &str, members: &[&str]| {
-        json!({"groups": [{"tag": "first", "kind": "selector", "members": ["t-aaaaaa"]},
-                          {"tag": tag, "kind": "fallback", "members": members}]})
+    let group = |tag: &str, of: &[&str]| {
+        json!({"groups": [{"tag": "first", "kind": "selector", "members": members(&["t-aaaaaa"])},
+                          {"tag": tag, "kind": "fallback", "members": members(of)}]})
     };
     let list = |changes: Value| {
         let mut second = json!({"tag": "b", "url": "https://e.example/b", "format": "srs"});
@@ -239,6 +239,13 @@ async fn b42_refusals_name_the_field() {
         (rule(json!({"sources": ["x"]})), "rules[1].sources"),
         (rule(json!({"ruleSets": ["none"]})), "rules[1].ruleSets"),
         (group("second", &["t-aaaaaa", "t-zzzzzz"]), "groups[1].members"),
+        (rule(json!({"target": {"proxy": "p1"}})), "rules[1].target"),
+        (json!({"fallback": {"proxy": "p1"}}), "fallback"),
+        (
+            json!({"groups": [{"tag": "one", "kind": "fallback",
+                               "members": [{"tunnel": "t-aaaaaa"}, {"proxy": "p1"}]}]}),
+            "groups[0].members",
+        ),
         (group("second", &[]), "groups[1]"),
         (group("second", &["t-aaaaaa", "t-aaaaaa"]), "groups[1]"),
         (group("first", &["t-aaaaaa"]), "groups[1]"),

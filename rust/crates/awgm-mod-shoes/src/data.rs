@@ -5,27 +5,41 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::net::IpAddr;
 use std::path::{Component, Path, PathBuf};
 
+use awgm_proto::log;
 use awgm_proto::tunnel::TunnelId;
+use awgm_store::{Step, StoreError, StoreHandle};
 use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::lists::Lists;
 
 mod engine;
+mod engine_proxy;
 mod model;
 mod net;
+mod proxy;
+mod proxy_check;
+mod proxy_view;
 mod routes;
 mod unrouted;
+mod upgrade;
 
 use model::{check_icon, check_title, list_name};
 use net::merged;
 use unrouted::{Reason, UNROUTED_SHOWN, Why};
 
-pub use model::{GroupKindModel, Invalid, ListFormat, Model, RuleSetModel, TargetModel};
+pub use engine::links;
+pub use model::{GroupKindModel, Invalid, ListFormat, Member, Model, RuleSetModel, TargetModel};
 pub use net::Net;
+pub use proxy::{HeaderModel, PickModel, Profile, ProxyModel, SourceModel, Subscription};
+pub use proxy_check::{NODE_LIMIT, UsedIn, check_proxy, used_in};
+pub use proxy_view::{NodeView, ProxyView, Seen, SourceSeen, SourceView, SubscriptionView, view};
 pub use unrouted::{ListRanges, ListState, OverLimit, Unrouted, UnroutedCode};
 
+/// `STEPS[n - 1]` takes a file of schema n to n + 1.
+const STEPS: [Step; 1] = [upgrade::members];
+
 /// Version of the data file; the `schema` of the manifest.
-pub const SCHEMA: u32 = 1;
+pub const SCHEMA: u32 = STEPS.len() as u32 + 1;
 
 /// The device of a tunnel without a link. It does not exist, so what is sent
 /// there fails instead of going direct (B47).
@@ -49,14 +63,44 @@ pub const MIN_CACHED_INTERVAL: u64 = 6 * 3600;
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Data {
-    /// Checked by `awgm_store::load`.
+    /// Checked by [`open`].
     schema: u32,
     pub model: Model,
-    pub owned: Owned,
-    /// The member the user chose in a selector, by the tags of the group and of
-    /// the tunnel (B34). One whose group or member is gone stays.
+    /// In the user's order. Not in [`Model`], which `GET model` answers whole:
+    /// there are secrets here.
     #[serde(default)]
-    pub choices: BTreeMap<String, TunnelId>,
+    pub proxies: Vec<ProxyModel>,
+    pub owned: Owned,
+    /// The member the user chose in a selector, by the tag of the group (B34). One
+    /// whose group or member is gone stays.
+    #[serde(default)]
+    pub choices: BTreeMap<String, Member>,
+}
+
+/// The data file, taken to the schema of this module.
+pub fn open(path: PathBuf) -> Result<StoreHandle<Data>, StoreError> {
+    awgm_store::load_upgrading(path, &STEPS, |w| log::warn(w))
+}
+
+impl Data {
+    /// Every tunnel in use: those the model names and the uplinks of proxies.
+    pub fn tunnels(&self) -> BTreeSet<TunnelId> {
+        let uplinks = self.proxies.iter().filter_map(|proxy| proxy.uplink.clone());
+        self.model.tunnels().into_iter().chain(uplinks).collect()
+    }
+
+    /// Refuses a model that names a proxy that is not there. Asked in the
+    /// mutator that writes `model`: a proxy can go while the rest is checked.
+    pub fn knows_proxies(&self, model: &Model) -> Result<(), Invalid> {
+        for (place, member) in model.named() {
+            if let Member::Proxy(id) = member
+                && !self.proxies.iter().any(|p| p.id == id)
+            {
+                return Err(Invalid::at(place, format!("there is no proxy {id:?}")));
+            }
+        }
+        Ok(())
+    }
 }
 
 impl Default for Data {
@@ -64,6 +108,7 @@ impl Default for Data {
         Data {
             schema: SCHEMA,
             model: Model::default(),
+            proxies: Vec::new(),
             owned: Owned::default(),
             choices: BTreeMap::new(),
         }

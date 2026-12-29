@@ -44,6 +44,15 @@ describe('shoes rule editor', () => {
 		expect(ondone.mock.calls).toEqual([[{ ...own, ipCidrs: ['192.0.2.0/24'], ruleSets: ['tg', 'ads'] }]]);
 	});
 
+	// Мутация: выбранного прокси нет среди вариантов → красный.
+	it('a rule that goes through a proxy says so and keeps it', async () => {
+		const own = { ...R, target: { proxy: 'p1' } };
+		const { ondone } = show(own);
+		expect(screen.getByLabelText('Направление')).toHaveTextContent('p1');
+		await fireEvent.click(done());
+		expect(ondone.mock.calls).toEqual([[own]]);
+	});
+
 	it('a list added from here is ticked at once', async () => {
 		const onaddlist = vi.fn();
 		const { ondone, rerender } = show(R, { onaddlist });

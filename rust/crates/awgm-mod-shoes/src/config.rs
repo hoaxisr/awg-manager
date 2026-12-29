@@ -9,18 +9,22 @@ mod conditions;
 mod dns;
 mod groups;
 mod hosts;
+mod proxy;
 mod refusal;
 mod render;
 mod values;
 
 use conditions::{cidrs, combined, leaf, name_leaves, policy};
 use dns::{FAKE_DNS_GROUP, dns};
-use groups::{client_group, group_name, new_tag};
+pub(crate) use groups::valid_tag;
+use groups::{DIRECT, Known, client, client_group, client_group_of, group_name, new_tag, proxy_name};
 use hosts::hosts;
+use proxy::proxies;
 use refusal::at;
-use values::{absolute, cidr, domain, interface, quoted};
+use values::{absolute, cidr, domain, interface, list, quoted};
 
 pub(crate) use conditions::valid_url;
+pub use proxy::{ProxyGroup, ProxyNode};
 pub use refusal::ConfigError;
 pub(crate) use refusal::Refused;
 pub use render::render;
@@ -28,6 +32,9 @@ pub(crate) use render::render_placed;
 
 /// Start of the name of the group around each tunnel. Tags have no dot.
 pub(crate) const GROUP_PREFIX: &str = "via.";
+
+/// Start of the name of the group of a proxy (P8).
+pub(crate) const PROXY_PREFIX: &str = "px.";
 
 /// The check of url-test and fallback groups, as `DefaultURLTestConfig` of AWG
 /// Manager 2.x has it (`internal/singbox/subscription/types.go`).
@@ -58,6 +65,7 @@ pub struct EngineConfig {
     pub controller: Controller,
     pub dns: Dns,
     pub tunnels: Vec<Tunnel>,
+    pub proxies: Vec<ProxyGroup>,
     pub groups: Vec<Group>,
     /// Ordered: the first matching rule decides, as in sing-box.
     pub rules: Vec<Rule>,
@@ -148,14 +156,21 @@ pub struct Tunnel {
     pub interface: String,
 }
 
-/// A group of tunnels under one tag, which shares the namespace of tunnel tags.
+/// A group of tunnels and proxies under one tag, which shares the namespace of tunnel tags.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Group {
     pub tag: String,
     pub kind: GroupKind,
-    /// Tags of tunnels, in the user's order. In the controller each is
-    /// `via.<tag>`.
-    pub members: Vec<String>,
+    /// In the user's order.
+    pub members: Vec<GroupMember>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GroupMember {
+    /// By its tag. In the controller it is `via.<tag>`.
+    Tunnel(String),
+    /// By its id. In the controller it is `px.<id>`.
+    Proxy(String),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -221,6 +236,8 @@ pub enum Target {
     Tunnel(String),
     /// Out through the member the group with this tag chooses.
     Group(String),
+    /// Out through a node of the proxy with this id.
+    Proxy(String),
 }
 
 /// How a new configuration reaches a running shoes.
@@ -261,6 +278,7 @@ pub(crate) mod tests {
     mod fake_dns;
     mod groups;
     mod harness;
+    mod proxies;
     mod refusals;
     mod render_file;
     mod rewrites;

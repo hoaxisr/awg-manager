@@ -4,6 +4,7 @@
 use std::collections::HashSet;
 use std::fmt;
 
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::link::uri::{b64, scalar};
@@ -12,7 +13,8 @@ use crate::link::{LinkError, NodeSpec, name_of, parse, scheme_of};
 use super::{clash, yaml};
 
 /// A server as the subscription wrote it; this is what is kept.
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub enum Item {
     Link(String),
     /// One entry of Clash's `proxies`.
@@ -38,7 +40,8 @@ impl fmt::Debug for Item {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Entry {
     /// Unique within the body: a node is known by it.
     pub name: String,

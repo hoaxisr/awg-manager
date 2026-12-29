@@ -70,6 +70,18 @@ pub(super) fn cidr(value: &str) -> Option<String> {
     Some(format!("{address}/{prefix}"))
 }
 
+/// `["a", "b"]`.
+pub(super) fn list(values: &[String]) -> String {
+    let values: Vec<String> = values.iter().map(|value| quoted(value)).collect();
+    format!("[{}]", values.join(", "))
+}
+
+/// What YAML takes for a line break or does not take at all: one of these as it
+/// is, and shoes refuses the whole file.
+fn unprintable(c: char) -> bool {
+    c.is_control() || matches!(c, '\u{2028}' | '\u{2029}' | '\u{feff}' | '\u{fffe}' | '\u{ffff}')
+}
+
 /// A YAML double-quoted scalar.
 pub(super) fn quoted(value: &str) -> String {
     let mut out = String::with_capacity(value.len() + 2);
@@ -78,7 +90,7 @@ pub(super) fn quoted(value: &str) -> String {
         match c {
             '"' => out.push_str("\\\""),
             '\\' => out.push_str("\\\\"),
-            c if c.is_control() => write!(out, "\\u{:04x}", c as u32).expect("String"),
+            c if unprintable(c) => write!(out, "\\u{:04x}", c as u32).expect("String"),
             c => out.push(c),
         }
     }

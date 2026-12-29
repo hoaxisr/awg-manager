@@ -2,7 +2,7 @@
 // Слов здесь нет: виды и числа, слова — в компонентах.
 import type { CoreTunnel, Group, Model, Nodes, Rule, RuleSet, ShoesState, Target } from './api';
 import { ruleIcons } from './icons';
-import { listUsers, noTarget, type Draft } from './model';
+import { groupTunnels, listUsers, memberKey, noTarget, proxyOf, type Draft } from './model';
 
 export type Mode = 'off' | 'busy' | 'starting' | 'on' | 'failed' | 'noEngine';
 
@@ -49,6 +49,7 @@ export function mode(s: ShoesState): Mode {
  * подключается. `external` — интерфейс поднят не ядром, но работает.
  */
 export function tunnelUse(id: string, s: ShoesState | null, tunnels: CoreTunnel[] | null): TunnelUse {
+	if (proxyOf(id) !== null) return 'unknown';
 	const known = tunnels?.find((t) => t.id === id);
 	if (tunnels && !known) return 'deleted';
 	const cut = s?.unavailableTunnels.includes(id);
@@ -78,7 +79,7 @@ export function passable(
 
 /** Туннели для выбора: все известные ядру, а без его ответа — те, что уже есть в настройках. `own` — уже выбранные: остаются, даже если туннель удалён. */
 export function tunnelIds(m: Model, tunnels: CoreTunnel[] | null, own: string[]): string[] {
-	const known = tunnels?.map((t) => t.id) ?? [...namedTunnels(m), ...m.groups.flatMap((g) => g.members), ...m.ruleSets.flatMap((x) => x.via ?? [])];
+	const known = tunnels?.map((t) => t.id) ?? [...namedTunnels(m), ...m.groups.flatMap(groupTunnels), ...m.ruleSets.flatMap((x) => x.via ?? [])];
 	return [...new Set([...known, ...own])];
 }
 
@@ -86,7 +87,7 @@ const namedTunnels = (m: Model) =>
 	[...m.rules.map((r) => r.target), m.fallback].flatMap((t) => (typeof t === 'object' && 'tunnel' in t && !noTarget(t) ? [t.tunnel] : []));
 
 export function tunnelName(id: string, tunnels: CoreTunnel[] | null): string {
-	return tunnels?.find((t) => t.id === id)?.name ?? id;
+	return tunnels?.find((t) => t.id === id)?.name ?? proxyOf(id) ?? id;
 }
 
 export function titleOf(x: { tag: string; title?: string }): string {
@@ -110,7 +111,7 @@ export function targetView(
 ): TargetView {
 	if (t === 'direct' || t === 'block') return { kind: t };
 	if (noTarget(t)) return { kind: 'none' };
-	if ('tunnel' in t) return tunnelView(t.tunnel, s, nodes, tunnels);
+	if (!('group' in t)) return tunnelView(memberKey(t), s, nodes, tunnels);
 	const group = m.groups.find((g) => g.tag === t.group);
 	const { tunnel, live } = group ? groupNow(group, s, nodes) : { tunnel: null, live: false };
 	return {
@@ -195,7 +196,7 @@ export function warnings(
 
 /** Туннели модели, которых сам движок не проверяет: участников групп «с наименьшей задержкой» и «запасной» он проверяет. */
 export function delayTargets(m: Model): string[] {
-	const members = (self: boolean) => m.groups.filter((g) => (g.kind !== 'selector') === self).flatMap((g) => g.members);
+	const members = (self: boolean) => m.groups.filter((g) => (g.kind !== 'selector') === self).flatMap(groupTunnels);
 	const via = m.ruleSets.flatMap((x) => x.via ?? []);
 	const checked = new Set(members(true));
 	return [...new Set([...namedTunnels(m), ...members(false), ...via])].filter((id) => !checked.has(id));
@@ -205,5 +206,6 @@ export function delayTargets(m: Model): string[] {
 export function groupNow(g: Group, s: ShoesState | null, nodes: Nodes | null): { tunnel: string | null; live: boolean } {
 	const node = answering(s, nodes)?.groups.find((n) => n.tag === g.tag);
 	if (node) return { tunnel: node.now, live: true };
-	return { tunnel: (g.kind === 'selector' && s?.choices[g.tag]) || null, live: false };
+	const chosen = g.kind === 'selector' ? s?.choices[g.tag] : undefined;
+	return { tunnel: chosen ? memberKey(chosen) : null, live: false };
 }

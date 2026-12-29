@@ -59,6 +59,9 @@ pub enum ConfigError {
     UnknownTunnel {
         tag: String,
     },
+    UnknownProxy {
+        id: String,
+    },
     InvalidCidr {
         rule: usize,
         value: String,
@@ -107,11 +110,12 @@ impl fmt::Display for ConfigError {
             Self::DuplicateTunnelTag { tag } => write!(f, "tunnel tag {tag:?} is used twice"),
             Self::EmptyGroup { tag } => write!(f, "group {tag:?} has no member"),
             Self::DuplicateGroupMember { group, tag } => {
-                write!(f, "group {group:?} has tunnel {tag:?} twice")
+                write!(f, "group {group:?} has {tag:?} twice")
             }
             Self::UnknownGroup { tag } => write!(f, "there is no group {tag:?}"),
             Self::EmptyRule { rule } => write!(f, "rule {rule} has no condition"),
             Self::UnknownTunnel { tag } => write!(f, "there is no tunnel {tag:?}"),
+            Self::UnknownProxy { id } => write!(f, "there is no proxy {id:?}"),
             Self::InvalidCidr { rule, value } => {
                 write!(f, "rule {rule}: {value:?} is not an address or a CIDR")
             }

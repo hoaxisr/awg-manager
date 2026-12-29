@@ -4,7 +4,7 @@ import { cleanup, fireEvent, render, screen, within } from '@testing-library/sve
 import { tick } from 'svelte';
 import type { CoreTunnel, Model, Nodes, ShoesState } from './api';
 import { clicksBack, dragRow } from '$lib/test-utils/pointer';
-import { model, rule, shoesState } from './fixtures.test-helper';
+import { members, model, rule, shoesState } from './fixtures.test-helper';
 import { draftOf, moveRule } from './model';
 import RulesTable from './RulesTable.svelte';
 import { ruleRow, targetView } from './view';
@@ -18,7 +18,7 @@ const NODES: Nodes = {
 	groups: [{ tag: 'g', kind: 'urlTest', now: 't-1', members: ['t-1', 't-2'] }],
 };
 const M = model({
-	groups: [{ tag: 'g', title: 'Самый быстрый', icon: 'zap', kind: 'urlTest', members: ['t-1', 't-2'] }],
+	groups: [{ tag: 'g', title: 'Самый быстрый', icon: 'zap', kind: 'urlTest', members: members('t-1', 't-2') }],
 	ruleSets: [{ tag: 'tg', title: 'Telegram', url: 'https://e.example/tg.srs', format: 'srs', updateInterval: null, via: null }],
 	rules: [
 		rule({ domainSuffixes: ['youtube.com', 'googlevideo.com', 'ytimg.com'], target: { group: 'g' } }),

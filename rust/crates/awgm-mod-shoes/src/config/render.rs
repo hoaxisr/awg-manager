@@ -40,32 +40,27 @@ pub(crate) fn render_placed(config: &EngineConfig) -> Result<String, Refused> {
     if secret.is_empty() || !printable || secret.trim() != secret {
         return Err(ConfigError::InvalidSecret.into());
     }
-    let mut tags: Vec<&str> = Vec::new();
+    let mut known = Known::default();
     let mut groups = String::new();
     for tunnel in &config.tunnels {
         let tag = tunnel.tag.as_str();
-        new_tag(tag, &tags)?;
-        tags.push(tag);
+        new_tag(tag, &known.tunnels)?;
+        known.tunnels.push(tag);
         // A client and its group share one controller namespace, so the
         // group cannot carry the tag itself. A tag has no dot: no collision.
-        write!(
-            groups,
-            "- client_group: {group}\n  client_chains:\n    - chain:\n        - name: {name}\n          bind_interface: {bind}\n          protocol: {{type: direct}}\n\n",
-            group = quoted(&group_name(tag)),
-            name = quoted(tag),
-            bind = quoted(interface(&tunnel.interface)?),
-        )
-        .expect("writing to a String");
+        let member = client(tag, Some(interface(&tunnel.interface)?), DIRECT);
+        groups.push_str(&client_group_of(&group_name(tag), None, &member));
     }
+    groups.push_str(&proxies(&config.proxies)?);
+    known.proxies = config.proxies.iter().map(|proxy| proxy.id.as_str()).collect();
 
-    let mut group_tags: Vec<&str> = Vec::new();
     for (index, group) in config.groups.iter().enumerate() {
         let tag = group.tag.as_str();
-        let rendered = new_tag(tag, &tags)
-            .and_then(|()| new_tag(tag, &group_tags))
-            .and_then(|()| client_group(group, &tags));
+        let rendered = new_tag(tag, &known.tunnels)
+            .and_then(|()| new_tag(tag, &known.groups))
+            .and_then(|()| client_group(group, &known));
         groups.push_str(&rendered.map_err(at(format!("groups[{index}]")))?);
-        group_tags.push(tag);
+        known.groups.push(tag);
     }
 
     let mut rules = String::new();
@@ -75,8 +70,7 @@ pub(crate) fn render_placed(config: &EngineConfig) -> Result<String, Refused> {
         &mut rules,
         &leaf("ip_cidr", &PRIVATE_RANGES.map(str::to_owned)),
         &Target::Direct,
-        &tags,
-        &group_tags,
+        &known,
     )?;
     rules.push_str("      no_resolve: true\n");
     for (index, rule) in config.rules.iter().enumerate() {
@@ -105,8 +99,7 @@ pub(crate) fn render_placed(config: &EngineConfig) -> Result<String, Refused> {
             &mut rules,
             &combined("all", all),
             &rule.target,
-            &tags,
-            &group_tags,
+            &known,
         )
         .map_err(place(".target"))?;
         // sing-box does not resolve a name to try it against addresses; shoes
@@ -128,8 +121,7 @@ pub(crate) fn render_placed(config: &EngineConfig) -> Result<String, Refused> {
         &mut rules,
         "{any_destination: true}",
         &config.fallback,
-        &tags,
-        &group_tags,
+        &known,
     )
     .map_err(at("fallback"))?;
 
