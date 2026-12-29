@@ -7,7 +7,7 @@ import { tick } from 'svelte';
 import { ApiError } from '$lib/api/core';
 import { m } from '$lib/i18n';
 import type { FircStatus } from '$lib/modules/firc';
-import { fircStatus } from '$lib/modules/firc/fixtures.test-helper';
+import { autolistState, candidate, fircStatus } from '$lib/modules/firc/fixtures.test-helper';
 
 const h = vi.hoisted(() => ({
 	getStatus: vi.fn(),
@@ -61,8 +61,12 @@ const selected = () => document.querySelector('.tab-row .tab.active')?.firstChil
 const groupsTab = () => screen.getByRole('button', { name: new RegExp(`^${m.m_firc_tab_groups()}`) });
 
 /** `fircd`: что отдаёт каждое чтение. */
-const answer = (groups: unknown[]) =>
-	h.get.mockImplementation(async () => ({ groups, interfaces: [], tunnels: [] }));
+const answer = (groups: unknown[], found: string[] = []) =>
+	h.get.mockImplementation(async (path: string) => {
+		if (path === '/system/autolist') return autolistState({ candidates: found.map((d) => candidate(d)) });
+		if (path === '/system/settings') return { settings: { 'app.autolist.enabled': true } };
+		return { groups, interfaces: [], tunnels: [], hosts: [] };
+	});
 
 beforeEach(() => {
 	goTo('/engine/firc');
@@ -195,6 +199,14 @@ describe('страница маршрутизации FIRC', () => {
 		await open(fircStatus({ running: false }));
 		expect(groupsTab()).not.toHaveTextContent('2');
 		expect(h.get).not.toHaveBeenCalled();
+	});
+
+	it('counts what waits on «не открываются» and opens it', async () => {
+		answer([], ['a.org', 'b.org', 'c.org']);
+		goTo('/engine/firc?tab=unopened');
+		await open();
+		expect(screen.getByRole('button', { name: new RegExp(`^${m.m_firc_tab_unopened()}`) })).toHaveTextContent('3');
+		expect(screen.getByText('a.org')).toBeInTheDocument();
 	});
 
 	it('routing off: says so instead of an error', async () => {
