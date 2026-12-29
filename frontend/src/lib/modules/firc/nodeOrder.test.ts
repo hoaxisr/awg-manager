@@ -7,15 +7,8 @@ import { m } from '$lib/i18n';
 import { flush } from '$lib/test-utils/flush';
 import { clicksBack, dragRow } from '$lib/test-utils/pointer';
 import { tunnel } from './fixtures.test-helper';
+import { h, KEYS, server } from './proxyView.test-helper';
 
-const h = vi.hoisted(() => ({ get: vi.fn(), put: vi.fn(), post: vi.fn() }));
-vi.mock('./api', async (orig) => ({ ...(await orig<typeof import('./api')>()), v1: h }));
-vi.mock('$lib/api/tunnels', () => ({ list: async () => [] }));
-vi.mock('$app/navigation', () => ({ goto: vi.fn(), beforeNavigate: vi.fn(), afterNavigate: vi.fn() }));
-
-import { KEYS, proxyServer } from './proxyView.test-helper';
-
-const server = proxyServer(h);
 const { open, written } = server;
 const keys = () => [...document.querySelectorAll<HTMLElement>('tr[data-node]')].map((r) => r.dataset.node);
 const places = () => [...document.querySelectorAll('tr[data-node] .n')].map((n) => n.textContent!.replace(/\D/g, ''));

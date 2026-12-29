@@ -6,16 +6,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { m } from '$lib/i18n';
 import { flush } from '$lib/test-utils/flush';
 import { tunnel } from './fixtures.test-helper';
-
-const h = vi.hoisted(() => ({ get: vi.fn(), put: vi.fn(), post: vi.fn() }));
-vi.mock('./api', async (orig) => ({ ...(await orig<typeof import('./api')>()), v1: h }));
-vi.mock('$lib/api/tunnels', () => ({ list: async () => [] }));
-vi.mock('$app/navigation', () => ({ goto: vi.fn(), beforeNavigate: vi.fn(), afterNavigate: vi.fn() }));
-
-import { proxyServer } from './proxyView.test-helper';
+import { h, server } from './proxyView.test-helper';
 import TuneDrawer from './TuneDrawer.svelte';
 
-const server = proxyServer(h);
 const press = async (name: string) => {
 	await fireEvent.click(screen.getByRole('button', { name }));
 	await flush();
