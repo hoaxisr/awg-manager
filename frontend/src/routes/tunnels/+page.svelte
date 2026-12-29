@@ -9,6 +9,9 @@
 	import ConfDropZone from '$lib/components/tunnels/ConfDropZone.svelte';
 	import NoTunnels from '$lib/components/tunnels/NoTunnels.svelte';
 	import AwgSection from '$lib/components/tunnels/sections/AwgSection.svelte';
+	import RouterSection from '$lib/components/tunnels/sections/RouterSection.svelte';
+	import { sortFilterRouter } from '$lib/components/tunnels/sections/routerRows';
+	import { routerTunnels } from '$lib/stores/routerTunnels';
 	import { sortFilterTunnels } from '$lib/components/tunnels/sections/awgRows';
 	import { m } from '$lib/i18n';
 	import { TunnelsPageState } from './tunnelsPageState.svelte';
@@ -24,6 +27,8 @@
 	});
 
 	let query = $state('');
+	const router = $derived($routerTunnels.data);
+	const routerShown = $derived(sortFilterRouter(router ?? [], query, true).length);
 	const rows = $derived(sortFilterTunnels(list, query, $awgTunnelTableSort.sortBy, $awgTunnelTableSort.sortAsc));
 </script>
 
@@ -45,15 +50,19 @@
 		<ConfDropZone>
 			{#if list.length === 0}
 				<NoTunnels />
-			{:else}
+			{/if}
+			{#if list.length > 0 || router?.length}
 				<div class="tunnels-search">
 					<Input type="search" bind:value={query} placeholder={m.tunnels_search_label()} ariaLabel={m.tunnels_search_label()} />
 				</div>
 				{#if rows.length > 0}
 					<AwgSection list={rows} handlers={s} view={s} />
-				{:else}
+				{:else if query.trim() && routerShown === 0}
 					<EmptyState title={m.tunnels_search_nothing()} />
 				{/if}
+			{/if}
+			<RouterSection list={router} error={$routerTunnels.error} {query} onretry={() => routerTunnels.refetch()} />
+			{#if list.length > 0}
 				<CheckAddress />
 			{/if}
 		</ConfDropZone>
