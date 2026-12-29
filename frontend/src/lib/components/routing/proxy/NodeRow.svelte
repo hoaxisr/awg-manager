@@ -224,7 +224,6 @@
 
 		:global(.kv-table tbody) tr {
 			padding: 8px 0;
-			border-top: 1px solid var(--color-border);
 		}
 
 		td.node {
