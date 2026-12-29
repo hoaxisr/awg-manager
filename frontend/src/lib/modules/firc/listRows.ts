@@ -17,14 +17,17 @@ export interface ListRow {
 	error?: string;
 }
 
-/** Известный сервис — именем, иначе имя файла из адреса, иначе сервер: кусок пути без расширения бывает ключом. */
+/** Прочее окончание — может быть ключом. */
+const LIST_FILE = /\.(srs|txt|lst|list|json|ya?ml|csv|conf|dat|mrs|gz|zip)$/i;
+
+/** Известный сервис — именем, иначе имя файла из адреса, иначе сервер: остальное в пути бывает ключом. */
 export function listTitle(url: string): string {
 	const name = nameOfUrl(url);
 	const known = serviceOfName(name)?.title() ?? serviceName(name);
 	if (known) return known;
 	const [host, ...path] = url.replace(/^[a-z]+:\/\//i, '').split(/[?#]/)[0].split('/').filter(Boolean);
 	const file = path.at(-1);
-	return file && /\.[a-z0-9]{1,5}$/i.test(file) ? file : host?.replace(/^.*@/, '') ?? '';
+	return file && LIST_FILE.test(file) ? file : host?.replace(/^.*@/, '') ?? '';
 }
 
 function progress({ sync }: GroupList): string {

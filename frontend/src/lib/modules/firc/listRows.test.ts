@@ -16,6 +16,7 @@ describe('готовые списки', () => {
 		expect(listTitle('https://user:SECRET@cdn.example/')).toBe('cdn.example');
 		// Мутация: показывать любой последний кусок пути.
 		expect(listTitle('https://cdn.example/list/SECRETKEY?x=1')).toBe('cdn.example');
+		expect(listTitle('https://cdn.example/list/SECRET.de1')).toBe('cdn.example');
 	});
 
 	it('how many rules and when', () => {
