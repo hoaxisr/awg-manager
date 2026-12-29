@@ -178,7 +178,7 @@ pub fn enable_external(d: &mut CoreData, id: &TunnelId, rev: u64) -> Result<(), 
 
 /// Идёт ли `t` через `p` — по записи или, пока правка ждёт нового пути, на деле: у nativewg прежний путь
 /// держит `working`, у kernel — маршрут до сервера. Выключенный через прежний не идёт.
-fn goes_via(t: &Tunnel, id: &TunnelId, p: &Tunnel) -> bool {
+pub(in crate::tunnel) fn goes_via(t: &Tunnel, id: &TunnelId, p: &Tunnel) -> bool {
     let via = WanRef::Tunnel(id.clone());
     let bound = t.owned.working.as_ref().is_some_and(|w| w.wan.as_ref() == Some(&via));
     let routed = p.link().is_some_and(|l| t.endpoint_route().is_some_and(|r| r.dev == l.kernel()));

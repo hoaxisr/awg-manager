@@ -8,7 +8,6 @@ fn tunnels_q12_wan_cycle_and_unknown_parent_rejected() {
     create(&mut d, id("t-bbbbbb"), child("b", "t-aaaaaa"), None, 2).unwrap();
     create(&mut d, id("t-cccccc"), child("c", "t-bbbbbb"), None, 3).unwrap();
     let before = d.clone();
-    let via = |p: &str| TunnelEdit { wan: Some(WanRef::Tunnel(id(p))), ..TunnelEdit::default() };
     let a = id("t-aaaaaa");
     assert_eq!(edit(&mut d, &a, via("t-cccccc"), None), Err(RecordError::Cycle(a.clone())));
     assert_eq!(edit(&mut d, &a, via("t-aaaaaa"), None), Err(RecordError::Cycle(a.clone())));
@@ -31,7 +30,6 @@ fn tunnels_q12_wan_cycle_and_unknown_parent_rejected() {
 #[test]
 fn tunnels_r26_nativewg_parent_is_nativewg() {
     let native = |c: TunnelCreate| TunnelCreate { backend: Backend::NativeWg, ..c };
-    let via = |p: &str| TunnelEdit { wan: Some(WanRef::Tunnel(id(p))), ..TunnelEdit::default() };
     let (kernel, par, kid) = (id("t-aaaaaa"), id("t-bbbbbb"), id("t-cccccc"));
     let mut d = with(&["t-aaaaaa"]);
     create(&mut d, par.clone(), native(new("p")), None, 2).unwrap();
@@ -48,45 +46,94 @@ fn tunnels_r26_nativewg_parent_is_nativewg() {
     edit(&mut d, &kid, via("t-bbbbbb"), None).unwrap();
 }
 
+const OLD: &str = "t-aaaaaa";
+const NEXT: &str = "t-bbbbbb";
+const KID: &str = "t-cccccc";
+
+/// Включённый `KID` идёт через `OLD`, а правка, уводящая его к `NEXT`, ждёт.
+fn waiting(be: Backend) -> CoreData {
+    let mut d = with(&[]);
+    let c = |name: &str| TunnelCreate { backend: be, ..new(name) };
+    create(&mut d, id(OLD), c("old"), None, 1).unwrap();
+    create(&mut d, id(NEXT), c("next"), None, 1).unwrap();
+    create(&mut d, id(KID), TunnelCreate { enabled: true, backend: be, ..child("kid", OLD) }, None, 1).unwrap();
+    for (n, i) in [(3, OLD), (4, NEXT), (5, KID)] {
+        let (ndms, kernel) = match be {
+            Backend::Kernel => (format!("OpkgTun{n}"), format!("opkgtun{n}")),
+            Backend::NativeWg => (format!("Wireguard{n}"), format!("nwg{n}")),
+        };
+        set_link(&mut d, &id(i), Some(Link::from_system(be, ndms, kernel))).unwrap();
+    }
+    if be == Backend::Kernel {
+        through(&mut d, "opkgtun3");
+    }
+    edit(&mut d, &id(KID), via(NEXT), None).unwrap();
+    d
+}
+
+fn through(d: &mut CoreData, dev: &str) {
+    set_endpoint_route(d, &id(KID), Some(EndpointRoute { dev: dev.into(), wan: None, ..route() })).unwrap();
+}
+
+/// Правка `KID` применена.
+fn settle(d: &mut CoreData) {
+    if d.tunnels.get(&id(KID)).unwrap().backend() == Backend::Kernel {
+        through(d, "opkgtun4");
+    }
+    let now = d.tunnels.get(&id(KID)).unwrap().config();
+    set_working(d, &id(KID), Some(now)).unwrap();
+}
+
+fn via(p: &str) -> TunnelEdit {
+    TunnelEdit { wan: Some(WanRef::Tunnel(id(p))), ..TunnelEdit::default() }
+}
+
 // Правка уводит ребёнка к новому родителю и ждёт его, а роутер ведёт туннель через прежнего: его не удалить,
 // пока правка не применена или ребёнка не выключили. Мутация: смотреть только запись / у nativewg не смотреть
 // `working` / у kernel — маршрут / держать и выключенным → красный.
 #[test]
 fn tunnels_b25_old_parent_kept_while_edit_waits() {
-    let (old, new_, kid) = (id("t-aaaaaa"), id("t-bbbbbb"), id("t-cccccc"));
     for be in [Backend::Kernel, Backend::NativeWg] {
-        let of = |c: TunnelCreate| TunnelCreate { backend: be, ..c };
-        let mut d = with(&[]);
-        create(&mut d, old.clone(), of(new("old")), None, 1).unwrap();
-        create(&mut d, new_.clone(), of(new("new")), None, 1).unwrap();
-        create(&mut d, kid.clone(), of(TunnelCreate { enabled: true, ..child("kid", "t-aaaaaa") }), None, 1).unwrap();
-        let link = |n: u8| match be {
-            Backend::Kernel => Link::from_system(be, format!("OpkgTun{n}"), format!("opkgtun{n}")),
-            Backend::NativeWg => Link::from_system(be, format!("Wireguard{n}"), format!("nwg{n}")),
-        };
-        for (n, i) in [(3, &old), (4, &new_), (5, &kid)] {
-            set_link(&mut d, i, Some(link(n))).unwrap();
-        }
-        let through = |dev: &str| Some(EndpointRoute { dev: dev.into(), wan: None, ..route() });
-        if be == Backend::Kernel {
-            set_endpoint_route(&mut d, &kid, through("opkgtun3")).unwrap();
-        }
-        edit(&mut d, &kid, TunnelEdit { wan: Some(WanRef::Tunnel(new_.clone())), ..TunnelEdit::default() }, None).unwrap();
-        for p in [&old, &new_] {
-            let held = Err(RecordError::HasChildren { id: p.clone(), children: vec![kid.clone()] });
-            assert_eq!(remove(&mut d, p), held, "{be:?}");
+        let mut d = waiting(be);
+        for p in [OLD, NEXT] {
+            let held = Err(RecordError::HasChildren { id: id(p), children: vec![id(KID)] });
+            assert_eq!(remove(&mut d, &id(p)), held, "{be:?}");
         }
         let mut off = d.clone();
-        set_enabled(&mut off, &kid, false).unwrap();
-        remove(&mut off, &old).unwrap();
-        // Правка применена.
-        if be == Backend::Kernel {
-            set_endpoint_route(&mut d, &kid, through("opkgtun4")).unwrap();
-        }
-        let now = d.tunnels.get(&kid).unwrap().config();
-        set_working(&mut d, &kid, Some(now)).unwrap();
-        remove(&mut d, &old).unwrap();
+        set_enabled(&mut off, &id(KID), false).unwrap();
+        remove(&mut off, &id(OLD)).unwrap();
+        settle(&mut d);
+        remove(&mut d, &id(OLD)).unwrap();
     }
+}
+
+// Пока правка ждёт нового родителя, прежнего не увести через этого же ребёнка — ни прямо, ни через внука: на
+// роутере вышла бы петля. Применена — можно. Мутация: цепочка только по записям / только на один шаг → красный.
+#[test]
+fn tunnels_q12_cycle_through_waiting_edit_rejected() {
+    for be in [Backend::Kernel, Backend::NativeWg] {
+        let mut d = waiting(be);
+        let grand = "t-dddddd";
+        create(&mut d, id(grand), TunnelCreate { backend: be, ..child("grand", KID) }, None, 1).unwrap();
+        let before = d.clone();
+        for p in [KID, grand] {
+            assert_eq!(edit(&mut d, &id(OLD), via(p), None), Err(RecordError::Cycle(id(OLD))), "{be:?} {p}");
+        }
+        assert_eq!(d, before);
+        settle(&mut d);
+        edit(&mut d, &id(OLD), via(grand), None).unwrap();
+    }
+}
+
+// Файл правили руками, и родители замкнуты: правка под них — отказ, а не бесконечный обход. Мутация: обход без
+// предела → переполнение стека, красный.
+#[test]
+fn tunnels_q12_parents_already_looped_rejected() {
+    let mut d = with(&["t-aaaaaa", "t-bbbbbb", "t-cccccc"]);
+    for (i, p) in [("t-aaaaaa", "t-bbbbbb"), ("t-bbbbbb", "t-aaaaaa")] {
+        d.tunnels.0.get_mut(&id(i)).unwrap().wan = WanRef::Tunnel(id(p));
+    }
+    assert_eq!(edit(&mut d, &id("t-cccccc"), via("t-aaaaaa"), None), Err(RecordError::Cycle(id("t-cccccc"))));
 }
 
 // Мутация: без проверки default_route у nativewg → красный.

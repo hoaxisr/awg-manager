@@ -76,29 +76,25 @@ pub(super) fn check(t: &Tunnel) -> Result<(), RecordError> {
     Ok(())
 }
 
-/// Родитель `t` существует, не сам туннель, цепочка родителей не возвращается к `id` (Q12). У nativewg
+/// Родитель `t` существует, не сам туннель, цепочка родителей — записанных и действующих — не
+/// возвращается к `id` (Q12). У nativewg
 /// родитель — только nativewg (Р26): `connect via OpkgTunN` на роутере не проверен.
 pub(super) fn check_parent(r: &Records, id: &TunnelId, t: &Tunnel) -> Result<(), RecordError> {
     let WanRef::Tunnel(p) = &t.wan else { return Ok(()) };
     if p == id {
         return Err(RecordError::Cycle(id.clone()));
     }
-    let mut cur = record(r, p).map_err(|_| RecordError::UnknownParent(p.clone()))?;
-    if t.backend == Backend::NativeWg && cur.backend != Backend::NativeWg {
+    let parent = record(r, p).map_err(|_| RecordError::UnknownParent(p.clone()))?;
+    if t.backend == Backend::NativeWg && parent.backend != Backend::NativeWg {
         return Err(RecordError::Invalid("wan: туннель nativewg может идти только через туннель nativewg, через kernel — нет".into()));
     }
-    // Цепочка длиннее числа записей — сама замкнута (файл правили руками): тоже цикл.
-    for _ in 0..r.len() {
-        match &cur.wan {
-            WanRef::Tunnel(next) if next == id => return Err(RecordError::Cycle(id.clone())),
-            WanRef::Tunnel(next) => match r.0.get(next) {
-                Some(t) => cur = t,
-                None => return Ok(()),
-            },
-            _ => return Ok(()),
-        }
-    }
-    Err(RecordError::Cycle(id.clone()))
+    if reaches(r, parent, id, r.len()) { Err(RecordError::Cycle(id.clone())) } else { Ok(()) }
+}
+
+/// Идёт ли `t` через `id`, сам или через родителей. Цепочка длиннее числа записей (`left`) — сама замкнута
+/// (файл правили руками): тоже да.
+fn reaches(r: &Records, t: &Tunnel, id: &TunnelId, left: usize) -> bool {
+    left == 0 || r.iter().filter(|(q, p)| goes_via(t, q, p)).any(|(q, p)| q == id || reaches(r, p, id, left - 1))
 }
 
 /// Модуль (`by`) ведёт туннель только через свой туннель: родитель, созданный пользователем
