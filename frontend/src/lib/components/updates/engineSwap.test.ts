@@ -5,7 +5,7 @@ import type { CatalogView, ModuleRow } from '$lib/api/coreModules';
 import { both, catalog, engineEntry, engineRow, entry, pending, row, SHA, single } from './fixtures.test-helper';
 
 const api = vi.hoisted(() => ({ listModules: vi.fn(), getCatalog: vi.fn(), applySet: vi.fn(), confirmThirdParty: vi.fn(), uninstallModule: vi.fn() }));
-vi.mock('$lib/api/coreModules', () => api);
+vi.mock('$lib/api/coreModules', async (real) => ({ ...(await real()), ...api }));
 
 import ComponentSetModal from './ComponentSetModal.svelte';
 import ComponentsSection from './ComponentsSection.svelte';

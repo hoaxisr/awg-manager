@@ -46,7 +46,7 @@ async fn publications_foreign_record_untouched() {
     x.f.proxies(|p| *p = theirs.as_object().unwrap().clone());
     assert_eq!(x.put("hello", "cloud", paths(&["/"])).await, Err(Refusal::Foreign));
     let o = x.p.apply().await;
-    assert_eq!(o.items.iter().map(|i| (i.name.as_str(), i.reason.as_deref())).collect::<Vec<_>>(), [("nas", Some(FOREIGN))]);
+    assert_eq!(o.items.iter().map(|i| (i.name.as_str(), i.reason.clone())).collect::<Vec<_>>(), [("nas", Some(FOREIGN.into()))]);
     assert_eq!(o.foreign.len(), 2);
     assert_eq!(x.p.unpublish(&l("cloud")).await, Ok(false));
     x.delete("hello", "nas").await.unwrap();
@@ -101,7 +101,7 @@ async fn publications_ownerless_name_removed_after_confirm() {
         x.p.start(true).await.unwrap();
         assert_eq!(x.posts(), [httpproxy::unpublish(&l("cloud"))]);
         assert_eq!(x.saved(), if left { json!({"owned": ["cloud"]}) } else { Value::Null });
-        assert_eq!(x.p.overview().await.items.iter().map(|i| i.reason.as_deref()).collect::<Vec<_>>(), if left { vec![Some(OWNERLESS)] } else { vec![] });
+        assert_eq!(x.p.overview().await.items.iter().map(|i| i.reason.clone()).collect::<Vec<_>>(), if left { vec![Some(OWNERLESS.into())] } else { vec![] });
     }
     assert_eq!(x.records(), json!({}));
 }
@@ -168,11 +168,11 @@ async fn publications_not_applied_keeps_claim_b8() {
         let (state, why) = x.put("hello", name.as_str(), paths(&["/"])).await.unwrap();
         assert_eq!(state, PublicationState::NotApplied, "{case}");
         let (want, posts) = match case {
-            "keendns" => (NO_KEENDNS, 0),
-            "ndms" => ("boom", 1),
-            _ => ("порт входа занят", 0),
+            "keendns" => (("no_keendns", NO_KEENDNS.1), 0),
+            "ndms" => (("router", "boom"), 1),
+            _ => (("ingress_busy", "порт входа занят"), 0),
         };
-        assert!(why.as_deref().is_some_and(|w| w.contains(want)), "{case}: {why:?}");
+        assert!(why.as_ref().is_some_and(|w| w.code == want.0 && w.message.contains(want.1)), "{case}: {why:?}");
         assert_eq!((x.owners(name.as_str()), x.posts().len()), (vec!["hello".to_owned()], posts), "{case}");
         assert_eq!(x.state(name.as_str()).await, (state, why), "{case}");
         assert_eq!(x.events().0, [("hello".to_owned(), name.to_string(), PublicationState::NotApplied)]);

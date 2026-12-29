@@ -2,7 +2,7 @@ use super::*;
 
 #[tokio::test]
 async fn module_progress_is_sparse() {
-    let b = pack("sparse", 2 << 20);
+    let b = pack(2 << 20);
     let len = b.len() as u64;
     let p = pki(Validity::Ok);
     // Кусками по 1 КиБ: на проводе это сотни кусков.
@@ -26,7 +26,7 @@ async fn module_progress_is_sparse() {
 
 #[tokio::test]
 async fn module_file_source() {
-    let b = pack("file", 300);
+    let b = pack(300);
     let len = b.len() as u64;
     let src = Tmp::new("m-file-src");
     std::fs::write(&src.0, &b).unwrap();
@@ -68,7 +68,7 @@ async fn module_missing_archive_dir_is_code_1() {
 
 #[tokio::test]
 async fn module_total_falls_back_to_declared_size() {
-    let b = pack("nolen", 1 << 20);
+    let b = pack(1 << 20);
     let p = pki(Validity::Ok);
     // Без Content-Length: тело до закрытия соединения.
     let (port, _) = serve_once(p.server, Act::Respond("HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n".into(), b.clone())).await;
@@ -84,7 +84,7 @@ async fn module_total_falls_back_to_declared_size() {
 async fn module_unpack_lines_need_declared_size() {
     // `total` у `unpack` — предел, а не размер: без `size` строка одна, итоговая.
     let n = 2 << 20;
-    let b = pack("tot", n);
+    let b = pack(n);
     let src = Tmp::new("m-tot-src");
     std::fs::write(&src.0, &b).unwrap();
     for (size, want_many) in [(None, false), (Some(b.len() as u64), true)] {

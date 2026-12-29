@@ -24,7 +24,7 @@ const h = vi.hoisted(() => {
 		stream,
 	};
 });
-vi.mock('$lib/api/coreModules', () => h.api);
+vi.mock('$lib/api/coreModules', async (real) => ({ ...(await real()), ...h.api }));
 vi.mock('$lib/api/events', () => ({
 	onStream: (name: string, fn: (data: unknown) => void) => {
 		h.stream[name] = fn;
@@ -37,6 +37,7 @@ vi.mock('$app/stores', async () => {
 	return { page: readable({ url: new URL('http://router/hello') }) };
 });
 
+import { takeHanded } from '$lib/components/updates/thirdPartyUpload.svelte';
 import ModuleGate from './ModuleGate.svelte';
 
 const settled = () => new Promise((r) => setTimeout(r));
@@ -242,6 +243,17 @@ it.each([
 	h.api.getCatalog.mockResolvedValue(catalog(after));
 	await click('Обновить');
 	expect(h.goto.mock.calls).toEqual(went ? [['/updates']] : []);
+});
+
+it('сторонний без ссылки: вместо «Обновить» — файл, он уезжает на «Обновления»', async () => {
+	await show([hello({ state: 'outdated', source: 'thirdParty', actions: ['install'] })], {
+		installed: { hello: { diskBytes: 1, replacedBytes: 1, relink: true } },
+	});
+	expect(buttons()).toEqual(['Обновить из файла']);
+	const file = new File(['x'], 'hello.tar.zst');
+	await fireEvent.change(screen.getByTestId('component-update-file'), { target: { files: [file] } });
+	expect(takeHanded()).toBe(file);
+	expect(h.goto.mock.calls).toEqual([['/updates']]);
 });
 
 it('module_gate_i18n', async () => {

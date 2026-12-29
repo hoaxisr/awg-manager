@@ -47,6 +47,16 @@ async fn http_panel_name() {
     assert_eq!(a.panel_call("PUT", "/api/publications/admin").await.0, 400);
 }
 
+// Роутер не прочитан: `error` — код и слова. Мутации: строкой; другой код → красный.
+#[tokio::test]
+async fn http_publications_unread_router() {
+    let a = api().await;
+    a.x._f.get_rule(RECORDS, Reply::Http { status: 500, detail: "0x1" });
+    let (_, v) = a.panel_call("GET", "/api/publications").await;
+    assert_eq!(v["error"]["code"], "router", "{v}");
+    assert!(v["error"]["message"].as_str().is_some_and(|m| m.contains("500")), "{v}");
+}
+
 // Запись переводит только состоявшееся подтверждение, и после него. Мутации: перевода нет; перевод до подтверждения
 // или при отказе → красный.
 #[tokio::test]

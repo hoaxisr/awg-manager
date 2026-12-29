@@ -83,20 +83,24 @@ async fn finish(ctx: &Ctx, name: &ModuleName, res: Result<(), OpError>, claim: O
 /// Места заранее не считает — размер неизвестен; `ENOSPC` работающего не касается (В3), а запас (B9)
 /// сверяется после загрузки. Отказ называет имя из манифеста, если оно прочитано, и `.staging` не
 /// оставляет. `stop` закрыт — ядро останавливается или загрузку отменили.
-pub(super) async fn probe(ctx: &Ctx, url: String, name: Option<&ModuleName>, stop: &mut watch::Receiver<()>) -> Result<Pending, ThirdFailure> {
-    let res = stage(ctx, url, name, stop).await;
+pub(super) async fn probe(ctx: &Ctx, from: ProbeSource, name: Option<&ModuleName>, stop: &mut watch::Receiver<()>) -> Result<Pending, ThirdFailure> {
+    let res = stage(ctx, from, name, stop).await;
     if res.is_err() {
         unstage(ctx).await;
     }
     res
 }
 
-async fn stage(ctx: &Ctx, url: String, name: Option<&ModuleName>, stop: &mut watch::Receiver<()>) -> Result<Pending, ThirdFailure> {
+async fn stage(ctx: &Ctx, from: ProbeSource, name: Option<&ModuleName>, stop: &mut watch::Receiver<()>) -> Result<Pending, ThirdFailure> {
     let read = |name, title, error| ThirdFailure { kind: "probe", name, title, error };
     let anon = |e| read(None, None, e);
     let (modules, staging) = (ctx.cfg.modules.clone(), ctx.cfg.modules.join(disk::STAGING));
+    let (fetch_src, url, temp) = match from {
+        ProbeSource::Url(u) => (source(&u), Some(u), None),
+        ProbeSource::File(f) => (fetch::Source::File(f.path().to_path_buf()), None, Some(f)),
+    };
     let req = fetch::Request {
-        source: source(&url),
+        source: fetch_src,
         archive: staging.join("archive"),
         dir: staging.join("tree"),
         sha256: None,
@@ -106,7 +110,12 @@ async fn stage(ctx: &Ctx, url: String, name: Option<&ModuleName>, stop: &mut wat
     };
     // Прежнее неподтверждённое.
     files(move || disk::try_remove(&staging).and_then(|()| disk::make_home(&modules, &staging))).await.map_err(anon)?;
-    let Some(Progress::Done { sha256, archive, unpacked }) = download(ctx, name, &req, stop).await.map_err(anon)? else {
+    let done = download(ctx, name, &req, stop).await;
+    // Загруженный локальный архив больше не нужен: удаляем до проверки запаса места (В3, B9).
+    if let Some(f) = temp {
+        let _ = spawn_blocking(move || drop(f)).await;
+    }
+    let Some(Progress::Done { sha256, archive, unpacked }) = done.map_err(anon)? else {
         return Err(anon(OpError::new(Code::Internal, "awgm-fetch: нет строки done".to_owned())));
     };
     let m = files(move || Ok(disk::accept(&req.dir, None, disk::ARCH))).await.map_err(anon)?;
@@ -117,7 +126,7 @@ async fn stage(ctx: &Ctx, url: String, name: Option<&ModuleName>, stop: &mut wat
         && free < disk::SPACE_RESERVE
     {
         let need = disk::need(archive, unpacked, ubifs);
-        // Распакованное освободится вместе с отказом; архив `awgm-fetch` уже удалил, его место — в `free`.
+        // Распакованное освободится вместе с отказом; архив уже удалён, его место — в `free`.
         return Err(read(Some(manifest.name), Some(manifest.title), no_space(need, need - archive - (disk::SPACE_RESERVE - free)).into()));
     }
     let now = ctx.modules.list().into_iter().find(|m| m.name == manifest.name);
@@ -127,8 +136,14 @@ async fn stage(ctx: &Ctx, url: String, name: Option<&ModuleName>, stop: &mut wat
     };
     // Повреждённый ставится заново и из того же архива (B14).
     let same = now.as_ref().is_some_and(|m| !m.broken()) && from.as_ref().is_some_and(|o| o.sha256 == sha256);
-    let (installed, from) = (now.and_then(|m| m.version), from.map(|o| o.url));
+    let (installed, from) = (now.and_then(|m| m.version), from.and_then(|o| o.url));
     Ok(Pending { manifest: Arc::new(manifest), url, sha256, size: archive, unpacked_size: unpacked, installed, from, same })
+}
+
+/// Ссылка для «Обновить» у установленного стороннего. `None` — ставили из файла, `origin.json` не
+/// читается или файлы повреждены. Блокирующее.
+pub(super) fn link(modules: &Path, m: &ModuleInfo) -> Option<String> {
+    (!m.broken()).then(|| disk::origin(&modules.join(m.name.as_str()).join("current")))??.url
 }
 
 /// Откуда взят установленный модуль. `name` — из реестра, не из запроса.

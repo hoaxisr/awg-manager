@@ -9,6 +9,7 @@
 	// Из файлов, а не из barrel: иначе вся страница «Обновлений» уехала бы в кусок оболочки.
 	import ComponentActions, { runAction } from '$lib/components/updates/ComponentActions.svelte';
 	import ComponentReason from '$lib/components/updates/ComponentReason.svelte';
+	import { handOver } from '$lib/components/updates/thirdPartyUpload.svelte';
 	import { DOT } from '$lib/components/ui/tones';
 	import FailureNotice from '$lib/components/updates/FailureNotice.svelte';
 	import { Request } from '$lib/utils/request.svelte';
@@ -90,6 +91,12 @@
 
 	const acts = new Request();
 
+	/** Загрузка, права и подтверждение — в окне на «Обновлениях». */
+	function updateFromFile(file: File): void {
+		handOver(file);
+		void goto(UPDATES_HREF);
+	}
+
 	async function act(action: string, settings: KeepSettings): Promise<void> {
 		const third = action === 'install' && row?.source === 'thirdParty';
 		const name = gate.module;
@@ -149,7 +156,15 @@
 					{/if}
 				</div>
 			{:else if row}
-				<ComponentActions {row} {title} busy={acts.busy} {operating} page onaction={(a, s) => void act(a, s)} />
+				<ComponentActions
+					{row}
+					{title}
+					busy={acts.busy}
+					{operating}
+					page
+					onaction={(a, s) => void act(a, s)}
+					fromFile={data?.installed[row.name]?.relink ? updateFromFile : undefined}
+				/>
 			{/if}
 		</section>
 	</PageContainer>

@@ -383,7 +383,7 @@ async fn halt_stops_installer_and_modules_together() {
 #[tokio::test(start_paused = true)]
 async fn halt_waits_installer_and_modules_in_one_window() {
     let inst = Installer::idle(disk::empty_catalog());
-    *lock(&inst.0.hand) = Some(Hand { tx: mpsc::unbounded_channel().0, _stop: watch::channel(()).0, probe: None, apply: None, task: tokio::spawn(std::future::pending()) });
+    *lock(&inst.0.hand) = Some(Hand { tx: mpsc::unbounded_channel().0, _stop: watch::channel(()).0, probe: None, upload: None, apply: None, task: tokio::spawn(std::future::pending()) });
     crate::log::take_lines();
     let t0 = Instant::now();
     let r = crate::halt(&Bus::new("x".into()), (server(), "HTTP"), inst, Modules::stuck(), server(), Path::new("/nonexistent/core.sock")).await;

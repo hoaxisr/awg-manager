@@ -12,7 +12,7 @@ async fn ports_foreign_listener_closes_port() {
     socket(&x.w.proc, "tcp", 2053, "0A", 200);
     x.go(Some(PPP), &[PPP, LTE]);
     x.p.converge(None).await;
-    let busy = (PortState::NotApplied, Some(LISTENING.to_owned()));
+    let busy = (PortState::NotApplied, Some(LISTENING.into()));
     assert_eq!((x.lines(), x.state().await), (vec![], busy.clone()));
     assert_eq!(x.events(), [PortState::Applied, PortState::NotApplied]);
     x.f.clear();
@@ -30,7 +30,7 @@ async fn ports_foreign_listener_closes_port() {
         x.w.bus.publish(Event::Core(CoreEvent::ModuleChanged { name: m(name), state }));
     }
     x.until(|r| r.iter().filter(|q| q.body.to_string().contains("\"no\":true")).count() == 2).await;
-    assert_eq!(x.p.list(None).await[0].1.reason.as_deref(), Some(LISTENING));
+    assert_eq!(x.p.list(None).await[0].1.reason, Some(LISTENING.into()));
     assert_eq!(x.lines(), Vec::<Value>::new());
     task.abort();
 }
@@ -60,7 +60,7 @@ async fn ports_lost_reply_finished_later() {
         x.f.rule("access-list", Reply::Transport);
         let (state, why) = x.put("hello", 2053).await.unwrap();
         assert_eq!(state, PortState::NotApplied);
-        assert!(why.is_some_and(|w| w.contains("оборвалось")));
+        assert!(why.is_some_and(|w| w.code == "router" && w.message.contains("оборвалось")));
         assert_eq!(x.saved(), json!({"tcp/2053": {"module": "hello"}}));
         // Просмотр ничего не ставит.
         x.f.clear();
@@ -101,7 +101,7 @@ async fn ports_read_error_is_not_removal() {
         x.p.converge(None).await;
         let (state, why) = x.state().await;
         assert_eq!(state, PortState::NotApplied);
-        assert!(why.is_some_and(|w| w.contains("500")), "{path}");
+        assert!(why.is_some_and(|w| w.code == "router" && w.message.contains("500")), "{path}");
         assert_eq!((x.events(), warns().len()), (vec![PortState::NotApplied], 1));
         // После старта ядра прежнего состояния нет, а интернет есть.
         x.restart();
@@ -142,7 +142,7 @@ async fn ports_removed_by_human_stays_removed() {
     // На новом WAN её никто не удалял; на прежнем — по-прежнему нет.
     x.go(Some(LTE), &[PPP, LTE]);
     x.p.converge(None).await;
-    assert_eq!(x.state().await, (PortState::Applied, Some(format!("PPPoE0: {GONE}"))));
+    assert_eq!(x.state().await, (PortState::Applied, Some(at("PPPoE0", GONE))));
     assert_eq!(x.lines(), [open("_WEBADMIN_UsbLte0", "hello", 2053)]);
     x.go(Some(PPP), &[PPP, LTE]);
     x.p.converge(None).await;
@@ -211,17 +211,17 @@ async fn ports_edited_line_is_left() {
     x.events();
     x.f.clear();
     x.p.converge(None).await;
-    assert_eq!(x.state().await, removed(EDITED));
+    assert_eq!(x.state().await, removed(REWRITTEN));
     assert_eq!(x.events(), [PortState::Removed]);
     assert_eq!(warns().len(), 1);
     // И по просьбе вернуть: рядом со своей правкой человек увидел бы вторую.
-    assert_eq!(x.put("hello", 2053).await, Ok(removed(EDITED)));
+    assert_eq!(x.put("hello", 2053).await, Ok(removed(REWRITTEN)));
     assert_eq!((x.posts(), warns()), (vec![], strs(&[])));
     // На новом WAN — своя, прежняя остаётся человеку.
     x.go(Some(LTE), &[PPP, LTE]);
     x.p.converge(None).await;
     x.p.converge(None).await;
-    assert_eq!(x.state().await, (PortState::Applied, Some(format!("PPPoE0: {EDITED}"))));
+    assert_eq!(x.state().await, (PortState::Applied, Some(at("PPPoE0", REWRITTEN))));
     assert_eq!(x.lines(), [theirs.clone(), open("_WEBADMIN_UsbLte0", "hello", 2053)]);
     let left = |w: &[String]| w.len() == 1 && w[0].contains("tcp/2053") && w[0].contains("_WEBADMIN_PPPoE0");
     assert_eq!(warns().len(), 1);
@@ -271,6 +271,16 @@ async fn ports_not_open_has_reason() {
     x.f.acl(|l, _| l.push(with(ssh(), json!({"acl": "_WEBADMIN_PPPoE0"}))));
     let (state, why) = x.put("hello", 2053).await.unwrap();
     assert_eq!(state, PortState::NotApplied);
-    assert!(why.is_some_and(|w| w.contains("не привязан")));
+    assert!(why.is_some_and(|w| w.code == "list_unbound" && w.message.contains("не привязан") && w.details == Some(json!({"list": "_WEBADMIN_PPPoE0", "wan": "PPPoE0"}))));
     assert_eq!(x.posts(), Vec::<Value>::new());
+}
+
+// Настроек подключения нет — причина называет его. Мутации: другой код; без `details.wan` → красный.
+#[tokio::test]
+async fn ports_unread_iface_has_reason() {
+    let x = px().await;
+    x.go(Some("Ghost0"), &["Ghost0"]);
+    let (state, why) = x.put("hello", 2053).await.unwrap();
+    assert_eq!(state, PortState::NotApplied);
+    assert!(why.as_ref().is_some_and(|w| w.code == "iface_unread" && w.details == Some(json!({"wan": "Ghost0"}))), "{why:?}");
 }

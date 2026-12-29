@@ -6,7 +6,7 @@ impl Mx {
     /// Код причины и его параметры.
     pub(super) fn code(&self, name: &str) -> (ReasonCode, Value) {
         let r = self.info(name).reason.unwrap();
-        (r.code, r.details.unwrap_or_default())
+        (serde_json::from_value(Value::String(r.code)).unwrap(), r.details.unwrap_or_default())
     }
 }
 

@@ -29,11 +29,11 @@ impl Inner {
         }
         let why = match was.why {
             // Имя KeenDNS сменили: новое вход узнает при сведении.
-            None if was.fqdn != now.fqdn => UNCHECKED.to_owned(),
+            None if was.fqdn != now.fqdn => UNCHECKED.into(),
             None if r.stands(name, self.target(name)) => return now,
-            None => DRIFTED.to_owned(),
+            None => DRIFTED.into(),
             // Прежняя причина ушла, но сведения после неё не было.
-            Some(w) if w == NO_KEENDNS || w == FOREIGN => UNCHECKED.to_owned(),
+            Some(w) if w.is(PublicationReason::NoKeendns) || w.is(PublicationReason::Foreign) => UNCHECKED.into(),
             Some(w) => w,
         };
         Now { fqdn: now.fqdn, why: Some(why) }
@@ -87,8 +87,9 @@ impl Inner {
     }
 
     /// Причина у применённого имени с путями `routes`.
-    pub(super) fn unpatched<'a>(&self, routes: impl IntoIterator<Item = &'a Route>) -> Option<String> {
-        if long(routes) { crate::module::lock(&self.unpatched).clone() } else { None }
+    pub(super) fn unpatched<'a>(&self, routes: impl IntoIterator<Item = &'a Route>) -> Option<ErrorBody> {
+        let why = if long(routes) { crate::module::lock(&self.unpatched).clone() } else { None };
+        why.map(|e| ErrorBody::new(PublicationReason::LongUploads, e))
     }
 
     pub(super) fn view(&self, name: &Label, now: &Now, routes: Vec<Route>) -> PublicationView {
@@ -104,7 +105,7 @@ impl Inner {
         for (name, now) in next.iter().filter(|(n, now)| was.get(n) != Some(now)) {
             changed = true;
             if let Some(why) = &now.why {
-                let why = if told.contains(name) { "роутер отказал" } else { why };
+                let why = if told.contains(name) { "роутер отказал" } else { &why.message };
                 log::warn(format_args!("публикация {name} не действует: {}", escape(why)));
             }
             self.notify(name, d.publications.claims.get(name).into_iter().flat_map(BTreeMap::keys), now.state());

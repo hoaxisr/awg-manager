@@ -13,7 +13,7 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::task::{Context, Poll, ready};
 
-use awgm_proto::error::Code;
+use awgm_proto::error::{Code, ErrorBody};
 use awgm_proto::events::{Blocked, CoreEvent, Publish, Ready};
 use awgm_proto::exclusive::ExclusiveState;
 use awgm_proto::manifest::Manifest;
@@ -348,7 +348,7 @@ async fn publication_delete(State(st): State<St>, c: Caller, g: Granted<grant::P
 struct PortPut {
     state: PortState,
     #[serde(skip_serializing_if = "Option::is_none")]
-    reason: Option<String>,
+    reason: Option<ErrorBody>,
 }
 
 pub(super) async fn ports_list(State(st): State<St>, c: Caller, _g: Granted<grant::Ports>) -> Json<Vec<PortView>> {

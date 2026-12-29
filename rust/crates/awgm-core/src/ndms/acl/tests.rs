@@ -230,7 +230,8 @@ async fn acl_add_duplicate_is_read_again() {
     let c = chan(RC_BOUND, line(json!({"disable": true}))).await;
     c.f.rule("access-list", DUP);
     let Added::NotOpen(why) = c.add().await.unwrap() else { panic!() };
-    assert!(why.contains("USER"), "{why}");
+    assert_eq!((why.code.as_str(), &why.details), ("rule_disabled", &Some(json!({"list": "USER"}))), "{why:?}");
+    assert!(why.message.contains("USER"), "{why:?}");
     assert_eq!(c.sent(), [permit_body("USER")]);
     // Гонка: строка встала между чтением и командой.
     for (patch, want) in [(json!({}), Added::Own), (json!({"description": "mine"}), Added::Foreign)] {
@@ -256,7 +257,7 @@ async fn acl_add_never_binds_foreign_lines() {
     for lines in [THEIRS, two.leak()] {
         let c = chan(RC_FREE, lines).await;
         let Added::NotOpen(why) = c.add().await.unwrap() else { panic!() };
-        assert!(why.contains("_WEBADMIN_PPPoE0 не привязан"), "{why}");
+        assert!(why.code == "list_unbound" && why.message.contains("_WEBADMIN_PPPoE0 не привязан"), "{why:?}");
         assert_eq!(c.sent(), Vec::<Value>::new());
     }
     let c = chan(RC_FREE, LINES).await;

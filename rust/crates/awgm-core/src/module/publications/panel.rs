@@ -51,7 +51,7 @@ impl Inner {
         // Имя уже не работало — о причине сказал `settle`.
         if let (Some(e), Some(now)) = (silent, st.get_mut(&name).filter(|n| n.why.is_none())) {
             log::warn(format_args!("публикация {name}: порт панели сменился, запись не исправлена: {}", escape(&e)));
-            now.why = Some(e);
+            now.why = Some(ErrorBody::new(PublicationReason::Router, e));
         }
         // Показ до сведения мог застать запись на прежнем порту.
         self.invalidate();

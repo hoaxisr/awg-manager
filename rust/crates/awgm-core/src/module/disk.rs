@@ -35,7 +35,7 @@ use crate::log;
 
 pub use catalog::{empty_catalog, load_catalog};
 pub use sweep::{sweep, remove_modules, remove_hook_files, try_remove};
-pub(crate) use layout::at;
+pub(crate) use layout::{at, create_upload};
 pub use space::{need, packed, freed, occupied, free_space};
 pub use accept::accept;
 pub use find::find;
@@ -65,16 +65,20 @@ pub(super) const OLD: &str = ".old";
 /// Каталог неподтверждённого стороннего модуля в каталоге модулей (B27): `archive` и `tree`. Именем
 /// модуля быть не может, старт ядра его стирает (`sweep`).
 pub(super) const STAGING: &str = ".staging";
+/// Временный файл потоковой загрузки стороннего архива (`POST /api/modules/probe-file`); старт ядра
+/// стирает его вместе с прочими остатками (`sweep`).
+pub(super) const UPLOAD: &str = ".upload";
 
 /// Манифест из архива ядро держит в памяти целиком.
 const MANIFEST_MAX: u64 = 64 << 10;
 
 /// Откуда взят сторонний модуль: `<версия>/origin.json`, 0600 (П17, B28). В ссылке бывает ключ —
-/// `Debug` нет намеренно.
+/// `Debug` нет намеренно. При установке из локального файла `url` отсутствует.
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Origin {
-    pub url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
     pub sha256: String,
 }
 

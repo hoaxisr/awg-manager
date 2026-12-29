@@ -41,7 +41,7 @@ async fn ports_applied_without_current_wan() {
     x.f.acl(|l, _| l.truncate(1));
     x.go(None, &[PPP, LTE]);
     x.p.converge(None).await;
-    assert_eq!(x.state().await, (PortState::Applied, Some(format!("UsbLte0: {GONE}"))));
+    assert_eq!(x.state().await, (PortState::Applied, Some(at("UsbLte0", GONE))));
     assert_eq!(x.events(), [PortState::Applied]);
     x.f.acl(|l, _| l.clear());
     assert_eq!(x.state().await, removed(GONE));

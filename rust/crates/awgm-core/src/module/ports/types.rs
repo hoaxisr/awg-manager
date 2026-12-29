@@ -2,11 +2,14 @@
 
 use super::*;
 
-pub(super) const NO_WAN: &str = "нет подключения к интернету";
-pub(super) const UNCHECKED: &str = "правило ещё не проверено";
-pub(super) const LISTENING: &str = "порт слушает другой процесс";
-pub(super) const GONE: &str = "правила больше нет в настройках роутера";
-pub(super) const CLOSED: &str = "порт закрыли в панели";
+pub(super) type Why = (PortReason, &'static str);
+
+pub(super) const NO_WAN: Why = (PortReason::NoWan, "нет подключения к интернету");
+pub(super) const UNCHECKED: Why = (PortReason::Unchecked, "правило ещё не проверено");
+pub(super) const LISTENING: Why = (PortReason::Listening, "порт слушает другой процесс");
+pub(super) const GONE: Why = (PortReason::Gone, "правила больше нет в настройках роутера");
+pub(super) const REWRITTEN: Why = (PortReason::Edited, EDITED);
+pub(super) const CLOSED: Why = (PortReason::Closed, "порт закрыли в панели");
 
 /// Ключ заявки; в `core.json` — `"tcp/2053"`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]

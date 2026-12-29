@@ -5,7 +5,7 @@ import { ApiError } from '$lib/api/core';
 import { both, catalog, entry, pending, row, single, takes } from './fixtures.test-helper';
 
 const api = vi.hoisted(() => ({ listModules: vi.fn(), getCatalog: vi.fn(), applySet: vi.fn() }));
-vi.mock('$lib/api/coreModules', () => api);
+vi.mock('$lib/api/coreModules', async (real) => ({ ...(await real()), ...api }));
 
 import ComponentSetModal from './ComponentSetModal.svelte';
 import { ComponentsState } from './componentsState.svelte';

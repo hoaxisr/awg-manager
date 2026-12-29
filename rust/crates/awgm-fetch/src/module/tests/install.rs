@@ -2,7 +2,7 @@ use super::*;
 
 #[tokio::test]
 async fn module_end_to_end_unpacks_and_removes_archive() {
-    let b = pack("e2e", 300);
+    let b = pack(300);
     let len = b.len() as u64;
     let p = pki(Validity::Ok);
     let (port, _) = serve_once(p.server, ok(&b)).await;
@@ -72,7 +72,7 @@ async fn module_size_mismatch_code_11() {
 
 #[tokio::test]
 async fn module_unknown_hash_is_reported() {
-    let b = pack("unk", 10);
+    let b = pack(10);
     let p = pki(Validity::Ok);
     let (port, _) = serve_once(p.server, ok(&b)).await;
     let a = Tmp::new("m-unk");

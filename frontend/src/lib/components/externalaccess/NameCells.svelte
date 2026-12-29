@@ -3,6 +3,7 @@
 	import type { PublicationRow } from '$lib/api/externalAccess';
 	import { Button } from '$lib/components/ui';
 	import { m } from '$lib/i18n';
+	import type { ReasonView } from '$lib/utils/reasonView';
 	import AccessStatus from './AccessStatus.svelte';
 	import type { NameRetry, NameSection } from './nameRetry.svelte';
 
@@ -10,7 +11,7 @@
 		state: PublicationRow['state'];
 		/** Компонент остановлен: запись на месте, а адрес не отвечает. */
 		stopped?: boolean;
-		reason?: string;
+		reason?: ReasonView;
 		retry: NameRetry;
 		section: NameSection;
 		onDisconnect: () => void;

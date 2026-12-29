@@ -2,10 +2,12 @@
 //! Крейт — только для тестов и devkit; в выпуск ядра не входит. /tmp здесь — RAM: брошенные
 //! каталоги копятся, поэтому `TmpDir` удаляется вместе с содержимым и при панике (Drop на раскрутке).
 
+mod archive;
 mod fake;
 mod http;
 mod spool;
 
+pub use archive::{tar_zst, zstd};
 pub use fake::*;
 pub use http::*;
 pub use spool::*;
