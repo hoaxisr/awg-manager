@@ -1,0 +1,116 @@
+//! An address range: parsing, masking, overlap. Common to the engines and the servers.
+
+use std::net::{IpAddr, Ipv4Addr};
+
+/// Адрес из интернета: не частный, не служебный и не за NAT провайдера.
+pub fn is_public(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(ip) => {
+            let [a, b, ..] = ip.octets();
+            // 100.64/10 — адреса за NAT провайдера (RFC 6598).
+            let shared = a == 100 && (64..128).contains(&b);
+            !(ip.is_private() || ip.is_loopback() || ip.is_link_local() || ip.is_multicast() || a == 0 || ip.is_broadcast() || shared)
+        }
+        IpAddr::V6(ip) => match ip.to_ipv4_mapped() {
+            Some(v4) => is_public(v4.into()),
+            None => !(ip.is_unspecified() || ip.is_loopback() || ip.is_multicast() || ip.is_unique_local() || ip.is_unicast_link_local()),
+        },
+    }
+}
+
+/// An address range with its host bits cleared.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Net {
+    pub address: IpAddr,
+    pub prefix: u8,
+}
+
+impl Net {
+    /// `a.b.c.d/n`, or a lone address as a range of one.
+    pub fn parse(value: &str) -> Option<Net> {
+        let (address, prefix) = match value.split_once('/') {
+            Some((address, prefix)) => (address, Some(prefix.parse().ok()?)),
+            None => (value, None),
+        };
+        let address: IpAddr = address.parse().ok()?;
+        let host = Net::host(address);
+        let prefix = prefix.unwrap_or(host.prefix);
+        (prefix <= host.prefix).then(|| Net {
+            address: masked(address, prefix),
+            prefix,
+        })
+    }
+
+    /// `address` under a dotted mask, the form of NDMS.
+    pub fn with_mask(address: &str, mask: &str) -> Option<Net> {
+        let mask: Ipv4Addr = mask.parse().ok()?;
+        Net::parse(&format!("{address}/{}", u32::from(mask).leading_ones()))
+    }
+
+    /// The range of one address.
+    pub fn host(address: IpAddr) -> Net {
+        let prefix = if address.is_ipv4() { 32 } else { 128 };
+        Net { address, prefix }
+    }
+
+    /// Every address of `other` is an address of this range.
+    pub fn contains(&self, other: &Net) -> bool {
+        self.prefix <= other.prefix && self.overlaps(other)
+    }
+
+    pub fn overlaps(&self, other: &Net) -> bool {
+        let prefix = self.prefix.min(other.prefix);
+        self.address.is_ipv4() == other.address.is_ipv4()
+            && masked(self.address, prefix) == masked(other.address, prefix)
+    }
+}
+
+impl std::fmt::Display for Net {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}/{}", self.address, self.prefix)
+    }
+}
+
+/// `address` with everything after `prefix` bits cleared.
+pub fn masked(address: IpAddr, prefix: u8) -> IpAddr {
+    match address {
+        IpAddr::V4(a) => {
+            let mask = u32::MAX.checked_shl(32 - u32::from(prefix)).unwrap_or(0);
+            IpAddr::V4((u32::from(a) & mask).into())
+        }
+        IpAddr::V6(a) => {
+            let mask = u128::MAX.checked_shl(128 - u32::from(prefix)).unwrap_or(0);
+            IpAddr::V6((u128::from(a) & mask).into())
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Мутации: снята любая из проверок (частные, 100.64/10, v4-в-v6, ULA) → красный.
+    #[test]
+    fn is_public_b21_only_addresses_of_the_internet() {
+        let public = |s: &str| is_public(s.parse().expect("адрес"));
+        assert!(public("93.184.216.34") && public("2606:4700::1111") && public("::ffff:93.184.216.34") && public("100.128.0.1"));
+        for no in ["10.0.0.1", "172.16.0.1", "192.168.1.1", "127.0.0.1", "169.254.1.1", "224.0.0.1", "0.1.2.3", "255.255.255.255",
+                   "100.64.0.1", "100.127.255.255", "::", "::1", "fe80::1", "fd00::1", "ff02::1", "::ffff:10.0.0.1"] {
+            assert!(!public(no), "{no}");
+        }
+    }
+
+    // Mutations: host bits kept; `overlaps` by the longer prefix; `contains` without the prefix check: red.
+    #[test]
+    fn net_b9_parse_overlap_contains() {
+        let net = |s| Net::parse(s).expect("a range");
+        assert_eq!(net("192.168.5.7/24").to_string(), "192.168.5.0/24");
+        assert_eq!(net("2001:db8::1/32").to_string(), "2001:db8::/32");
+        assert!(net("10.0.0.0/8").overlaps(&net("10.1.0.0/16")) && net("10.1.0.0/16").overlaps(&net("10.0.0.0/8")));
+        assert!(net("10.0.0.0/8").contains(&net("10.1.0.0/16")) && !net("10.1.0.0/16").contains(&net("10.0.0.0/8")));
+        assert!(!net("10.0.0.0/8").overlaps(&net("::/0")));
+        assert_eq!(Net::parse("10.0.0.0/33"), None);
+        assert_eq!(Net::with_mask("192.168.5.7", "255.255.255.0"), Some(net("192.168.5.0/24")));
+        assert_eq!(Net::with_mask("192.168.5.7", ""), None);
+    }
+}
