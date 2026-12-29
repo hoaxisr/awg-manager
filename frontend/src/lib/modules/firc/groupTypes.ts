@@ -160,3 +160,8 @@ export interface StrategyRow {
 	error?: string;
 	code?: string;
 }
+
+/** Каталог готовых списков: `url` — с `{}` на месте имени набора. */
+export interface Catalog {
+	sources: { id: string; url: string; names: string[] }[];
+}

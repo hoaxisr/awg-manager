@@ -10,14 +10,24 @@
 		chosen: string[];
 		onchange: (ids: string[]) => void;
 		searchLabel: string;
+		/** Находятся только поиском по названию; отмеченные остаются на экране. */
+		extra?: { id: string; icon: string; title: string }[];
 	}
 
-	let { items, chosen, onchange, searchLabel }: Props = $props();
+	let { items, chosen, onchange, searchLabel, extra = [] }: Props = $props();
+
+	/** Наборов в каталоге тысячи: показываются первые. */
+	const SHOWN = 30;
 
 	let search = $state('');
 	const found = $derived.by(() => {
 		const word = search.trim().toLowerCase();
-		return items.filter((x) => [x.title, x.id].some((v) => v.toLowerCase().includes(word)));
+		const more = word ? extra.filter((x) => x.title.toLowerCase().includes(word) && !chosen.includes(x.id)).slice(0, SHOWN) : [];
+		return [
+			...items.filter((x) => [x.title, x.id].some((v) => v.toLowerCase().includes(word))),
+			...extra.filter((x) => chosen.includes(x.id)),
+			...more,
+		];
 	});
 </script>
 

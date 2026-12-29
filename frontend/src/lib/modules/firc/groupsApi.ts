@@ -1,6 +1,6 @@
 // Группы и то, что нужно, чтобы назвать их цели. Всё — через прокси модуля.
 import { v1 } from './api';
-import type { Group, GroupList, Hosts, Iface, ListRule, ListRulesPage, Policy, Rule, StrategyRow, Tunnel, TunnelState } from './groupTypes';
+import type { Catalog, Group, GroupList, Hosts, Iface, ListRule, ListRulesPage, Policy, Rule, StrategyRow, Tunnel, TunnelState } from './groupTypes';
 
 export const listGroups = (withRules = true) =>
 	v1.get<{ groups: Group[] }>(withRules ? '/groups?with_rules=true' : '/groups').then((r) => r.groups);
@@ -32,6 +32,10 @@ export const putGroup = (id: string, patch: GroupPatch, keep = true) =>
 export type NewGroup = Omit<GroupPatch, 'id' | 'rules' | 'lists'> & { rules?: Omit<Rule, 'id'>[]; lists?: Omit<GroupList, 'id'>[] };
 /** Новая встаёт в конец. */
 export const postGroup = (group: NewGroup) => v1.post<Group>(`/groups${save(true)}`, group);
+export const deleteGroup = (id: string, keep = true) => v1.del<unknown>(`/groups/${id}${save(keep)}`);
+/** Записать в файл то, что уже применено. */
+export const saveConfig = () => v1.post<unknown>('/system/config/save');
+export const listCatalog = () => v1.get<Catalog>('/groups/list/catalog');
 /** Вернуть на первый туннель, не дожидаясь, пока `fircd` сделает это сам. */
 export const moveUp = (id: string) => v1.post<unknown>(`/groups/${id}/move-up`);
 

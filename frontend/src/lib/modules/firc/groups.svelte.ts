@@ -52,6 +52,11 @@ export class GroupsStore extends FircStore {
 		});
 	}
 
+	/** Действие над несколькими сразу: пока идёт, порядок не меняют. */
+	bulk(job: () => Promise<unknown>): Promise<void> {
+		return this.act('bulk', job);
+	}
+
 	/** `done` — сразу после записи, до чтения. */
 	toggleRule(id: string, rule: string, on: boolean, done: () => void): Promise<void> {
 		return this.act(rule, async () => {

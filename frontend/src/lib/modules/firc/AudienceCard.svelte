@@ -15,8 +15,7 @@
 		policies: Policy[] | null;
 		readonly: boolean;
 		problem?: string;
-		/** Без него карандаша нет. */
-		onchange?: () => void;
+		onchange: () => void;
 	}
 
 	let { group, hosts, policies, readonly, problem, onchange }: Props = $props();
@@ -30,7 +29,7 @@
 
 <PageCard id="devices" title={m.audience_title()} {problem}>
 	{#snippet actions()}
-		{#if onchange && !readonly}
+		{#if !readonly}
 			<IconButton size="md" ariaLabel={m.common_edit()} onclick={onchange}><Pencil aria-hidden="true" /></IconButton>
 		{/if}
 	{/snippet}

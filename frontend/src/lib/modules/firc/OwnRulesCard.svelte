@@ -24,8 +24,7 @@
 		problem?: string;
 		onedit: (change: GroupEdit) => void;
 		ontoggle: (rule: string, on: boolean) => void;
-		/** Без него кнопки нет. */
-		onadd?: () => void;
+		onadd: () => void;
 	}
 
 	let { group, overlaps, toggling, desync, readonly, problem, onedit, ontoggle, onadd }: Props = $props();
@@ -63,7 +62,7 @@
 
 <PageCard id="rules" title={m.m_firc_card_rules()} {problem}>
 	{#snippet actions()}
-		{#if onadd && !readonly}<Button size="md" onclick={onadd}>{m.common_add()}</Button>{/if}
+		{#if !readonly}<Button size="md" onclick={onadd}>{m.common_add()}</Button>{/if}
 	{/snippet}
 	{#each rules.slice(0, shown) as rule, i (rule.id)}
 		<div

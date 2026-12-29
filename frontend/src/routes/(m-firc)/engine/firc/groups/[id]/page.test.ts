@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/svelte';
 import { ApiError } from '$lib/api/core';
 import { m } from '$lib/i18n';
-import { fircStatus, flush, group, list, rule, settingsRes } from '$lib/modules/firc/fixtures.test-helper';
+import { catalog, fircStatus, flush, group, list, rule, settingsRes } from '$lib/modules/firc/fixtures.test-helper';
 import type { Group } from '$lib/modules/firc/groupTypes';
 
 const h = vi.hoisted(() => ({
@@ -80,6 +80,7 @@ beforeEach(() => {
 	h.get.mockImplementation(async (path: string) => {
 		if (path.startsWith('/groups/a/lists/l1/rules')) return { total: 1, matched: 1, rules: [{ id: 'q', type: 'namespace', rule: 'youtu.be', enable: true }] };
 		if (path === '/groups/a/rules/ytimg.com') return mine().rules![0];
+		if (path === '/groups/list/catalog') return catalog();
 		if (path.startsWith('/groups')) return { groups: server };
 		if (path === '/system/hosts') return { hosts: [{ name: 'Телевизор', ip: '10.0.0.2', mac: '', active: true }], peers: [] };
 		if (path === '/system/settings') return settingsRes({ 'app.check.serviceInterval': 300 });
@@ -107,8 +108,8 @@ describe('страница группы FIRC', () => {
 		expect(within(card(m.m_firc_card_target())).getByText('AmneziaWG. Работает')).toBeInTheDocument();
 		expect(card(m.audience_title())).toHaveTextContent('Телевизор');
 		expect(card(m.m_firc_card_check())).toHaveTextContent('Проверяется каждые 5 минут');
-		// Чистая группа: сохранять нечего; окон ещё нет — нет и их кнопок.
-		for (const name of [m.common_save(), m.m_firc_list_add(), m.common_add(), m.common_edit(), m.m_firc_name_icon()]) expect(button(name)).toBeNull();
+		// Чистая группа: сохранять нечего.
+		expect(button(m.common_save())).toBeNull();
 	});
 
 	it('writes only the edited part and is clean again', async () => {
@@ -122,7 +123,7 @@ describe('страница группы FIRC', () => {
 	// Мутации: оставить у просмотра хоть одну правку; спрятать правила списка.
 	it('view only: everything is seen, nothing is changed', async () => {
 		await open({}, fircStatus({ owner: 'user', running: false }));
-		for (const name of [m.common_save(), m.m_firc_group_actions(), m.m_firc_list_actions({ name: 'YouTube' }), m.m_firc_rule_actions({ rule: 'ytimg.com' }), m.m_firc_tunnel_add(), 'ytimg.com'])
+		for (const name of [m.common_save(), m.m_firc_list_add(), m.common_add(), m.common_edit(), m.m_firc_name_icon(), m.m_firc_group_actions(), m.m_firc_list_actions({ name: 'YouTube' }), m.m_firc_rule_actions({ rule: 'ytimg.com' }), m.m_firc_tunnel_add(), 'ytimg.com'])
 			expect(button(name)).toBeNull();
 		for (const box of screen.getAllByRole('checkbox')) expect(box).toBeDisabled();
 		for (const field of [m.m_firc_target_kind(), m.m_firc_dns_mode(), m.m_firc_check_url()]) expect(screen.getByLabelText(field)).toBeDisabled();
@@ -317,5 +318,65 @@ describe('страница группы FIRC', () => {
 		await open({}, fircStatus({ running: false }));
 		expect(screen.getByText(m.m_firc_groups_off())).toBeInTheDocument();
 		expect(h.get).not.toHaveBeenCalled();
+	});
+
+	// Мутации: писать окном своим запросом; потерять прежние списки и правила; показать адрес.
+	it('everything from the windows waits for «Save»', async () => {
+		await open();
+		const done = (name: string = m.common_done()) => press(within(screen.getByRole('dialog')).getByRole('button', { name }));
+		const type = async (label: string, value: string) => {
+			await fireEvent.input(screen.getByLabelText(label), { target: { value } });
+			await flush();
+		};
+
+		await press(button(m.m_firc_name_icon()));
+		await type(m.m_firc_new_name(), ' Кино ');
+		await press(button(m.icon_pick()));
+		await press(button(m.icon_game()));
+		await done();
+
+		await press(button(m.common_add()));
+		await type(m.m_firc_lines_label(), 'new.example\nytimg.com');
+		await done(m.m_firc_add_count({ count: 1 }));
+
+		await press(button(m.m_firc_list_add()));
+		await press(button(m.m_firc_list_by_url()));
+		await type(m.m_firc_list_url(), 'https://x.example/geosite-youtube.srs');
+		expect(screen.getByText(m.m_firc_list_url_known())).toBeInTheDocument();
+		await type(m.m_firc_list_url(), 'https://y.example/own.txt?key=SECRET');
+		await done(m.common_add());
+		expect(card(m.m_firc_card_lists())).toHaveTextContent('own.txt');
+		expect(document.body).not.toHaveTextContent('SECRET');
+
+		await press((await listMenu())(m.common_edit()));
+		await choose(m.m_firc_list_interval(), m.m_firc_list_manual());
+		await choose(m.m_firc_list_via(), m.m_firc_list_via_group());
+		await done();
+
+		await press(button(m.common_edit()));
+		await press(screen.getByRole('button', { name: m.audience_except() }));
+		await press(screen.getByRole('checkbox', { name: 'Телевизор' }));
+		await done();
+
+		expect(h.put).not.toHaveBeenCalled();
+		expect(h.post).not.toHaveBeenCalled();
+		await save();
+		expect(h.put).toHaveBeenCalledOnce();
+		const body = h.put.mock.calls[0][1];
+		expect(body).toMatchObject({ name: 'Кино', icon: 'game', devices: { allow: [], deny: ['10.0.0.2'] } });
+		expect(body.rules.map((r: { rule: string }) => r.rule)).toEqual(['ytimg.com', '10.0.0.0/8', 'new.example']);
+		expect(body.lists).toEqual([
+			{ id: 'l1', url: 'https://x.example/geosite-youtube.srs', interval: 0, fetchVia: 'group' },
+			{ id: expect.stringMatching(/^[0-9a-f]{8}$/), url: 'https://y.example/own.txt?key=SECRET', interval: 86400, fetchVia: 'wan' },
+		]);
+	});
+
+	// Мутации: «Готово» без перемен делает группу изменённой и стирает исключения.
+	it('«Done» with nothing changed changes nothing', async () => {
+		await open({ devices: { allow: ['10.0.0.2'], deny: ['10.0.0.3'] } });
+		await press(button(m.common_edit()));
+		await press(within(screen.getByRole('dialog')).getByRole('button', { name: m.common_done() }));
+		expect(screen.queryByRole('dialog')).toBeNull();
+		expect(button(m.common_save())).toBeNull();
 	});
 });

@@ -1,11 +1,11 @@
 // Готовый список строкой: имени у него нет — его говорит адрес; сам адрес на экран не идёт, в нём бывает ключ.
 import { serviceName } from '$lib/components/routing/iconChoices';
-import { isIcon } from '$lib/components/ui/entityIcons';
 import { m } from '$lib/i18n';
 import { formatBytes, formatHourMinute, formatRelativeTime } from '$lib/utils/format';
 import { withoutUrls } from './errors';
-import { nameOfUrl } from './listIcons';
+import { iconOfName, nameOfUrl } from './listIcons';
 import { isSyncing } from './listSync';
+import { serviceOfName } from './services';
 import type { GroupList } from './groupTypes';
 
 export interface ListRow {
@@ -19,7 +19,8 @@ export interface ListRow {
 
 /** Известный сервис — именем, иначе файл из адреса, иначе сервер. */
 export function listTitle(url: string): string {
-	const known = serviceName(nameOfUrl(url));
+	const name = nameOfUrl(url);
+	const known = serviceOfName(name)?.title() ?? serviceName(name);
 	if (known) return known;
 	const [host, ...path] = url.replace(/^[a-z]+:\/\//i, '').split(/[?#]/)[0].split('/').filter(Boolean);
 	return path.at(-1) ?? host?.replace(/^.*@/, '') ?? '';
@@ -42,8 +43,7 @@ function updated(at: number, now: number): string {
 }
 
 export function listRow(list: GroupList, now: number): ListRow {
-	const name = nameOfUrl(list.url);
-	const icon = isIcon(name) ? name : 'file';
+	const icon = iconOfName(nameOfUrl(list.url)) ?? 'file';
 	const busy = isSyncing(list);
 	const facts = [
 		list.rulesTotal === undefined ? '' : m.m_firc_list_rules({ count: list.rulesTotal }),
