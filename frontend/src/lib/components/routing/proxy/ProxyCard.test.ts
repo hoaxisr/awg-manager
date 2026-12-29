@@ -9,35 +9,40 @@ function show(changes: Record<string, unknown> = {}) {
 	const ontoggle = vi.fn();
 	const onrestart = vi.fn();
 	const onremove = vi.fn();
+	const check = vi.fn();
 	render(ProxyCard, {
 		props: {
 			icon: 'layers',
 			title: 'Sub',
 			note: 'kind',
+			badge: { state: 'ok', text: 'Working' },
 			enabled: true,
-			rows: [{ dot: 'success', title: 'NL', note: '41' }, { note: 'reserve' }],
-			usedBy: [{ title: 'Group', href: '/g/1' }],
+			usedBy: [{ title: 'Group', href: '/g/1', icon: 'youtube' }],
+			actions: [{ label: 'Check', onclick: check }],
 			ontoggle,
 			onrestart,
 			onremove,
 			...changes,
 		},
 	});
-	return { ontoggle, onrestart, onremove };
+	return { ontoggle, onrestart, onremove, check };
 }
 const menu = () => fireEvent.click(screen.getByRole('button', { name: m.m_proxy_menu({ name: 'Sub' }) }));
 const toggle = () => screen.getByRole('checkbox', { name: m.m_proxy_toggle({ name: 'Sub' }) });
 afterEach(cleanup);
 
 describe('карточка прокси', () => {
-	// Мутации: не рисовать строки или «Где используется»; ссылка без адреса.
-	it('shows rows and where it is used; the title is a link only with an address', () => {
-		show();
-		for (const text of ['NL', '41', 'reserve', m.m_proxy_used_by()]) expect(screen.getByText(text)).toBeInTheDocument();
+	// Мутации: не рисовать плашку или «Где используется»; ссылка без адреса.
+	it('shows the state, where it is used and actions; the title is a link only with an address', async () => {
+		const spies = show();
+		expect(screen.getByText('Working')).toBeInTheDocument();
+		expect(screen.getByText(m.m_proxy_used_by())).toBeInTheDocument();
 		expect(screen.getByRole('link', { name: 'Group' })).toHaveAttribute('href', '/g/1');
 		expect(screen.getByText('Sub').closest('a')).toBeNull();
+		await fireEvent.click(screen.getByRole('button', { name: 'Check' }));
+		expect(spies.check).toHaveBeenCalledOnce();
 		cleanup();
-		show({ href: '/p/1', usedBy: [] });
+		show({ href: '/p/1', usedBy: [], actions: [] });
 		expect(screen.getByRole('link', { name: 'Sub' })).toHaveAttribute('href', '/p/1');
 		expect(screen.queryByText(m.m_proxy_used_by())).toBeNull();
 	});

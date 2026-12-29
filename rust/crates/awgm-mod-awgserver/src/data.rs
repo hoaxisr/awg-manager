@@ -1,0 +1,108 @@
+//! Файл данных (BEHAVIOR.md B1): полное намерение о серверах и то, что заведено на роутере.
+//! Неизвестное поле на любой глубине — отказ старта. У типов нет `Debug`: в них ключи (B7).
+
+use std::collections::BTreeMap;
+use std::net::Ipv4Addr;
+
+use awgm_proto::name::OwnId;
+use awgm_proto::tunnel::{AwgParams, TunnelLink};
+use serde::{Deserialize, Serialize};
+
+/// Версия схемы файла; совпадает с `schema` манифеста.
+pub const SCHEMA: u32 = 1;
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Data {
+    /// Сверяет `awgm_store::load`; правке недоступна.
+    schema: u32,
+    pub servers: Vec<Server>,
+    /// По id сервера: что модуль завёл на роутере (L7: владение этим не доказывается).
+    pub owned: BTreeMap<OwnId, Owned>,
+}
+
+impl Default for Data {
+    fn default() -> Data {
+        Data { schema: SCHEMA, servers: Vec::new(), owned: BTreeMap::new() }
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Server {
+    /// `s-…`; он же `ownId` метки интерфейса (B2).
+    pub id: OwnId,
+    pub name: String,
+    pub mode: Mode,
+    pub address: Ipv4Addr,
+    pub prefix: u8,
+    pub port: u16,
+    pub mtu: u16,
+    pub private_key: String,
+    pub public_key: String,
+    pub asc: AwgParams,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub endpoint_host: Option<String>,
+    pub dns: Vec<String>,
+    pub nat: Nat,
+    pub lan_segments: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub policy: Option<String>,
+    pub peers: Vec<Peer>,
+}
+
+#[derive(Clone, Copy, Serialize, Deserialize)]
+pub enum Mode {
+    #[serde(rename = "2.0")]
+    V2,
+    #[serde(rename = "3.1")]
+    V31,
+}
+
+#[derive(Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Nat {
+    Full,
+    InternetOnly,
+    None,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Peer {
+    pub id: String,
+    pub name: String,
+    pub public_key: String,
+    /// Нет у принятых пиров (B28).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub private_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preshared_key: Option<String>,
+    pub address: Ipv4Addr,
+    pub enabled: bool,
+    pub dns: Vec<String>,
+    pub allowed_ips: Vec<String>,
+    /// Сети за клиентом (B38).
+    pub remote_subnets: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signature: Option<Signature>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Signature {
+    pub profile: String,
+    pub i1: String,
+    pub i2: String,
+    pub i3: String,
+    pub i4: String,
+    pub i5: String,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Owned {
+    pub link: TunnelLink,
+    /// Выходы, на которые стоит static NAT (B23).
+    pub static_nat: Vec<String>,
+}

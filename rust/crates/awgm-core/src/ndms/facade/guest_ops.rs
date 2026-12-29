@@ -55,12 +55,7 @@ impl Ndms {
         description: &str,
         taken: &(dyn Fn(&str) -> bool + Sync),
     ) -> Result<Created, GuestError> {
-        // Метку и строку журнала задаёт ядро: в тексте модуля их не подделать (раунд 5).
-        if description.contains(LABEL_OPEN) || description.chars().any(char::is_control) {
-            return Err(GuestError::Invalid("описание: управляющие символы и «[awgm:» запрещены".to_owned()));
-        }
-        let label = labeled(description, module, own)
-            .ok_or_else(|| GuestError::Invalid(format!("описание с меткой длиннее {DESCRIPTION_MAX} байт")))?;
+        let label = guest_label(description, module, own)?;
         let _flight = self.creation_flight().await;
         // Одна единица «в полёте» на всё создание — POST, подтверждение, метка (ревью I2):
         // остановка ждёт её конца, и закрытие приёма не оставит запись без метки.
@@ -92,6 +87,24 @@ impl Ndms {
             return Err(guest_write(e));
         }
         Ok(Created { id, kernel })
+    }
+
+    /// `PUT /ndms/interfaces/{id}/description`: новый текст и прежняя метка. Замок тот же, что у
+    /// снятия: запись описания в снятый интерфейс создала бы его заново.
+    pub async fn describe_guest(&self, _g: &Granted<NdmsWrite>, module: &ModuleName, id: &str, description: &str) -> Result<(), GuestError> {
+        let _flight = self.creation_flight().await;
+        let own = self.own_id(module, id).await?;
+        let label = guest_label(description, module, &own)?;
+        self.write(&forms::describe(id, &label), tolerate_none).await.map(drop).map_err(guest_write)
+    }
+
+    /// `ownId` из метки своего интерфейса по свежей карте: нет интерфейса — `Unknown`, чужой или
+    /// без метки — `NotOwned`.
+    pub(crate) async fn own_id(&self, module: &ModuleName, id: &str) -> Result<OwnId, GuestError> {
+        let Some(i) = self.ifaces.confirm(id).await.map_err(guest_rci)? else {
+            return Err(GuestError::Unknown(format!("интерфейса {id:?} нет")));
+        };
+        owner_of(&i.description).filter(|(m, _)| m == module).map(|(_, own)| own).ok_or(GuestError::NotOwned)
     }
 
     /// Модуль пишет и читает конфигурацию только своих интерфейсов — с меткой
@@ -185,6 +198,15 @@ impl Ndms {
         self.own_only(module, &ids).await?;
         self.rci.get(path).await.map_err(guest_rci)
     }
+}
+
+/// Описание модуля с меткой владельца. Метку и строку журнала задаёт ядро: в тексте модуля их
+/// не подделать (раунд 5).
+fn guest_label(description: &str, module: &ModuleName, own: &OwnId) -> Result<String, GuestError> {
+    if description.contains(LABEL_OPEN) || description.chars().any(char::is_control) {
+        return Err(GuestError::Invalid("описание: управляющие символы и «[awgm:» запрещены".to_owned()));
+    }
+    labeled(description, module, own).ok_or_else(|| GuestError::Invalid(format!("описание с меткой длиннее {DESCRIPTION_MAX} байт")))
 }
 
 /// Отказ транспорта модулю: не отправлено — `Unavailable`; отправлено без ответа — `Timeout`.

@@ -47,7 +47,6 @@
 
 	i {
 		width: 3px;
-		border-radius: 1px;
 		background: var(--color-border);
 	}
 

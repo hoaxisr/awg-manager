@@ -143,7 +143,7 @@ fn up_mcp_keys_end_to_end() {
     ok("POST", "/api/modules/mcp/start", None, 204);
     until_event(&ev, invalidated("modules", "failed"));
     let row = modules(&addr).remove(0);
-    let reason = row["reason"].as_str().unwrap();
+    let reason = row["reason"]["message"].as_str().unwrap();
     assert!(row["state"] == "failed" && reason.contains("mcp.json") && reason.contains("строка 1"), "{row}");
     assert_eq!(std::fs::read(&file).unwrap(), b"{");
     std::fs::write(&file, &saved).unwrap();

@@ -1,13 +1,14 @@
 <!-- Несколько подключений WARP. Имя открывает подробный вид. -->
 <script lang="ts">
+	import type { L10n } from '$lib/api/coreModules';
 	import { m } from '$lib/i18n';
 	import { Button, StatusDot, Toggle } from '$lib/components/ui';
+	import { DOT } from '$lib/components/ui/tones';
 	import { latencyText } from '$lib/utils/latencyText';
 	import type { CheckEntry } from './api';
 	import ChecksStrip from '$lib/components/tunnels/ChecksStrip.svelte';
 	import { outage } from './outage';
 	import { cityName } from './places';
-	import { STATUS, statusText } from './status';
 	import { contactText, unchecked, type WarpRow } from './view';
 	import WarpReason from './WarpReason.svelte';
 
@@ -15,7 +16,7 @@
 		rows: WarpRow[];
 		/** Последние проверки по туннелям. */
 		checks: Record<string, CheckEntry[]>;
-		locale: string;
+		locale: keyof L10n;
 		/** Подключение, чей выключатель ждёт ответа. */
 		toggling: string | null;
 		busy: boolean;
@@ -45,7 +46,7 @@
 	<tbody>
 		{#each rows as row (row.id)}
 			{@const trouble = outage(row, locale)}
-			{@const latency = row.status === 'working' ? latencyText(row.check) : ''}
+			{@const latency = row.status.code === 'working' ? latencyText(row.check) : ''}
 			<tr>
 				<td>
 					<div class="name">
@@ -63,9 +64,9 @@
 					</div>
 				</td>
 				<td>
-					<span class="state"><StatusDot variant={STATUS[row.status].dot} />{[statusText(row), latency].filter(Boolean).join(', ')}</span>
-					{#if row.status === 'error'}<div class="why"><WarpReason reason={row.reason} /></div>{/if}
-					{#if row.status === 'paused'}<div class="why">{m.m_freevpn_paused()}</div>{/if}
+					<span class="state"><StatusDot variant={DOT[row.status.tone]} />{[row.status.text[locale], latency].filter(Boolean).join(', ')}</span>
+					{#if row.status.code === 'error'}<div class="why"><WarpReason reason={row.reason} /></div>{/if}
+					{#if row.status.code === 'paused'}<div class="why">{m.m_freevpn_paused()}</div>{/if}
 					{#if trouble}<div class="why">{trouble.title}</div>{/if}
 				</td>
 				<td>{#if !unchecked(row)}<ChecksStrip entries={checks[row.id] ?? []} {locale} compact />{/if}</td>

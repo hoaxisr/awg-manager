@@ -60,8 +60,9 @@ describe('ModuleCard: состояния', () => {
 	});
 
 	it('не запустился — причина видна', () => {
-		render(ModuleCard, { row: row({ state: 'failed', reason: 'порт 443 занят' }) });
-		expect(screen.getByText('Порт 443 занят')).toBeTruthy();
+		render(ModuleCard, { row: row({ state: 'failed', reason: { code: 'refused', message: 'порт 443 занят' } }) });
+		expect(screen.getByText('Компонент отказался запускаться')).toBeTruthy();
+		expect(screen.getByText('Подробности').closest('details')!.textContent).toBe('Подробностипорт 443 занят');
 		expect(screen.queryByRole('button', { name: 'Запустить' })).toBeNull();
 	});
 

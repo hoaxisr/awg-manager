@@ -109,7 +109,6 @@ dependencies = [
  "tokio",
  "tower",
  "tower-service",
- "x25519-dalek",
  "zeroize",
 ]
 
@@ -158,6 +157,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "awgm-mod-awgserver"
+version = "3.0.0"
+dependencies = [
+ "awgm-devkit",
+ "awgm-proto",
+ "awgm-store",
+ "axum",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "awgm-mod-firc"
 version = "3.0.0"
 dependencies = [
@@ -198,7 +210,6 @@ dependencies = [
  "sha2",
  "thiserror",
  "tokio",
- "x25519-dalek",
  "zeroize",
 ]
 
@@ -292,6 +303,7 @@ dependencies = [
  "serde_json",
  "tokio",
  "tower",
+ "x25519-dalek",
 ]
 
 [[package]]

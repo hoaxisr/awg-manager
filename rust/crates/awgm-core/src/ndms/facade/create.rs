@@ -54,7 +54,7 @@ impl Ndms {
     /// своим не засчитывается.
     pub async fn import_wireguard(&self, conf: &[u8], filename: &str, own: OwnName, _flight: &Flight) -> Result<Created, CreateError> {
         let hooks = self.watch_created(None, Some(own));
-        let body = forms::import(&forms::base64(conf), filename);
+        let body = forms::import(&awgm_proto::keys::base64(conf), filename);
         let resp = self
             .send(&body, tolerate_none, "ndms: POST interface.wireguard.import".to_owned())
             .await

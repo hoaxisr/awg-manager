@@ -39,7 +39,7 @@ async fn modules_list_broken_and_outdated_rows() {
     assert_eq!((&aa["title"], &aa["state"], aa.get("version")), (&json!({"ru": "Альфа", "en": "aa"}), &json!("failed"), None), "{aa}");
     assert_eq!(&zz["title"], &json!({"ru": "zz", "en": "zz"}), "{zz}");
     for r in [row("oo"), row("qq")] {
-        assert_eq!((&r["state"], &r["reason"], &r["actions"]), (&json!("outdated"), &json!("в этом выпуске компонента нет"), &json!(["reset", "uninstall"])), "{r}");
+        assert_eq!((&r["state"], &r["reason"], &r["actions"]), (&json!("outdated"), &json!({"code": "not_in_release", "message": "в этом выпуске компонента нет"}), &json!(["reset", "uninstall"])), "{r}");
     }
     assert_eq!((&pp["state"], pp.get("reason"), &pp["actions"]), (&json!("outdated"), None, &json!(["reset", "install", "uninstall"])), "{pp}");
     // Файлы страниц — всех, кроме `outdated` (panel B2). Мутация: отдавать и их → красный.
@@ -64,7 +64,7 @@ async fn modules_list_third_party_rows() {
     let m = x.registry(reg);
     m.sync().await;
     let (_, v) = x.call("GET", "/api/modules", None).await;
-    let rows: Vec<Value> = v.as_array().unwrap().iter().map(|r| json!([r["name"], r["source"], r["state"], r["version"], r["reason"]])).collect();
+    let rows: Vec<Value> = v.as_array().unwrap().iter().map(|r| json!([r["name"], r["source"], r["state"], r["version"], r["reason"]["message"]])).collect();
     let want = [
         json!(["x-bad", "thirdParty", "failed", null, "файлы компонента повреждены: x"]),
         json!(["x-foo", "thirdParty", "starting", "0.4.1", null]),
@@ -78,7 +78,7 @@ async fn modules_list_third_party_rows() {
     // Что не прочитано, не выдумано: название — имя, версии нет.
     let bare = json!({
         "name": "x-two", "source": "thirdParty", "title": {"ru": "x-two", "en": "x-two"}, "description": {"ru": "", "en": ""},
-        "state": "outdated", "reason": "нужна версия компонента для контракта 1", "actions": ["install", "uninstall"], "hookless": true, "menu": [], "ui": {"routes": []}
+        "state": "outdated", "reason": {"code": "wrong_contract", "message": "нужна версия компонента для контракта 1", "details": {"contract": 1}}, "actions": ["install", "uninstall"], "hookless": true, "menu": [], "ui": {"routes": []}
     });
     assert_eq!(v[4], bare);
     m.shutdown().await;
@@ -156,7 +156,7 @@ async fn modules_list_outdated_with_unread_catalog() {
     let m = x.modules(vec![old]);
     until(&mut tap, &m, "oo", ModuleState::Outdated).await;
     let (_, v) = x.call("GET", "/api/modules", None).await;
-    assert_eq!((&v[0]["state"], &v[0]["reason"]), (&json!("outdated"), &json!("каталог выпуска не прочитан")), "{v}");
+    assert_eq!((&v[0]["state"], &v[0]["reason"]), (&json!("outdated"), &json!({"code": "catalog_unread", "message": "каталог выпуска не прочитан"})), "{v}");
     m.shutdown().await;
 }
 

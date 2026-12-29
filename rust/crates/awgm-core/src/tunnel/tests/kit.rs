@@ -12,7 +12,7 @@ use crate::data::CoreData;
 use crate::ndms::firmware::Release;
 use crate::ndms::save::SAVE_AFTER_REMOVAL;
 use crate::sys::exec::{Recorder, Reply as Run};
-use crate::sys::wgnl::FakeWg;
+use awgm_net::wgnl::FakeWg;
 use crate::testutil::{FakeNdms, Reply, TmpDir};
 use crate::tunnel::link::Link;
 use crate::tunnel::record::{self, InterfaceEdit, RecordError, Tunnel, TunnelCreate, TunnelEdit, TunnelId};

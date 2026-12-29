@@ -360,9 +360,15 @@ impl SnapshotDir {
             .cloned()
     }
 
-    pub fn into_targets_snapshot(self) -> TargetsSnapshot {
+    /// `searching` — туннелю ищется сервер, и поиск показывают.
+    pub(crate) fn into_targets_snapshot(self, searching: impl Fn(&str) -> bool) -> TargetsSnapshot {
+        let of = |(t, tunnel): (&Tunnel, TunnelRef)| {
+            let status = Status::of(t, searching(&tunnel.id));
+            Target { tunnel, status }
+        };
+        let targets = self.raw.iter().zip(self.tunnels).map(of).collect();
         warp::list_targets(
-            self.tunnels,
+            targets,
             self.sources,
             &self.used_ipv4,
             self.wan_routes,

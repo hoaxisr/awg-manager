@@ -53,7 +53,7 @@ describe('стор прокси', () => {
 		const store = await open();
 		h.get.mockClear();
 		await store.restart('a');
-		expect(h.post).toHaveBeenCalledExactlyOnceWith('/tunnels/a/restart');
+		expect(h.post.mock.calls.filter(([p]) => p !== '/tunnels/preview')).toEqual([['/tunnels/a/restart']]);
 		expect(h.get).toHaveBeenCalledWith('/tunnels');
 	});
 
@@ -61,7 +61,7 @@ describe('стор прокси', () => {
 	it('reads the memory only of a running bypass and survives its refusal', async () => {
 		states = [live('a'), live('b', { desyncKeys: 2 }), live('c', { desyncKeys: 0, status: 'off' })];
 		const store = await open();
-		expect(store.missed).toEqual({ b: 1 });
+		expect(store.desync).toEqual({ b: [{ key: 'x', wins: 0 }] });
 		expect(h.get.mock.calls.flat().filter((p) => String(p).includes('desync'))).toEqual(['/tunnels/b/desync?all=1']);
 		const answer = h.get.getMockImplementation()!;
 		h.get.mockImplementation(async (path: string) => {
@@ -69,8 +69,34 @@ describe('стор прокси', () => {
 			return answer(path);
 		});
 		await store.load();
-		expect(store.missed).toEqual({ b: 0 });
+		expect(store.desync).toEqual({ b: [] });
 		expect(store.states).toHaveLength(3);
+	});
+
+	// Мутации: спрашивать узлы у обхода; не читать замеры.
+	it('reads the measured nodes of every tunnel with nodes', async () => {
+		server = [...server, tunnel('b', { desync: true })];
+		h.post.mockResolvedValue({ nodes: [{ key: 'k', name: 'NL', speed: { down: 5, up: 1 } }] });
+		const store = await open();
+		expect(h.post).toHaveBeenCalledExactlyOnceWith('/tunnels/preview', { tunnel: server[0] });
+		expect(store.previews.a[0].speed?.down).toBe(5);
+	});
+
+	// Мутации: проверять не тот туннель; не говорить, что идёт.
+	it('checks nodes and clears a bypass by id, and reads again', async () => {
+		h.post.mockResolvedValue({ nodes: [] });
+		const store = await open();
+		h.post.mockClear();
+		let done!: () => void;
+		h.post.mockImplementationOnce(() => new Promise((r) => (done = () => r({ nodes: [] }))));
+		const probing = store.probe('a');
+		expect([...store.pending]).toEqual(['probe:a']);
+		done();
+		await probing;
+		expect(h.post).toHaveBeenCalledWith('/tunnels/probe', { id: 'a', keys: undefined });
+		expect(store.pending.size).toBe(0);
+		await store.clear('b');
+		expect(h.post).toHaveBeenCalledWith('/tunnels/b/desync/clear');
 	});
 
 	// Мутация: снять подписку на изменения.

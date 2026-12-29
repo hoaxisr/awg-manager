@@ -125,7 +125,10 @@ impl Owner {
         }
         if let Some(s) = r.stop {
             match s.why {
-                Why::Deadline => self.failed(format!("не готов за {} с", READY_BOUND.as_secs())),
+                Why::Deadline => {
+                    let s = READY_BOUND.as_secs();
+                    self.failed(Reason::new(ReasonCode::NotReady, format!("не готов за {s} с")).with(json!({ "seconds": s })));
+                }
                 Why::User | Why::Shutdown => self.set(ModuleState::Stopped, None),
             }
             for a in s.acks {
@@ -139,11 +142,11 @@ impl Owner {
             self.set(ModuleState::Stopped, None);
         } else if is(exit::CONFIG) {
             let why = self.last_e.take().unwrap_or_else(|| format!("код {}", exit::CONFIG));
-            self.failed(why);
+            self.failed(Reason::new(ReasonCode::Refused, why));
         } else if is(exit::BLOCKED) {
             // В10: без `/blocked` ждать нечего.
             match r.blocked {
-                None => self.failed(format!("код {} без /blocked", exit::BLOCKED)),
+                None => self.failed(Reason::new(ReasonCode::BlockedUnnamed, format!("код {} без /blocked", exit::BLOCKED))),
                 Some((dep, Some(by))) => self.launch_met(dep, by),
                 Some((dep, None)) => {
                     self.wait = Some(Wait::Blocked(dep));
@@ -152,13 +155,13 @@ impl Owner {
             }
         } else if is(exit::CORE_GONE) {
             // В10: при живом ядре — сбой модуля, перезапуск его не лечит.
-            self.failed("компонент потерял поток событий");
+            self.failed(Reason::new(ReasonCode::EventsLost, "компонент потерял поток событий"));
         } else {
-            let how = ended(status);
+            let how = Reason::ended(status);
             if r.ready {
                 // Один немедленный перезапуск; новый запуск — без `ready`.
-                log::warn(format_args!("модуль {}: упал после готовности ({how}), перезапуск", self.name()));
-                self.launch_after(Some(&how));
+                log::warn(format_args!("модуль {}: упал после готовности ({}), перезапуск", self.name(), how.message));
+                self.launch_after(Some(&how.message));
             } else {
                 self.failed(how);
             }

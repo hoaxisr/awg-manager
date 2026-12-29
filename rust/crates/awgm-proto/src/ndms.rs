@@ -1,5 +1,7 @@
 //! Типы ручек NDMS на `core.sock` (MODULES.md §1 «NDMS») и метка владельца интерфейса модуля.
 
+pub mod peer;
+
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -73,6 +75,25 @@ pub struct CreatedIface {
     pub kernel: String,
 }
 
+/// Тело `PUT /ndms/interfaces/{id}/description`: текст без метки — метку ядро сохраняет свою.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DescribeIface {
+    pub description: String,
+}
+
+/// Ответ `GET /ndms/interfaces/{id}/egress`: что стоит у своего интерфейса в `ip nat`,
+/// `ip static` и `ip hotspot policy`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Egress {
+    pub nat: bool,
+    /// Выходы, на которые стоит static NAT.
+    pub r#static: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub policy: Option<String>,
+}
+
 /// Пара «откуда — куда» списка доступа интерфейса: IPv4 CIDR без битов узла.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -100,6 +121,9 @@ pub struct IfaceOut {
     pub conf: String,
     pub address: String,
     pub kernel: Option<String>,
+    /// На интерфейсе стоит `ip global`: выход в интернет.
+    #[serde(default)]
+    pub global: bool,
 }
 
 /// Ключи, значения которых маскируются в журнале ядра (MODULES.md §8).
@@ -202,10 +226,11 @@ mod tests {
             conf: "running".into(),
             address: String::new(),
             kernel: None,
+            global: false,
         };
         assert_eq!(
             serde_json::to_value(&o).unwrap(),
-            json!({"id":"Wireguard2","type":"Wireguard","description":"","state":"up","linkUp":true,"conf":"running","address":"","kernel":null})
+            json!({"id":"Wireguard2","type":"Wireguard","description":"","state":"up","linkUp":true,"conf":"running","address":"","kernel":null,"global":false})
         );
     }
 }

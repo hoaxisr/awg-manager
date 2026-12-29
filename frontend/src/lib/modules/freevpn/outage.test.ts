@@ -2,17 +2,22 @@ import { describe, expect, it } from 'vitest';
 import { m } from '$lib/i18n';
 import type { AutoswapRow, TunnelCheck } from './api';
 import { outage, serverAge } from './outage';
-import { NOW, auto, check, down, row } from './rows.test-helper';
+import { NOW, auto, check, down, row, status } from './rows.test-helper';
 
-const noLink = (c: TunnelCheck, a: AutoswapRow | null = auto()) => outage(row({ status: 'noLink', check: c, auto: a }), 'ru');
-const swapping = (c: TunnelCheck) => outage(row({ status: 'swapping', check: c, auto: auto({ phase: 'running' }) }), 'ru');
+const noLink = (c: TunnelCheck, a: AutoswapRow | null = auto()) => outage(row({ status: status('no_link'), check: c, auto: a }), 'ru');
+const swapping = (c: TunnelCheck) => outage(row({ status: status('swapping'), check: c, auto: auto({ phase: 'running' }) }), 'ru');
 const failed = (cause: 'skipped_place' | 'not_warp') =>
 	down({ last: { at: NOW, ok: false, latencyMs: 41, colo: 'DME', cause } });
 
 describe('outage', () => {
+	it('a server that has answered is not told silent while its status is re-read', () => {
+		for (const c of [check(), down({ fails: 0, last: check().last })]) expect(noLink(c)).toBeNull();
+		for (const code of ['moved', 'not_warp'] as const) expect(outage(row({ status: status(code), check: down() }), 'ru')).not.toBeNull();
+	});
+
 	it('is silent while the server passes checks', () => {
 		expect(outage(row(), 'ru')).toBeNull();
-		expect(outage(row({ status: 'checking', check: check({ state: 'waiting', last: undefined }) }), 'ru')).toBeNull();
+		expect(outage(row({ status: status('checking'), check: check({ state: 'waiting', last: undefined }) }), 'ru')).toBeNull();
 	});
 
 	it('down shows no link with its cause', () => {
@@ -114,7 +119,7 @@ describe('outage', () => {
 describe('a search being stopped', () => {
 	it('is not called a search', () => {
 		for (const c of [down(), check({ state: 'waiting', last: undefined })]) {
-			expect(outage(row({ status: 'swapping', check: c, auto: auto({ enabled: false, phase: 'running' }) }), 'ru')).toEqual({ title: 'Останавливаем поиск.', text: '' });
+			expect(outage(row({ status: status('swapping'), check: c, auto: auto({ enabled: false, phase: 'running' }) }), 'ru')).toEqual({ title: 'Останавливаем поиск.', text: '' });
 		}
 	});
 });
@@ -125,7 +130,7 @@ describe('texts of a row', () => {
 		expect(serverAge(row({ auto: since }))).toBe('работает 2 часа');
 		expect(serverAge(row())).toBe('');
 		expect(serverAge(row({ auto: since, check: check({ state: 'failing', fails: 1 }) }))).toBe('');
-		expect(serverAge(row({ auto: since, status: 'noLink', check: down() }))).toBe('');
+		expect(serverAge(row({ auto: since, status: status('no_link'), check: down() }))).toBe('');
 		// Часы роутера перевели назад.
 		expect(serverAge(row({ auto: auto({ since: NOW + 60 }) }))).toBe('');
 	});

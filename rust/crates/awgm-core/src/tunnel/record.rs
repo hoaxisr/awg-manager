@@ -11,12 +11,10 @@ use awgm_proto::check::{CheckEdit, CheckMethod, CheckSettings};
 use awgm_proto::name::ModuleName;
 pub use awgm_proto::tunnel::{AwgParams, Backend, TunnelId, WanRef};
 use serde::{Deserialize, Serialize};
-use x25519_dalek::{PublicKey, StaticSecret};
 
 use super::link::Link;
 use super::probe::{DEFAULT_URL, effective_url};
 use crate::data::CoreData;
-use crate::ndms::forms;
 
 mod edit;
 mod validate;
@@ -24,7 +22,7 @@ mod validate;
 pub use edit::{EnabledProof, create, disable_external, edit, enable_external, enabled_proof, remove, set_enabled};
 pub(in crate::tunnel) use edit::{release, set_creating, set_dns, set_endpoint_route, set_link, set_stale, set_working};
 pub use validate::public_key;
-pub(in crate::tunnel) use validate::{is_check_url, is_endpoint, is_keepalive, is_key, is_prefix, is_server};
+pub(in crate::tunnel) use validate::{is_check_url, is_endpoint, is_keepalive, is_prefix, is_server};
 
 /// Длиннее NDMS не примет описание (tunnels B2).
 const NAME_MAX: usize = 256;

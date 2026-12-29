@@ -89,7 +89,7 @@ async fn start_queued_before_shutdown_starts_nothing() {
 async fn requires_sees_adopted_peer() {
     let mut x = mx(|d| vec![edit(module(d, "bb", UP_SLEEP), |m| m.requires.modules = req("aa"))]).await;
     x.expect("bb", Failed).await;
-    assert_eq!(x.reason("bb"), "нет компонента aa");
+    assert_eq!((x.reason("bb").as_str(), x.code("bb")), ("нет компонента aa", (ReasonCode::ModuleMissing, json!({ "module": "aa" }))));
     let i = module(&x.d, "aa", UP_SLEEP);
     x.adopt(i).unwrap();
     x.expect("aa", Starting).await;
@@ -154,7 +154,7 @@ async fn broken_entry_listed_failed() {
     assert_eq!(x.m.adopt(bad()), Err(ActionError::Conflict(Failed)));
     assert_eq!(crate::log::take_lines(), ["E модуль aa: файлы компонента повреждены: x"]);
     let i = x.info("aa");
-    assert_eq!((i.state, i.reason.as_deref(), i.startable), (Failed, Some("файлы компонента повреждены: x"), false));
+    assert_eq!((i.state, x.reason("aa").as_str(), i.startable), (Failed, "файлы компонента повреждены: x", false));
     assert!(i.manifest.is_none() && x.m.manifest("aa").is_none());
     for r in [x.m.start("aa").await, x.m.stop("aa").await, x.m.reset("aa").await] {
         assert_eq!(r, Err(ActionError::Conflict(Failed)));

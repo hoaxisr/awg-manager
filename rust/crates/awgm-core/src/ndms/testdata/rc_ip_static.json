@@ -1,0 +1,14 @@
+[
+ {
+  "interface": "Wireguard5",
+  "to-interface": "PPPoE0",
+  "index": "d6f7b91574bbeb043718506c2ed97cdf",
+  "comment": ""
+ },
+ {
+  "interface": "Bridge0",
+  "to-interface": "ISP",
+  "index": "0",
+  "comment": ""
+ }
+]

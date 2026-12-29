@@ -73,7 +73,7 @@ pub struct ModuleInfo {
     pub version: Option<String>,
     pub source: Source,
     pub state: ModuleState,
-    pub reason: Option<String>,
+    pub reason: Option<Reason>,
     pub waiting_for: Option<Dep>,
     pub stderr_tail: Vec<String>,
     /// «Запустить» применимо (F3): `stopped`/`failed` и ожидание по `/blocked`; ожидание

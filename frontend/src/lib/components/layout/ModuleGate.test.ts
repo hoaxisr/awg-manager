@@ -91,7 +91,7 @@ describe('module_gate_rows', () => {
 		['waiting', { state: 'waiting', actions: ['stop', 'reset'], waitingFor: { kind: 'module', id: 'hello' } }, () => 'Ждёт: Заметка', ['Остановить', 'Сбросить настройки'], []],
 		['failed', { state: 'failed', actions: ['start', 'install'] }, m.components_state_failed, ['Запустить', 'Переустановить'], ['Запустить']],
 		['outdated, есть в выпуске', { state: 'outdated', actions: ['install', 'uninstall'] }, m.components_state_outdated, ['Обновить', 'Удалить'], ['Обновить']],
-		['outdated, нет в выпуске', { state: 'outdated', actions: ['uninstall'], reason: 'в этом выпуске компонента нет' }, () => 'В этом выпуске компонента нет', ['Удалить'], []],
+		['outdated, нет в выпуске', { state: 'outdated', actions: ['uninstall'], reason: { code: 'not_in_release', message: 'в этом выпуске компонента нет' } }, () => 'В этом выпуске компонента нет', ['Удалить'], []],
 	])('%s', async (_, over, said, labels, main) => {
 		await show([hello(over)]);
 		expect(screen.getByRole('heading', { name: 'Заметка' })).toBeTruthy();
@@ -186,11 +186,11 @@ describe('чего ждёт', () => {
 });
 
 it('журнал под раскрытием, причина повреждённых файлов — тоже', async () => {
-	await show([hello({ state: 'failed', reason: 'файлы повреждены: x', hookless: true, stderrTail: ['раз', 'два'] })]);
+	await show([hello({ state: 'failed', reason: { code: 'files_damaged', message: 'файлы повреждены: x' }, hookless: true, stderrTail: ['раз', 'два'] })]);
 	expect(status()).toBe(m.components_state_broken());
 	const folded = Array.from(document.querySelectorAll('details'), (d) => [d.open, d.textContent!.replace(/\s+/g, ' ').trim()]);
 	expect(folded).toEqual([
-		[false, 'ПодробностиФайлы повреждены: x'],
+		[false, 'Подробностифайлы повреждены: x'],
 		[false, 'Последние строки вывода раз два'],
 	]);
 });

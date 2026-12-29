@@ -60,10 +60,9 @@ async fn recount(core: &Core, last: &mut Option<usize>) {
 mod tests {
     use super::*;
     use awgm_devkit::rig::{Rig, mtime};
-    use awgm_devkit::wired::{foreign_core, refuses_bad_data, wired};
+    use awgm_devkit::wired::{foreign_core, manifest, refuses_bad_data, wired};
     use awgm_proto::events::{CoreEvent, HookName};
-    use awgm_proto::manifest::{Capability, Manifest, stamp};
-    use awgm_proto::VERSION;
+    use awgm_proto::manifest::Capability;
     use serde_json::{Value, json};
     use std::os::unix::fs::PermissionsExt;
     use tokio::sync::mpsc;
@@ -241,9 +240,7 @@ mod tests {
     #[test]
     fn hello_manifest_is_valid_and_matches_code() {
         let src = include_bytes!("../manifest.json");
-        let m = Manifest::parse(&stamp(src, VERSION).unwrap()).unwrap();
-        assert_eq!(m.name.as_str(), NAME);
-        assert_eq!(m.bin, env!("CARGO_PKG_NAME"));
+        let m = manifest(src, NAME, env!("CARGO_PKG_NAME"));
         assert_eq!(m.resources, [api::RESOURCE, api::card::RESOURCE]);
         assert_eq!(m.capabilities, [Capability::TunnelsRead]);
         assert_eq!(m.schema, data::HELLO_SCHEMA);

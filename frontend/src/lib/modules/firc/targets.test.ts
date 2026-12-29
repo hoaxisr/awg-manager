@@ -27,7 +27,7 @@ describe('цель группы', () => {
 		['on backup', group('a', { interface: ['nwg1', 'nwg0'], active: 'nwg0', interfaces: [{ name: 'nwg1', state: 'dead' }] }), { dot: 'warning', title: 'Нидерланды', note: m.m_firc_backup_dead({ name: 'Германия' }), warn: true }],
 		['back not yet', group('a', { interface: ['nwg1', 'nwg0'], active: 'nwg0', interfaces: [{ name: 'nwg1', state: 'alive' }] }), { note: m.m_firc_backup() }],
 		['subscription', group('a', { interface: 'tunvless0' }), { dot: 'success', title: 'Подписка', note: m.m_firc_proxy_nodes({ count: 2, total: 14 }) }],
-		['desync', group('a', { interface: 'tunvless1' }), { title: 'Обход без сервера', note: m.m_firc_proxy_note() }],
+		['desync', group('a', { interface: 'tunvless1' }), { title: 'Обход без сервера', note: m.m_firc_kind_desync() }],
 		['off', group('a', { interface: ['nwg1', 'nwg0'], enable: false, live: false, liveReason: 'disabled' }), { dot: 'muted', title: 'Германия', note: m.m_firc_group_off() }],
 		['off block', group('a', { interface: 'block', enable: false }), { note: m.m_firc_group_off() }],
 		['tunnel down', group('a', { live: false, liveReason: 'tunnel-down' }), { dot: 'error', note: m.m_firc_live_no_interface(), warn: true }],

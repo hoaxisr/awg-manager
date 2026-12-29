@@ -3,7 +3,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
 import { tick } from 'svelte';
 import type { CoreTunnel, Rule } from './api';
-import { model, rule } from './fixtures.test-helper';
+import { model, proxy, rule } from './fixtures.test-helper';
+import { withProxies } from './targets';
 
 vi.mock('$app/stores', async () => {
 	const { readable } = await import('svelte/store');
@@ -47,8 +48,8 @@ describe('shoes rule editor', () => {
 	// Мутация: выбранного прокси нет среди вариантов → красный.
 	it('a rule that goes through a proxy says so and keeps it', async () => {
 		const own = { ...R, target: { proxy: 'p1' } };
-		const { ondone } = show(own);
-		expect(screen.getByLabelText('Направление')).toHaveTextContent('p1');
+		const { ondone } = show(own, { tunnels: withProxies([], [proxy({ title: 'Дальний' })]) });
+		expect(screen.getByLabelText('Направление')).toHaveTextContent('Дальний');
 		await fireEvent.click(done());
 		expect(ondone.mock.calls).toEqual([[own]]);
 	});

@@ -30,7 +30,7 @@ describe('barView', () => {
 			{ on: true, locked: true, readonly: false, badge: { state: 'off', text: m.m_firc_op_restart() } },
 		],
 		['служба отвечает', user, true, { on: true, locked: true, readonly: true, badge: { state: 'ok', text: m.m_firc_state_working() } }],
-		['служба молчит', user, false, { on: false, locked: true, readonly: true, badge: { state: 'err', text: m.m_firc_state_silent() } }],
+		['служба молчит', user, false, { on: false, locked: true, readonly: true, stopped: true }],
 		['службу не спрашивали', user, null, { on: false, locked: true, readonly: true }],
 	] as const)('%s', (_, status, answers, view) => {
 		expect(barView(status, answers)).toEqual(view);

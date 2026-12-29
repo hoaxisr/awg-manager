@@ -13,6 +13,7 @@ const TEXTS: Record<string, () => string> = {
 	'firc.launch_failed': m.m_firc_error_launch,
 	'firc.stop_failed': m.m_firc_error_stop,
 	'firc.up_to_date': m.m_firc_up_to_date,
+	'firc.not_queued': m.m_firc_not_queued,
 };
 
 /** Ответа не было: оборвалась сеть или его подменил промежуточный сервер. Чем кончилось дело, он не говорит. */
@@ -22,7 +23,14 @@ export const isLost = (e: unknown) => !(e instanceof ApiError) || e.code === 'ba
 const SILENT = ['auth_required', 'session_expired'];
 
 /** В адресе списка или подписки бывает личный ключ: в текст ошибки он не идёт. */
-export const withoutUrls = (text: string) => text.replace(/\b[a-z][a-z0-9+.-]*:\/\/[^\s"'<>]+/gi, '…');
+export const withoutUrls = (text: string) => text.replace(/\b[a-z][a-z0-9+.-]*:\/\/[^\s"'<>]+/gi, (url) => `…${closing(url)}`);
+
+/** Скобка фразы, прилипшая к адресу: закрывающая без пары в самом адресе, с точкой или запятой за ней. */
+function closing(url: string): string {
+	const extra = url.split(')').length - url.split('(').length;
+	const tail = /(\)[.,:;]*)*$/.exec(url)![0].match(/\)[.,:;]*/g) ?? [];
+	return extra > 0 ? tail.slice(-extra).join('') : '';
+}
 
 export interface ErrorView {
 	text: string;
@@ -45,7 +53,7 @@ export function errorView(e: unknown): ErrorView | null {
 	// Имя уже в начале фразы — вторым разом после причины оно лишнее.
 	const reason = reasonOf(said.code, said.arg === name ? '' : said.arg) ?? (TEXTS[e.code] ?? m.m_firc_error_other)();
 	const text = name ? m.m_firc_way_refused({ name, reason }) : reason;
-	return { text, details, tone: e.code === 'firc.up_to_date' ? 'info' : 'error' };
+	return { text, details, tone: e.code === 'firc.up_to_date' || e.code === 'firc.not_queued' ? 'info' : 'error' };
 }
 
 /** Поле, которое назвал `fircd` в отказе: `check`, `rules[2].answer`; `null` — отказ не о поле. */

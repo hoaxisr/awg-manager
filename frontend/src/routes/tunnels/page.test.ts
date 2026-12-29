@@ -134,7 +134,7 @@ describe('список туннелей', () => {
 		render(Page);
 		await openMenu('WARP');
 		await fireEvent.click(screen.getByRole('menuitem', { name: 'Измерить скорость' }));
-		expect(screen.getByRole('dialog', { name: 'Скорость через «WARP»' })).toBeTruthy();
+		expect(screen.getByRole('dialog', { name: 'Скорость: WARP' })).toBeTruthy();
 		await fireEvent.click(screen.getAllByRole('button', { name: 'Закрыть' })[0]);
 		expect(screen.queryByRole('dialog')).toBeNull();
 	});

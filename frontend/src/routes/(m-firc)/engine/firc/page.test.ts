@@ -168,6 +168,17 @@ describe('страница маршрутизации FIRC', () => {
 		expect(h.adopt).toHaveBeenCalledOnce();
 	});
 
+	// Мутации: назвать остановленную службу «Выключена» или «Не отвечает»; не сказать, как запустить.
+	it('says that a silent standalone service is stopped', async () => {
+		h.get.mockRejectedValue(new Error('refused'));
+		await open(fircStatus({ owner: 'user', running: false }));
+		expect(screen.getByText(m.m_firc_state_stopped())).toBeInTheDocument();
+		expect(screen.getByText(m.m_firc_stopped_title())).toBeInTheDocument();
+		expect(screen.getByText('/opt/etc/init.d/S99firc start')).toBeInTheDocument();
+		expect(screen.queryByText(m.m_firc_own_title())).toBeNull();
+		expect(screen.queryByText(m.m_firc_state_off())).toBeNull();
+	});
+
 	// Мутация: возвращать службе без вопроса.
 	it('returns to the service only after confirmation', async () => {
 		await open();

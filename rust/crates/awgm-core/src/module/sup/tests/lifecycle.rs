@@ -109,13 +109,17 @@ exit "$c""#;
     x.expect("hello", Starting).await;
     x.expect("hello", Stopped).await;
     assert_eq!(x.count("hello"), 1);
-    let cases = [("78", "порт 443 занят"), ("69", "код 69 без /blocked"), ("75", "компонент потерял поток событий")];
-    for (n, (code, reason)) in cases.into_iter().enumerate() {
+    let cases = [
+        ("78", "порт 443 занят", ReasonCode::Refused),
+        ("69", "код 69 без /blocked", ReasonCode::BlockedUnnamed),
+        ("75", "компонент потерял поток событий", ReasonCode::EventsLost),
+    ];
+    for (n, (code, reason, why)) in cases.into_iter().enumerate() {
         std::fs::write(x.d.join("hello/code"), code).unwrap();
         x.m.start("hello").await.unwrap();
         x.expect("hello", Starting).await;
         x.expect("hello", Failed).await;
-        assert_eq!(x.reason("hello"), reason);
+        assert_eq!((x.reason("hello").as_str(), x.code("hello").0), (reason, why));
         assert_eq!(x.count("hello"), n + 2, "{code}: второй запуск");
     }
     x.fin().await;
@@ -133,7 +137,7 @@ async fn module_crash_after_ready_restarts_once() {
     assert_eq!(x.count("hello"), 2);
     kill(p2, libc::SIGKILL);
     x.expect("hello", Failed).await;
-    assert_eq!(x.reason("hello"), "сигнал 9");
+    assert_eq!((x.reason("hello").as_str(), x.code("hello")), ("сигнал 9", (ReasonCode::Killed, json!({ "signal": 9 }))));
     assert_eq!(x.count("hello"), 2);
     // `ready` нового запуска возвращает кредит.
     x.m.start("hello").await.unwrap();
@@ -151,7 +155,7 @@ async fn module_crash_before_ready_fails() {
     let mut x = mx(|d| vec![module(d, "hello", "exit 1")]).await;
     x.expect("hello", Starting).await;
     x.expect("hello", Failed).await;
-    assert_eq!(x.reason("hello"), "код 1");
+    assert_eq!((x.reason("hello").as_str(), x.code("hello")), ("код 1", (ReasonCode::Exited, json!({ "code": 1 }))));
     assert_eq!(x.count("hello"), 1);
     x.fin().await;
 }
@@ -172,7 +176,7 @@ async fn module_ready_bound_60s() {
     tokio::time::advance(Duration::from_millis(1)).await;
     x.expect("hello", Failed).await;
     assert_eq!(t0.elapsed(), READY_BOUND);
-    assert_eq!(x.reason("hello"), "не готов за 60 с");
+    assert_eq!((x.reason("hello").as_str(), x.code("hello")), ("не готов за 60 с", (ReasonCode::NotReady, json!({ "seconds": 60 }))));
     assert!(!alive(pid));
     drop(h);
     x.fin().await;

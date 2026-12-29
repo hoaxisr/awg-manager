@@ -24,7 +24,7 @@
 
 <EngineBar
 	on={view.on}
-	title={view.on ? m.m_firc_state_on() : m.m_firc_state_off()}
+	title={view.stopped ? m.m_firc_state_stopped() : view.on ? m.m_firc_state_on() : m.m_firc_state_off()}
 	label={m.m_firc_toggle()}
 	badge={view.badge}
 	{busy}

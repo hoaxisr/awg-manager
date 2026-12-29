@@ -15,4 +15,9 @@ impl Book {
             "idle"
         }
     }
+
+    /// Поиск идёт, и его показывают.
+    pub(crate) fn searching(&self, id: &str) -> bool {
+        self.phase(id) == "running"
+    }
 }

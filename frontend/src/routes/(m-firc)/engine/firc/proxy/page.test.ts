@@ -8,11 +8,11 @@ import { m } from '$lib/i18n';
 import type { FircStatus } from '$lib/modules/firc';
 import { fircStatus, group, live, node, tunnel } from '$lib/modules/firc/fixtures.test-helper';
 
-const h = vi.hoisted(() => ({ getStatus: vi.fn(), get: vi.fn(), put: vi.fn() }));
+const h = vi.hoisted(() => ({ getStatus: vi.fn(), get: vi.fn(), put: vi.fn(), post: vi.fn() }));
 vi.mock('$lib/modules/firc/api', async (orig) => ({
 	...(await orig<typeof import('$lib/modules/firc/api')>()),
 	getStatus: h.getStatus,
-	v1: { get: h.get, put: h.put },
+	v1: { get: h.get, put: h.put, post: h.post },
 }));
 vi.mock('$lib/api/tunnels', () => ({
 	list: async () => [],
@@ -36,6 +36,9 @@ async function open(status: FircStatus, tunnels = SERVER) {
 		if (path === '/tunnels/state') return { tunnels: [live('s', { nodes: [node('NL-3', 'active')] })] };
 		return { groups: [group('g', { name: 'Россия', interface: 'tunvless0' })], interfaces: [] };
 	});
+	h.post.mockImplementation(async (path: string) =>
+		path === '/tunnels/preview' ? { nodes: [{ key: 'NL-3', name: 'NL-3' }] } : {},
+	);
 	render(Page);
 	for (let i = 0; i < 30; i++) await tick();
 }
@@ -54,6 +57,7 @@ describe('страница прокси FIRC', () => {
 	it('shows the proxies with their nodes and groups, never the address', async () => {
 		await open(fircStatus());
 		expect(screen.getByRole('article', { name: 'Подписка' })).toHaveTextContent('NL-3');
+		expect(screen.getByRole('link', { name: 'Подписка' })).toHaveAttribute('href', '/engine/firc/proxy/s');
 		expect(screen.getByRole('link', { name: 'Россия' })).toHaveAttribute('href', '/engine/firc/groups/g');
 		expect(document.body.innerHTML).not.toContain('SECRET');
 		expect(button(m.m_firc_proxy_add())).toBeEnabled();
@@ -88,6 +92,18 @@ describe('страница прокси FIRC', () => {
 		expect(screen.queryByRole('button', { name: m.m_firc_proxy_add() })).toBeNull();
 		expect(screen.queryByRole('button', { name: m.m_proxy_menu({ name: 'Подписка' }) })).toBeNull();
 		expect(screen.getByRole('checkbox', { name: m.m_proxy_toggle({ name: 'Подписка' }) })).toBeDisabled();
+	});
+
+	// Мутация: перезапускать из меню сразу.
+	it('restarts a proxy only after consent', async () => {
+		await open(fircStatus());
+		await menu();
+		await fireEvent.click(screen.getByRole('menuitem', { name: m.m_proxy_restart() }));
+		expect(screen.getByRole('dialog', { name: m.m_firc_restart_title() })).toHaveTextContent(m.m_firc_restart_text());
+		expect(h.post).not.toHaveBeenCalledWith('/tunnels/s/restart');
+		await fireEvent.click(button(m.m_proxy_restart()));
+		await settle();
+		expect(h.post).toHaveBeenCalledWith('/tunnels/s/restart');
 	});
 
 	// Мутации: удалять без вопроса; не называть группы.
@@ -130,5 +146,38 @@ describe('страница прокси FIRC', () => {
 		await open(fircStatus(), Array.from({ length: 16 }, (_, i) => tunnel(`t${i}`)));
 		expect(button(m.m_firc_desync_add())).toBeDisabled();
 		expect(button(m.m_firc_proxy_add())).toBeDisabled();
+	});
+
+	// Мутации: сбросить память без вопроса; не тому туннелю; ссылка на страницу обхода, которой нет.
+	it('checks nodes at once, clears a bypass only after a question', async () => {
+		await open(fircStatus(), [...SERVER, tunnel('b', { description: 'Обход', desync: true })]);
+		expect(screen.queryByRole('link', { name: 'Обход' })).toBeNull();
+		await fireEvent.click(button(m.m_proxy_probe_all()));
+		await settle();
+		expect(h.post).toHaveBeenCalledWith('/tunnels/probe', { id: 's', keys: undefined });
+		await fireEvent.click(button(m.m_firc_search_again()));
+		expect(h.post).not.toHaveBeenCalledWith('/tunnels/b/desync/clear');
+		await fireEvent.click(screen.getAllByRole('button', { name: m.m_firc_search_again() }).at(-1)!);
+		await settle();
+		expect(h.post).toHaveBeenCalledWith('/tunnels/b/desync/clear');
+	});
+
+	it('offers no actions to a standalone service and to a disabled proxy', async () => {
+		await open(fircStatus({ owner: 'user' }));
+		expect(screen.queryByRole('button', { name: m.m_proxy_probe_all() })).toBeNull();
+		cleanup();
+		await open(fircStatus(), [{ ...SERVER[0], enable: false }]);
+		expect(screen.queryByRole('button', { name: m.m_proxy_probe_all() })).toBeNull();
+		expect(screen.getByRole('article', { name: 'Подписка' })).toHaveTextContent(m.tunnel_state_off());
+		expect(screen.getByRole('article', { name: 'Подписка' })).not.toHaveTextContent('NL-3');
+	});
+
+	// Мутация: окно замера не открыть или дать узлы другого туннеля.
+	it('opens the speed window with the nodes of that proxy', async () => {
+		await open(fircStatus());
+		h.get.mockImplementation(async () => ({ iperf3: true }));
+		await fireEvent.click(button(m.m_proxy_measure()));
+		await settle();
+		expect(screen.getByRole('dialog')).toHaveTextContent('NL-3');
 	});
 });

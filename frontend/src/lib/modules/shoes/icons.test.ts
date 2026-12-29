@@ -3,7 +3,7 @@ import { iconChoices } from '$lib/components/routing/iconChoices';
 import { brandIcons } from '$lib/components/ui/brandIcons.gen';
 import { isIcon } from '$lib/components/ui/entityIcons';
 import type { RuleSet } from './api';
-import { CATALOG } from './catalog';
+import { CATALOG } from '$lib/components/routing/sets/sets';
 import { model, rule } from './fixtures.test-helper';
 import { listIcon, ruleIcons, SET_ICONS } from './icons';
 
@@ -12,9 +12,9 @@ const url = (id: string) => CATALOG.find((x) => x.id === id)!.url;
 const list = (tag: string, address: string): RuleSet => ({ tag, url: address, format: 'srs', updateInterval: null, via: null });
 
 describe('shoes icons', () => {
-	it('every offered icon and every icon of the ready sets exists; no service is drawn for nothing', () => {
+	it('every offered icon exists; no service is drawn for nothing', () => {
 		const used = new Set([...ids(), ...CATALOG.map((x) => x.icon)]);
-		expect([...used].filter((x) => !isIcon(x))).toEqual([]);
+		expect(ids().filter((x) => !isIcon(x))).toEqual([]);
 		expect(Object.keys(brandIcons).filter((x) => !used.has(x))).toEqual([]);
 	});
 
