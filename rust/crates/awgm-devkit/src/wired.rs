@@ -7,6 +7,7 @@ use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use awgm_proto::log::take_lines;
+use awgm_proto::manifest::{Manifest, stamp};
 use awgm_proto::{CONTRACT, HEADER_CORE_VERSION, VERSION, env as ev, exit};
 use serde_json::json;
 
@@ -173,4 +174,11 @@ pub async fn uninstall_is_idle(h: &Rig, bin: &str) {
     assert!(!h.sock().exists());
     assert_eq!(h.requests(), Vec::<String>::new());
     assert_eq!(std::fs::read_to_string(h.data()).unwrap(), "чужое");
+}
+
+/// Манифест крейта (`src`), как его увидит ядро: разбирается, имя — `name`, бинарь — пакет.
+pub fn manifest(src: &[u8], name: &str, package: &str) -> Manifest {
+    let m = Manifest::parse(&stamp(src, VERSION).expect("манифест")).expect("манифест годен");
+    assert_eq!((m.name.as_str(), m.bin.as_str()), (name, package));
+    m
 }

@@ -171,3 +171,80 @@ async fn coresock_ndms_reads() {
     let (s, v) = c.call("GET", "/ndms/rci/show/interface", "hello", Value::Null).await;
     assert_eq!((s, err(&v)), (400, "invalid_body"), "{v}");
 }
+
+// Выход в интернет — `ip global` из карты. Мутация: поле всегда `false` → красный.
+#[tokio::test]
+async fn coresock_ifaces_report_global() {
+    let f = FakeNdms::start(KN1810).await;
+    f.set_iface("Wireguard5", json!({"global": true}));
+    f.set_iface("Wireguard6", json!({"global": false}));
+    let c = cx_on(f, None, mods()).await;
+    let list = c.core("hello").ndms_interfaces().await.unwrap();
+    let global = |id: &str| list.iter().find(|i| i.id == id).unwrap().global;
+    assert_eq!((global("Wireguard5"), global("Wireguard6")), (true, false));
+}
+
+// Описание своего интерфейса: один POST с новым текстом и прежней меткой; чужой, отсутствующий
+// и негодный текст — без POST. Мутации: метка с другим `ownId`; не сверять владельца;
+// отсутствующий — писать; не проверять текст — красный.
+#[tokio::test]
+async fn coresock_describe_keeps_label() {
+    let f = FakeNdms::start(KN1810).await;
+    f.set_iface("Wireguard5", json!({"description": "старое [awgm:hello/srv-1]"}));
+    f.set_iface("Wireguard6", json!({"description": "чужое [awgm:other/srv-1]"}));
+    let c = cx_on(f, None, mods()).await;
+    let long = "x".repeat(DESCRIPTION_MAX);
+    for (id, text, want) in [
+        ("Wireguard6", "новое", (403, "not_owned")),
+        ("Wireguard9", "новое", (404, "not_found")),
+        ("Wireguard5", long.as_str(), (400, "invalid_body")),
+        ("Wireguard5", "a [awgm:other/x]", (400, "invalid_body")),
+        ("Wireguard5", "a\nb", (400, "invalid_body")),
+    ] {
+        let (s, v) = c.call("PUT", &format!("/ndms/interfaces/{id}/description"), "hello", json!({"description": text})).await;
+        assert_eq!((s, err(&v)), want, "{id} {text:?}: {v}");
+    }
+    assert_eq!(cmds(&c.f), Vec::<Value>::new());
+    c.core("hello").ndms_describe_iface("Wireguard5", "Дом").await.unwrap();
+    assert_eq!(cmds(&c.f), vec![forms::describe("Wireguard5", "Дом [awgm:hello/srv-1]")]);
+}
+
+// Фикстуры — с роутера (5.2.2), по одной чужой строке добавлено: в ответе только свои. Строк нет —
+// пусто; чужой и отсутствующий интерфейс — ни одного чтения настроек; отказ одного из трёх чтений —
+// отказ целиком. Мутации: не отбирать по интерфейсу; читать до сверки владельца; отказ чтения
+// принять за пустую ветвь — красный.
+#[tokio::test]
+async fn coresock_egress_only_own_rows() {
+    const RC: &str = "/rci/show/rc/ip/";
+    let f = FakeNdms::start(KN1810).await;
+    f.set_iface("Wireguard5", json!({"description": "[awgm:hello/srv-1]"}));
+    f.set_iface("Wireguard6", json!({"description": "[awgm:hello/srv-2]"}));
+    f.set_iface("Wireguard7", json!({"description": "[awgm:other/srv-1]"}));
+    let rows = [
+        ("nat", include_str!("../../ndms/testdata/rc_ip_nat.json")),
+        ("static", include_str!("../../ndms/testdata/rc_ip_static.json")),
+        ("hotspot", include_str!("../../ndms/testdata/rc_ip_hotspot.json")),
+    ];
+    for (branch, body) in rows {
+        f.get_rule(&format!("{RC}{branch}"), Reply::Raw(body));
+    }
+    let c = cx_on(f, None, mods()).await;
+    for (id, want) in [("Wireguard7", (403, "not_owned")), ("Wireguard9", (404, "not_found"))] {
+        let (s, v) = c.call("GET", &format!("/ndms/interfaces/{id}/egress"), "hello", Value::Null).await;
+        assert_eq!((s, err(&v)), want, "{v}");
+    }
+    assert_eq!(c.f.gets(RC), 0);
+    let core = c.core("hello");
+    let own = core.ndms_egress("Wireguard5").await.unwrap();
+    assert_eq!(serde_json::to_value(own).unwrap(), json!({"nat": true, "static": ["PPPoE0"], "policy": "Policy0"}));
+    let none = core.ndms_egress("Wireguard6").await.unwrap();
+    assert_eq!(serde_json::to_value(none).unwrap(), json!({"nat": false, "static": []}));
+    for branch in ["nat", "static", "hotspot"] {
+        c.f.clear_rules();
+        for (other, body) in rows {
+            c.f.get_rule(&format!("{RC}{other}"), if other == branch { Reply::Body("not json") } else { Reply::Raw(body) });
+        }
+        let (s, v) = c.call("GET", "/ndms/interfaces/Wireguard5/egress", "hello", Value::Null).await;
+        assert_eq!((s, err(&v)), (500, "internal"), "{branch}: {v}");
+    }
+}

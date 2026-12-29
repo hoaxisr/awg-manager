@@ -35,12 +35,13 @@ use awgm_proto::events::{CoreEvent, Dep, DepKind, ModuleState};
 use awgm_proto::manifest::Manifest;
 use awgm_proto::name::ModuleName;
 use awgm_proto::{CORE_SOCK_FILE, check_sock_len, env, exit, module_run_dir};
+use serde_json::json;
 use tokio::signal::unix::{Signal, SignalKind, signal};
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinSet;
 use tokio::time::{Instant, sleep_until, timeout};
 
-use super::{ActionError, Boot, Env, Found, HookError, Installed, NO_KMOD, Paths, Registry, Shared, Slot, lock, orphan, released, sock_path, wrong_contract};
+use super::{ActionError, Boot, Env, Found, HookError, Installed, NO_KMOD, Paths, Reason, ReasonCode, Registry, Shared, Slot, lock, orphan, released, sock_path, wrong_contract};
 use crate::bus::{Bus, Event};
 use crate::{log, sys::{flock, lines::Lines}};
 use crate::tunnel::record::TunnelId;
@@ -126,7 +127,7 @@ pub(crate) struct Owner {
     last_e: Option<String>,
     /// Прежний процесс, который не снялся: ожидание его конца и причина `failed` из-за него.
     gone: Option<oneshot::Receiver<()>>,
-    left: Option<String>,
+    left: Option<Reason>,
     closing: bool,
     #[cfg(test)]
     syncs: Vec<oneshot::Sender<()>>,
@@ -279,7 +280,7 @@ impl Owner {
     }
 
     /// Смена состояния: `waiting_for` и `startable` — из `wait`; событие на шину.
-    pub(super) fn set(&self, state: ModuleState, reason: Option<String>) {
+    pub(super) fn set(&self, state: ModuleState, reason: Option<Reason>) {
         use ModuleState::*;
         let (waiting_for, startable) = match (state, &self.wait) {
             (Waiting, Some(Wait::Blocked(d))) => (Some(d.clone()), true),
@@ -288,7 +289,7 @@ impl Owner {
             _ => (None, false),
         };
         match (state, &reason) {
-            (Failed, Some(r)) => log::error(format_args!("модуль {}: {r}", self.name())),
+            (Failed, Some(r)) => log::error(format_args!("модуль {}: {}", self.name(), r.message)),
             (Running, _) => log::info(format_args!("модуль {}: работает", self.name())),
             (Stopped, _) => log::info(format_args!("модуль {}: остановлен", self.name())),
             _ => {}
@@ -303,8 +304,8 @@ impl Owner {
         self.bus.publish(Event::Core(CoreEvent::ModuleChanged { name: self.name().clone(), state }));
     }
 
-    fn failed(&self, reason: impl Into<String>) {
-        self.set(ModuleState::Failed, Some(reason.into()));
+    fn failed(&self, reason: Reason) {
+        self.set(ModuleState::Failed, Some(reason));
     }
 
     pub(super) fn tidy(&self) {
@@ -342,7 +343,7 @@ pub(crate) mod tests {
     use awgm_proto::{CONTRACT, SUN_PATH_MAX};
     use awgm_proto::events::HookName;
     use awgm_proto::manifest::Foreign;
-    use serde_json::{Value, json};
+    use serde_json::Value;
     use std::collections::{BTreeMap, VecDeque};
     use std::os::unix::fs::MetadataExt;
     use std::os::unix::process::ExitStatusExt;
@@ -547,7 +548,7 @@ while :; do sleep 1000 & wait; done"#;
         }
 
         fn reason(&self, name: &str) -> String {
-            self.info(name).reason.unwrap_or_default()
+            self.info(name).reason.map_or_else(String::new, |r| r.message)
         }
 
         fn publish(&self, e: CoreEvent) {

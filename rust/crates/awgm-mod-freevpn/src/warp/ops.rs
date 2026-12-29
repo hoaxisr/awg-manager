@@ -20,7 +20,7 @@ use super::validate::{
 };
 use super::{
     AwgParams, ConfigPatch, DEFAULT_TUNNEL_IPV4, FreeVpnConfig, LicenseWarning, ObfuscationSource,
-    Protocol, PublicWarpAccount, RouteRef, TargetMode, TargetsSnapshot, TunnelAccount, TunnelRef,
+    Protocol, PublicWarpAccount, RouteRef, Target, TargetMode, TargetsSnapshot, TunnelAccount, TunnelRef,
     WARP_PEER_PUBLIC_KEY, WarpAccount,
 };
 

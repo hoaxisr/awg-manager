@@ -325,8 +325,9 @@ async fn check_only_edit_sends_nothing() {
 }
 
 // Первая удача из `down` — `tunnel.changed`: состояние то же, но связь через туннель уже есть, и модуль
-// не ждёт второй. Рядовая удачная проба события не даёт. Мутации: без `rising` → 0 вместо 1; событие на
-// каждую удачную пробу → не 0 в конце; красный.
+// не ждёт второй. Провал после неё и другая причина — тоже: модуль говорит о связи по последней пробе.
+// Рядовая проба, удачная или нет, события не даёт. Мутации: без `turned` → 0 вместо 1; только удача или
+// только `ok` без причины → 0 на сорвавшейся; событие на каждую пробу → не 0 в конце; красный.
 #[tokio::test(start_paused = true)]
 async fn first_success_in_down_is_announced() {
     let (mut x, p) = probed(Be::N, 1, Some(CheckCause::NotWarp)).await;
@@ -336,6 +337,12 @@ async fn first_success_in_down_is_announced() {
     x.changes();
     x.pass(45).await;
     assert_eq!((x.check().state, x.changes()), (CheckState::Down, 1));
+    // Порог по умолчанию — 3: до него своих событий у провалов нет.
+    for (cause, count) in [(Some(CheckCause::NotWarp), 1), (Some(CheckCause::SkippedPlace), 1), (None, 1)] {
+        p.answer(secs(1), cause);
+        x.pass(45).await;
+        assert_eq!((x.check().state, x.changes()), (CheckState::Down, count), "{cause:?}");
+    }
     x.pass(45).await;
     assert_eq!(x.check().state, CheckState::Ok);
     x.changes();

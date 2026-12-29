@@ -15,6 +15,7 @@ use zeroize::Zeroize;
 use crate::error::FreeVpnError;
 use crate::fetch::{FetchError, FetchRoute};
 use crate::signature::GENERATED_PROFILES;
+use crate::tunnel_status::Status;
 
 pub use crate::warp_import::parse_account_import;
 pub use conf::{
@@ -305,6 +306,22 @@ pub struct TunnelRef {
     pub protect_reason: String,
 }
 
+/// Строка `targets[]`: туннель и его состояние словами.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Target {
+    #[serde(flatten)]
+    pub tunnel: TunnelRef,
+    pub status: Status,
+}
+
+impl std::ops::Deref for Target {
+    type Target = TunnelRef;
+
+    fn deref(&self) -> &TunnelRef {
+        &self.tunnel
+    }
+}
+
 /// Доступный маршрут для выбора интерфейса сканирования (`name` = `link.kernel`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -338,7 +355,7 @@ pub struct ObfuscationSource {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TargetsSnapshot {
-    pub targets: Vec<TunnelRef>,
+    pub targets: Vec<Target>,
     pub obfuscation_sources: Vec<ObfuscationSource>,
     pub used_ipv4: Vec<String>,
     pub routes: Vec<RouteRef>,

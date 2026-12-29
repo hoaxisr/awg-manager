@@ -5,9 +5,9 @@ use awgm_devkit::rig::ask;
 use awgm_proto::testkit::{FakeCore, assert_card};
 use serde_json::{Value, json};
 
-const CARD: &str = "/api/m/freevpn/card";
+pub(crate) const CARD: &str = "/api/m/freevpn/card";
 
-fn tunnel(id: &str, name: &str, check: &str) -> Value {
+pub(crate) fn tunnel(id: &str, name: &str, check: &str) -> Value {
     let mut t: Value =
         serde_json::from_str(include_str!("../../awgm-proto/testdata/tunnel.json")).unwrap();
     t["id"] = json!(id);
@@ -16,7 +16,7 @@ fn tunnel(id: &str, name: &str, check: &str) -> Value {
     t
 }
 
-async fn own(st: &St, ids: &[&str]) {
+pub(crate) async fn own(st: &St, ids: &[&str]) {
     let ids: Vec<String> = ids.iter().map(|id| (*id).to_owned()).collect();
     st.update(move |d| {
         for id in ids {
@@ -26,6 +26,14 @@ async fn own(st: &St, ids: &[&str]) {
     })
     .await
     .unwrap();
+}
+
+/// Туннелю ищется сервер, и поиск показывают.
+pub(crate) fn search(st: &St, id: &str) {
+    let book = &mut st.auto().book;
+    book.failed(id, "a:1");
+    book.start_next();
+    book.key_turn(id, true, true);
 }
 
 fn publications(fake: &FakeCore) -> Vec<String> {
@@ -102,34 +110,6 @@ async fn card_shape() {
     .unwrap();
     let (_, v) = ask(app, "GET", CARD, "").await;
     assert_eq!(v["rows"][3], swap("Выключена, замен за сутки: 1", "Off, changes in 24 hours: 1"));
-}
-
-// Мутация: другая ветка `status` → красный.
-#[test]
-fn card_status_words_of_the_page() {
-    let with = |state: &str, check: &str, last: Value, searching: bool| {
-        let mut t = tunnel("t-aaaaaa", "x", check);
-        t["state"] = json!(state);
-        t["check"]["last"] = last;
-        status(&serde_json::from_value(t).unwrap(), searching).0
-    };
-    let fail = |cause: &str| json!({"at": 1, "ok": false, "cause": cause});
-    let ok = json!({"at": 1, "ok": true});
-    for (got, want) in [
-        (with("error", "ok", Value::Null, false), "Ошибка"),
-        (with("running", "failing", Value::Null, false), "Работает"),
-        (with("running", "waiting", Value::Null, false), "Проверяем"),
-        (with("running", "waiting", Value::Null, true), "Меняем сервер"),
-        (with("running", "down", fail("no_link"), true), "Меняем сервер"),
-        (with("running", "down", ok, false), "Проверяем"),
-        (with("running", "down", fail("not_warp"), false), "WARP не работает"),
-        (with("running", "down", fail("no_link"), false), "Нет связи"),
-        (with("running", "paused", fail("no_link"), false), "Ждёт интернета"),
-        (with("running", "paused", Value::Null, false), "Работает"),
-        (with("starting", "off", Value::Null, false), "Подключается"),
-    ] {
-        assert_eq!(got, want);
-    }
 }
 
 // Мутации: ключ, токен, лицензия или адрес в строке; убрать `fit` → красный.
@@ -211,12 +191,7 @@ async fn card_quiet_search_is_not_shown() {
     fake.rule("GET", "/tunnels", 200, json!([tunnel("t-aaaaaa", "WARP", "waiting")]));
     own(&st, &["t-aaaaaa"]).await;
     let word = async || ask(api::router(st.clone()), "GET", CARD, "").await.1["rows"][0]["value"]["ru"].clone();
-    {
-        let book = &mut st.auto().book;
-        book.failed("t-aaaaaa", "a:1");
-        book.start_next();
-        book.key_turn("t-aaaaaa", true, true);
-    }
+    search(&st, "t-aaaaaa");
     assert_eq!(word().await, "Меняем сервер");
     // Второй раз за обрыв свободного ключа нет: поиск идёт молча.
     st.auto().book.key_turn("t-aaaaaa", true, true);

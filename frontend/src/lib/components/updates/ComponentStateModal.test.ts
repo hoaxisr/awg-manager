@@ -18,9 +18,10 @@ const click = (name: string) => fireEvent.click(screen.getAllByRole('button', { 
 
 describe('ComponentStateModal', () => {
 	it('shows the state, the reason and the output of the core', () => {
-		open({ actions: ['start', 'reset'], reason: 'порт занят', stderrTail: ['I старт', 'E порт занят: 7681'] });
+		open({ actions: ['start', 'reset'], reason: { code: 'refused', message: 'порт занят' }, stderrTail: ['I старт', 'E порт занят: 7681'] });
 		expect(screen.getByText('Остановился')).toBeTruthy();
-		expect(screen.getByText('Порт занят')).toBeTruthy();
+		expect(screen.getByText('Компонент отказался запускаться')).toBeTruthy();
+		expect(screen.getByText('Подробности').closest('details')!.textContent).toBe('Подробностипорт занят');
 		expect(document.querySelector('pre')?.textContent).toBe('I старт\nE порт занят: 7681');
 	});
 
@@ -65,18 +66,20 @@ describe('ComponentStateModal', () => {
 	});
 
 	it('says once that the files are damaged, the core words are under the details', () => {
-		const reason = 'файлы компонента повреждены: manifest.json: нет файла';
-		open({ actions: ['install', 'uninstall'], reason, hookless: true });
+		const message = 'файлы компонента повреждены: manifest.json: нет файла';
+		open({ actions: ['install', 'uninstall'], reason: { code: 'files_damaged', message }, hookless: true });
 		expect(screen.getByText('Файлы повреждены')).toBeTruthy();
 		const details = screen.getByText('Подробности').closest('details')!;
-		expect([details.open, details.textContent]).toEqual([false, 'ПодробностиФайлы компонента повреждены: manifest.json: нет файла']);
-		expect(screen.queryByText(reason, { selector: 'p' })).toBeNull();
+		expect([details.open, details.textContent]).toEqual([false, 'Подробностифайлы компонента повреждены: manifest.json: нет файла']);
+		expect(document.querySelector('p.reason')).toBeNull();
 	});
 
 	it('the reason of an outdated one is told at once: its state does not say it', () => {
-		const reason = 'нужна версия компонента для контракта 1';
+		const reason = { code: 'wrong_contract', message: 'нужна версия компонента для контракта 1', details: { contract: 1 } };
 		open({ state: 'outdated', actions: ['install', 'uninstall'], reason, hookless: true });
 		expect(screen.getByText('Нужна версия компонента для контракта 1', { selector: 'p' })).toBeTruthy();
+		// Слова ядра — те же самые.
+		expect(screen.queryByText('Подробности')).toBeNull();
 	});
 
 	it.each(['failed', 'outdated'] as const)('warns that a %s one the core cannot clean up may leave its rules', async (state) => {

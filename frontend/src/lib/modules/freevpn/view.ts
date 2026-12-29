@@ -14,14 +14,12 @@ import type {
 	TargetMode,
 	TunnelCheck,
 	TunnelMasking,
-	TunnelState,
+	TunnelStatus,
 	TunnelTarget,
 } from './api';
 import { errorText, warningText } from './errors';
 
 export type PageView = 'loading' | 'loadError' | 'empty' | 'one' | 'many';
-/** `noLink` — сервер не проходит проверку, `swapping` — роутер сам ищет ему замену, `paused` — проверять не через что. */
-export type TunnelStatus = 'working' | 'connecting' | 'checking' | 'noLink' | 'swapping' | 'paused' | 'off' | 'error';
 
 export interface WarpRow {
 	id: string;
@@ -76,14 +74,12 @@ export function warpRows(
 		.filter((t) => t.owned && t.isWarp)
 		.map((t) => {
 			const c = core.find((x) => x.id === t.id);
-			const { state: tunnelState, reason, stale } = c ?? t;
+			const { reason, stale } = c ?? t;
 			const enabled = c?.enabled ?? (t.state !== 'stopped' && t.state !== 'external');
 			// Запись есть у каждого туннеля модуля; основной аккаунт узнаётся по ключу.
 			const recorded = state.tunnelAccounts.find((a) => a.tunnelId === t.id)?.account;
 			const ownAccount = recorded !== undefined && recorded.publicKey !== main?.publicKey;
 			const mask = masking.find((x) => x.id === t.id);
-			const check = c?.check ?? null;
-			const auto = state.autoswap.find((a) => a.tunnelId === t.id) ?? null;
 			return {
 				id: t.id,
 				name: t.name,
@@ -92,7 +88,7 @@ export function warpRows(
 				colo: t.colo ?? '',
 				addressV4: t.addressV4 ?? '',
 				enabled,
-				status: tunnelStatus(enabled, tunnelState, check, auto?.phase === 'running'),
+				status: t.status,
 				reason: reason ?? '',
 				stale,
 				handshake: c?.handshake ?? null,
@@ -101,8 +97,8 @@ export function warpRows(
 				account: ownAccount ? recorded : main,
 				ownAccount,
 				ownMasking: mask !== undefined && !mask.generated && !sameMasking(mask.awg, state.config.awg),
-				check,
-				auto,
+				check: c?.check ?? null,
+				auto: state.autoswap.find((a) => a.tunnelId === t.id) ?? null,
 			};
 		});
 }
@@ -137,35 +133,6 @@ export function pageView(
 	// Последнее чтение не удалось — подключение могло появиться: «нет WARP» и его кнопку не показываем.
 	if (rows.length === 0) return s.loadError ? 'loadError' : 'empty';
 	return rows.length === 1 ? 'one' : 'many';
-}
-
-/** `searching` — автоматическая смена сервера идёт. */
-export function tunnelStatus(
-	enabled: boolean,
-	state: TunnelState,
-	check: TunnelCheck | null = null,
-	searching = false,
-): TunnelStatus {
-	if (!enabled) return 'off';
-	if (state === 'error') return 'error';
-	const byState = state === 'running' ? 'working' : 'connecting';
-	switch (check?.state) {
-		case 'ok':
-		case 'failing':
-			return 'working';
-		case 'waiting':
-			return searching ? 'swapping' : 'checking';
-		case 'down':
-			if (searching) return 'swapping';
-			// Сервер снова ответил, но обрыв ядро закрывает второй удачей подряд.
-			return check.last?.ok ? 'checking' : 'noLink';
-		case 'paused':
-			// Без неудачной пробы это не обрыв: интерфейс ещё поднимается или проверка начинается заново.
-			return check.last?.cause === 'no_link' ? 'paused' : byState;
-		default:
-			// Проверки нет: о сервере она ничего не говорит.
-			return byState;
-	}
 }
 
 export type StepId = 'account' | 'search' | 'masking' | 'create' | 'swap';
@@ -264,7 +231,7 @@ export function targetGone(f: Failure, rows: WarpRow[], tunnelsLoaded: boolean):
 export function connectedSince(f: Failure, rows: WarpRow[]): boolean {
 	return (
 		f.outcome === 'failed' &&
-		rows.some((r) => r.id === f.written && (r.status === 'working' || (r.status === 'paused' && r.handshake !== null)))
+		rows.some((r) => r.id === f.written && (r.status.code === 'working' || (r.status.code === 'paused' && r.handshake !== null)))
 	);
 }
 

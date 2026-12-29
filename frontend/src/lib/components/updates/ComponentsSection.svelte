@@ -4,6 +4,7 @@
 	import { locale, m } from '$lib/i18n';
 	import { LoadError, LoadingSpinner, SaveError } from '$lib/components/layout';
 	import { Button, StatusDot } from '$lib/components/ui';
+	import { DOT } from '$lib/components/ui/tones';
 	import { formatBytes } from '$lib/utils/format';
 	import { runAction } from './ComponentActions.svelte';
 	import ComponentStateModal from './ComponentStateModal.svelte';
@@ -11,7 +12,7 @@
 	import EngineSwapNotice from './EngineSwapNotice.svelte';
 	import FailureNotice from './FailureNotice.svelte';
 	import { Request } from '$lib/utils/request.svelte';
-	import { DOT, failures, progressText, refusal, tableRows, thirdFailure, titleOf } from './view';
+	import { failures, progressText, refusal, tableRows, thirdFailure, titleOf } from './view';
 
 	interface Props {
 		state: ComponentsState;

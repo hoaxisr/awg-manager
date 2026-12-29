@@ -13,8 +13,8 @@ pub struct ModuleName(String);
 /// Начало имени стороннего модуля.
 pub(crate) const THIRD_PARTY: &str = "x-";
 
-/// Имена, занятые ядром: сервер AmneziaWG ведёт оно, ему же — ресурс и страница `servers`; `core` —
-/// владелец его инструментов MCP (MODULES.md §0).
+/// Имена, занятые ядром: `servers` — раздел панели и страницы под `/servers/…` (сервер AmneziaWG — не
+/// ядро, а компонент `awgserver`); `core` — владелец инструментов MCP ядра (MODULES.md §0).
 const RESERVED: &[&str] = &["core", "servers"];
 
 /// Id объекта у модуля (часть метки интерфейса NDMS).
@@ -118,7 +118,7 @@ mod tests {
         assert_eq!("servers".parse::<ModuleName>(), Err("имя компонента \"servers\" занято ядром".to_owned()));
         assert_eq!("core".parse::<ModuleName>(), Err("имя компонента \"core\" занято ядром".to_owned()));
         assert!(serde_json::from_str::<ModuleName>(r#""servers""#).is_err());
-        for s in ["cores", "x-core", "server", "servers1", "ingress", "x-servers"] {
+        for s in ["cores", "x-core", "server", "servers1", "ingress", "x-servers", "awgserver"] {
             assert!(s.parse::<ModuleName>().is_ok(), "{s}");
         }
     }

@@ -1,11 +1,24 @@
 import { entry, NOW } from '$lib/utils/checks.test-helper';
-import type { AutoswapRow, TunnelCheck } from './api';
+import type { CardTone } from '$lib/api/card';
+import { rustSource } from '$lib/test-utils/rustSource';
+import type { AutoswapRow, StatusCode, TunnelCheck, TunnelStatus } from './api';
 import { STATE_DONE, TARGETS, parseState, parseTargets } from './fixtures.test-helper';
 import { warpRows, type WarpRow } from './view';
 
 const state = parseState(STATE_DONE);
 
 export { entry, NOW };
+
+/** Все состояния — из самого модуля: код, слова и цвет. */
+export const STATUSES: TunnelStatus[] = Array.from(
+	rustSource('awgm-mod-freevpn/src/tunnel_status.rs').matchAll(/Code::(\w+) => \("(.+)", "(.+)", Tone::(\w+)\)/g),
+	([, code, ru, en, tone]) => ({
+		code: code.replace(/(?!^)[A-Z]/g, '_$&').toLowerCase() as StatusCode,
+		tone: tone.toLowerCase() as CardTone,
+		text: { ru, en },
+	}),
+);
+export const status = (code: StatusCode): TunnelStatus => STATUSES.find((s) => s.code === code)!;
 
 /** Проверка, которая проходит. */
 export const check = ({ settings, ...over }: Partial<Omit<TunnelCheck, 'settings'>> & { settings?: Partial<TunnelCheck['settings']> } = {}): TunnelCheck => ({

@@ -73,13 +73,13 @@ describe('таблица', () => {
 });
 
 describe('окно причины', () => {
-	const failed = (over: Partial<ModuleRow> = {}) => terminal({ state: 'failed', actions: ['start', 'reset'], reason: 'порт занят', ...over });
+	const failed = (over: Partial<ModuleRow> = {}) => terminal({ state: 'failed', actions: ['start', 'reset'], reason: { code: 'refused', message: 'порт занят' }, ...over });
 
 	it('reason link opens the modal with actions from the core', async () => {
 		await show([failed()]);
 		await click('Терминал: причина');
 		const modal = within(screen.getByRole('dialog'));
-		expect(modal.getByText('Порт занят')).toBeTruthy();
+		expect(modal.getByText('порт занят')).toBeTruthy();
 		expect(modal.getAllByRole('button').map((b) => b.textContent?.trim()).filter(Boolean)).toEqual(['Запустить', 'Сбросить настройки']);
 	});
 
