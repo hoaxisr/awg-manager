@@ -46,6 +46,40 @@ fn tunnels_r26_nativewg_parent_is_nativewg() {
     edit(&mut d, &kid, via("t-bbbbbb"), None).unwrap();
 }
 
+// Адрес сервера IPv6 у nativewg через туннель не сохраняется — ни созданием, ни правкой сервера, ни правкой пути;
+// причина говорит, что делать. IPv4 и имя — можно; через WAN и у kernel — можно и IPv6. Мутация: любое из условий снять /
+// проверять только создание → красный.
+#[test]
+fn tunnels_b18_v6_server_of_native_child_refused() {
+    const V6: &str = "[2001:db8::1]:51820";
+    let native = |c: TunnelCreate| TunnelCreate { backend: Backend::NativeWg, ..c };
+    let at = |ep: &str, mut c: TunnelCreate| {
+        c.peer.endpoint = ep.into();
+        c
+    };
+    let (kid, free) = (id("t-cccccc"), id("t-dddddd"));
+    let mut d = with(&["t-aaaaaa"]);
+    create(&mut d, id("t-bbbbbb"), native(new("p")), None, 2).unwrap();
+    let refused = |r| matches!(r, Err(RecordError::Invalid(m)) if m.contains("IPv4") && m.contains("через туннель"));
+    assert!(refused(create(&mut d, kid.clone(), native(at(V6, child("n", "t-bbbbbb"))), None, 2)));
+    for ep in ["192.0.2.1:51820", "vpn.example:51820"] {
+        create(&mut d, kid.clone(), native(at(ep, child("n", "t-bbbbbb"))), None, 2).unwrap();
+        let p = d.tunnels.get(&kid).unwrap().peer().clone();
+        let peer = PeerEdit {
+            endpoint: V6.into(),
+            public_key: p.public_key,
+            preshared_key: None,
+            allowed_ips: p.allowed_ips,
+            persistent_keepalive: p.persistent_keepalive,
+        };
+        assert!(refused(edit(&mut d, &kid, TunnelEdit { peer: Some(peer), ..TunnelEdit::default() }, None)));
+        remove(&mut d, &kid).unwrap();
+    }
+    create(&mut d, free.clone(), native(at(V6, new("n"))), None, 2).unwrap();
+    assert!(refused(edit(&mut d, &free, via("t-bbbbbb"), None)));
+    create(&mut d, kid, at(V6, child("k", "t-aaaaaa")), None, 2).unwrap();
+}
+
 const OLD: &str = "t-aaaaaa";
 const NEXT: &str = "t-bbbbbb";
 const KID: &str = "t-cccccc";

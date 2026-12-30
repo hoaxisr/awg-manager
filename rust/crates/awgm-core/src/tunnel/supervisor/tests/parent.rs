@@ -8,7 +8,7 @@ const NEXT: u8 = 5;
 const C: &str = "t-cccccc";
 
 /// Выключенные родитель `B` и ребёнок `A` через него; супервизор сведён.
-async fn family(be: Backend) -> Sx {
+pub(super) async fn family(be: Backend) -> Sx {
     let mut x = sx().await;
     x.dns(&[(HOST, Ok(vec!["192.0.2.9".parse().unwrap()]))]);
     x.add(B, be, PARENT, "disabled", None, |_| {}).await;
@@ -36,12 +36,12 @@ pub(super) async fn waiting(be: Backend) -> Sx {
     let x = family(be).await;
     x.turn(B, true).await;
     x.turn(A, true).await;
-    assert_eq!((x.reason(), x.routed(be)), (Some(Reason::ParentDown), 0), "{be:?}");
+    assert_eq!((x.reason(), x.routed(be)), (Some(Reason::ParentDown), 0));
     x
 }
 
 impl Sx {
-    async fn turn(&self, i: &str, on: bool) {
+    pub(super) async fn turn(&self, i: &str, on: bool) {
         self.t().set_enabled(&id(i), on).await.unwrap();
         self.sync().await;
         // Уведомление родителя разбирается после его шага.
@@ -80,7 +80,7 @@ impl Sx {
     }
 
     /// Родитель и ребёнок работают, хуки обоих пришли; счёт — с нуля.
-    async fn both_up(&mut self, be: Backend) {
+    pub(super) async fn both_up(&mut self, be: Backend) {
         self.turn(B, true).await;
         self.conf(be, PARENT, true).await;
         self.turn(A, true).await;
@@ -95,15 +95,14 @@ impl Sx {
 // родителя детям не шлётся / будит и не ждущего → красный.
 #[tokio::test(start_paused = true)]
 async fn tunnels_b18_parent_hook_wakes_waiting_child() {
-    for be in [Backend::Kernel, Backend::NativeWg] {
-        let mut x = waiting(be).await;
-        x.conf(be, PARENT, true).await;
-        assert_eq!((x.reason(), x.routed(be)), (None, 1), "{be:?}");
-        x.conf(be, 3, true).await;
-        x.reset();
-        x.conf(be, PARENT, true).await;
-        assert_eq!((x.reason(), x.sent()), (None, (0, 0)), "{be:?}");
-    }
+    let be = Backend::Kernel;
+    let mut x = waiting(be).await;
+    x.conf(be, PARENT, true).await;
+    assert_eq!((x.reason(), x.routed(be)), (None, 1));
+    x.conf(be, 3, true).await;
+    x.reset();
+    x.conf(be, PARENT, true).await;
+    assert_eq!((x.reason(), x.sent()), (None, (0, 0)));
 }
 
 // Родителя выключили — на роутере или «Стоп» в панели, — либо снесли: у работающего ребёнка причина, команд
@@ -112,45 +111,44 @@ async fn tunnels_b18_parent_hook_wakes_waiting_child() {
 // не падение / ребёнок гасится / подъём идёт полным стартом → красный.
 #[tokio::test(start_paused = true)]
 async fn tunnels_b18_parent_fall_shown_on_running_child() {
-    for be in [Backend::Kernel, Backend::NativeWg] {
-        for by_us in [false, true] {
-            let case = format!("{be:?} {by_us}");
-            let mut x = family(be).await;
-            x.both_up(be).await;
-            let calls = x.dns_calls();
-            if by_us {
-                x.turn(B, false).await;
-                assert_eq!(x.reason(), None, "{case}: роутер ещё не ответил");
-                x.reset();
-            }
-            for _ in 0..2 {
-                x.conf(be, PARENT, false).await;
-                assert_eq!((x.state(A).await, x.sent()), (State::Error(Reason::ParentDown), (0, 0)), "{case}");
-            }
-            assert!(x.rec_of(A).unwrap().enabled(), "{case}");
-            if by_us {
-                x.turn(B, true).await;
-                assert_eq!((x.reason(), x.routed(be)), (Some(Reason::ParentDown), 0), "{case}: роутер ещё не ответил");
-            }
-            x.conf(be, PARENT, true).await;
-            x.conf(be, PARENT, true).await;
-            assert_eq!((x.reason(), x.routed(be), x.dns_calls()), (None, 1, calls), "{case}");
-        }
+    let be = Backend::Kernel;
+    for by_us in [false, true] {
+        let case = format!("{by_us}");
         let mut x = family(be).await;
         x.both_up(be).await;
-        let (ndms, kernel) = names(be, PARENT);
-        for level in ["disabled", "running"] {
-            let h = layer(&ndms, &kernel, "conf", level);
-            x.w.ndms.ifaces().apply(h.clone());
-            x.hooks.try_send(h).unwrap();
+        let calls = x.dns_calls();
+        if by_us {
+            x.turn(B, false).await;
+            assert_eq!(x.reason(), None, "{case}: роутер ещё не ответил");
+            x.reset();
         }
-        x.sync().await;
-        assert_eq!((x.reason(), x.routed(be)), (None, 1), "{be:?}");
-        x.reset();
-        x.hook(Hook { kind: HookKind::IfDestroyed, ..layer(&ndms, &kernel, "", "") }).await;
-        x.sync().await;
-        assert_eq!((x.reason(), x.routed(be)), (Some(Reason::ParentDown), 0), "{be:?}");
+        for _ in 0..2 {
+            x.conf(be, PARENT, false).await;
+            assert_eq!((x.state(A).await, x.sent()), (State::Error(Reason::ParentDown), (0, 0)), "{case}");
+        }
+        assert!(x.rec_of(A).unwrap().enabled(), "{case}");
+        if by_us {
+            x.turn(B, true).await;
+            assert_eq!((x.reason(), x.routed(be)), (Some(Reason::ParentDown), 0), "{case}: роутер ещё не ответил");
+        }
+        x.conf(be, PARENT, true).await;
+        x.conf(be, PARENT, true).await;
+        assert_eq!((x.reason(), x.routed(be), x.dns_calls()), (None, 1, calls), "{case}");
     }
+    let mut x = family(be).await;
+    x.both_up(be).await;
+    let (ndms, kernel) = names(be, PARENT);
+    for level in ["disabled", "running"] {
+        let h = layer(&ndms, &kernel, "conf", level);
+        x.w.ndms.ifaces().apply(h.clone());
+        x.hooks.try_send(h).unwrap();
+    }
+    x.sync().await;
+    assert_eq!((x.reason(), x.routed(be)), (None, 1));
+    x.reset();
+    x.hook(Hook { kind: HookKind::IfDestroyed, ..layer(&ndms, &kernel, "", "") }).await;
+    x.sync().await;
+    assert_eq!((x.reason(), x.routed(be)), (Some(Reason::ParentDown), 0));
 }
 
 // Правка ведёт работающего ребёнка к лежащему `C`, а прежний родитель `B` перезапустился — на роутере или из
@@ -159,34 +157,33 @@ async fn tunnels_b18_parent_fall_shown_on_running_child() {
 // падения → красный.
 #[tokio::test(start_paused = true)]
 async fn tunnels_b18_old_parent_restart_rejoins_waiting_child() {
-    for be in [Backend::Kernel, Backend::NativeWg] {
-        for by_us in [false, true] {
-            let case = format!("{be:?} {by_us}");
-            let mut x = family(be).await;
-            x.both_up(be).await;
-            x.add(C, be, NEXT, "disabled", None, |_| {}).await;
-            let via = TunnelEdit { wan: Some(WanRef::Tunnel(id(C))), ..TunnelEdit::default() };
-            x.t().edit(&id(A), via).await.unwrap();
-            x.sync().await;
-            assert_eq!(x.reason(), Some(Reason::ParentDown), "{case}");
-            x.reset();
-            x.conf(be, PARENT, true).await;
-            assert_eq!(x.sent(), (0, 0), "{case}: падения не было");
-            if by_us {
-                x.turn(B, false).await;
-            }
-            x.conf(be, PARENT, false).await;
-            x.reset();
-            if by_us {
-                x.turn(B, true).await;
-                assert_eq!(x.routed(be), 0, "{case}: роутер ещё не ответил");
-            }
-            x.conf(be, PARENT, true).await;
-            x.conf(be, PARENT, true).await;
-            assert_eq!((x.routed(be), x.routed_to(be, NEXT), x.reason()), (1, 0, Some(Reason::ParentDown)), "{case}");
-            x.conf(be, NEXT, true).await;
-            assert_eq!((x.routed_to(be, NEXT), x.reason()), (1, None), "{case}");
+    let be = Backend::Kernel;
+    for by_us in [false, true] {
+        let case = format!("{by_us}");
+        let mut x = family(be).await;
+        x.both_up(be).await;
+        x.add(C, be, NEXT, "disabled", None, |_| {}).await;
+        let via = TunnelEdit { wan: Some(WanRef::Tunnel(id(C))), ..TunnelEdit::default() };
+        x.t().edit(&id(A), via).await.unwrap();
+        x.sync().await;
+        assert_eq!(x.reason(), Some(Reason::ParentDown), "{case}");
+        x.reset();
+        x.conf(be, PARENT, true).await;
+        assert_eq!(x.sent(), (0, 0), "{case}: падения не было");
+        if by_us {
+            x.turn(B, false).await;
         }
+        x.conf(be, PARENT, false).await;
+        x.reset();
+        if by_us {
+            x.turn(B, true).await;
+            assert_eq!(x.routed(be), 0, "{case}: роутер ещё не ответил");
+        }
+        x.conf(be, PARENT, true).await;
+        x.conf(be, PARENT, true).await;
+        assert_eq!((x.routed(be), x.routed_to(be, NEXT), x.reason()), (1, 0, Some(Reason::ParentDown)), "{case}");
+        x.conf(be, NEXT, true).await;
+        assert_eq!((x.routed_to(be, NEXT), x.reason()), (1, None), "{case}");
     }
 }
 
@@ -195,58 +192,56 @@ async fn tunnels_b18_old_parent_restart_rejoins_waiting_child() {
 // задача родителя — повод и без падения / падение не забыто → красный.
 #[tokio::test(start_paused = true)]
 async fn tunnels_b18_parent_start_and_restart_place_path_once() {
-    for be in [Backend::Kernel, Backend::NativeWg] {
-        let mut x = family(be).await;
-        x.both_up(be).await;
-        x.turn(B, false).await;
-        x.conf(be, PARENT, false).await;
-        x.reset();
-        x.f.rule("\"up\":true", Reply::Delay(Duration::from_secs(1), Box::new(Reply::Ok)));
-        x.t().set_enabled(&id(B), true).await.unwrap();
-        tokio::time::sleep(Duration::from_millis(500)).await;
-        let (ndms, kernel) = names(be, PARENT);
-        x.iface(&ndms, &format!("tun [awgm:{B}]"), "running");
-        x.dev(&kernel, "amneziawg");
-        x.hook(layer(&ndms, &kernel, "conf", "running")).await;
-        tokio::time::sleep(Duration::from_millis(100)).await;
-        assert!(x.t().x.mem(&id(B)).busy, "{be:?}: хук раньше конца шага");
-        x.sync().await;
-        x.sync().await;
-        assert_eq!((x.routed(be), x.reason()), (1, None), "{be:?}");
+    let be = Backend::Kernel;
+    let mut x = family(be).await;
+    x.both_up(be).await;
+    x.turn(B, false).await;
+    x.conf(be, PARENT, false).await;
+    x.reset();
+    x.f.rule("\"up\":true", Reply::Delay(Duration::from_secs(1), Box::new(Reply::Ok)));
+    x.t().set_enabled(&id(B), true).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let (ndms, kernel) = names(be, PARENT);
+    x.iface(&ndms, &format!("tun [awgm:{B}]"), "running");
+    x.dev(&kernel, "amneziawg");
+    x.hook(layer(&ndms, &kernel, "conf", "running")).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(x.t().x.mem(&id(B)).busy, "хук раньше конца шага");
+    x.sync().await;
+    x.sync().await;
+    assert_eq!((x.routed(be), x.reason()), (1, None));
 
-        x.f.clear_rules();
-        x.reset();
-        assert!(x.t().restart(&id(B)).unwrap());
-        x.sync().await;
-        x.sync().await;
-        assert_eq!(x.ups(), [false, true], "{be:?}");
-        assert_eq!(x.routed(be), 0, "{be:?}: хуков ещё нет");
-        x.conf(be, PARENT, false).await;
-        assert_eq!(x.reason(), Some(Reason::ParentDown), "{be:?}");
-        x.conf(be, PARENT, true).await;
-        assert_eq!((x.routed(be), x.reason()), (1, None), "{be:?}");
-    }
+    x.f.clear_rules();
+    x.reset();
+    assert!(x.t().restart(&id(B)).unwrap());
+    x.sync().await;
+    x.sync().await;
+    assert_eq!(x.ups(), [false, true]);
+    assert_eq!(x.routed(be), 0, "хуков ещё нет");
+    x.conf(be, PARENT, false).await;
+    assert_eq!(x.reason(), Some(Reason::ParentDown));
+    x.conf(be, PARENT, true).await;
+    assert_eq!((x.routed(be), x.reason()), (1, None));
 }
 
 // «Перезапустить» родителя, а конец его шага попал между хуками `disabled` и `running`: путь ставит подъём, а
 // не сообщение задачи, — один раз. Мутация: `ParentUp` принят без карты → красный.
 #[tokio::test(start_paused = true)]
 async fn tunnels_b18_restart_step_ends_between_hooks() {
-    for be in [Backend::Kernel, Backend::NativeWg] {
-        let mut x = family(be).await;
-        x.both_up(be).await;
-        x.f.rule("\"up\":true", Reply::Delay(Duration::from_secs(1), Box::new(Reply::Ok)));
-        assert!(x.t().restart(&id(B)).unwrap());
-        tokio::time::sleep(Duration::from_millis(500)).await;
-        let (ndms, kernel) = names(be, PARENT);
-        x.iface(&ndms, &format!("tun [awgm:{B}]"), "disabled");
-        x.hook(layer(&ndms, &kernel, "conf", "disabled")).await;
-        assert!(x.t().x.mem(&id(B)).busy, "{be:?}: хук раньше конца шага");
-        x.sync().await;
-        x.sync().await;
-        assert_eq!((x.routed(be), x.reason()), (0, Some(Reason::ParentDown)), "{be:?}");
-        x.f.clear_rules();
-        x.conf(be, PARENT, true).await;
-        assert_eq!((x.routed(be), x.reason()), (1, None), "{be:?}");
-    }
+    let be = Backend::Kernel;
+    let mut x = family(be).await;
+    x.both_up(be).await;
+    x.f.rule("\"up\":true", Reply::Delay(Duration::from_secs(1), Box::new(Reply::Ok)));
+    assert!(x.t().restart(&id(B)).unwrap());
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let (ndms, kernel) = names(be, PARENT);
+    x.iface(&ndms, &format!("tun [awgm:{B}]"), "disabled");
+    x.hook(layer(&ndms, &kernel, "conf", "disabled")).await;
+    assert!(x.t().x.mem(&id(B)).busy, "хук раньше конца шага");
+    x.sync().await;
+    x.sync().await;
+    assert_eq!((x.routed(be), x.reason()), (0, Some(Reason::ParentDown)));
+    x.f.clear_rules();
+    x.conf(be, PARENT, true).await;
+    assert_eq!((x.routed(be), x.reason()), (1, None));
 }

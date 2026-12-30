@@ -162,8 +162,9 @@ impl Task {
             }
             Event::Created => {}
             Event::Settle(g) => self.settle(g, t).await,
-            Event::ParentUp(p) | Event::Parent(p, true) => drop(self.parent_up(p, t).await),
+            Event::ParentUp(p) | Event::Parent(p, true) if t.backend() == Backend::Kernel => drop(self.parent_up(p, t).await),
             Event::Parent(p, false) => self.parent_fell(p, t).await,
+            Event::ParentLost => drop(self.orphaned(t).await),
             Event::Hook(h) if h.kind == HookKind::IfDestroyed && t.link().is_some_and(|l| l.ndms() == h.id) => {
                 self.destroyed(t, &h.id).await;
             }
@@ -171,8 +172,15 @@ impl Task {
                 if let Event::Hook(h) = &ev {
                     self.conf_hook(h, t);
                 }
-                if matches!(ev, Event::Boot) {
+                if matches!(ev, Event::Boot) && t.backend() == Backend::Kernel {
                     self.boot_fallen(t).await;
+                }
+                // NDMS промолчал — шаг по старой карте сменил бы `Ndms` причиной без повтора по хукам. Правку не пропускаем.
+                if self.asks_parent(&ev)
+                    && self.orphaned(t).await
+                    && (matches!(ev, Event::Boot | Event::World | Event::Hook(_)) || (self.silent() && !matches!(ev, Event::Edited(_))))
+                {
+                    return ControlFlow::Continue(());
                 }
                 // Попытка на хук — одна.
                 if self.reread(&ev).await && matches!(ev, Event::World | Event::Hook(_)) {

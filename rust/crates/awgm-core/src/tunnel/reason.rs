@@ -24,6 +24,9 @@ pub enum Reason {
     WanDown,
     #[error("родительский туннель не поднят")]
     ParentDown,
+    /// Снесли мимо нас либо импорт не удался. Только nativewg.
+    #[error("интерфейса родительского туннеля нет на роутере")]
+    ParentGone,
     #[error("адрес занят: {0}")]
     AddressConflict(String),
     #[error("интерфейс {0} — не наш")]

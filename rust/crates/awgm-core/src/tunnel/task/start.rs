@@ -5,7 +5,7 @@ use super::*;
 impl Task {
     /// Старт; `up` — интерфейс уже поднят (повтор причины у работающего, ревью T6): kernel —
     /// `start(Adopt)` без POST, nativewg — `retarget`. `cold` — повод требует холодного
-    /// старта kernel (`Enable`, правка, модуль); `risen` — повод `ParentUp`.
+    /// старта kernel (`Enable`, правка, модуль).
     pub(super) async fn start(
         &mut self,
         t: &Tunnel,
@@ -13,7 +13,6 @@ impl Task {
         dev: DevKind,
         up: bool,
         cold: bool,
-        risen: bool,
     ) {
         let tg = match self.ready(t, map) {
             Ok(tg) => tg,
@@ -31,13 +30,9 @@ impl Task {
                 kernel::start(&self.w, &self.id, tg.wan(), tg.parent(), None, mode).await
             }
             Backend::NativeWg if up => {
-                let ep = match route::resolve_endpoint(&*self.w.dns, &t.peer().endpoint).await {
+                let ep = match peer::server(&self.w, t).await {
                     Ok(ep) => ep,
-                    // Родитель поднялся, а DNS молчит: пир работал и вернётся на прежнем адресе.
-                    Err(e) => match self.known_endpoint(t).await.filter(|_| risen) {
-                        Some(ep) => ep,
-                        None => return self.set_reason(Some(Reason::Dns(e))),
-                    },
+                    Err(r) => return self.set_reason(Some(r)),
                 };
                 let r = native::retarget(&self.w, &self.id, ep, via.as_deref()).await;
                 Report { result: r.result.map(|()| Started::Up(Some(ep))), sent: r.sent }
@@ -69,6 +64,12 @@ impl Task {
                 Ok(Target { wan_id: Some(id), dev, parent: None })
             }
             Err(WanWait::NoneUp | WanWait::BoundDown(_)) => Err(Reason::WanDown),
+            // Поднят ли родитель, прошивке всё равно: путь через него она вернёт сама. Нет его записи — повела бы
+            // напрямую.
+            Err(WanWait::ViaTunnel(p)) if t.backend() == Backend::NativeWg => {
+                let there = listed(&self.w.store.get(), &p, map);
+                if there { Ok(Target { wan_id: None, dev: None, parent: None }) } else { Err(Reason::ParentGone) }
+            }
             Err(WanWait::ViaTunnel(p)) => match self.parent_dev(&p, map) {
                 Some(d) => Ok(Target { wan_id: None, dev: None, parent: Some((p, d)) }),
                 None => Err(Reason::ParentDown),

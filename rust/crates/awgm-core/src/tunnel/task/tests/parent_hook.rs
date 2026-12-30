@@ -2,7 +2,6 @@
 
 use super::*;
 use super::refusals::{child_with, via};
-use super::swap::{native, server};
 
 fn parent() -> TunnelId {
     PARENT.parse().unwrap()
@@ -96,94 +95,41 @@ async fn tunnels_b18_unadopted_child_adopted_after_parent_hook() {
     assert!(x.notice_up());
 }
 
-// nativewg, правка ждёт родителя, а показан уже отказ пути: подъём родителя её применяет. Мутация: смотреть
-// только показанную причину → красный.
-#[tokio::test(start_paused = true)]
-async fn tunnels_b18_parent_hook_applies_edit_behind_other_reason() {
-    let (x, _) = native("running", |_| {}).await;
-    x.add_parent(&parent(), "disabled").await;
-    x.edit(via(&parent())).await;
-    assert_eq!(x.reason(), Some(Reason::ParentDown));
-    x.isp2(false);
-    x.f.rule("\"connect\"", Reply::Status("nope"));
-    x.on(Event::Wan(WanChange::Up("ISP2".into()))).await;
-    assert!(matches!(x.reason(), Some(Reason::Rejected(_))), "{:?}", x.reason());
-    x.f.clear_rules();
-    x.iface("Wireguard4", "par [awgm:t-bbbbbb]", "running");
-    x.w.ndms.ifaces().mark_dirty();
-    x.on(Event::Parent(parent(), true)).await;
-    assert_eq!((x.reason(), x.t().restart_pending()), (None, false));
-}
-
-// Правка сервера уже в записи, а её событие ещё в очереди: подъём родителя ставит и её, и путь — причина
-// снята. Мутация: путь считается непоставленным → причина остаётся, красный.
-#[tokio::test(start_paused = true)]
-async fn tunnels_b18_parent_hook_with_unseen_edit_clears_reason() {
-    let (x, _) = native("running", |_| {}).await;
-    x.add_parent(&parent(), "running").await;
-    x.edit(via(&parent())).await;
-    x.on(Event::Parent(parent(), false)).await;
-    assert_eq!(x.reason(), Some(Reason::ParentDown));
-    let e = server(&x.t());
-    x.owned(move |d, id| record::edit(d, id, e, None)).await;
-    x.on(Event::Parent(parent(), true)).await;
-    assert_eq!((x.reason(), x.t().restart_pending()), (None, false));
-}
-
-/// Работающий через `parent()`, чья правка ждёт лежащего `t-cccccc`.
-async fn waits_for_next() -> Fx {
-    let (x, _) = native("running", |_| {}).await;
-    x.add_parent(&parent(), "running").await;
-    x.edit(via(&parent())).await;
-    x.owned(|d, _| record::create(d, "t-cccccc".parse().unwrap(), TunnelCreate { backend: Backend::NativeWg, ..sample("next") }, None, 1))
-        .await;
-    x.edit(via(&"t-cccccc".parse().unwrap())).await;
-    x.f.clear();
-    assert_eq!((x.reason(), x.t().restart_pending()), (Some(Reason::ParentDown), true));
-    x
-}
-
-// Прежний родитель поднялся: роутер отказал — в журнал, причина правки прежняя, а следующий подъём пробует
-// снова. Не действующему родителю, опущенному ребёнку и неизвестной записи на роутере — ничего. Мутация: отказ
-// — в причину / отказ забывает падение / снять любое из условий → красный.
+// Прежний родитель поднялся: маршрут не встал — в журнал, причина правки прежняя, а следующий подъём пробует
+// снова. Опущенному ребёнку и неизвестной записи на роутере — ничего. Мутация: отказ — в причину / отказ забывает
+// падение / снять любое из условий → красный.
 #[tokio::test(start_paused = true)]
 async fn tunnels_b18_rejoin_keeps_waiting_edit() {
-    let x = waits_for_next().await;
-    x.f.rule("\"connect\"", Reply::Status("nope"));
-    x.on(Event::Parent(parent(), false)).await;
+    const REPLACE: &str = "route replace 192.0.2.1/32 dev";
+    let mut x = running().await;
+    x.edit(via(&x.other("disabled").await)).await;
+    assert_eq!(x.reason(), Some(Reason::ParentDown));
+    x.rec.rule(REPLACE, Run::FailWith("RTNETLINK answers: Network is down"));
+    x.on(parent_hook(false)).await;
     crate::log::take_lines();
-    x.on(Event::Parent(parent(), true)).await;
+    x.on(parent_hook(true)).await;
     assert_eq!(logged("W ", "путь через прежнего родителя").len(), 1);
-    assert_eq!((x.reason(), x.t().restart_pending()), (Some(Reason::ParentDown), true));
-    x.f.clear_rules();
-    x.f.clear();
-    x.on(Event::Parent(parent(), true)).await;
-    x.on(Event::Parent(parent(), true)).await;
-    assert_eq!((x.posts().len(), x.reason()), (1, Some(Reason::ParentDown)));
+    assert_eq!(x.reason(), Some(Reason::ParentDown));
+    x.rec.unrule(REPLACE);
+    x.count_from_here();
+    x.on(parent_hook(true)).await;
+    x.on(parent_hook(true)).await;
+    assert_eq!((x.paths(4), x.reason()), (1, Some(Reason::ParentDown)));
 
     // Карта подъёма ещё не видит: путь ставит его хук, а не слово задачи родителя.
     x.parent_conf_is("disabled");
     x.parent_restarted().await;
-    assert_eq!(x.posts().len(), 1);
+    assert_eq!(x.paths(4), 1);
     x.parent_conf_is("running");
-    x.on(Event::Parent(parent(), true)).await;
-    assert_eq!(x.posts().len(), 2);
-    x.f.clear();
+    x.on(parent_hook(true)).await;
+    assert_eq!(x.paths(4), 2);
     x.owned(|d, id| record::set_stale(d, id, true)).await;
     x.parent_restarted().await;
     x.owned(|d, id| record::set_stale(d, id, false)).await;
     x.conf("disabled");
     x.w.ndms.ifaces().mark_dirty();
     x.parent_restarted().await;
-    x.conf("running");
-    x.w.ndms.ifaces().mark_dirty();
-    x.owned(|d, id| {
-        let now = d.tunnels.get(id).unwrap().config();
-        record::set_working(d, id, Some(now))
-    })
-    .await;
-    x.parent_restarted().await;
-    assert_eq!(x.posts(), Vec::<Value>::new());
+    assert_eq!(x.paths(4), 2);
 }
 
 // kernel: туннель, через который ребёнок не идёт, пути не меняет. Падение прежнего родителя, пережитое до

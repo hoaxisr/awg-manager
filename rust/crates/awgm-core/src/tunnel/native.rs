@@ -3,6 +3,7 @@
 //! Команды — через `Op` kernel-бэкенда: отчёт знает, что ушло (`Sent`).
 
 use awgm_proto::asc;
+use std::collections::BTreeMap;
 use std::net::{IpAddr, SocketAddr};
 
 use serde_json::Value;
@@ -51,7 +52,15 @@ pub async fn start(w: &World, id: &TunnelId, via: Option<&str>, applied: &mut Op
 
 pub async fn stop(w: &World, id: &TunnelId) -> Report<()> {
     let mut op = Op::new(w, id);
-    let r = stop_steps(&mut op).await;
+    let r = stop_steps(&mut op, None).await;
+    op.report(r)
+}
+
+/// То же по только что прочитанному свежему списку: `down` — первым же запросом. И не поднятой в нём: наш `up` мог
+/// ещё не дойти.
+pub async fn stop_now(w: &World, id: &TunnelId, listed: &BTreeMap<String, Iface>) -> Report<()> {
+    let mut op = Op::new(w, id);
+    let r = stop_steps(&mut op, Some(listed)).await;
     op.report(r)
 }
 
@@ -101,14 +110,6 @@ pub async fn apply_edit(
 pub async fn restore(w: &World, id: &TunnelId, new: &Tunnel, t: &Tunnel, known: Option<SocketAddr>) -> Report<Option<SocketAddr>> {
     let mut op = Op::new(w, id);
     let r = edit_steps(&mut op, new, t, known, Pass::Back).await;
-    op.report(r)
-}
-
-/// Привязка пира лежащей записи `t` — какой её держит роутер — к нынешней записи родителя: прежнюю могли
-/// снести и завести под другим номером. Поднятую ведёт `retarget`.
-pub async fn rebind(w: &World, id: &TunnelId, t: &Tunnel) -> Report<()> {
-    let mut op = Op::new(w, id);
-    let r = edit::rebind_steps(&mut op, t).await;
     op.report(r)
 }
 
@@ -287,7 +288,7 @@ async fn start_steps(op: &mut Op<'_>, via: Option<&str>, applied: &mut Option<Tu
     let snap = w.store.get();
     let t = tunnel(&snap, op.id)?;
     // Адрес — до любой команды: отказ `Dns` не создаёт запись.
-    let ep = route::resolve_endpoint(&*w.dns, &t.peer().endpoint).await.map_err(Reason::Dns)?;
+    let ep = peer::server(w, t).await?;
     // Намерение снято, пока ждали резолв, — не создавать запись под отменённый старт.
     if record::enabled_proof(&w.store.get(), op.id).is_none() {
         return Ok(Started::Withdrawn);
@@ -358,22 +359,26 @@ fn addresses(own: &OwnedIface, t: &Tunnel) -> Vec<Value> {
     v4.into_iter().chain(v6).collect()
 }
 
-async fn stop_steps(op: &mut Op<'_>) -> Result<(), Reason> {
+async fn stop_steps(op: &mut Op<'_>, listed: Option<&BTreeMap<String, Iface>>) -> Result<(), Reason> {
     let snap = op.w.store.get();
     // Записи нет — серверы имён ушли вместе с ней; набор — забыть.
     let Some(l) = tunnel(&snap, op.id)?.link() else { return drop_dns(op, None).await };
-    match claim(op, l).await? {
-        Some(own) => teardown(op, &own, true).await,
+    let own = match listed {
+        Some(map) => map.get(l.ndms()).cloned().map(|i| prove(op, i, l)).transpose()?,
+        None => claim(op, l).await?,
+    };
+    match own {
+        Some(own) => teardown(op, &own, listed.is_some(), true).await,
         // Записи нет — её серверы имён ушли вместе с ней.
         None => drop_dns(op, None).await,
     }
 }
 
 /// `down` — только у поднятой (в том числе не нами, ревью N6); отказ возвращается (F1020).
-/// Серверы имён — по признаку «поставлено нами», а не по тому, слали ли `down` (ревью N10).
+/// `down` — и не поднятой. Серверы имён — по признаку «поставлено нами», а не по тому, слали ли `down` (ревью N10).
 /// `last` — после `teardown` шаг ничего не шлёт (остановка, не снос).
-async fn teardown(op: &mut Op<'_>, own: &OwnedIface, last: bool) -> Result<(), Reason> {
-    if own.iface().conf == "running" {
+async fn teardown(op: &mut Op<'_>, own: &OwnedIface, down: bool, last: bool) -> Result<(), Reason> {
+    if down || own.iface().conf == "running" {
         // `down` — последняя команда, если снимать нечего (`Sent::lost`, ревью I1).
         let last = last && tunnel(&op.w.store.get(), op.id)?.dns_set().is_empty();
         if let Err(e) = op.updown(&own.down(), false).await {
@@ -398,7 +403,7 @@ async fn remove_steps(op: &mut Op<'_>) -> Result<(), Reason> {
     };
     // После последней проверки, способной отказать без команд (B10).
     let hold = w.ndms.saver().hold_for_removal().await;
-    teardown(op, &own, false).await?;
+    teardown(op, &own, false, false).await?;
     drop_iface(op, &own, hold).await?;
     op.save(|d, id| record::set_link(d, id, None)).await
 }

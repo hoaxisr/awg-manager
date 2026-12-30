@@ -93,7 +93,9 @@ pub async fn observe_on(w: &World, t: &Tunnel, mem: &Mem, map: Option<&BTreeMap<
             let dev = t.link().map_or(DevKind::Absent, |l| netdev::kind(&w.sysfs, l.kernel()));
             let running = iface.is_some_and(|i| i.conf == "running");
             let unconfirmed = mem.unconfirmed.is_some_and(|u| Instant::now() < u);
-            if t.enabled() && admin_up(t, iface, &dev) {
+            if t.enabled() && admin_up(t, iface, &dev) && parent_lies(w, t, map) {
+                State::Error(Reason::ParentDown)
+            } else if t.enabled() && admin_up(t, iface, &dev) {
                 up_since = iface.and_then(|i| i.link_since).map(|s| unix_now().saturating_sub(s.elapsed().as_secs()));
                 let running = match t.backend() {
                     // В12: слой `link` ведёт хук NDMS (`link running` — после рукопожатия,
@@ -120,6 +122,15 @@ pub async fn observe_on(w: &World, t: &Tunnel, mem: &Mem, map: Option<&BTreeMap<
     // Ждущая правка видна и у выключенного: следующее включение начнётся с неё.
     let stale = t.stale() || t.working_peer().is_some();
     Observed { state, active_wan: active_wan(t, mem), endpoint: mem.endpoint, handshake, up_since, rx, tx, stale }
+}
+
+/// Туннель через лежащего родителя (B18). У nativewg памяти задачи об этом нет: пира из устройства сняла прошивка
+/// и вернёт сама, вместе с родителем. У kernel причину ставит задача — здесь то же, пока она до хука не дошла.
+fn parent_lies(w: &World, t: &Tunnel, map: &BTreeMap<String, Iface>) -> bool {
+    let WanRef::Tunnel(p) = t.wan() else { return false };
+    let snap = w.store.get();
+    let parent = snap.tunnels.get(p).and_then(|p| map.get(p.link()?.ndms()));
+    parent.is_none_or(|i| i.conf != "running")
 }
 
 pub(super) fn fresh(hs: u64) -> bool {

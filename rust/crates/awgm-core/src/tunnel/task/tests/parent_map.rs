@@ -22,20 +22,18 @@ fn map_is(x: &Fx, conf: Option<&str>) {
 // Мутация: `ParentUp` принят без карты / падение забыто → красный.
 #[tokio::test(start_paused = true)]
 async fn tunnels_b18_parent_up_waits_for_map() {
-    for be in [Be::K, Be::N] {
-        for hook_first in [true, false] {
-            let mut x = child(be, |_| {}).await;
-            map_is(&x, Some("disabled"));
-            x.on(parent_hook(false)).await;
-            x.count_from_here();
-            x.on(parent_up()).await;
-            assert_eq!((x.sent(), x.reason()), ((0, 0), Some(Reason::ParentDown)), "{be:?}");
-            map_is(&x, Some("running"));
-            let (a, b) = if hook_first { (parent_hook(true), parent_up()) } else { (parent_up(), parent_hook(true)) };
-            x.on(a).await;
-            x.on(b).await;
-            assert_eq!((x.paths(4), x.reason()), (1, None), "{be:?} {hook_first}: {:?} {:?}", x.posts(), x.lines());
-        }
+    for hook_first in [true, false] {
+        let mut x = child(Be::K, |_| {}).await;
+        map_is(&x, Some("disabled"));
+        x.on(parent_hook(false)).await;
+        x.count_from_here();
+        x.on(parent_up()).await;
+        assert_eq!((x.sent(), x.reason()), ((0, 0), Some(Reason::ParentDown)));
+        map_is(&x, Some("running"));
+        let (a, b) = if hook_first { (parent_hook(true), parent_up()) } else { (parent_up(), parent_hook(true)) };
+        x.on(a).await;
+        x.on(b).await;
+        assert_eq!((x.paths(4), x.reason()), (1, None), "{hook_first}: {:?}", x.lines());
     }
 }
 
@@ -57,6 +55,8 @@ enum Under {
     Dns,
     /// Правка ждёт другого, лежащего родителя.
     Next,
+    /// Правка ждёт WAN, которого нет.
+    Wan,
 }
 
 // Родитель поднялся, а NDMS в этот миг список не отдал: причина — NDMS, и первый же хук роутера ставит путь,
@@ -64,30 +64,34 @@ enum Under {
 // отказ правки потерян / повтор мимо родителя → красный.
 #[tokio::test(start_paused = true)]
 async fn tunnels_b18_silent_list_at_parent_rise_repeats_path() {
-    for be in [Be::K, Be::N] {
-        for under in [Under::Nothing, Under::Dns, Under::Next] {
-            let case = format!("{be:?} {under:?}");
-            let mut x = match under {
-                Under::Dns => waits_dns(be).await.0,
-                _ => child(be, |_| {}).await,
-            };
-            if under == Under::Next {
-                x.edit(via(&x.other("disabled").await)).await;
-            }
-            tokio::time::sleep(OWN_WINDOW * 2).await;
-            risen_unheard(&mut x).await;
-            x.on(Event::World).await;
-            x.on(Event::World).await;
-            x.on(parent_hook(true)).await;
-            assert_eq!(x.paths(4), 1, "{case}: {:?} {:?}", x.posts(), x.lines());
-            // У kernel правка одного WAN — не перезапуск.
-            let waits = under == Under::Dns || (under == Under::Next && be == Be::N);
-            assert_eq!(x.t().restart_pending(), waits, "{case}");
-            match under {
-                Under::Nothing => assert_eq!(x.reason(), None, "{case}"),
-                Under::Dns => assert!(matches!(x.reason(), Some(Reason::Dns(_))), "{case}: {:?}", x.reason()),
-                Under::Next => assert_eq!(x.reason(), Some(Reason::ParentDown), "{case}"),
-            }
+    for under in [Under::Nothing, Under::Dns, Under::Next, Under::Wan] {
+        let case = format!("{under:?}");
+        let mut x = match under {
+            Under::Dns => waits_dns(Be::K).await.0,
+            _ => child(Be::K, |_| {}).await,
+        };
+        if under == Under::Next {
+            x.edit(via(&x.other("disabled").await)).await;
+        }
+        if under == Under::Wan {
+            x.no_wan();
+            x.edit(record::TunnelEdit { wan: Some(WanRef::Auto), ..x.new_mtu() }).await;
+            assert_eq!(x.reason(), Some(Reason::WanDown));
+        }
+        tokio::time::sleep(OWN_WINDOW * 2).await;
+        risen_unheard(&mut x).await;
+        x.on(Event::World).await;
+        x.on(Event::World).await;
+        x.on(parent_hook(true)).await;
+        assert_eq!(x.paths(4), 1, "{case}: {:?} {:?}", x.posts(), x.lines());
+        // Правка одного WAN — не перезапуск.
+        let waits = matches!(under, Under::Dns | Under::Wan);
+        assert_eq!(x.t().restart_pending(), waits, "{case}");
+        match under {
+            Under::Nothing => assert_eq!(x.reason(), None, "{case}"),
+            Under::Dns => assert!(matches!(x.reason(), Some(Reason::Dns(_))), "{case}: {:?}", x.reason()),
+            Under::Next => assert_eq!(x.reason(), Some(Reason::ParentDown), "{case}"),
+            Under::Wan => assert_eq!(x.reason(), Some(Reason::WanDown), "{case}"),
         }
     }
 }
@@ -96,17 +100,15 @@ async fn tunnels_b18_silent_list_at_parent_rise_repeats_path() {
 // без нового падения путь не переставляет. Мутация: `fallen` при уходе не чистить → красный.
 #[tokio::test(start_paused = true)]
 async fn tunnels_b18_fall_of_left_parent_is_forgotten() {
-    for be in [Be::K, Be::N] {
-        let mut x = child(be, |_| {}).await;
-        x.on(parent_hook(false)).await;
-        x.edit(record::TunnelEdit { wan: Some(WanRef::Auto), ..Default::default() }).await;
-        x.edit(via(&PARENT.parse().unwrap())).await;
-        assert_eq!(x.reason(), None, "{be:?}");
-        x.count_from_here();
-        x.on(parent_up()).await;
-        x.on(parent_hook(true)).await;
-        assert_eq!(x.sent(), (0, 0), "{be:?}: {:?} {:?}", x.posts(), x.lines());
-    }
+    let mut x = child(Be::K, |_| {}).await;
+    x.on(parent_hook(false)).await;
+    x.edit(record::TunnelEdit { wan: Some(WanRef::Auto), ..Default::default() }).await;
+    x.edit(via(&PARENT.parse().unwrap())).await;
+    assert_eq!(x.reason(), None);
+    x.count_from_here();
+    x.on(parent_up()).await;
+    x.on(parent_hook(true)).await;
+    assert_eq!(x.sent(), (0, 0), "{:?}", x.lines());
 }
 
 // Имя устройства родителя значится и у другой записи: в маршруте — тот, через кого шли. Мутация: родитель
@@ -149,15 +151,16 @@ async fn tunnels_b18_kernel_start_without_path_retried_on_parent_up() {
 // ставится. Мутация: второго разбирать по записи до правки → красный.
 #[tokio::test(start_paused = true)]
 async fn tunnels_b18_silent_list_at_both_rises_leaves_new_path() {
-    let x = child(Be::N, |_| {}).await;
+    let mut x = child(Be::K, |_| {}).await;
     // Идёт раньше прежнего: `t-aaaaac` < `t-bbbbbb`.
     let next: TunnelId = "t-aaaaac".parse().unwrap();
-    x.iface("Wireguard5", "next [awgm:t-aaaaac]", "disabled");
+    x.iface("OpkgTun5", "next [awgm:t-aaaaac]", "disabled");
+    x.dev("opkgtun5", "amneziawg");
     x.w.ndms.ifaces().mark_dirty();
     let n = next.clone();
     x.owned(move |d, _| {
-        let l = Link::from_system(Backend::NativeWg, "Wireguard5".into(), "nwg5".into());
-        enrol(d, &n, TunnelCreate { backend: Backend::NativeWg, ..sample("next") }, Some(l))
+        let l = Link::from_system(Backend::Kernel, "OpkgTun5".into(), "opkgtun5".into());
+        enrol(d, &n, sample("next"), Some(l))
     })
     .await;
     x.edit(via(&next)).await;
@@ -166,76 +169,40 @@ async fn tunnels_b18_silent_list_at_both_rises_leaves_new_path() {
     map_is(&x, None);
     x.on(parent_hook(true)).await;
     x.on(Event::Parent(next, true)).await;
-    x.iface("Wireguard5", "next [awgm:t-aaaaac]", "running");
-    x.f.clear();
-    map_is(&x, Some("running"));
-    x.on(Event::World).await;
-    assert_eq!((x.reason(), x.t().restart_pending(), x.paths(5), x.paths(4)), (None, false, 1, 0), "{:?}", x.posts());
-}
-
-// Карта родителя видит, а замолчал NDMS уже внутри шага: на свежем списке (хук о подъёме самого ребёнка ещё в
-// пути) или на проверке записи перед командой. Причина чужая. Подъём не забыт и тогда. Мутация: падение забыто
-// с началом шага / отказ списка внутри шага — молча выйти → красный.
-#[tokio::test(start_paused = true)]
-async fn tunnels_b18_silent_step_at_parent_rise_repeats_path() {
-    for own_hook_late in [true, false] {
-        let mut x = fx(Be::N, "disabled", None, |_| {}).await;
-        x.under(&PARENT.parse().unwrap(), "running").await;
-        x.swap_dns().set(Err("нет ответа"));
-        x.go();
-        x.on(Event::Enable).await;
-        assert_eq!((x.reason(), x.ups()), (None, vec![true]));
-        if !own_hook_late {
-            x.hooks(x.be.burst(11..=11, 110..=110), true).await;
-        }
-        x.edit(peer_edit(&x.t(), |p| p.endpoint = "other.example:443".into())).await;
-        assert!(matches!(x.reason(), Some(Reason::Dns(_))), "{:?}", x.reason());
-        // Карту правка могла обновить свежим списком.
-        x.conf(if own_hook_late { "disabled" } else { "running" });
-        x.w.ndms.ifaces().mark_dirty();
-        x.w.ndms.ifaces().snapshot(Duration::MAX).await.unwrap();
-        x.on(parent_hook(false)).await;
-        x.count_from_here();
-        x.f.rule("", Reply::FailList);
-        x.on(parent_hook(true)).await;
-        assert!(matches!(x.reason(), Some(Reason::Ndms(_))), "{own_hook_late}: {:?}", x.reason());
-        x.conf("running");
-        map_is(&x, Some("running"));
-        tokio::time::sleep(OWN_WINDOW * 2).await;
-        x.on(Event::World).await;
-        assert_eq!(x.paths(4), 1, "{own_hook_late}: {:?}", x.posts());
-        assert!(matches!(x.reason(), Some(Reason::Dns(_))) && x.t().restart_pending(), "{own_hook_late}: {:?}", x.reason());
-    }
-}
-
-// Правка к другому родителю ждёт DNS, прежний поднялся при молчащем списке и сообщил об этом ещё раз: путь —
-// через прежнего, показан снова отказ правки, а не ожидание родителя. Мутация: отказ правки забыт → красный.
-#[tokio::test(start_paused = true)]
-async fn tunnels_b18_silent_list_gives_refusal_back() {
-    let (mut x, _) = waits_dns(Be::N).await;
-    x.edit(via(&x.other("running").await)).await;
-    risen_unheard(&mut x).await;
-    x.on(parent_up()).await;
-    assert_eq!((x.paths(4), x.paths(5)), (1, 0), "{:?}", x.posts());
-    assert!(matches!(x.reason(), Some(Reason::Dns(_))), "{:?}", x.reason());
-}
-
-// То же, но карту в миг подъёма прочитали, а промолчал NDMS на самой постановке пути: путь через прежнего ставит
-// первый же хук. Мутация: отказ постановки — только в журнал → красный.
-#[tokio::test(start_paused = true)]
-async fn tunnels_b18_silent_rejoin_repeats_path() {
-    let (mut x, _) = waits_dns(Be::N).await;
-    x.edit(via(&x.other("running").await)).await;
-    x.on(parent_hook(false)).await;
-    map_is(&x, Some("running"));
-    x.w.ndms.ifaces().snapshot(Duration::MAX).await.unwrap();
-    x.f.rule("", Reply::FailList);
-    x.on(parent_hook(true)).await;
-    assert!(matches!(x.reason(), Some(Reason::Ndms(_))), "{:?}", x.reason());
+    x.iface("OpkgTun5", "next [awgm:t-aaaaac]", "running");
     x.count_from_here();
     map_is(&x, Some("running"));
     x.on(Event::World).await;
-    assert_eq!((x.paths(4), x.paths(5)), (1, 0), "{:?}", x.posts());
+    assert_eq!((x.reason(), x.paths(5), x.paths(4)), (None, 1, 0), "{:?}", x.lines());
+}
+
+// Карта родителя видит, а замолчал NDMS уже внутри шага: на свежем списке, пока хук о подъёме самого ребёнка ещё в
+// пути. Причина чужая. Подъём не забыт и тогда. Мутация: падение забыто с началом шага / отказ списка внутри шага —
+// молча выйти → красный.
+#[tokio::test(start_paused = true)]
+async fn tunnels_b18_silent_step_at_parent_rise_repeats_path() {
+    let mut x = child_with(&PARENT.parse().unwrap(), "running", "disabled", None).await;
+    x.swap_dns().set(Err("нет ответа"));
+    x.go();
+    x.on(Event::Enable).await;
+    assert_eq!((x.reason(), x.ups().last()), (None, Some(&true)));
+    x.conf("running");
+    x.edit(peer_edit(&x.t(), |p| p.endpoint = "other.example:443".into())).await;
+    assert!(matches!(x.reason(), Some(Reason::Dns(_))), "{:?}", x.reason());
+    // Карту правка могла обновить свежим списком.
+    x.conf("disabled");
+    x.w.ndms.ifaces().mark_dirty();
+    x.w.ndms.ifaces().snapshot(Duration::MAX).await.unwrap();
+    x.on(parent_hook(false)).await;
+    x.count_from_here();
+    x.f.rule("", Reply::FailList);
+    x.on(parent_hook(true)).await;
+    assert!(matches!(x.reason(), Some(Reason::Ndms(_))), "{:?}", x.reason());
+    x.conf("running");
+    map_is(&x, Some("running"));
+    tokio::time::sleep(OWN_WINDOW * 2).await;
+    x.on(Event::World).await;
+    assert_eq!(x.paths(4), 1, "{:?}", x.lines());
     assert!(matches!(x.reason(), Some(Reason::Dns(_))) && x.t().restart_pending(), "{:?}", x.reason());
 }
 
@@ -243,7 +210,7 @@ async fn tunnels_b18_silent_rejoin_repeats_path() {
 // правки, а путь забылся. Мутация: после неудачного повтора — ещё и обычный шаг → красный.
 #[tokio::test(start_paused = true)]
 async fn tunnels_b18_silent_retry_is_one_per_hook() {
-    let (mut x, _) = waits_dns(Be::N).await;
+    let (mut x, _) = waits_dns(Be::K).await;
     risen_unheard(&mut x).await;
     x.f.get_rule("/rci/show/interface", Reply::Delay(Duration::from_secs(5), Box::new(Reply::Http { status: 500, detail: "" })));
     x.ev(Event::World);
@@ -260,7 +227,8 @@ async fn tunnels_b18_silent_retry_is_one_per_hook() {
 // событие дальше не идёт → красный.
 #[tokio::test(start_paused = true)]
 async fn tunnels_b18_silent_list_keeps_edit() {
-    let mut x = child(Be::N, |_| {}).await;
+    let mut x = child(Be::K, |_| {}).await;
+    tokio::time::sleep(OWN_WINDOW * 2).await;
     x.on(parent_hook(false)).await;
     map_is(&x, None);
     x.on(parent_hook(true)).await;
@@ -271,25 +239,4 @@ async fn tunnels_b18_silent_list_keeps_edit() {
     x.on(Event::World).await;
     assert!(x.posts().iter().any(|p| p.to_string().contains("renamed")), "{:?}", x.posts());
     assert_eq!((x.reason(), x.t().stale()), (None, false));
-}
-
-// Правка ждёт лежащего родителя, а туннель выключили в веб-морде: причина снята, команд нет, но правка — нет.
-// Подъём этого родителя ставит её лежащей записи, один раз. Мутация: повод — только показанная причина /
-// ждущей считается лишь правка включённого → красный.
-#[tokio::test(start_paused = true)]
-async fn tunnels_b18_refused_edit_raised_without_shown_reason() {
-    let mut x = child(Be::N, |_| {}).await;
-    let next = x.other("disabled").await;
-    x.edit(via(&next)).await;
-    assert_eq!((x.reason(), x.t().restart_pending()), (Some(Reason::ParentDown), true));
-    x.hooks(x.conf_hook("disabled"), true).await;
-    tokio::time::sleep(CONF_SETTLE * 2).await;
-    x.sync().await;
-    assert_eq!((x.t().enabled(), x.reason(), x.t().on_router().is_some()), (false, None, true));
-    x.count_from_here();
-    x.other_conf_is("running");
-    for _ in 0..2 {
-        x.on(Event::Parent(next.clone(), true)).await;
-    }
-    assert_eq!((x.ups(), x.posts().len(), x.t().on_router().is_some(), x.reason()), (vec![], 1, false, None), "{:?}", x.posts());
 }

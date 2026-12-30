@@ -7,15 +7,14 @@ use super::parent::{PARENT, waiting};
 // списком и говорит детям. Мутация: в конце окна детям ничего → красный.
 #[tokio::test(start_paused = true)]
 async fn tunnels_b18_child_rises_without_parent_hook() {
-    for be in [Backend::Kernel, Backend::NativeWg] {
-        let mut x = waiting(be).await;
-        x.reset();
-        x.iface(&names(be, PARENT).0, &format!("tun [awgm:{B}]"), "running");
-        tokio::time::sleep(OWN_WINDOW * 2).await;
-        x.sync().await;
-        x.sync().await;
-        assert_eq!((x.reason(), x.routed(be)), (None, 1), "{be:?}");
-    }
+    let be = Backend::Kernel;
+    let mut x = waiting(be).await;
+    x.reset();
+    x.iface(&names(be, PARENT).0, &format!("tun [awgm:{B}]"), "running");
+    tokio::time::sleep(OWN_WINDOW * 2).await;
+    x.sync().await;
+    x.sync().await;
+    assert_eq!((x.reason(), x.routed(be)), (None, 1));
 }
 
 // Хук пришёл, но в устройство родителя ещё не пройти: у kernel его пока нет или маршрут в него ядро не берёт.

@@ -16,9 +16,10 @@ impl Task {
     pub(super) async fn restartable(&self, t: &Tunnel) -> Result<(), Reason> {
         let map = self.w.ndms.ifaces().snapshot(Duration::MAX).await.map_err(|e| Reason::Ndms(e.to_string()))?;
         let tg = self.ready(t, &map)?;
-        match route::resolve_endpoint(&*self.w.dns, &t.peer().endpoint).await {
+        match peer::server(&self.w, t).await {
             Ok(ep) => self.path_free(t, &tg, ep.ip()),
-            Err(_) => Ok(()),
+            Err(Reason::Dns(_)) => Ok(()),
+            Err(r) => Err(r),
         }
     }
 

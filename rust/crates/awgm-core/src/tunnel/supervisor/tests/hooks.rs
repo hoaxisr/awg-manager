@@ -137,32 +137,6 @@ async fn tunnels_b18_children_rerouted_after_parent_up() {
     assert!(!matches!(x.state(A).await, State::Error(_)), "{:?}", x.state(A).await);
 }
 
-// nativewg: подъём родителя из списка супервизора доходит до ребёнка, и тот привязан к его записи. Мутация:
-// детей nativewg не будить → красный.
-#[tokio::test(start_paused = true)]
-async fn tunnels_b18_native_child_bound_after_parent_up() {
-    let mut x = sx().await;
-    x.add(B, Backend::NativeWg, 4, "disabled", None, |_| {}).await;
-    x.add(A, Backend::NativeWg, 3, "disabled", None, |c| {
-        c.wan = WanRef::Tunnel(id(B));
-        c.interface.addresses = vec!["10.0.0.3/32".into()];
-    })
-    .await;
-    for n in ["Wireguard3", "Wireguard4"] {
-        x.f.set_peer(n, KEY, "192.0.2.1");
-    }
-    x.go();
-    x.sync().await;
-    tokio::time::sleep(GATEWAY_STABLE + Duration::from_secs(1)).await;
-    x.sync().await;
-    x.iface("Wireguard4", &format!("tun [awgm:{B}]"), "running");
-    x.hook(layer("Wireguard4", "nwg4", "conf", "running")).await;
-    x.sync().await;
-    let bound = |p: &Value| p.to_string().contains(r#""connect":{"via":"Wireguard4"}"#) && p.to_string().contains("Wireguard3");
-    assert!(x.posts().iter().any(bound), "{:?}", x.posts());
-    assert_eq!((x.ups(), x.t().x.mem(&id(A)).reason), (vec![true, true], None));
-}
-
 // Ревью I1, M7/M8: пачка хуков при «грязной» карте и отказе списка — один список у
 // супервизора и один повтор задачи с причиной `Ndms`. Мутация: снимок на каждый хук →
 // красный.

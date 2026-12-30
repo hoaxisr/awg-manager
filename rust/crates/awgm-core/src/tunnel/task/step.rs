@@ -81,10 +81,6 @@ impl Task {
                         self.step_failed(res.err(), r.sent)
                     }
                 }
-                // Правка пути ждала поднятого; погашен — ставится сейчас, адрес сервера для неё не нужен.
-                if self.mem.borrow().reason.is_none() && t.on_router().is_some_and(|o| o.wan() != t.wan() && o.peer() == t.peer()) {
-                    self.swap(ev, t, true).await;
-                }
             } else if matches!(ev, Event::Boot) {
                 self.boot_external(t).await;
             }
@@ -102,8 +98,8 @@ impl Task {
             };
         // События поднятого (задача 14); хук — только страж endpoint nativewg вне своего окна.
         let watch = match ev {
-            Event::Wan(WanChange::Down(_)) => kernel,
-            Event::Wan(_) | Event::ParentUp(_) => true,
+            Event::Wan(WanChange::Down(_)) | Event::ParentUp(_) => kernel,
+            Event::Wan(_) => true,
             Event::Hook(h) => !kernel && !self.busy() && t.link().is_some_and(|l| l.ndms() == h.id),
             _ => false,
         };
@@ -144,11 +140,11 @@ impl Task {
         let up = admin_up(t, iface, &dev);
         // Родитель лежал под работающим и поднялся: заново нужен только путь, на прежнем адресе и без DNS. Адреса
         // в памяти нет — старт ядра застал родителя лежащим: ребёнка принимает `start`.
-        let rejoined = matches!(ev, Event::ParentUp(_)) && !self.routed && self.mem.borrow().endpoint.is_some();
+        let rejoined = kernel && matches!(ev, Event::ParentUp(_)) && !self.routed && self.mem.borrow().endpoint.is_some();
         // Поднят и запись применена заново — приём (`syncconf`; причину снимет факт старта,
         // ревью I3); повтор причины — старт (ревью T6); иначе — события поднятого.
         if up && reapplied {
-            return self.start(t, &map, dev, true, false, false).await;
+            return self.start(t, &map, dev, true, false).await;
         }
         if up && (rejoined || !(trigger && reason.is_some())) {
             return self.running(ev, t, &map).await;
@@ -160,7 +156,7 @@ impl Task {
             crate::log::info(format_args!("туннель {}: намерение «включён», интерфейс выключен — поднимаю", self.id));
         }
         let cold = matches!(ev, Event::Enable | Event::Edited(_) | Event::KmodLoaded) || reapplied;
-        self.start(t, &map, dev, up, cold, matches!(ev, Event::ParentUp(_))).await;
+        self.start(t, &map, dev, up, cold).await;
     }
 
     /// Повод повторить ждущую правку — её собственный отказ, а не показанная причина: ту могла поставить

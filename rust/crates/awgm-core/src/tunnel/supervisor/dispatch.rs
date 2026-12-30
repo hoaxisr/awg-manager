@@ -136,19 +136,27 @@ impl Inner {
 
     /// Событие детям туннеля — и тем, чья правка уже ждёт другого родителя.
     fn send_children(&self, parent: &TunnelId, ev: impl Fn() -> Event) {
-        for (id, _) in self.w.store.get().tunnels.iter().filter(|(_, t)| record::goes_via(t, parent)) {
-            let _ = self.send(id, ev());
-        }
+        self.each_child(parent, |id, _| drop(self.send(id, ev())));
     }
 
-    /// Хук `conf` туннеля или его снос — детям (B18): в порядке хуков, чтобы короткое падение не потерялось.
+    fn each_child(&self, parent: &TunnelId, f: impl Fn(&TunnelId, &Tunnel)) {
+        let snap = self.w.store.get();
+        snap.tunnels.iter().filter(|(_, t)| record::goes_via(t, parent)).for_each(|(id, t)| f(id, t));
+    }
+
+    /// Хук `conf` туннеля или его снос — детям (B18): в порядке хуков, чтобы короткое падение не потерялось. Детей
+    /// nativewg ведёт прошивка: у них сменилось одно состояние, а задаче дело только до сноса.
     pub(super) fn parent_hook(&self, id: &TunnelId, h: &Hook) {
         let up = match h.kind {
             HookKind::IfLayerChanged if h.layer == "conf" => h.level == "running",
             HookKind::IfDestroyed => false,
             _ => return,
         };
-        self.send_children(id, || Event::Parent(id.clone(), up));
+        self.each_child(id, |c, t| match (t.backend(), h.kind) {
+            (Backend::Kernel, _) => drop(self.send(c, Event::Parent(id.clone(), up))),
+            (Backend::NativeWg, HookKind::IfDestroyed) => drop(self.send(c, Event::ParentLost)),
+            (Backend::NativeWg, _) => self.w.bus.publish(BusEvent::Core(CoreEvent::TunnelChanged { id: c.clone() })),
+        });
     }
 
     /// Правка туннеля ждёт — и у выключенного, без показанной причины.

@@ -4,6 +4,10 @@ use super::*;
 use awgm_proto::keys::{base64, is_key, key_bytes, public_key as public};
 use super::edit::record;
 
+/// Почему и что делать: адрес в записи отвергается при сохранении, имя без IPv4 — при старте и правке.
+pub(in crate::tunnel) const V6_VIA_TUNNEL: &str = "сервер с IPv6 через другой туннель: роутер не хранит IPv6-адрес сервера, и после \
+    перерыва у родительского туннеля связь не вернулась бы. Укажите сервер с IPv4 или уберите «через туннель»";
+
 /// Проверки значений записи — общие для `create` и `edit`.
 pub(super) fn check(t: &Tunnel) -> Result<(), RecordError> {
     // Только имя поля: по ошибке в нём бывает ключ, а отказ уходит вызывающему.
@@ -49,6 +53,9 @@ pub(super) fn check(t: &Tunnel) -> Result<(), RecordError> {
     // ничего бы не делал.
     if t.backend == Backend::NativeWg && t.default_route {
         return bad("маршрут по умолчанию у nativewg не поддерживается");
+    }
+    if t.backend == Backend::NativeWg && matches!(t.wan, WanRef::Tunnel(_)) && t.peer.endpoint.starts_with('[') {
+        return bad(V6_VIA_TUNNEL);
     }
     let c = &t.check;
     if !CHECK_INTERVAL.contains(&c.interval_sec) {

@@ -42,8 +42,8 @@ pub(super) async fn edit_steps(
     let via = if renewed || rebound { via_of(&w.store.get(), t)? } else { None };
     let ep = match known {
         _ if !renewed => None,
-        Some(ep) if !moved || pass == Pass::Back => Some(ep),
-        _ => Some(route::resolve_endpoint(&*w.dns, &t.peer().endpoint).await.map_err(Reason::Dns)?),
+        Some(ep) if pass == Pass::Back || !(moved || peer::v6_via_tunnel(t, ep)) => Some(ep),
+        _ => Some(peer::server(w, t).await?),
     };
     // Что на роутере, неизвестно — там мог остаться пир и третьего ключа.
     let strays = if t.stale() { peer::strays(op, &own, &[&t.peer().public_key, &old.peer().public_key]).await? } else { Vec::new() };
@@ -168,14 +168,6 @@ pub(super) async fn reapply_steps(op: &mut Op<'_>, t: &Tunnel, v6: Option<Socket
     dns.save(op, t, &r).await?;
     r?;
     back
-}
-
-pub(super) async fn rebind_steps(op: &mut Op<'_>, t: &Tunnel) -> Result<(), Reason> {
-    let Some(l) = t.link() else { return Ok(()) };
-    let Some(own) = claim(op, l).await?.filter(|o| o.iface().conf != "running") else { return Ok(()) };
-    let via = via_of(&op.w.store.get(), t)?;
-    op.batch(&[own.peer(own::peer_connect(&t.peer().public_key, via.as_deref(), None))], None).await?;
-    Ok(())
 }
 
 /// Серверы имён живут от старта до стопа (`dns_set`): у поднятой записи (или с

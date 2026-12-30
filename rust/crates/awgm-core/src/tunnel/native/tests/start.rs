@@ -58,7 +58,7 @@ async fn tunnels_b18_import_settings_bind_peer() {
     x.owned(add(None)).await;
     let p = parent.clone();
     x.owned(move |d, id| record::edit(d, id, bound(WanRef::Tunnel(p)), None)).await;
-    assert_eq!((x.ensure().await.result, x.posts()), (Err(Reason::ParentDown), vec![]));
+    assert_eq!((x.ensure().await.result, x.posts()), (Err(Reason::ParentGone), vec![]));
 }
 
 #[tokio::test]

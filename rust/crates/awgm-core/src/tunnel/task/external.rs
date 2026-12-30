@@ -118,6 +118,9 @@ impl Task {
             }
         }
         let Some(t) = self.w.store.get().tunnels.get(&self.id).cloned() else { return };
+        if self.orphaned(&t).await {
+            return;
+        }
         let map = match self.w.ndms.ifaces().snapshot(Duration::MAX).await {
             Ok(m) => m,
             Err(e) => return self.set_reason(Some(Reason::Ndms(e.to_string()))),

@@ -62,7 +62,8 @@ async fn tunnels_b18_restart_keeps_working_one_without_path() {
     for be in [Be::K, Be::N] {
         for case in ["родитель", "правка", "адрес", "маршрут"] {
             let conf = if case == "родитель" { "running" } else { "disabled" };
-            if be == Be::N && case == "маршрут" {
+            // Путь nativewg ведёт прошивка.
+            if be == Be::N && case != "адрес" {
                 continue;
             }
             let at = format!("{be:?} {case}");

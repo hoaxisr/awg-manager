@@ -17,8 +17,7 @@ impl Task {
         match ev {
             // B6, B23: приём работающего — `syncconf`, адреса, сверка маршрута; POST нет.
             // nativewg: запись и есть конфигурация — принимать нечего.
-            Event::Boot if kernel && !t.restart_pending() => self.start(t, map, DevKind::Amneziawg, true, false, false).await,
-            Event::Boot if self.orphan(t, map) => self.set_reason(Some(Reason::ParentDown)),
+            Event::Boot if kernel && !t.restart_pending() => self.start(t, map, DevKind::Amneziawg, true, false).await,
             // DDNS мог смениться, пока ядро не работало: один перерезолв (финальное ревью).
             // Активный WAN nativewg ядру после рестарта неизвестен — текущий выбор, иначе
             // failback (I4) не с чем сравнить (ре-ревью). Сюда же — kernel, чья правка ждёт
@@ -47,8 +46,8 @@ impl Task {
                     self.reresolve(t, map).await
                 }
             }
-            // B18, F806: маршрут ребёнка (у nativewg — привязка пира) — в поднявшегося родителя.
-            Event::ParentUp(p) if !self.routed && *t.wan() == WanRef::Tunnel(p.clone()) => match self.endpoint(t).await {
+            // B18, F806: маршрут ребёнка — в поднявшегося родителя.
+            Event::ParentUp(_) if !self.routed => match self.endpoint(t).await {
                 Ok(ep) => self.retarget(t, map, ep).await,
                 Err(e) => crate::log::warn(format_args!("туннель {}: адрес endpoint: {e}", self.id)),
             },
@@ -123,6 +122,9 @@ impl Task {
                 }
             }
         };
+        if peer::v6_via_tunnel(t, ep) {
+            return crate::log::warn(format_args!("туннель {}: у сервера остался один IPv6, адрес прежний: {}", self.id, record::V6_VIA_TUNNEL));
+        }
         if known != Some(ep.ip()) || kernel || failback {
             self.retarget(t, map, ep).await;
         }
@@ -180,11 +182,7 @@ impl Task {
     /// Адрес, на котором туннель работает, иначе — резолв его сервера (не записи: `retarget` пишет
     /// адрес работающему пиру).
     pub(super) async fn endpoint(&self, t: &Tunnel) -> Result<SocketAddr, String> {
-        let known = match t.backend() {
-            Backend::Kernel => self.working_endpoint(t).await,
-            Backend::NativeWg => self.known_endpoint(t).await,
-        };
-        match known {
+        match self.working_endpoint(t).await {
             Some(ep) => Ok(ep),
             None => route::resolve_endpoint(&*self.w.dns, &t.working_peer().unwrap_or(t.peer()).endpoint).await,
         }
@@ -220,7 +218,7 @@ impl Task {
                 // Правка всё ещё ждёт — её причина возвращается.
                 let path = matches!(
                     self.mem.borrow().reason,
-                    Some(Reason::Kernel(_) | Reason::WanDown | Reason::ParentDown | Reason::Dns(_))
+                    Some(Reason::Kernel(_) | Reason::WanDown | Reason::ParentDown | Reason::ParentGone | Reason::Dns(_))
                 );
                 if path {
                     // По хранилищу: `t` может быть прежней записью (`running`).

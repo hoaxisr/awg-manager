@@ -83,25 +83,23 @@ pub(super) async fn waits_dns(be: Be) -> (Fx, Arc<super::reroute::SwapDns>) {
 // красный.
 #[tokio::test(start_paused = true)]
 async fn tunnels_b18_parent_up_proves_only_its_parent() {
-    for be in [Be::K, Be::N] {
-        let mut x = fx(be, "running", Some("amneziawg"), |_| {}).await;
-        x.dev("opkgtun4", "amneziawg");
-        x.wg.set(be.kernel(), vec![live(OLD, true)]);
-        let first: TunnelId = PARENT.parse().unwrap();
-        x.add_parent(&first, "disabled").await;
-        let second = x.other("disabled").await;
-        x.adopted().await;
-        x.edit(via(&first)).await;
-        assert_eq!(x.reason(), Some(Reason::ParentDown), "{be:?}");
-        x.count_from_here();
-        x.parent_conf_is("running");
-        let old = x.t();
-        x.owned(move |d, id| record::edit(d, id, via(&second), None)).await;
-        x.ev(parent_up());
-        x.ev(Event::Edited(Box::new(old)));
-        x.sync().await;
-        assert_eq!((x.sent(), x.reason()), ((0, 0), Some(Reason::ParentDown)), "{be:?}: {:?} {:?}", x.posts(), x.lines());
-    }
+    let mut x = fx(Be::K, "running", Some("amneziawg"), |_| {}).await;
+    x.dev("opkgtun4", "amneziawg");
+    x.wg.set(Be::K.kernel(), vec![live(OLD, true)]);
+    let first: TunnelId = PARENT.parse().unwrap();
+    x.add_parent(&first, "disabled").await;
+    let second = x.other("disabled").await;
+    x.adopted().await;
+    x.edit(via(&first)).await;
+    assert_eq!(x.reason(), Some(Reason::ParentDown));
+    x.count_from_here();
+    x.parent_conf_is("running");
+    let old = x.t();
+    x.owned(move |d, id| record::edit(d, id, via(&second), None)).await;
+    x.ev(parent_up());
+    x.ev(Event::Edited(Box::new(old)));
+    x.sync().await;
+    assert_eq!((x.sent(), x.reason()), ((0, 0), Some(Reason::ParentDown)), "{:?}", x.lines());
 }
 
 // Правка ждёт DNS, а родитель упал и поднялся: путь ставится снова, один раз, — причина правки прежняя.
@@ -109,60 +107,29 @@ async fn tunnels_b18_parent_up_proves_only_its_parent() {
 // `ParentUp` — повод и отказу ждущей правки → красный.
 #[tokio::test(start_paused = true)]
 async fn tunnels_b18_parent_bounce_under_foreign_reason_restores_path() {
-    for be in [Be::K, Be::N] {
-        let (x, _) = waits_dns(be).await;
-        for ev in [parent_hook(false), parent_hook(true), parent_up(), parent_hook(true)] {
-            x.on(ev).await;
-        }
-        assert_eq!(x.paths(4), 1, "{be:?}: {:?} {:?}", x.posts(), x.lines());
-        assert!(matches!(x.reason(), Some(Reason::Dns(_))) && x.t().restart_pending(), "{be:?}: {:?}", x.reason());
+    let (x, _) = waits_dns(Be::K).await;
+    for ev in [parent_hook(false), parent_hook(true), parent_up(), parent_hook(true)] {
+        x.on(ev).await;
     }
+    assert_eq!(x.paths(4), 1, "{:?}", x.lines());
+    assert!(matches!(x.reason(), Some(Reason::Dns(_))) && x.t().restart_pending(), "{:?}", x.reason());
 }
 
-// nativewg идёт через одного родителя, правку к другому, поднятому, роутер отверг, а потом отверг и новый адрес
-// сервера на прежнем пути. Подъём другого о прежнем пути ничего не говорит: роутеру ничего. Мутация: `running`
-// не сверяет родителя → красный.
-#[tokio::test(start_paused = true)]
-async fn tunnels_b18_next_parent_up_leaves_old_path() {
-    let mut x = fx(Be::N, "running", None, |c| c.peer.endpoint = format!("{HOST}:51820")).await;
-    x.wg.set("nwg2", vec![live(OLD, true)]);
-    x.under(&PARENT.parse().unwrap(), "running").await;
-    let dns = x.swap_dns();
-    dns.set(Ok("192.0.2.1"));
-    x.adopted().await;
-    let next = x.other("running").await;
-    x.f.rule("Wireguard5", Reply::Status("нет такого"));
-    x.edit(via(&next)).await;
-    let refused = x.reason();
-    x.f.clear_rules();
-    x.f.rule("192.0.2.9", Reply::Status("плохой адрес"));
-    dns.set(Ok("192.0.2.9"));
-    x.on(Event::Wan(WanChange::Up("PPPoE0".into()))).await;
-    let failed = x.reason();
-    assert!(matches!((&refused, &failed), (Some(Reason::Rejected(a)), Some(Reason::Rejected(b))) if a != b), "{refused:?} {failed:?}");
-    x.f.clear_rules();
-    x.count_from_here();
-    x.on(Event::ParentUp(next)).await;
-    assert_eq!((x.sent(), x.reason(), x.t().restart_pending()), ((0, 0), failed, true), "{:?}", x.posts());
-}
-
-// Правка ждёт DNS, родитель упал, а DNS вернулся раньше него: nativewg правку ставит, kernel с ней ждёт, не останавливаясь, — и
-// оба показывают, что родитель лежит. Мутация: причина снята вместе с ожиданием DNS → красный.
+// Правка ждёт DNS, родитель упал, а DNS вернулся раньше него: туннель с ней ждёт, не останавливаясь, и показывает,
+// что родитель лежит. Мутация: причина снята вместе с ожиданием DNS → красный.
 #[tokio::test(start_paused = true)]
 async fn tunnels_b18_dns_back_under_fallen_parent_shows_parent() {
-    for be in [Be::K, Be::N] {
-        let (mut x, dns) = waits_dns(be).await;
-        x.on(parent_hook(false)).await;
-        x.parent_conf_is("disabled");
-        dns.set(Ok("192.0.2.77"));
-        x.on(Event::World).await;
-        assert_eq!((x.reason(), x.ups()), (Some(Reason::ParentDown), vec![]), "{be:?}");
-        assert_eq!(x.t().restart_pending(), be == Be::K, "{be:?}");
-        x.count_from_here();
-        x.parent_conf_is("running");
-        x.on(parent_hook(true)).await;
-        assert_eq!((x.reason(), x.t().restart_pending(), x.paths(4)), (None, false, 1), "{be:?}");
-    }
+    let (mut x, dns) = waits_dns(Be::K).await;
+    x.on(parent_hook(false)).await;
+    x.parent_conf_is("disabled");
+    dns.set(Ok("192.0.2.77"));
+    x.on(Event::World).await;
+    assert_eq!((x.reason(), x.ups()), (Some(Reason::ParentDown), vec![]));
+    assert!(x.t().restart_pending());
+    x.count_from_here();
+    x.parent_conf_is("running");
+    x.on(parent_hook(true)).await;
+    assert_eq!((x.reason(), x.t().restart_pending(), x.paths(4)), (None, false, 1));
 }
 
 // Правка меняет путь вместе с MTU, а новому вести некуда: родитель лежит или WAN нет. kernel не
@@ -193,8 +160,8 @@ async fn tunnels_r14_kernel_works_until_new_path_exists() {
     }
 }
 
-// Правку, ждавшую родителя, вернули: повтор хука поднявшегося ничего не ставит. Мутация: отказ помнится и без
-// ждущей правки → красный.
+// Правку, ждавшую родителя, вернули: повтор хука поднявшегося ничего не ставит. Мутация: отказ
+// правки — повод сам по себе → красный.
 #[tokio::test(start_paused = true)]
 async fn tunnels_b18_withdrawn_edit_forgets_refusal() {
     let mut x = fx(Be::K, "running", Some("amneziawg"), |_| {}).await;

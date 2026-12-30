@@ -54,6 +54,9 @@ mod retry;
 mod reapply;
 mod swap;
 mod parent;
+mod orphan;
+
+use orphan::listed;
 
 /// Своё окно: после шага, пославшего хоть одну команду, хуки и `World` повтором не служат —
 /// собственные команды не запускают повтор самих себя (Review Focus 10).
@@ -74,8 +77,10 @@ pub(in crate::tunnel) enum Event {
     Wan(WanChange),
     /// Задача родителя его подняла; хук об этом мог ещё не прийти.
     ParentUp(TunnelId),
-    /// Хук `conf` родителя, записанного или действующего: поднят он или нет.
+    /// Хук `conf` родителя, записанного или действующего: поднят он или нет. Только kernel.
     Parent(TunnelId, bool),
+    /// Запись родителя снесли мимо нас. Только nativewg.
+    ParentLost,
     KmodLoaded,
     /// Остановить, намерение не менять.
     Suspend(oneshot::Sender<Result<(), Reason>>),
@@ -316,6 +321,7 @@ impl Target {
 mod tests {
     mod bare_peer;
     mod native_parent;
+    mod orphan;
     mod parent_hook;
     mod lying;
     mod parent_map;
