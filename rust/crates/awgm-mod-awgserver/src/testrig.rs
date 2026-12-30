@@ -53,7 +53,7 @@ pub struct Stand {
     pub ifaces: Vec<IfaceOut>,
     /// Маскировка по интерфейсу.
     pub asc: BTreeMap<String, Value>,
-    /// Пиры интерфейсов: ключ, `allow-ips`, имя.
+    /// Пиры интерфейсов: ключ, `allow-ips`, имя, PSK; его настройки не отдают.
     pub peers: BTreeMap<String, Vec<Value>>,
     /// Прошивка маскировку молча не взяла.
     pub deaf_to_asc: bool,
@@ -322,6 +322,9 @@ impl Stand {
         }
         if let Some(peers) = self.peers.get(id) {
             wireguard["peer"] = json!(peers);
+            for peer in wireguard["peer"].as_array_mut().unwrap() {
+                peer.as_object_mut().unwrap().remove("preshared-key");
+            }
         }
         all
     }
@@ -382,6 +385,9 @@ fn tell_peer(peers: &mut Vec<Value>, told: &Value) {
     peer["comment"] = told["comment"].clone();
     if let Some(connect) = told.get("connect") {
         peer["connect"] = if *connect == false { json!({"no": true}) } else { connect.clone() };
+    }
+    if let Some(psk) = told.get("preshared-key") {
+        peer["preshared-key"] = psk.clone();
     }
     peers.push(peer);
 }

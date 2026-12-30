@@ -225,7 +225,7 @@ impl Job<'_> {
         Ok(shift.exits)
     }
 
-    /// Пиры: недостающие — целиком, у стоящих — разница. PSK стоящего пира не сверяется: роутер его не отдаёт.
+    /// Пиры: недостающие — целиком, у стоящих — разница. PSK стоящему уходит всегда: роутер его не показывает.
     fn peers(&mut self, stand: &[Value]) -> Result<Vec<Value>, Fail> {
         let mut all = Vec::new();
         for p in &self.server.peers {
@@ -241,11 +241,15 @@ impl Job<'_> {
             };
             all.extend(readdress(self.own, p, &from, &wanted));
             let off = there.is_some_and(|t| t["connect"]["no"] == true);
-            let told = match p.enabled {
+            let mut told = match p.enabled {
                 true if off => Some(peer_connect(key, None, name)),
                 false if !off => Some(peer_off(key, name)),
                 _ => there.filter(|t| t["comment"] != p.name.as_str()).map(|_| with_comment(json!({"key": key}), name)),
             };
+            // Нет в записи (B28) — чужой PSK не трогаем.
+            if let Some(psk) = p.preshared_key.as_ref().filter(|_| there.is_some()) {
+                told.get_or_insert_with(|| with_comment(json!({"key": key}), name))["preshared-key"] = json!(psk);
+            }
             all.extend(told.map(|p| forms::peer(self.own, p)));
         }
         for extra in stand.iter().filter(|t| self.server.peers.iter().all(|p| t["key"] != p.public_key.as_str())) {
