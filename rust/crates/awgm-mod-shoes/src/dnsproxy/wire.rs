@@ -23,6 +23,11 @@ fn word(packet: &[u8], at: usize) -> Option<u16> {
     Some(u16::from_be_bytes(packet.get(at..at + 2)?.try_into().ok()?))
 }
 
+/// Whether there is somebody to answer (B97): a header, and not of a response.
+pub fn is_query(packet: &[u8]) -> bool {
+    packet.len() >= HEADER && packet[2] & 0x80 == 0
+}
+
 /// Where the records begin.
 fn records_start(packet: &[u8]) -> Option<usize> {
     let mut at = HEADER;
@@ -116,4 +121,4 @@ pub fn refusal(query: &[u8], rcode: u8) -> Option<Vec<u8>> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

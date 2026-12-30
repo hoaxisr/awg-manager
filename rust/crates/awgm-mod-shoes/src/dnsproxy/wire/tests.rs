@@ -5,7 +5,7 @@ use awgm_net::build_dns_reply;
 use super::*;
 
 /// `\x07example\x00` asked for `qtype`, `RD` set.
-fn query(qtype: u16) -> Vec<u8> {
+pub fn query(qtype: u16) -> Vec<u8> {
     let mut out = vec![0x12, 0x34, 0x01, 0x00, 0, 1, 0, 0, 0, 0, 0, 0];
     out.extend_from_slice(b"\x07example\x00");
     out.extend_from_slice(&qtype.to_be_bytes());
@@ -13,13 +13,13 @@ fn query(qtype: u16) -> Vec<u8> {
     out
 }
 
-fn reply(qtype: u16, addresses: &[&str]) -> Vec<u8> {
+pub fn reply(qtype: u16, addresses: &[&str]) -> Vec<u8> {
     let addresses: Vec<IpAddr> = addresses.iter().map(|a| a.parse().expect("address")).collect();
     build_dns_reply(&query(qtype), 0, false, &addresses)
 }
 
 /// Adds a record at `name` to the section counted at `section` of the header.
-fn add(packet: &mut Vec<u8>, section: usize, name: &[u8], rtype: u16, class: u16, data: &[u8]) {
+pub fn add(packet: &mut Vec<u8>, section: usize, name: &[u8], rtype: u16, class: u16, data: &[u8]) {
     packet[section + 1] += 1;
     packet.extend_from_slice(name);
     for word in [rtype, class, 0, 60, data.len() as u16] {
@@ -77,6 +77,13 @@ fn b93_a_broken_answer_says_nothing_and_breaks_nothing() {
     lying[4..12].fill(0xff);
     assert_eq!(judged(&lying), None);
     assert_eq!(udp_size(&lying), 512);
+}
+
+#[test]
+fn b97_a_query_has_a_whole_header_and_is_not_a_response() {
+    assert!(is_query(&query(A)) && is_query(&query(A)[..12]));
+    assert!(!is_query(&query(A)[..11]) && !is_query(&[]));
+    assert!(!is_query(&reply(A, &[])));
 }
 
 #[test]
