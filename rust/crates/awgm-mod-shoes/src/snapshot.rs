@@ -1,5 +1,7 @@
 //! The state of the module as the API reads it from the manager.
 
+use std::net::Ipv4Addr;
+
 use serde::Serialize;
 
 use crate::data::{Exit, ListState, OverLimit, Unrouted};
@@ -37,6 +39,28 @@ pub struct Snapshot {
     pub unrouted: Vec<Unrouted>,
     /// Destinations the router rejects while shoes does not take them (Q17).
     pub blocked: Vec<String>,
+    pub dns_redirect: DnsRedirect,
+}
+
+/// Whether the router's DNS address leads to shoes (B98).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct DnsRedirect {
+    pub active: bool,
+    pub addresses: Vec<Ipv4Addr>,
+    /// Why it does not, or what is wrong with it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<&'static str>,
+    /// With `failed`: what refused, the line of `iptables` for one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+    /// Queries over IPv6 are not redirected.
+    pub ipv6: bool,
+}
+
+impl Default for DnsRedirect {
+    fn default() -> Self {
+        Self { active: false, addresses: Vec::new(), reason: Some("off"), message: None, ipv6: false }
+    }
 }
 
 /// What does not work beside shoes, by a code the page has words for.

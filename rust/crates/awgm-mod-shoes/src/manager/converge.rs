@@ -5,6 +5,7 @@ use super::*;
 impl Manager {
     /// Brings the system to what the right, the tunnels and the model give (B45).
     pub(super) fn converge(&mut self) {
+        self.dns.converged();
         match self.block(self.core.exclusive()) {
             Ok(state)
                 if state
@@ -12,15 +13,19 @@ impl Manager {
                     .as_ref()
                     .is_some_and(|h| h.to_string() == "shoes") =>
             {
+                self.dns.held = true;
                 if !self.disable_incomplete {
                     self.engage();
                 }
             }
             Ok(_) => {
+                self.dns.held = false;
                 self.disable_incomplete = false;
                 self.release();
             }
             Err(CoreError::Api { status, body }) => {
+                // Only the holder is told about a lock.
+                self.dns.held |= status == 409;
                 self.stop_engine();
                 let code = if status == 409 {
                     "shoes.lock_held"

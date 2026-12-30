@@ -12,10 +12,12 @@ pub const CHAIN: &str = "AWGM_SHOES_DNS";
 /// The port the module listens on at each LAN address.
 pub type Ports = BTreeMap<Ipv4Addr, u16>;
 
-/// The LAN addresses of the router: the IPv4 addresses of its bridges. A bridge
-/// without one can have `0.0.0.0`, which would be every address, that of WAN too.
+/// The LAN addresses of the router: the IPv4 addresses of its bridges. One with
+/// `ip global` is a way to the internet, over a VLAN of the provider for instance.
+/// A bridge without an address can have `0.0.0.0`, which would be every address,
+/// that of WAN too.
 pub fn addresses(ifaces: &[IfaceOut]) -> BTreeSet<Ipv4Addr> {
-    let bridges = ifaces.iter().filter(|i| i.r#type == "Bridge");
+    let bridges = ifaces.iter().filter(|i| i.r#type == "Bridge" && !i.global);
     bridges.filter_map(|i| i.address.parse().ok()).filter(|a: &Ipv4Addr| !a.is_unspecified()).collect()
 }
 
@@ -27,13 +29,18 @@ fn rules(ports: &Ports) -> impl Iterator<Item = String> {
     })
 }
 
+/// The way into the chain, as `-S` shows it.
+pub fn jump() -> String {
+    format!("-A PREROUTING -j {CHAIN}")
+}
+
 fn append(rule: String) -> String {
     format!("-A {CHAIN} {rule}")
 }
 
 /// Everything from nothing, or over what is left: the chain anew, then the jump
 /// to it as the first line of `PREROUTING`, above the redirects of the
-/// firmware. A line that adds what is there or deletes what is not may fail.
+/// firmware. A chain that is there and a rule to delete that is not are no failure.
 pub fn setup(ports: &Ports) -> Vec<String> {
     let mut lines = vec![format!("-N {CHAIN}"), format!("-F {CHAIN}")];
     lines.extend(rules(ports).map(append));
@@ -49,4 +56,18 @@ pub fn changes(was: &Ports, now: &Ports) -> Vec<String> {
     let added = new.difference(&old).cloned().map(append);
     let gone = old.difference(&new).map(|rule| format!("-D {CHAIN} {rule}"));
     added.chain(gone).collect()
+}
+
+/// What takes the chain and every way into it out of `table`, the output of `-S`.
+/// Nothing, when it has none of ours.
+pub fn removal(table: &str) -> Vec<String> {
+    let there = |line: &str| table.lines().any(|l| l == line);
+    let mut lines = Vec::new();
+    if there(&jump()) {
+        lines.push(format!("-D PREROUTING -j {CHAIN}"));
+    }
+    if there(&format!("-N {CHAIN}")) {
+        lines.extend([format!("-F {CHAIN}"), format!("-X {CHAIN}")]);
+    }
+    lines
 }

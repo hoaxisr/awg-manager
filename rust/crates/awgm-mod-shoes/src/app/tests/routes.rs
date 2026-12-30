@@ -198,12 +198,7 @@ async fn b61_a_step_that_was_on_its_way_ends_the_error() {
     });
     std::fs::write(&slow, "").expect("written");
     let m = h.started().await;
-    within("a start", async {
-        while !h.path("slowed").exists() {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await;
+    h.slowed().await;
     // The readiness finds a reason to converge waiting for it: the routes are
     // begun twice in one go.
     h.events(1).await;

@@ -32,6 +32,8 @@ use crate::data::{
 };
 use crate::engine::{Engine, EngineInfo};
 use crate::exits::Exits;
+use crate::dnsproxy::serve::Shoes;
+use crate::dnsredirect::Netfilter;
 use crate::firc::Firc;
 use crate::lists::{self, Lists};
 use crate::ntp;
@@ -44,6 +46,7 @@ use crate::uninstall::{known_routes, remove_routes};
 
 mod choices;
 mod converge;
+mod dns;
 mod interface;
 mod outcome;
 mod right;
@@ -52,6 +55,7 @@ mod rule_lists;
 mod show;
 
 use choices::write_choices;
+use dns::Dns;
 use routing::Routes;
 
 pub use crate::card::{CARD, publish_change};
@@ -101,7 +105,10 @@ pub enum Msg {
     Routes,
     Settled(u64),
     Exited(u64),
-    Shutdown(oneshot::Sender<()>),
+    /// A DNS query had no answer, for this is what shoes was.
+    DnsUnserved(Shoes),
+    /// Answered with whether no DNS rule may be left.
+    Shutdown(oneshot::Sender<bool>),
 }
 
 /// Where the answer to a command goes.
@@ -238,6 +245,7 @@ pub struct Manager {
     ntp_due: bool,
     /// Why they are not, or not all, there.
     ntp_error: Option<LastError>,
+    dns: Dns,
     firc: Firc,
     /// `fircd --release` runs: the enables that wait for it. A disable empties
     /// the list and leaves the command running.
@@ -292,6 +300,7 @@ pub struct Setup {
     /// The directory of the data file.
     pub data_dir: PathBuf,
     pub secret: Secret,
+    pub netfilter: Netfilter,
     pub firc: Firc,
     pub net: PathBuf,
     pub now: Box<dyn Fn() -> (SystemTime, Instant) + Send>,
@@ -308,6 +317,7 @@ pub fn spawn(setup: Setup, tx: Sender<Msg>, rx: Receiver<Msg>) -> std::io::Resul
         .map_or(0, |d| d.as_millis() as u64);
     lock(&setup.shared).snapshot.applied = applied;
     let ntp_due = setup.store.get().owned.ntp_unfinished;
+    let dns = Dns::new(Handle::current(), setup.run_dir.clone(), setup.netfilter, tx.clone());
     let mut manager = Manager {
         core: setup.core,
         store: setup.store,
@@ -345,6 +355,7 @@ pub fn spawn(setup: Setup, tx: Sender<Msg>, rx: Receiver<Msg>) -> std::io::Resul
         tried_at: None,
         ntp_due,
         ntp_error: None,
+        dns,
         firc: setup.firc,
         releasing: None,
         unavailable: Vec::new(),
@@ -360,10 +371,12 @@ pub fn spawn(setup: Setup, tx: Sender<Msg>, rx: Receiver<Msg>) -> std::io::Resul
 
 impl Manager {
     fn run(&mut self, rx: Receiver<Msg>) {
+        self.drop_old_dns();
         for msg in rx {
             let mut reply: Answer = Box::new(|| {});
             let mut command = false;
             let mut touched = None;
+            self.retry_dns(&msg);
             match msg {
                 Msg::Converge => self.converge(),
                 Msg::Tunnel(id) => {
@@ -412,12 +425,14 @@ impl Manager {
                 }
                 Msg::Settled(run) => self.settled(run),
                 Msg::Exited(run) => self.exited(run),
+                Msg::DnsUnserved(word) => self.dns_unserved(word),
                 Msg::Shutdown(done) => {
                     self.stop_engine();
-                    let _ = done.send(());
+                    let _ = done.send(!self.dns.redirect.may_stand());
                     return;
                 }
             }
+            self.follow_dns();
             // The state is there before the answer to the command.
             self.show(command, touched);
             reply();
