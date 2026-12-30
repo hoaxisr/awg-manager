@@ -1,4 +1,4 @@
-//! Смена и возврат сервера туннеля WARP.
+//! Смена и возврат сервера туннеля WARP; у ProtonVPN — от автоподмены.
 
 use awgm_proto::check::CheckCause;
 use awgm_proto::log;
@@ -9,6 +9,7 @@ use crate::autoswap;
 use crate::data::{Place, SwapRecord, exclusions_for};
 use crate::error::FreeVpnError;
 use crate::get_warp::Before;
+use crate::proton_http;
 use crate::runtime::{self, CoreWriteError};
 use crate::warp::{ApplyRequest, ApplyResult, AwgParams, BeforeWrite, PreparedWarpSwap, WarpAccount};
 use super::unix_now;
@@ -99,28 +100,46 @@ pub(crate) async fn warp_swap_unified(
             put.awg = None;
             put.protocol.clear();
         }
-        let prepared = PreparedWarpSwap::prepare(&data, &tun, snapshot.tunnels(), &put, created)?;
+        // `/apply` туннель ProtonVPN сюда не приводит: там другой путь, и ключ уходит вместе с сервером.
+        let proton = match &auto {
+            Some(_) if tun.is_proton => Some(proton_http::server_for_auto(&data, &tun, &put.endpoint)?),
+            _ => None,
+        };
+        let prepared = match &proton {
+            Some(srv) => PreparedWarpSwap::same_mask(&tun, &srv.endpoint),
+            None => PreparedWarpSwap::prepare(&data, &tun, snapshot.tunnels(), &put, created)?,
+        };
         let tunnel_id = runtime::tunnel_id(&prepared.target_id)?;
         let old = &raw_t.peer.endpoint;
         let old_colo = data.colo_of(target_id, old).map(str::to_owned);
         let found = get_warp_cancel.is_some();
-        let colo = Place::new(&put.colo, &prepared.target_endpoint, 0, found)
+        let place_at = |since| match &proton {
+            Some(srv) => Place::for_proton(&srv.city, &srv.endpoint, since),
+            None => Place::new(&put.colo, &prepared.target_endpoint, since, found),
+        };
+        let colo = place_at(0)
             .map(|p| p.colo)
             .or_else(|| old_colo.clone().filter(|_| *old == prepared.target_endpoint));
-        let body = runtime::build_swap_body(
-            &raw_t,
-            &prepared.target_endpoint,
-            prepared.new_name.as_deref(),
-            &prepared.swap_opts,
-            exclusions_for(&data.config, colo.as_deref()),
-            key.as_ref().map(|k| &k.account),
-        );
-        let body = serde_json::to_value(&body)
-            .map_err(|e| FreeVpnError::InvalidInput(format!("тело PUT: {e}")))?;
+        let body = match &proton {
+            Some(srv) => runtime::build_proton_edit_body(&raw_t, &srv.endpoint, &srv.public_key, None)?,
+            None => {
+                let body = runtime::build_swap_body(
+                    &raw_t,
+                    &prepared.target_endpoint,
+                    prepared.new_name.as_deref(),
+                    &prepared.swap_opts,
+                    exclusions_for(&data.config, colo.as_deref()),
+                    key.as_ref().map(|k| &k.account),
+                );
+                serde_json::to_value(&body).map_err(|e| FreeVpnError::InvalidInput(format!("тело PUT: {e}")))?
+            }
+        };
+        // Перевод на новый ключ мог начаться раньше операции.
+        let _core_write = proton.as_ref().map(|_| st.proton_rt.begin_core_write()).transpose()?;
 
         if get_warp_cancel.as_ref().is_some_and(|c| *c.borrow())
             || auto.is_some()
-                && !(autoswap::wanted(&data, &raw_t, step != SwapStep::First)
+                && !(autoswap::wanted(&data, &snapshot, &raw_t, step != SwapStep::First)
                     && key.as_ref().is_none_or(|k| raw_t.public_key.as_ref() == Some(&k.old))
                     && st.auto().book.placing(target_id, old, &prepared.target_endpoint))
         {
@@ -176,7 +195,7 @@ pub(crate) async fn warp_swap_unified(
             None => st.op_lock.lock().await,
         };
         let now = unix_now() as u64;
-        let place = Place::new(&put.colo, &prepared.target_endpoint, now, found);
+        let place = place_at(now);
         // Место и отпечаток прежнего сервера затирать нечем: встал ли новый, неизвестно.
         let place = place.filter(|_| unsure.is_none());
         let id = prepared.target_id.clone();
@@ -253,6 +272,7 @@ pub(crate) async fn warp_swap_unified(
 /// Маскировка возвращается, только если нынешняя (отпечаток `mask`) — от операции, а не от человека.
 /// `moved` — прежний сервер работал; иначе он нужен, только пока правка так и не применена.
 /// `endpoint` этого не говорит: сервер уже новый, но маршрут к нему не встал — а в `endpoint` ещё прежний.
+/// Туннелю ProtonVPN сменили ключ — прежний сервер ему уже не нужен: тот от другой учётной записи.
 pub(crate) async fn return_server(
     st: &St,
     before: &Before,
@@ -260,9 +280,12 @@ pub(crate) async fn return_server(
     mask: &str,
     moved: bool,
 ) -> Result<(), FreeVpnError> {
+    // До чтения: перевод на новый ключ между чтением и записью иначе не заметить.
+    let _core_write = before.proton.then(|| st.proton_rt.begin_core_write()).transpose()?;
     let snapshot = st.snapshot(&st.data()).await?;
-    let now = snapshot.own_warp().find(|t| t.id == before.tunnel.id);
-    let needed = |t: &Tunnel| moved || t.stale;
+    let now = snapshot.own_auto().find(|t| t.id == before.tunnel.id);
+    let same_key = |t: &Tunnel| !before.proton || t.public_key == before.tunnel.public_key;
+    let needed = |t: &Tunnel| (moved || t.stale) && same_key(t);
     let Some(now) = now.filter(|t| t.enabled && t.peer.endpoint == from && needed(t)) else {
         return Ok(());
     };
@@ -276,7 +299,7 @@ pub(crate) async fn return_server(
         Err(CoreWriteError::Ambiguous(err)) => {
             let old = &before.tunnel;
             let read = st.snapshot(&st.data()).await;
-            let mut own = read.iter().flat_map(|s| s.own_warp());
+            let mut own = read.iter().flat_map(|s| s.own_auto());
             if !own.any(|t| t.id == old.id && t.peer.endpoint == old.peer.endpoint) {
                 return Err(err);
             }

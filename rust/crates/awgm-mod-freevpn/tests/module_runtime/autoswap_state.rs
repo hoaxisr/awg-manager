@@ -315,9 +315,11 @@ async fn first_success_in_down_keeps_server() {
 
 // B67: автоподмена записала сервер, а ядро его не применило — не успело за срок либо отказало с причиной,
 // новой или прежней: модуль возвращает прежний сервер, запись истории о смене снята, следующая серия
-// провалов ищет снова. С вставшим сервером, к которому нет маршрута, проверка уже о новом: он остаётся.
+// провалов ищет снова. С вставшим сервером, к которому нет маршрута, проверка уже о новом: он остаётся, а
+// следующая серия сменяет и его — `error` туннеля, идущего через живого родителя, не «дело в дороге».
 // Мутации: возвращать только по сроку → один `PUT` (`refused`, `same`); только у kernel → один `PUT`
-// (`nativewg`); не смотреть на `stale` → лишний `PUT` (`route`); красный.
+// (`nativewg`); не смотреть на `stale` → лишний `PUT` (`route`); с `error` не менять → один `PUT` (`route`);
+// красный.
 #[tokio::test]
 async fn auto_returns_server_the_core_did_not_apply() {
     for (name, mode, backend, wait, returned) in [
@@ -325,7 +327,7 @@ async fn auto_returns_server_the_core_did_not_apply() {
         ("refused", CoreMode::Fails { applied: false }, "kernel", WAIT_FOREVER, true),
         ("same", CoreMode::Fails { applied: false }, "kernel", WAIT_SHORT, true),
         ("nativewg", CoreMode::Fails { applied: false }, "nativewg", WAIT_FOREVER, true),
-        ("route", CoreMode::Fails { applied: true }, "kernel", WAIT_FOREVER, false),
+        ("route", CoreMode::Fails { applied: true }, "kernel", WAIT_SHORT, false),
     ] {
         let mut h = auto_module(&format!("fv-auto-not-applied-{name}"), |_| true).await;
         h.waits = Waits { apply: wait, connect: WAIT_SHORT };
@@ -336,7 +338,11 @@ async fn auto_returns_server_the_core_did_not_apply() {
                 t["state"] = json!("error");
                 t["reason"] = json!(CORE_REFUSAL);
             }
+            if !returned {
+                t["wan"] = json!({"tunnel": PARENT});
+            }
         });
+        with_parent(&h);
         let log = install_scout_runs(
             &h,
             &[vec![scout_hit(THREE[0], 20, "FRA", "DE")], vec![scout_hit(THREE[1], 20, "FRA", "DE")]],
@@ -347,6 +353,9 @@ async fn auto_returns_server_the_core_did_not_apply() {
         if !returned {
             assert_eq!(written_endpoints(&h), pairs("PUT", &THREE[..1]), "{name}");
             assert_eq!(swap_items(&h).len(), 1, "{name}");
+            goes_down(&h, SWAP_ID);
+            auto_end(&h, &mut events).await;
+            assert_eq!(written_endpoints(&h), pairs("PUT", &THREE[..2]), "{name}");
             assert_eq!(m.stop().await, exit::OK);
             continue;
         }

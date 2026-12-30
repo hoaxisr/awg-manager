@@ -179,11 +179,13 @@ pub(super) fn live_core(
                 if r.body["peer"].is_null() {
                     continue;
                 }
-                // Смена сервера начинает проверку заново.
+                // Смена сервера останавливает проверку, пока ядро её применяет: прошлой пробы уже нет.
                 if t["peer"]["endpoint"] != r.body["peer"]["endpoint"] {
-                    set_check(t, "waiting", None);
+                    set_unprobed(t, "paused");
                 }
-                t["peer"]["endpoint"] = r.body["peer"]["endpoint"].clone();
+                for k in ["endpoint", "publicKey"] {
+                    t["peer"][k] = r.body["peer"][k].clone();
+                }
                 if r.body["name"].is_string() {
                     t["name"] = r.body["name"].clone();
                 }

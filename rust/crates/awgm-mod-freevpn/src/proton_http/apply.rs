@@ -83,19 +83,29 @@ async fn check_proton_swap_applied(
     }
 }
 
+/// Учётная запись с действующим ключом.
+pub(super) fn active_account<'a>(
+    data: &'a ModuleData,
+    now: i64,
+    expired_msg: &str,
+) -> Result<&'a ProtonAccount, FreeVpnError> {
+    let acct = data
+        .proton
+        .as_ref()
+        .ok_or_else(|| FreeVpnError::NoAccount("ProtonVPN не подключён".to_owned()))?;
+    if acct.is_expired(now) {
+        return Err(FreeVpnError::ProtonKeyExpired(expired_msg.to_owned()));
+    }
+    Ok(acct)
+}
+
 fn select_active_proton_server(
     data: &ModuleData,
     now: i64,
     endpoint: &str,
     expired_msg: &str,
 ) -> Result<(ProtonAccount, ProtonServer), FreeVpnError> {
-    let acct = data
-        .proton
-        .clone()
-        .ok_or_else(|| FreeVpnError::NoAccount("ProtonVPN не подключён".to_owned()))?;
-    if acct.is_expired(now) {
-        return Err(FreeVpnError::ProtonKeyExpired(expired_msg.to_owned()));
-    }
+    let acct = active_account(data, now, expired_msg)?.clone();
     let srv = acct
         .find_server(endpoint)
         .cloned()
@@ -138,6 +148,8 @@ pub(crate) async fn proton_create(
                 tunnels: names,
             });
         }
+        check_wan(&snapshot, &req.wan)?;
+        check_address_free(st, &snapshot).await?;
 
         let name = if req.name.trim().is_empty() {
             "ProtonVPN".to_owned()
@@ -154,6 +166,7 @@ pub(crate) async fn proton_create(
             endpoint: &srv.endpoint,
             protocol: req.protocol,
             awg: &awg,
+            wan: &req.wan,
             exclude_colos: None,
         })?;
         let place = proton_place_from(Some(&srv), &req.colo, &srv.endpoint, st.proton_rt.now_unix());
@@ -200,6 +213,9 @@ pub(crate) async fn proton_create(
             d.mark_owned(tid_save.clone());
             d.set_place(&tid_save, place);
             d.set_mask(&tid_save, mask);
+            if !req.autoswap {
+                d.autoswap_off.insert(tid_save);
+            }
             Ok(())
         })
         .await?;

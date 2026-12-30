@@ -65,17 +65,34 @@ pub(crate) struct AutoTask {
     pub done: oneshot::Sender<AutoEnd>,
 }
 
+impl AutoTask {
+    /// Запоминает туннель, каким его застала операция.
+    pub(super) fn remember(&mut self, data: &ModuleData, tunnel: Tunnel) {
+        let id = tunnel.id.to_string();
+        self.mask = runtime::mask_print(&tunnel.interface.awg);
+        self.before = Some(Before {
+            place: data.place_of(&id, &tunnel.peer.endpoint).cloned(),
+            mask: data.masks.get(&id).cloned(),
+            proton: self.run.proton,
+            tunnel,
+        });
+    }
+}
+
 /// Туннель и всё, что модуль о нём помнит.
 pub(crate) struct Before {
     pub tunnel: Tunnel,
     pub place: Option<Place>,
     pub mask: Option<String>,
+    /// Туннель ProtonVPN: сервер принимает только ключ своей учётной записи.
+    pub proton: bool,
 }
 
 pub(crate) struct GetWarpTaskArgs {
     pub runtime: ScannerRuntime,
     pub st: St,
-    pub binary: PathBuf,
+    /// `awgm-warpscout`; нет — только у операции, которая ничего не ищет.
+    pub binary: Option<PathBuf>,
     pub run_id: u64,
     pub req: GetWarpRequest,
     pub explicit_api_route: Option<(String, Vec<String>)>,
@@ -100,7 +117,11 @@ pub(crate) async fn execute_get_warp_task(
     let _ = started_rx.await;
 
     let mut found = MaskSearch::default();
-    let outcome = run_get_warp_pipeline(&mut args, &mut scrubber, &mut found).await;
+    let outcome = if args.auto.as_ref().is_some_and(|task| task.run.proton) {
+        run_proton_swap(&mut args, &scrubber).await
+    } else {
+        run_get_warp_pipeline(&mut args, &mut scrubber, &mut found).await
+    };
     let outcome = bring_back(&mut args, outcome).await;
     let auto = args.auto.take().map(|task| {
         let end = match &outcome {

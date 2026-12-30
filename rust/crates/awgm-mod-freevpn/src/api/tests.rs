@@ -128,7 +128,7 @@ async fn auto_waits_while_the_user_takes_the_search() {
     st.scanner = ScannerRuntime::new(dir.join("."));
     let start = || {
         let run =
-            AutoRun { search: Search::Fast, tried: Vec::new(), cause: None, moved_to: None };
+            AutoRun { search: Search::Fast, tried: Vec::new(), cause: None, moved_to: None, proton: false };
         st.scanner.start_auto_swap(st.clone(), "t-swpaaa", run, 1)
     };
     let turn = st.scanner.yield_auto().await;

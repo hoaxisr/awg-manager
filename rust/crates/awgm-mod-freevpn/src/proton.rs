@@ -7,6 +7,7 @@ use std::collections::BTreeSet;
 use std::fmt;
 use std::net::{IpAddr, Ipv4Addr};
 
+use awgm_proto::tunnel::WanRef;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as B64_STD;
 use curve25519_dalek::edwards::EdwardsPoint;
@@ -16,6 +17,7 @@ use zeroize::Zeroize;
 
 use crate::data::ModuleData;
 use crate::error::FreeVpnError;
+use crate::fetch::FetchRoute;
 use crate::warp::{
     AwgParams, Protocol, TargetMode, TunnelRef, canonical_base64, is_disallowed_relay_ip,
     keypair_from_secret_bytes, public_key_of, valid_endpoint,
@@ -83,8 +85,15 @@ pub struct ProtonServer {
     pub city: String,
     #[serde(default)]
     pub load: u32,
+    /// Измеренная задержка, мс (B83); 0 — не ответил или не измерялся.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub ping_ms: u32,
     pub endpoint: String,
     pub public_key: String,
+}
+
+fn is_zero(v: &u32) -> bool {
+    *v == 0
 }
 
 /// Секреты учётной записи ProtonVPN (никогда не выходят в публичные ответы, события и журнал).
@@ -270,6 +279,9 @@ impl Drop for ProtonDerivedKeys {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ProtonImportRequest {
     pub confs: Vec<String>,
+    /// Новый `config.protonApiRoute`: сохраняется вместе с учётной записью.
+    #[serde(default, deserialize_with = "awgm_proto::body::present")]
+    pub proton_api_route: Option<Option<FetchRoute>>,
 }
 
 impl fmt::Debug for ProtonImportRequest {
@@ -298,6 +310,10 @@ pub struct ProtonApplyRequest {
     pub colo: String,
     pub protocol: Protocol,
     pub awg: Option<AwgParams>,
+    /// Через что пойдёт новый туннель; смена сервера путь не трогает.
+    pub wan: WanRef,
+    /// Автоподмена нового туннеля; у существующего её меняет `/autoswap`.
+    pub autoswap: bool,
 }
 
 // ── Криптография Ed25519/X25519 через audited curve25519-dalek ───────────
@@ -385,6 +401,7 @@ pub fn proton_used_servers(
                 country: String::new(),
                 city: String::new(),
                 load: 0,
+                ping_ms: 0,
                 endpoint: ep.to_owned(),
                 public_key: r.peer_public_key.trim().to_owned(),
             }
@@ -396,7 +413,7 @@ pub fn proton_used_servers(
 }
 
 /// Объединяет свежий каталог серверов с серверами своих туннелей (не отбрасывая последние)
-/// и сортирует по возрастанию нагрузки.
+/// и упорядочивает их.
 pub fn merge_proton_servers(
     mut fresh: Vec<ProtonServer>,
     used: Vec<ProtonServer>,
@@ -407,8 +424,13 @@ pub fn merge_proton_servers(
             fresh.push(srv);
         }
     }
-    fresh.sort_by_key(|s| s.load);
+    sort_proton_servers(&mut fresh);
     fresh
+}
+
+/// Порядок списка: измеренные — первыми, быстрые выше, остальные — по нагрузке.
+pub fn sort_proton_servers(list: &mut [ProtonServer]) {
+    list.sort_by_key(|s| (s.ping_ms == 0, s.ping_ms, s.load));
 }
 
 /// Вычисляет сроки действия и продления сертификата из ответа `/vpn/v1/certificate`.

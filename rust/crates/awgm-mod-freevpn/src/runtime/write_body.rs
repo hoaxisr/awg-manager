@@ -37,12 +37,12 @@ const CHECK_INTERVAL_SEC: u32 = 30;
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct CreateBody {
+struct CreateBody<'a> {
     name: String,
     enabled: bool,
     backend: &'static str,
     default_route: bool,
-    wan: &'static str,
+    wan: &'a WanRef,
     interface: CreateInterface,
     peer: CreatePeer,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -133,6 +133,7 @@ pub struct TunnelCreateSpec<'a> {
     pub endpoint: &'a str,
     pub protocol: Protocol,
     pub awg: &'a WarpAwgParams,
+    pub wan: &'a WanRef,
     /// Города, которые проверка WARP считает провалом. `None` — проверку ведёт умолчание ядра.
     pub exclude_colos: Option<Vec<String>>,
 }
@@ -162,7 +163,7 @@ pub fn build_tunnel_create_body(spec: TunnelCreateSpec<'_>) -> Result<Value, Fre
         enabled: true,
         backend: backend_of(spec.mode),
         default_route: false,
-        wan: "auto",
+        wan: spec.wan,
         interface: CreateInterface {
             private_key: spec.private_key.to_owned(),
             addresses: vec![addr],
@@ -198,6 +199,7 @@ pub fn build_create_body(plan: &WarpCreatePlan, exclude_colos: Vec<String>) -> R
         endpoint: plan.endpoint(),
         protocol: plan.protocol(),
         awg: plan.awg(),
+        wan: &WanRef::Auto,
         exclude_colos: Some(exclude_colos),
     })
 }
@@ -267,6 +269,11 @@ pub fn build_proton_edit_body(
 pub fn build_return_body(now: &Tunnel, before: &Tunnel, own_mask: bool) -> EditSwapBody {
     let colos = before.check.settings.exclude_colos.clone();
     let mut body = build_swap_body(now, &before.peer.endpoint, None, &SwapOptions::default(), colos, None);
+    // Ключ сервера — часть его адреса: у серверов ProtonVPN они разные. Туннелю дали новый ключ — его сервер
+    // принимает и под прежним.
+    if now.public_key == before.public_key {
+        body.peer.public_key.clone_from(&before.peer.public_key);
+    }
     let awg = &before.interface.awg;
     body.interface = (own_mask && now.interface.awg != *awg).then(|| EditInterface::with_awg(now, awg.clone()));
     body

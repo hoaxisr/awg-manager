@@ -116,8 +116,8 @@ pub(super) async fn load_and_save_servers(
     .await?;
 
     if parsed.servers.is_empty() {
-        return Err(AuthedError::Domain(FreeVpnError::Upstream(
-            "список серверов: бесплатных серверов в работе нет — повторите позже".to_owned(),
+        return Err(AuthedError::Domain(FreeVpnError::ProtonUpstream(
+            "список серверов Proton: бесплатных серверов в работе нет — повторите позже".to_owned(),
         )));
     }
 
@@ -132,12 +132,17 @@ pub(super) async fn load_and_save_servers(
     acct.servers = merged.clone();
     acct.servers_at_unix = now_list;
     update_proton_for_key(st, &acct.public_key, move |cur| {
-        cur.servers = merged;
+        let was = std::mem::replace(&mut cur.servers, merged);
+        for srv in &mut cur.servers {
+            srv.ping_ms = was.iter().find(|w| w.endpoint == srv.endpoint).map_or(0, |w| w.ping_ms);
+        }
+        sort_proton_servers(&mut cur.servers);
         cur.servers_at_unix = now_list;
     })
     .await
     .map_err(AuthedError::Domain)?;
     st.proton_rt.set_servers_refresh_pending(false);
+    st.auto().book.servers_renewed();
     Ok(())
 }
 
@@ -168,7 +173,7 @@ pub(super) async fn refresh_proton_inner(
         )));
     }
 
-    let route = effective_warp_route(explicit_route.clone(), &data.config);
+    let route = effective_route(explicit_route, &data.config.proton_api_route);
     let now = st.proton_rt.now_unix();
     let need_cert = by_user || acct.needs_cert_refresh(now);
     let need_servers = by_user
@@ -198,7 +203,7 @@ pub(super) async fn refresh_proton_inner(
                 log::warn(format_args!(
                     "ProtonVPN: прежний ключ продлить нельзя, регистрирую новый: {dom}"
                 ));
-                return connect_or_rotate_inner(st, explicit_route, by_user).await;
+                return connect_or_rotate_inner(st, route, None, by_user).await;
             }
             Err(err) => return Err(ProtonRenewFailure::Renew(err.into_domain())),
         };
@@ -232,7 +237,7 @@ pub(super) async fn refresh_proton_inner(
                 log::warn(format_args!(
                     "ProtonVPN: сессия недействительна при загрузке серверов, регистрирую новый ключ: {dom}"
                 ));
-                return connect_or_rotate_inner(st, explicit_route, by_user).await;
+                return connect_or_rotate_inner(st, route, None, by_user).await;
             }
             let cancelled = err.is_cancelled();
             let dom = err.into_domain();
@@ -247,13 +252,9 @@ pub(super) async fn refresh_proton_inner(
                 if cancelled || st.fetch.is_stopped() {
                     st.proton_rt.clear_renew_error(why_fail);
                 } else {
-                    let msg = format!("Ключ продлён, список серверов обновить не удалось: {dom}");
-                    log::warn(format_args!("ProtonVPN: {msg}"));
-                    st.proton_rt.set_renew_error(
-                        why_fail,
-                        PROTON_ERR_SERVERS_REFRESH_FAILED,
-                        msg,
-                    );
+                    let error = RenewError::servers(&dom);
+                    log::warn(format_args!("ProtonVPN: {}", error.text));
+                    st.proton_rt.set_renew_error(why_fail, error);
                 }
                 st.publish("proton_refreshed").await;
             }

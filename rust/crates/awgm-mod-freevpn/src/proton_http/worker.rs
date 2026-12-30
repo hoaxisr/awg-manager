@@ -14,7 +14,7 @@ pub(super) fn watched_proton_endpoints(tunnels: &[TunnelRef]) -> BTreeSet<String
 
 /// Является ли событие `iface.changed` для `iface_id` причиной повторить продление/перевод:
 /// - работающий туннель ProtonVPN (без собственного эха неудачного `PUT`) или его родитель;
-/// - интерфейс выбранного `config.warpApiRoute` (в т.ч. NDMS ID → kernel WAN);
+/// - интерфейс выбранного `config.protonApiRoute` (в т.ч. NDMS ID → kernel WAN);
 /// - WAN-интерфейс (по метаданным NDMS без LAN-VLAN), если маршрут не задан.
 pub(crate) fn is_proton_retry_iface(
     iface_id: &str,
@@ -55,8 +55,8 @@ pub(crate) fn is_proton_retry_iface(
         }
     }
 
-    // 2. Явно выбранный маршрут `config.warpApiRoute` (включая NDMS -> kernel для WAN).
-    if let Some(route) = &data.config.warp_api_route {
+    // 2. Явно выбранный маршрут `config.protonApiRoute` (включая NDMS -> kernel для WAN).
+    if let Some(route) = &data.config.proton_api_route {
         return snapshot.matches_route_iface(iface, &route.ifname);
     }
 
@@ -85,7 +85,7 @@ pub(crate) fn is_proton_retry_tunnel(
             return true;
         }
     }
-    if let Some(route) = &data.config.warp_api_route {
+    if let Some(route) = &data.config.proton_api_route {
         return snapshot.raw_tunnels().iter().any(|raw| {
             raw.id.to_string() == tid
                 && raw
@@ -192,7 +192,7 @@ fn next_refresh_wait(st: &St) -> RefreshWait {
 
 pub(super) fn route_key_from_config(data: &ModuleData) -> String {
     data.config
-        .warp_api_route
+        .proton_api_route
         .as_ref()
         .map(|r| format!("{}:{}", r.ifname, r.dns.join(",")))
         .unwrap_or_default()
@@ -339,11 +339,9 @@ async fn proton_maintain_once(st: &St) {
                 Ok(pub_acct) => {
                     if pub_acct.expired {
                         log::warn(format_args!("ProtonVPN: {PROTON_CLOCK_HINT}"));
-                        st.proton_rt.set_renew_error(
-                            why_after,
-                            PROTON_ERR_CLOCK_SKEW,
-                            PROTON_CLOCK_HINT.to_owned(),
-                        );
+                        let text = PROTON_CLOCK_HINT.to_owned();
+                        let error = RenewError { code: PROTON_ERR_CLOCK_SKEW, text, cause: "" };
+                        st.proton_rt.set_renew_error(why_after, error);
                         st.publish("proton_clock_skew").await;
                     } else {
                         // Запоминаем пост-состояние и при успехе: если сервер вернул `RefreshTime <= now`,
@@ -360,20 +358,12 @@ async fn proton_maintain_once(st: &St) {
                             .as_ref()
                             .is_none_or(|a| a.need_key.is_empty())
                     {
-                        let (code, msg) = match failure {
-                            ProtonRenewFailure::Servers(err) => (
-                                PROTON_ERR_SERVERS_REFRESH_FAILED,
-                                format!(
-                                    "Ключ продлён, список серверов обновить не удалось: {err}"
-                                ),
-                            ),
-                            ProtonRenewFailure::Renew(err) => (
-                                PROTON_ERR_RENEW_FAILED,
-                                format!("Продление ключа не удалось: {err}"),
-                            ),
+                        let error = match failure {
+                            ProtonRenewFailure::Servers(err) => RenewError::servers(&err),
+                            ProtonRenewFailure::Renew(err) => RenewError::renew(&err),
                         };
-                        log::warn(format_args!("ProtonVPN: {msg}"));
-                        st.proton_rt.set_renew_error(why_after, code, msg);
+                        log::warn(format_args!("ProtonVPN: {}", error.text));
+                        st.proton_rt.set_renew_error(why_after, error);
                         st.publish("proton_renew_failed").await;
                     }
                 }

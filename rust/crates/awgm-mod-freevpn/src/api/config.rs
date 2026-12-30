@@ -27,7 +27,7 @@ pub(super) async fn config_post(
 ) -> Result<Json<FreeVpnConfig>, Fail> {
     require_ready(&st)?;
     let patch: ConfigPatch = body::json(b)?;
-    let route_changed = patch.warp_api_route.is_some();
+    let route_changed = patch.proton_api_route.is_some();
     let saved = spawn_op(st, move |st| async move {
         let saved = {
             let _lock = st.op_lock.lock().await;
@@ -53,10 +53,10 @@ pub(super) async fn config_post(
 }
 
 fn no_autoswap() -> FreeVpnError {
-    FreeVpnError::InvalidInput("автоподмена есть только у туннелей WARP, созданных здесь".to_owned())
+    FreeVpnError::InvalidInput("автоподмена есть только у туннелей WARP и ProtonVPN, созданных здесь".to_owned())
 }
 
-/// Включает и выключает автоподмену у своего туннеля WARP.
+/// Включает и выключает автоподмену у своего туннеля WARP или ProtonVPN.
 pub(super) async fn autoswap_post(
     State(st): State<St>,
     b: Result<Bytes, BytesRejection>,

@@ -143,7 +143,7 @@ pub(crate) async fn resolve_or_register_scan_account_cancellable(
             if cancel_rx.as_ref().is_some_and(|rx| *rx.borrow()) {
                 return Ok(None);
             }
-            let api_route = api::effective_warp_route(explicit_api_route, &data.config);
+            let api_route = api::effective_route(explicit_api_route, &data.config.warp_api_route);
             let st_check = st.clone();
             let st_bg = st.clone();
             let used_ipv4 = snapshot.used_ipv4().to_vec();

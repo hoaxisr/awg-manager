@@ -11,6 +11,10 @@ pub enum FreeVpnError {
     #[error("{0}")]
     InvalidInput(String),
 
+    /// Не разобран файл импорта; номер (с 1) уходит в `details` ответа.
+    #[error("конфиг {conf}: {message}")]
+    BadConf { conf: usize, message: String },
+
     #[error("{0}")]
     IncompatibleProtocol(String),
 
@@ -38,8 +42,12 @@ pub enum FreeVpnError {
         tunnels: Vec<String>,
     },
 
-    #[error("{0}")]
-    AddressInUse(String),
+    /// Адрес занят; чем, если известно, — в `tunnels` (имена), они уходят в `details` ответа.
+    #[error("{message}")]
+    AddressInUse {
+        message: String,
+        tunnels: Vec<String>,
+    },
 
     #[error("{0}")]
     TokenRequired(String),
@@ -62,6 +70,10 @@ pub enum FreeVpnError {
     #[error("{0}")]
     ScannerUnavailable(String),
 
+    /// Задержку до серверов ProtonVPN мерить нечем или негде (B83).
+    #[error("{0}")]
+    PingFailed(String),
+
     /// Подключения, выбранного для поиска, нет или оно не работает (B40).
     #[error("{0}")]
     ScanRouteUnavailable(String),
@@ -71,6 +83,18 @@ pub enum FreeVpnError {
 
     #[error("{0}")]
     Upstream(String),
+
+    /// Proton ограничил запросы (HTTP 429). У отказов Proton свои коды: по общим страница называет Cloudflare.
+    #[error("{0}")]
+    ProtonRateLimited(String),
+
+    /// API Proton не ответил или отказал.
+    #[error("{0}")]
+    ProtonUpstream(String),
+
+    /// Под именем API Proton отвечает не он, либо соединение с ним рвут по дороге (B84).
+    #[error("{0}")]
+    ProtonSpoofed(String),
 
     #[error("{0}")]
     TunnelsUnavailable(String),
@@ -106,7 +130,7 @@ impl FreeVpnError {
     /// Доменный код ошибки формата `freevpn.<snake_case>`.
     pub fn code(&self) -> &'static str {
         match self {
-            Self::InvalidInput(_) => "freevpn.invalid_input",
+            Self::InvalidInput(_) | Self::BadConf { .. } => "freevpn.invalid_input",
             Self::IncompatibleProtocol(_) => "freevpn.incompatible_protocol",
             Self::InvalidLicense(_) => "freevpn.invalid_license",
             Self::NotOwned(_) => "freevpn.not_owned",
@@ -114,7 +138,7 @@ impl FreeVpnError {
             Self::RouterRefused(_) => "freevpn.router_refused",
             Self::NoAccount(_) => "freevpn.no_account",
             Self::KeyInUse { .. } => "freevpn.key_in_use",
-            Self::AddressInUse(_) => "freevpn.address_in_use",
+            Self::AddressInUse { .. } => "freevpn.address_in_use",
             Self::TokenRequired(_) => "freevpn.token_required",
             Self::LicenseDeviceLimit(_) => "freevpn.license_device_limit",
             Self::Conflict(_) => "freevpn.conflict",
@@ -122,9 +146,13 @@ impl FreeVpnError {
             Self::RunIdMismatch(_) => "freevpn.run_id_mismatch",
             Self::NoWorkingAttempt(_) => "freevpn.no_working_attempt",
             Self::ScannerUnavailable(_) => "freevpn.scanner_unavailable",
+            Self::PingFailed(_) => "freevpn.ping_failed",
             Self::ScanRouteUnavailable(_) => "freevpn.scan_route_unavailable",
             Self::RateLimited(_) => "freevpn.rate_limited",
             Self::Upstream(_) => "freevpn.upstream_error",
+            Self::ProtonRateLimited(_) => "freevpn.proton_rate_limited",
+            Self::ProtonUpstream(_) => "freevpn.proton_upstream_error",
+            Self::ProtonSpoofed(_) => "freevpn.proton_spoofed",
             Self::TunnelsUnavailable(_) => "freevpn.tunnels_unavailable",
             Self::OutcomeUnknown(_) => "freevpn.outcome_unknown",
             Self::TunnelError(_) => "freevpn.tunnel_error",
@@ -140,6 +168,7 @@ impl FreeVpnError {
     pub fn http_status(&self) -> u16 {
         match self {
             Self::InvalidInput(_)
+            | Self::BadConf { .. }
             | Self::IncompatibleProtocol(_)
             | Self::InvalidLicense(_)
             | Self::RouterRefused(_) => 400,
@@ -147,7 +176,7 @@ impl FreeVpnError {
             Self::TunnelGone(_) => 404,
             Self::NoAccount(_)
             | Self::KeyInUse { .. }
-            | Self::AddressInUse(_)
+            | Self::AddressInUse { .. }
             | Self::TokenRequired(_)
             | Self::LicenseDeviceLimit(_)
             | Self::Conflict(_)
@@ -157,15 +186,17 @@ impl FreeVpnError {
             | Self::ScanRouteUnavailable(_)
             | Self::ProtonNoSession(_)
             | Self::ProtonKeyExpired(_) => 409,
-            Self::RateLimited(_) => 429,
+            Self::RateLimited(_) | Self::ProtonRateLimited(_) => 429,
             Self::Storage(_) => 500,
             Self::Upstream(_)
+            | Self::ProtonUpstream(_)
+            | Self::ProtonSpoofed(_)
             | Self::TunnelsUnavailable(_)
             | Self::OutcomeUnknown(_)
             | Self::TunnelError(_)
             | Self::NotConnected(_)
             | Self::KeyNotRenewed(_) => 502,
-            Self::ScannerUnavailable(_) => 503,
+            Self::ScannerUnavailable(_) | Self::PingFailed(_) => 503,
         }
     }
 }

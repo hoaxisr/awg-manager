@@ -46,6 +46,7 @@ describe('freevpn errors', () => {
 	it('a reason after a colon starts with a small letter unless it is a name', () => {
 		expect(errorReason(new ApiError('freevpn.tunnels_unavailable', 'm', 502))).toMatch(/^роутер не ответил/);
 		expect(errorReason(new ApiError('freevpn.upstream_error', 'm', 502))).toMatch(/^Cloudflare не ответил/);
+		expect(errorReason(new ApiError('freevpn.proton_upstream_error', 'm', 502))).toMatch(/^Proton не ответил/);
 		locale.set('en');
 		expect(errorReason(new ApiError('freevpn.tunnels_unavailable', 'm', 502))).toMatch(/^the router did not/);
 	});

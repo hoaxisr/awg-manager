@@ -27,6 +27,7 @@ async fn proton_f1_custom_to_free_logicals_fail_keeps_old_keys_until_free_list_l
                     country: "CH".to_owned(),
                     city: "Zurich".to_owned(),
                     load: 5,
+                    ping_ms: 0,
                     endpoint: cust_ep.to_owned(),
                     public_key: cust_peer.clone(),
                 }],
@@ -131,7 +132,7 @@ async fn proton_f1_custom_to_free_logicals_fail_keeps_old_keys_until_free_list_l
     assert_eq!(m.stop().await, exit::OK);
 }
 
-/// F3, F4, F5: явный WAN `config.warpApiRoute = "eth3"` просыпается от NDMS `GigabitEthernet0/Vlan2`,
+/// F3, F4, F5: явный WAN `config.protonApiRoute = "eth3"` просыпается от NDMS `GigabitEthernet0/Vlan2`,
 /// LAN-VLAN `GigabitEthernet0/Vlan1` без IP не будит продление, а в спокойном состоянии
 /// `IfaceChanged` не опрашивает `GET /tunnels`.
 #[tokio::test]
@@ -159,7 +160,7 @@ async fn proton_f3_f4_f5_explicit_wan_route_vlan_filter_and_idle_short_circuit()
         }
     ]);
 
-    // 1 (F3): явный WAN `warpApiRoute = eth3` просыпается от NDMS `GigabitEthernet0/Vlan2`.
+    // 1 (F3): явный WAN `protonApiRoute = eth3` просыпается от NDMS `GigabitEthernet0/Vlan2`.
     {
         let mut h = H::with_clock("fv-p-f3-wan-route", 1_700_600_100).await;
         let mut data = ModuleData {
@@ -171,7 +172,7 @@ async fn proton_f3_f4_f5_explicit_wan_route_vlan_filter_and_idle_short_circuit()
             )),
             ..ModuleData::default()
         };
-        data.config.warp_api_route = Some(FetchRoute {
+        data.config.proton_api_route = Some(FetchRoute {
             ifname: "eth3".to_owned(),
             dns: vec!["1.1.1.1".to_owned()],
         });
@@ -195,7 +196,7 @@ async fn proton_f3_f4_f5_explicit_wan_route_vlan_filter_and_idle_short_circuit()
         assert_eq!(m.stop().await, exit::OK);
     }
 
-    // 2 (F4 + F5): без `warpApiRoute` LAN-VLAN `Vlan1` без IP игнорируется, WAN-VLAN `Vlan2` будит;
+    // 2 (F4 + F5): без `protonApiRoute` LAN-VLAN `Vlan1` без IP игнорируется, WAN-VLAN `Vlan2` будит;
     // после успешного продления (в спокойном состоянии) `IfaceChanged` не вызывает `GET /tunnels`.
     {
         let mut h = H::with_clock("fv-p-f4-vlan-idle", 1_700_600_100).await;

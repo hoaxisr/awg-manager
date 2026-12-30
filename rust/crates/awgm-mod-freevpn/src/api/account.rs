@@ -18,7 +18,7 @@ use crate::runtime::SnapshotDir;
 use awgm_proto::body::secret as secret_body;
 use crate::warp::{self, PublicWarpAccount, RegisterRequest};
 use crate::warp_http::{self, RegisterParams};
-use super::{require_ready, parse_optional_body, unix_now, parse_optional_route, effective_warp_route};
+use super::{require_ready, parse_optional_body, unix_now, parse_optional_route, effective_route};
 use super::st::St;
 use super::ops::{spawn_op, spawn_account_op};
 use super::guards::{ensure_primary_key_not_scanning, ensure_scan_slot_not_scanning, reconcile_pending_if_any, reconcile_pending_register_if_any};
@@ -58,7 +58,7 @@ pub(super) async fn account_register(
                 return Ok(existing.to_public());
             }
             ensure_primary_key_not_scanning(&st, &data)?;
-            let route = effective_warp_route(explicit_route, &data.config);
+            let route = effective_route(explicit_route, &data.config.warp_api_route);
             let req = RegisterRequest {
                 force: body.force,
                 relay_url: body.relay_url,
@@ -200,7 +200,7 @@ pub(super) async fn account_license(
             let _lock = st.op_lock.lock().await;
             let data = st.data();
             ensure_primary_key_not_scanning(&st, &data)?;
-            let route = effective_warp_route(explicit_route, &data.config);
+            let route = effective_route(explicit_route, &data.config.warp_api_route);
             warp_http::set_license(&st.fetch, &st.store, &body.license, route).await?
         };
         st.publish("account_license").await;

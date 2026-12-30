@@ -25,6 +25,7 @@ use crate::data::{DATA_SCHEMA_VERSION, ModuleData, Place};
 use crate::error::FreeVpnError;
 use crate::fetch::FetchClient;
 use crate::get_warp::{WAITS, Waits};
+use crate::proton_http::{self, Pinger};
 use crate::retire::run_retire_worker;
 use crate::runtime::{self, IfaceIpv4, SnapshotDir};
 use crate::scanner_exec::ScannerRuntime;
@@ -46,6 +47,7 @@ enum EventJob {
 pub struct RunHooks {
     pub iface_ipv4: IfaceIpv4,
     pub waits: Waits,
+    pub pinger: Pinger,
     pub now_fn: Option<Arc<dyn Fn() -> i64 + Send + Sync>>,
     pub worker_tx: Option<watch::Sender<(u64, bool)>>,
 }
@@ -55,6 +57,7 @@ impl Default for RunHooks {
         Self {
             iface_ipv4: Arc::new(runtime::iface_ipv4),
             waits: WAITS,
+            pinger: proton_http::pinger(),
             now_fn: None,
             worker_tx: None,
         }
@@ -97,7 +100,8 @@ pub async fn run_with(
         hooks.worker_tx,
     )
     .with_iface_ipv4(hooks.iface_ipv4)
-    .with_waits(hooks.waits);
+    .with_waits(hooks.waits)
+    .with_pinger(hooks.pinger);
     let (ops_tx, mut ops_rx) = mpsc::channel::<()>(1);
     st.set_op_tx(Some(ops_tx));
 
@@ -203,7 +207,7 @@ async fn converge(st: &St) -> Result<(bool, Arc<SnapshotDir>), FreeVpnError> {
     let snapshot = st.snapshot(&data).await?;
     let alive: BTreeSet<String> = snapshot.tunnels().iter().map(|t| t.id.clone()).collect();
     let core_owned = snapshot.owned_by_core_ids();
-    st.auto().own = snapshot.own_warp().map(|t| (t.id.to_string(), t.peer.endpoint.clone())).collect();
+    st.auto().own = snapshot.own_auto().map(|t| (t.id.to_string(), t.peer.endpoint.clone())).collect();
     let snapshot = Arc::new(snapshot);
 
     let skip_pending_create = st.scanner.is_create_in_flight();
