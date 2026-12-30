@@ -97,6 +97,8 @@ async fn b78_a_preview_ends_with_its_client() {
     panel.asked(1).await;
     h.hang_up(client).await;
     let next = h.ask("POST", PREVIEW, &json!({"url": URL}));
+    // The answer to the one that is gone, and to the next.
+    panel.lists(&["gone"]);
     panel.lists(&["a"]);
     assert!(answer_of(next).await.contains("\"a\""));
     assert_eq!(m.stop().await, exit::OK);
