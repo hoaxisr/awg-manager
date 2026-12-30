@@ -280,13 +280,13 @@ pub(super) fn check_title(title: Option<&str>, field: impl Into<String>) -> Resu
 /// The icon at `field`. Which icons there are, the page knows: it shows a common
 /// one for a name it does not have.
 pub(super) fn check_icon(icon: Option<&str>, field: impl Into<String>) -> Result<(), Invalid> {
-    let known = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-';
-    if icon.is_none_or(|i| (1..=32).contains(&i.len()) && i.bytes().all(known)) {
+    let known = |b: u8| b.is_ascii_alphanumeric() || b"._+&!-".contains(&b);
+    if icon.is_none_or(|i| (1..=64).contains(&i.len()) && i.bytes().all(known)) {
         return Ok(());
     }
     Err(Invalid::at(
         field,
-        "an icon is 1-32 characters of a-z, 0-9 and -",
+        "an icon is 1-64 characters of A-Z, a-z, 0-9 and . _ + & ! -",
     ))
 }
 

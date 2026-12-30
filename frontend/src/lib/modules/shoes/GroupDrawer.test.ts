@@ -7,6 +7,8 @@ import { members, model, proxy, rule } from './fixtures.test-helper';
 import { withProxies } from './targets';
 import GroupDrawer from './GroupDrawer.svelte';
 
+vi.mock('$lib/components/routing/iconRegistry', async (original) => ({ ...(await original<object>()), loadRegistry: async () => [] }));
+
 const T = (id: string, name: string): CoreTunnel => ({ id, name, enabled: true, state: 'running' });
 const TUNNELS = [T('t-1', 'Хельсинки'), T('t-2', 'Франкфурт'), T('t-3', 'Рига')];
 const G: Group = { tag: 'g', title: 'Быстрые', kind: 'urlTest', members: members('t-2', 't-1') };
@@ -124,7 +126,7 @@ describe('shoes group drawer', () => {
 		await fireEvent.click(screen.getByRole('button', { name: 'YouTube (Ютуб)' }));
 		expect([icon(), icons()[0].getAttribute('aria-pressed')]).toEqual(['youtube', 'true']);
 		await fireEvent.input(screen.getByLabelText('Найти значок'), { target: { value: 'нет такого' } });
-		expect(screen.getByRole('status')).toHaveTextContent('Ничего не нашлось');
+		expect(await screen.findByText('Ничего не нашлось')).toBeTruthy();
 		await press('Готово');
 		expect(ondone.mock.calls).toEqual([[{ ...G, icon: 'youtube' }]]);
 	});

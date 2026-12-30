@@ -35,8 +35,9 @@ describe('строки групп', () => {
 
 	it('takes the own icon, else the lists, else by what the group does', () => {
 		const lists = ['https://e/geosite-youtube.srs', 'https://e/discord.srs?token=1', 'https://e/unknown.srs', 'https://e/youtube.lst'].map(list);
-		expect(iconsOf(group('a', { icon: 'Steam', lists }))).toEqual(['steam']);
-		expect(iconsOf(group('a', { icon: 'Qure_Nothing', lists }))).toEqual(['youtube', 'discord']);
+		expect(iconsOf(group('a', { icon: 'Steam', lists }))).toEqual(['Steam']);
+		expect(iconsOf(group('a', { icon: 'dashboard.svg!plex', lists }))).toEqual(['dashboard.svg!plex']);
+		expect(iconsOf(group('a', { icon: 'lucide.no!such', lists }))).toEqual(['youtube', 'discord']);
 		expect(iconsOf(group('a', { interface: 'block' }))).toEqual(['ban']);
 		expect(iconsOf(group('a', { interface: 'hosts' }))).toEqual(['home']);
 		expect(iconsOf(group('a'))).toEqual(['layers']);

@@ -103,7 +103,7 @@
 		</CardRow>
 	{/each}
 	{#if matched !== null && rules.length < matched}
-		<div class="kv-actions"><Button size="md" onclick={() => void read()}>{m.m_firc_more()}</Button></div>
+		<div class="kv-actions"><Button size="md" onclick={() => void read()}>{m.common_show_more()}</Button></div>
 	{/if}
 </SideDrawer>
 

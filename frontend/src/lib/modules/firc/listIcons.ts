@@ -1,6 +1,7 @@
 // Значки группы: свой, иначе — узнанные по адресам её списков.
 import { CATALOG, POPULAR, setOfUrl, type ReadySet } from '$lib/components/routing/sets/sets';
 import { COMMON_ICON, isIcon } from '$lib/components/ui/entityIcons';
+import { catalogUrl } from '$lib/components/ui/iconCatalog';
 import type { Group } from './groupTypes';
 
 /** Столько значков помещается в строке. */
@@ -26,7 +27,7 @@ export const iconOfName = (name: string) => alike(name)?.icon ?? (isIcon(name) ?
 export const iconOfUrl = (url: string) => setOfUrl(url)?.icon ?? iconOfName(nameOfUrl(url));
 
 export function iconsOf(group: Group): string[] {
-	if (group.icon && isIcon(group.icon.toLowerCase())) return [group.icon.toLowerCase()];
+	if (group.icon && (isIcon(group.icon) || catalogUrl(group.icon))) return [group.icon];
 	const found = [...new Set((group.lists ?? []).flatMap((l) => iconOfUrl(l.url) ?? []))];
 	if (found.length) return found.slice(0, SHOWN);
 	const only = [group.interface].flat()[0];

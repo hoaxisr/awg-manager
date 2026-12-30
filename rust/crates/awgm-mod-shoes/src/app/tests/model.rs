@@ -178,7 +178,7 @@ async fn b42_an_icon_is_given_back_and_a_bad_one_is_refused() {
     let m = h.started().await;
     let mut model = one_list();
     model["groups"] = json!([{"tag": "a", "kind": "selector", "members": members(&["t-aaaaaa"])},
-                             {"tag": "b", "icon": "flag-nl", "kind": "selector", "members": members(&["t-aaaaaa"])}]);
+                             {"tag": "b", "icon": "blackmatrix7.qure!Netflix_Letter+2&", "kind": "selector", "members": members(&["t-aaaaaa"])}]);
     assert_eq!(h.put_model(&model).await.0, 204);
     model["groups"][1]["icon"] = json!("Flag NL");
     let (status, body) = h.put_model(&model).await;
@@ -192,7 +192,7 @@ async fn b42_an_icon_is_given_back_and_a_bad_one_is_refused() {
     );
     let read = h.get("model").await.1;
     assert_eq!(read["groups"][0].get("icon"), None);
-    assert_eq!(read["groups"][1]["icon"], "flag-nl");
+    assert_eq!(read["groups"][1]["icon"], "blackmatrix7.qure!Netflix_Letter+2&");
     assert_eq!(m.stop().await, exit::OK);
 }
 

@@ -48,7 +48,7 @@
 	</tbody>
 </table>
 {#if rows.length > limit}
-	<div class="kv-links"><Button variant="link" onclick={() => (limit += PAGE)}>{m.logs_more()}</Button></div>
+	<div class="kv-links"><Button variant="link" onclick={() => (limit += PAGE)}>{m.common_show_more()}</Button></div>
 {/if}
 
 <style>

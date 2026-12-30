@@ -65,10 +65,10 @@ fn b42_a_name_of_an_icon() {
         model.groups[0].icon = Some(icon.to_owned());
         build(&model, &[]).map(|_| ())
     };
-    for good in ["x", "bot", "flag-nl", "2ip", &"a".repeat(32)] {
+    for good in ["x", "flag-nl", "2ip", "Fitness+_Letter", "orz3.Color!iQIYI&bilibili", &"a".repeat(64)] {
         assert_eq!(with(good), Ok(()), "{good}");
     }
-    for bad in ["", "Bot", "a b", " bot", "a_b", "a/b", "ы", &"a".repeat(33)] {
+    for bad in ["", "a b", " bot", "a/b", "a:b", "a%b", "ы", &"a".repeat(65)] {
         let refused = with(bad).expect_err(bad);
         assert_eq!(refused.field.as_deref(), Some("groups[0].icon"), "{bad}");
     }

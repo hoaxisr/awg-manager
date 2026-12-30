@@ -148,7 +148,7 @@
 			</tbody>
 		</table>
 		{#if res.matched > res.rows.length && store.limit < MOST}
-			<div class="kv-links"><Button variant="link" onclick={() => void store.more()}>{m.logs_more()}</Button></div>
+			<div class="kv-links"><Button variant="link" onclick={() => void store.more()}>{m.common_show_more()}</Button></div>
 		{/if}
 	{/if}
 {/if}

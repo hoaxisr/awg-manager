@@ -1,10 +1,12 @@
-<!-- Значок группы: кнопка с ним слева от поля, выбор раскрывается под ними. -->
+<!-- Значок группы: кнопка с ним слева от поля, выбор раскрывается под ними. Свои значки — сразу, поиск — и по каталогу. -->
 <script lang="ts">
 	import type { Snippet } from 'svelte';
 	import { Input } from '$lib/components/ui';
 	import EntityIcon from '$lib/components/ui/EntityIcon.svelte';
 	import { m } from '$lib/i18n';
+	import CatalogIcons from './CatalogIcons.svelte';
 	import { iconChoices, type ExtraIcon } from './iconChoices';
+	import IconTiles from './IconTiles.svelte';
 
 	interface Props {
 		/** Имя значка; без него — общий, и отмечать нечего. */
@@ -50,26 +52,11 @@
 			fullWidth
 		/>
 		{#each found as { section, icons } (section)}
-			<fieldset>
-				<legend>{TITLES[section]()}</legend>
-				<div class="icons">
-					{#each icons as icon (icon.id)}
-						<button
-							type="button"
-							class="choice"
-							aria-label={icon.name}
-							title={icon.name}
-							aria-pressed={icon.id === value}
-							onclick={() => onchange(icon.id)}
-						>
-							<EntityIcon name={icon.id} size={36} />
-						</button>
-					{/each}
-				</div>
-			</fieldset>
-		{:else}
-			<p role="status">{m.common_nothing_found()}</p>
+			<IconTiles title={TITLES[section]()} {icons} {value} {onchange} />
 		{/each}
+		{#if search.trim()}
+			<CatalogIcons search={search.trim()} {value} {onchange} />
+		{/if}
 	</div>
 {/if}
 
@@ -87,63 +74,23 @@
 		padding-top: 2px;
 	}
 
-	.current,
-	.choice {
+	.current {
 		display: inline-flex;
 		padding: 1px;
-		border: 1px solid transparent;
+		border: 1px solid var(--color-accent);
 		border-radius: var(--radius);
 		background: none;
 		cursor: pointer;
 	}
 
-	.current {
-		border-color: var(--color-accent);
-	}
-
-	.current:focus-visible,
-	.choice:focus-visible {
+	.current:focus-visible {
 		outline: 2px solid var(--color-accent);
 		outline-offset: 2px;
-	}
-
-	.choice:hover {
-		border-color: var(--color-border);
-	}
-
-	.choice[aria-pressed='true'] {
-		border-color: var(--color-accent);
 	}
 
 	.picker {
 		padding: 12px;
 		border: 1px solid var(--color-border);
 		border-radius: var(--radius);
-	}
-
-	fieldset {
-		min-width: 0;
-		margin: 12px 0 0;
-		padding: 0;
-		border: 0;
-	}
-
-	legend {
-		margin-bottom: 6px;
-		padding: 0;
-		font-size: 13px;
-		font-weight: 500;
-		color: var(--color-text-secondary);
-	}
-
-	.icons {
-		display: flex;
-		flex-wrap: wrap;
-		gap: 6px;
-	}
-
-	p {
-		margin: 12px 0 0;
-		color: var(--color-text-secondary);
 	}
 </style>

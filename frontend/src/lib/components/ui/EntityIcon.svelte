@@ -1,7 +1,7 @@
-<!-- Плитка-значок: знак, сервис или флаг; незнакомое имя — общий знак. Диктор её не слышит: имя стоит рядом или на
+<!-- Плитка-значок: знак, сервис, флаг или картинка каталога; незнакомое имя — общий знак. Диктор её не слышит: имя стоит рядом или на
      кнопке. Подключать напрямую, а не из index.ts: с ней едут контуры всех сервисов. -->
 <script lang="ts">
-	import { FLAG_SIZE, iconView } from './entityIcons';
+	import { COMMON_ICON, FLAG_SIZE, iconView } from './entityIcons';
 
 	interface Props {
 		name: string | undefined;
@@ -11,7 +11,9 @@
 
 	let { name, size = 32 }: Props = $props();
 
-	const view = $derived(iconView(name));
+	/** Имя, чья картинка не загрузилась. */
+	let failed = $state<string>();
+	const view = $derived(iconView(name === failed ? COMMON_ICON : name));
 	const inner = $derived(Math.round(size * 0.58));
 </script>
 
@@ -23,6 +25,19 @@
 		<svg class="flag" width={inner + 4} height={inner + 4} viewBox="0 0 {FLAG_SIZE} {FLAG_SIZE}">
 			{#each view.layers as [fill, d], i (i)}<path {fill} {d} />{/each}
 		</svg>
+	{:else if view.kind === 'image'}
+		<img
+			class:dim={view.dim}
+			src={view.url}
+			alt=""
+			style:width="{inner}px"
+			style:height="{inner}px"
+			loading="lazy"
+			decoding="async"
+			referrerpolicy="no-referrer"
+			draggable="false"
+			onerror={() => (failed = name)}
+		/>
 	{:else}
 		<svg
 			class:dim={view.dim}
@@ -49,6 +64,7 @@
 	}
 
 	.brand,
+	.image,
 	.flag:not(svg) {
 		background: var(--color-bg-secondary);
 		box-shadow: inset 0 0 0 1px var(--color-border);
@@ -60,6 +76,20 @@
 
 	:global([data-theme='dark']) .brand .dim {
 		color: var(--color-text-primary);
+	}
+
+	/* В каталоге есть и белые картинки, и чёрные, по имени их не узнать: контур виден на плитке любого цвета. */
+	img {
+		object-fit: contain;
+		filter: drop-shadow(0 0 0.5px rgb(0 0 0 / 0.7)) drop-shadow(0 0 0.5px rgb(0 0 0 / 0.5));
+	}
+
+	:global([data-theme='dark']) img {
+		filter: drop-shadow(0 0 0.5px rgb(255 255 255 / 0.6));
+	}
+
+	:global([data-theme='dark']) img.dim {
+		filter: invert(1);
 	}
 
 	svg.flag {
