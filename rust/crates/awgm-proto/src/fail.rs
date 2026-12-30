@@ -26,6 +26,17 @@ impl Fail {
         Fail(self.0, self.1.with_details(details))
     }
 
+    /// `details.field` — поле тела запроса, к которому относится отказ: по нему страница ставит текст на место.
+    /// Прочие `details` остаются.
+    pub fn at_field(mut self, field: impl Into<String>) -> Fail {
+        let mut details = match self.1.details.take() {
+            Some(Value::Object(details)) => details,
+            _ => serde_json::Map::new(),
+        };
+        details.insert("field".into(), Value::String(field.into()));
+        self.with_details(details.into())
+    }
+
     fn new(status: u16, body: ErrorBody) -> Fail {
         Fail(StatusCode::from_u16(status).expect("статус из стандартного диапазона"), body)
     }
@@ -67,6 +78,14 @@ mod tests {
         assert_eq!((status.as_u16(), sent), (504, body));
         let Fail(status, sent) = Fail::from(CoreError::Transport("обрыв".into()));
         assert_eq!((status.as_u16(), sent.code.as_str()), (503, "unavailable"));
+    }
+
+    // Мутация: `at_field` стирает прочие `details` → красный.
+    #[test]
+    fn a_field_joins_the_details() {
+        let fail = Fail::module(409, "hello.busy", "занят").with_details(json!({"by": 1})).at_field("port");
+        assert_eq!(fail.1.details, Some(json!({"by": 1, "field": "port"})));
+        assert_eq!(Fail::module(400, "hello.bad", "нет").at_field("a[0]").1.details, Some(json!({"field": "a[0]"})));
     }
 
     // Мутации: статус не из `code`; `details` теряются; тело без `Json` → красный.

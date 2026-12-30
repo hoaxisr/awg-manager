@@ -1,7 +1,6 @@
 //! What the user sets up, and why a model is refused.
 
 use awgm_proto::fail::Fail;
-use serde_json::json;
 
 use super::*;
 use crate::config::{GROUP_PREFIX, PROXY_PREFIX};
@@ -259,7 +258,7 @@ impl Invalid {
     pub fn fail(self, code: &str) -> Fail {
         let fail = Fail::module(400, code, self.to_string());
         match self.field {
-            Some(field) => fail.with_details(json!({ "field": field })),
+            Some(field) => fail.at_field(field),
             None => fail,
         }
     }
