@@ -216,7 +216,7 @@ async fn b85_a_node_and_a_proxy_are_chosen() {
 async fn b85_a_choice_made_without_the_uplink_reaches_shoes_when_it_is_back() {
     let mut one = proxy("p1", "manual", &["a", "b"]);
     one["uplink"] = json!("t-aaaaaa");
-    let (h, m) = serving(json!({"fallback": {"proxy": "p1"}}), &[one]).await;
+    let (h, m) = serving(sending(json!({"proxy": "p1"})), &[one]).await;
     h.fake.rule("GET", "/tunnels", 200, tunnels(&[("t-aaaaaa", None)]));
     let none = vec!["px.p1.none".to_owned()];
     answers(&h, &[("px.p1", &none, &none[0], None)], &[]);
@@ -227,7 +227,7 @@ async fn b85_a_choice_made_without_the_uplink_reaches_shoes_when_it_is_back() {
     assert_eq!(h.data()["proxies"][0]["chosen"], key("b"));
     assert_eq!(asked(&h), []);
     // A reload with the uplink still lost: there is nothing to tell.
-    let other = model(json!({"fallback": {"proxy": "p1"}, "suppressHttps": true}));
+    let other = with(sending(json!({"proxy": "p1"})), json!({"suppressHttps": true}));
     assert_eq!(h.put_model(&other).await.0, 204);
     h.settled(2).await;
     assert_eq!(asked(&h), []);

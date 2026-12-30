@@ -192,7 +192,6 @@ impl Model {
                 })
                 .collect(),
             rules,
-            fallback: target(&self.fallback),
             rule_cache_dir,
         };
         render_placed(&config).map_err(|refused| Invalid {

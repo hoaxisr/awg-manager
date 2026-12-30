@@ -3,7 +3,7 @@
 use super::*;
 
 // B34: the three kinds of 2.x with its check address, interval and
-// tolerance, never lazy; rules and the fallback target reach them.
+// tolerance, never lazy; rules reach them.
 #[test]
 fn b34_groups_are_written_as_2x_has_them() {
     let members = ["t-work", "t-7f3k2q"];
@@ -13,7 +13,7 @@ fn b34_groups_are_written_as_2x_has_them() {
         group("spare", GroupKind::Fallback, &members),
     ]);
     config.rules[3].target = Target::Group("fast".to_owned());
-    config.fallback = Target::Group("spare".to_owned());
+    config.rules[1].target = Target::Group("spare".to_owned());
     let yaml = render(&config).expect("renders");
     let chains =
         "  client_chains:\n    - chain: \"via.t-work\"\n    - chain: \"via.t-7f3k2q\"\n\n";
@@ -33,7 +33,7 @@ fn b34_groups_are_written_as_2x_has_them() {
         "{yaml}"
     );
     assert!(
-        yaml.ends_with("{any_destination: true}\n      client_chain: \"spare\"\n"),
+        yaml.contains("{domain: [\"direct.example\"]}\n      client_chain: \"spare\"\n"),
         "{yaml}"
     );
 }
@@ -98,7 +98,11 @@ fn b34_refused_groups() {
     assert_eq!(refused(vec![twice.clone(), twice]), taken("g"));
 
     let mut config = minimal();
-    config.fallback = Target::Group("gone".to_owned());
+    config.rules = vec![Rule {
+        quic: true,
+        target: Target::Group("gone".to_owned()),
+        ..Rule::default()
+    }];
     assert_eq!(
         error(&config),
         ConfigError::UnknownGroup {

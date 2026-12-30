@@ -29,12 +29,12 @@ pub(super) fn rich() -> Model {
         "rules": [
             {"domainSuffixes": ["example.com"], "ruleSets": ["ads"], "target": "block"},
             {"ipCidrs": ["203.0.113.0/24"], "target": {"tunnel": "t-aaaaaa"}},
-            {"sources": ["192.168.1.5"], "target": {"group": "auto"}}
+            {"sources": ["192.168.1.5"], "target": {"group": "auto"}},
+            {"domains": ["d.example"], "target": {"tunnel": "t-dddddd"}}
         ],
         "groups": [{"tag": "auto", "kind": "fallback", "members": [{"tunnel": "t-bbbbbb"}, {"tunnel": "t-aaaaaa"}]}],
         "ruleSets": [{"tag": "ads", "url": "https://example.com/a.srs", "format": "srs",
-                      "updateInterval": "1d", "via": "t-cccccc"}],
-        "fallback": {"tunnel": "t-dddddd"}
+                      "updateInterval": "1d", "via": "t-cccccc"}]
     }))
 }
 

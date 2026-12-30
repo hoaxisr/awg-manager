@@ -53,6 +53,11 @@ pub(super) fn one_rule() -> Value {
     model(json!({"rules": [{"ipCidrs": ["203.0.113.0/24"], "target": {"tunnel": "t-aaaaaa"}}]}))
 }
 
+/// The default model with one name sent to `target`; no address, so no route.
+pub(super) fn sending(target: Value) -> Value {
+    model(json!({"rules": [{"domains": ["a.example"], "target": target}]}))
+}
+
 pub(super) fn alive(pid: &str) -> bool {
     // SAFETY: signal 0 only asks whether the process exists.
     unsafe { libc::kill(pid.parse().expect("a pid"), 0) == 0 }

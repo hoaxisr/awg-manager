@@ -119,12 +119,6 @@ fn b19_invalid_parts_are_refused() {
         }
     );
     assert_eq!(
-        edit(|c| c.fallback = Target::Tunnel("gone".to_owned())),
-        ConfigError::UnknownTunnel {
-            tag: "gone".to_owned()
-        }
-    );
-    assert_eq!(
         edit(|c| c.rules[2].sources[1] = "192.168.1.64/33".to_owned()),
         ConfigError::InvalidCidr {
             rule: 2,

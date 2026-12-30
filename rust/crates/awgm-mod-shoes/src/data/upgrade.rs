@@ -18,3 +18,10 @@ pub(super) fn members(root: &mut Map<String, Value>) {
     let choices = root.get_mut("choices").and_then(Value::as_object_mut);
     choices.into_iter().flat_map(Map::values_mut).for_each(tunnel);
 }
+
+/// 2 to 3: the model no longer chooses where the rest goes: it goes direct.
+pub(super) fn fallback(root: &mut Map<String, Value>) {
+    if let Some(model) = root.get_mut("model").and_then(Value::as_object_mut) {
+        model.remove("fallback");
+    }
+}

@@ -163,7 +163,7 @@ async fn b39_a_bad_data_file_ends_the_start() {
     let h = H::new().await;
     let cases = [
         (r#"{"schema":1,"model":"#, "строка 1"),
-        (r#"{"schema":3}"#, "schema 3"),
+        (r#"{"schema":4}"#, "schema 4"),
         (r#"{"schema":1,"enabled":true}"#, "enabled"),
     ];
     let run = |get, stop| run(get, h.firc(), h.path("net"), right_time, stop);

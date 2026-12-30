@@ -99,11 +99,10 @@ fn b72_what_holds_a_proxy() {
         "rules": [{"domains": ["a"], "target": p1}, {"domains": ["b"], "target": {"group": "p1"}},
                   {"domains": ["c"], "target": {"proxy": "p2"}}, {"domains": ["d"], "target": p1}],
         "groups": [{"tag": "one", "kind": "fallback", "members": [{"tunnel": "t-aaaaaa"}, p1]},
-                   {"tag": "p1", "kind": "fallback", "members": [{"proxy": "p2"}]}],
-        "fallback": p1
+                   {"tag": "p1", "kind": "fallback", "members": [{"proxy": "p2"}]}]
     }));
     let used = |id: &str| serde_json::to_value(used_in(&model, id)).expect("serializes");
-    assert_eq!(used("p1"), json!({"rules": [0, 3], "groups": ["one"], "fallback": true}));
-    assert_eq!(used("p2"), json!({"rules": [2], "groups": ["p1"], "fallback": false}));
+    assert_eq!(used("p1"), json!({"rules": [0, 3], "groups": ["one"]}));
+    assert_eq!(used("p2"), json!({"rules": [2], "groups": ["p1"]}));
     assert_eq!(used_in(&model, "p3"), UsedIn::default());
 }

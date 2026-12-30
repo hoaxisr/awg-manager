@@ -86,12 +86,12 @@ fn a_proxy_is_a_target_and_a_member() {
     }]);
     config.proxies = vec![of("p1"), of("t-work")];
     config.rules[3].target = Target::Proxy("t-work".to_owned());
-    config.fallback = Target::Proxy("p1".to_owned());
+    config.rules[1].target = Target::Proxy("p1".to_owned());
     let yaml = render(&config).expect("renders");
     let members = "    - chain: \"px.t-work\"\n    - chain: \"via.t-work\"\n    - chain: \"px.p1\"\n\n";
     assert!(yaml.contains(&format!("  close_on_failure: true\n  client_chains:\n{members}")), "{yaml}");
     assert!(yaml.contains("\"example.org\"]}\n      client_chain: \"px.t-work\"\n"), "{yaml}");
-    assert!(yaml.ends_with("{any_destination: true}\n      client_chain: \"px.p1\"\n"), "{yaml}");
+    assert!(yaml.contains("{domain: [\"direct.example\"]}\n      client_chain: \"px.p1\"\n"), "{yaml}");
     config.proxies.pop();
     let unknown = ConfigError::UnknownProxy { id: "t-work".to_owned() };
     assert_eq!(error(&config), unknown);

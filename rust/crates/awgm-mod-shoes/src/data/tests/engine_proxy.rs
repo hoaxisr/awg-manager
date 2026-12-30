@@ -62,11 +62,11 @@ fn b47_a_proxy_that_cannot_be_used_leads_nowhere() {
     none.disabled.extend([node_key("s1", "NL-1"), node_key("s1", "fast")]);
     assert_eq!(group_of(&none, &LINKS), nowhere);
 
-    let model = model(json!({"fallback": {"proxy": "p1"}}));
+    let model = model(json!({"rules": [{"domains": ["a.example"], "target": {"proxy": "p1"}}]}));
     let yaml = render(&build_with(&model, &[off], &LINKS).expect("builds")).expect("renders");
     let nowhere = "- name: \"px.p1.none\"\n          bind_interface: \"awgm.nolink\"\n";
     assert!(yaml.contains(nowhere), "{yaml}");
-    assert!(yaml.ends_with("{any_destination: true}\n      client_chain: \"px.p1\"\n"), "{yaml}");
+    assert!(yaml.contains("{domain: [\"a.example\"]}\n      client_chain: \"px.p1\"\n"), "{yaml}");
 }
 
 // B71, B73: a server at an address of Fake DNS is left out, and the answer says

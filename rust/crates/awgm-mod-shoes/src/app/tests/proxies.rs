@@ -16,7 +16,7 @@ fn store(h: &H, model: &Value) {
 fn through_p1() -> Value {
     model(json!({
         "groups": [{"tag": "auto", "kind": "selector", "members": [{"tunnel": "t-aaaaaa"}, {"proxy": "p2"}]}],
-        "fallback": {"proxy": "p1"}
+        "rules": [{"domains": ["a.example"], "target": {"proxy": "p1"}}]
     }))
 }
 
@@ -34,7 +34,7 @@ async fn b71_the_chosen_node_is_given_before_a_start() {
         json!({"version": 1, "selected": {"auto": "px.p2", "px.p1": format!("px.p1.{}", node_key("s1", "b"))}})
     );
     let yaml = h.yaml();
-    assert!(yaml.ends_with("client_chain: \"px.p1\"\n"), "{yaml}");
+    assert!(yaml.contains("client_chain: \"px.p1\"\n"), "{yaml}");
     assert_eq!(yaml.matches(&node_key("s1", "b")).count(), 2, "{yaml}");
     assert_eq!(m.stop().await, exit::OK);
 }
@@ -45,7 +45,7 @@ async fn b71_the_chosen_node_is_given_before_a_start() {
 #[tokio::test]
 async fn b47_an_uplink_that_goes_takes_the_nodes_with_it() {
     let mut h = H::holder().await;
-    store(&h, &model(json!({"fallback": {"proxy": "p1"}})));
+    store(&h, &sending(json!({"proxy": "p1"})));
     let m = h.started().await;
     let state = h.serving().await;
     assert_eq!(state["unavailableTunnels"], json!([]));
