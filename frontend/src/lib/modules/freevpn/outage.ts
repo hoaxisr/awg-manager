@@ -61,6 +61,7 @@ export function outage(row: VpnRow, locale: string): Outage | null {
 		auto?.nextIn !== undefined || (check.failingSince !== undefined && (auto?.lastAttempt?.at ?? 0) >= check.failingSince);
 	const attempt = current ? auto?.lastAttempt : undefined;
 	const empty = attempt?.result === 'empty';
+	const exhausted = auto?.exhausted === true;
 	const { intervalSec, failThreshold } = check.settings;
 	const recheck = formatEvery(intervalSec);
 	const text: string[] = [];
@@ -69,11 +70,12 @@ export function outage(row: VpnRow, locale: string): Outage | null {
 	if (auto?.phase === 'queued') {
 		text.push(m.m_freevpn_down_queued());
 	} else {
-		if (empty && cause === 'no_link') text.push(m.m_freevpn_down_provider({ vpn: row.vpn }));
+		if (exhausted) text.push(m.m_freevpn_down_exhausted());
+		if ((empty || exhausted) && cause === 'no_link') text.push(m.m_freevpn_down_provider({ vpn: row.vpn }));
 		if (attempt?.errorCode === 'freevpn.key_in_use' && cause !== 'no_link' && auto?.nextIn === undefined) {
 			// Связь есть, а искать можно только ключом этого подключения: поиск не начинали.
 			if (auto?.enabled) text.push(m.m_freevpn_down_no_key());
-		} else if (attempt?.result === 'failed') {
+		} else if (attempt?.result === 'failed' && !exhausted) {
 			text.push(m.m_freevpn_down_search_failed({ reason: searchError(attempt.errorCode) }));
 		}
 		text.push(

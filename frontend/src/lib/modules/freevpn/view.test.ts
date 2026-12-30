@@ -35,6 +35,8 @@ const {
 
 const core = (id: string, over: Partial<CoreTunnel> = {}): CoreTunnel => ({
 	id,
+	name: '',
+	wan: 'auto',
 	enabled: true,
 	state: 'running',
 	rx: 0,

@@ -48,6 +48,8 @@ export function row(over: Partial<WarpRow> = {}): WarpRow {
 	const { targets } = parseTargets(TARGETS);
 	const core = {
 		id: 't-plcaaa',
+		name: 'WARP HEL',
+		wan: 'auto' as const,
 		enabled: true,
 		state: 'running' as const,
 		handshake: NOW,

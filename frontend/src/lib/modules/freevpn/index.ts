@@ -1,5 +1,8 @@
 export { TunnelControls } from './controls.svelte';
 export { errorReason } from './errors';
+export { protonRows } from './proton';
+export { ProtonControls } from './proton.svelte';
+export { default as ProtonSection } from './ProtonSection.svelte';
 export { warpRows } from './rows';
 export { createFreeVpnState } from './state.svelte';
 export { default as TunnelWindows } from './TunnelWindows.svelte';

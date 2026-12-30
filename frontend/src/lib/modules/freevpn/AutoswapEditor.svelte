@@ -58,7 +58,7 @@
 </script>
 
 <DraftDrawer open title={m.m_freevpn_if_down()} dirty={edited} {saving} onsave={save} {onclose}>
-	<p>{m.m_freevpn_if_down_desc({ vpn })} {m.m_freevpn_if_down_new_key()}</p>
+	<p>{m.m_freevpn_if_down_desc({ vpn })} {vpn === 'WARP' ? m.m_freevpn_if_down_new_key() : m.m_freevpn_proton_if_down_limit()}</p>
 	<FormToggle size="sm" label={m.m_freevpn_if_down_toggle()} bind:checked={enabled} disabled={saving} />
 	{#if !initial.checked}
 		<StateNotice tone="warn" text={enabled ? m.m_freevpn_if_down_check_on() : ''}>{m.m_freevpn_if_down_check_off()}</StateNotice>
@@ -68,7 +68,7 @@
 		<ul>
 			<li>{m.m_freevpn_if_down_silent()}</li>
 			{#if skipped}<li>{m.m_freevpn_if_down_moved({ cities: skipped })}</li>{/if}
-			<li>{m.m_freevpn_if_down_bypass()}</li>
+			{#if vpn === 'WARP'}<li>{m.m_freevpn_if_down_bypass()}</li>{/if}
 		</ul>
 	</div>
 	<h3 class="editor-group-title">{m.m_freevpn_if_down_check()}</h3>

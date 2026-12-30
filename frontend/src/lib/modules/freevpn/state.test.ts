@@ -323,7 +323,7 @@ describe('FreeVpnState', () => {
 
 describe('checks', () => {
 	const id = 't-plcaaa';
-	const core: CoreTunnel = { id, enabled: true, state: 'running', rx: 0, tx: 0, stale: false, check: check() };
+	const core: CoreTunnel = { id, name: '', wan: 'auto', enabled: true, state: 'running', rx: 0, tx: 0, stale: false, check: check() };
 	const says = (name: string, data: unknown = {}) => {
 		for (const fn of stream.get(name) ?? []) fn(data);
 	};
