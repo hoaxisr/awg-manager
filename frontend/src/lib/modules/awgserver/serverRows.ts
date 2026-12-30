@@ -39,7 +39,7 @@ export function serverRows(
 				badge: state.badge,
 				sub: serverReason(s.reason),
 				// Восстанавливает страница сервера: там виден итог.
-				action: s.state === 'missing' ? { label: m.m_awgserver_restore(), href: serverHref(s.id) } : undefined,
+				action: s.state === 'missing' && s.restorable !== false ? { label: m.m_awgserver_restore(), href: serverHref(s.id) } : undefined,
 			},
 			cells: { clients: clientsText(s), endpoint: s.endpoint ?? '—' },
 		};

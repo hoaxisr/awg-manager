@@ -12,7 +12,8 @@
 	import { Request } from '$lib/utils/request.svelte';
 	import { getOptions } from './api';
 	import { parseNet } from './changes';
-	import { create, fieldOf, homeSegment, hostOf, type Access, type Field } from './create';
+	import { create, homeSegment, hostOf, type Access } from './create';
+	import { elsewhere, errorAt } from './fields';
 	import ServerField from './ServerField.svelte';
 	import type { ServerMode, ServerOptions } from './types';
 
@@ -52,9 +53,8 @@
 	);
 	const touched = $derived(!!name || typedNet || typedPort || typedHost || mode !== '3.1' || access !== 'both');
 
-	const at = $derived(fieldOf(request.error));
-	const errorAt = (field: Field) => (at === field ? reasonText(request.error) : undefined);
-	const failed = $derived(request.error && !at ? failureText(m.m_awgserver_create_failed(), request.error) : undefined);
+	const shown = ['name', 'mode', 'address', 'prefix', 'port', 'endpointHost'];
+	const failed = $derived(elsewhere(request.error, shown) ? failureText(m.m_awgserver_create_failed(), request.error) : undefined);
 
 	const accessOptions = $derived([
 		{ value: 'both' as Access, label: m.m_awgserver_create_access_both(), disabled: !home },
@@ -89,7 +89,7 @@
 </script>
 
 <EditDrawer title={m.m_awgserver_new_server()} doneLabel={m.m_awgserver_create()} {ready} {touched} ondone={save} {onclose}>
-	<Input label={m.m_awgserver_name()} bind:value={name} error={errorAt('name')} oninput={() => (request.error = null)} autofocus fullWidth />
+	<Input label={m.m_awgserver_name()} bind:value={name} error={errorAt(request.error, 'name')} oninput={() => (request.error = null)} autofocus fullWidth />
 	<div class="mode">
 		<span>{m.m_awgserver_create_version()}</span>
 		<SegmentedControl
@@ -104,7 +104,7 @@
 				request.error = null;
 			}}
 		/>
-		{#if errorAt('mode')}<p class="error" role="alert">{errorAt('mode')}</p>{/if}
+		{#if errorAt(request.error, 'mode')}<p class="error" role="alert">{errorAt(request.error, 'mode')}</p>{/if}
 		<p>{m.m_awgserver_create_version_hint()}</p>
 	</div>
 	<div class="pair">
@@ -113,7 +113,7 @@
 			label={m.m_awgserver_net_line()}
 			bind:value={net}
 			hint={typedNet || !options ? m.m_awgserver_net_hint() : options.subnet ? m.m_awgserver_create_net_picked() : m.m_awgserver_create_no_net()}
-			error={errorAt('net') ?? (net.trim() && !parsed ? m.m_awgserver_net_invalid() : undefined)}
+			error={errorAt(request.error, 'address', 'prefix') ?? (net.trim() && !parsed ? m.m_awgserver_net_invalid() : undefined)}
 			oninput={() => {
 				typedNet = true;
 				request.error = null;
@@ -123,7 +123,7 @@
 			field="port"
 			bind:value={port}
 			hint={typedPort || !options?.port ? undefined : m.m_awgserver_create_port_picked()}
-			error={errorAt('port')}
+			error={errorAt(request.error, 'port')}
 			oninput={() => {
 				typedPort = true;
 				request.error = null;
@@ -143,7 +143,7 @@
 		label={m.m_awgserver_endpoint()}
 		bind:value={endpoint}
 		hint={endpointHint}
-		error={errorAt('endpoint')}
+		error={errorAt(request.error, 'endpointHost')}
 		oninput={() => {
 			typedHost = true;
 			request.error = null;

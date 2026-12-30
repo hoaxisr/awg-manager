@@ -1,5 +1,4 @@
-// Создание сервера: подсказки, доступ и отказ у своего поля.
-import { ApiError } from '$lib/api/core';
+// Создание сервера: подсказки и доступ.
 import { getServer, editServer, createServer } from './api';
 import { formOf, settingsOf } from './changes';
 import type { NewServer, ServerNat, ServerOptions } from './types';
@@ -35,19 +34,4 @@ export async function create(server: NewServer, access: Access, home: string | u
 	} catch (failed) {
 		return { id, failed };
 	}
-}
-
-export type Field = 'name' | 'mode' | 'net' | 'port' | 'endpoint';
-
-/** Отказ модуля имени поля не называет: узнаётся по коду и началу текста. */
-export function fieldOf(e: unknown): Field | undefined {
-	if (!(e instanceof ApiError)) return undefined;
-	if (e.code === 'awgserver.subnet_occupied') return 'net';
-	if (e.code === 'awgserver.asc_not_applied') return 'mode';
-	if (e.code !== 'invalid_body' && e.code !== 'conflict') return undefined;
-	if (e.message.startsWith('адрес для клиентов')) return 'endpoint';
-	if (e.message.startsWith('порт')) return 'port';
-	if (/^(имя|описани)/.test(e.message)) return 'name';
-	if (/^(адрес|префикс)|не адрес хоста/.test(e.message)) return 'net';
-	return undefined;
 }

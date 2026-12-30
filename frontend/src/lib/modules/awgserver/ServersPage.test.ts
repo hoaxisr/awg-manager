@@ -46,6 +46,11 @@ describe('список серверов (B44)', () => {
 		expect(screen.getByText('Серверов: 4. Работают 1.')).toBeTruthy();
 	});
 
+	it('восстановить нечем — ссылки «Восстановить» нет', async () => {
+		await open([row({ state: 'missing', restorable: false })]);
+		expect(screen.queryByRole('link', { name: 'Восстановить' })).toBeNull();
+	});
+
 	it('без того, что модуль пока не отдаёт, колонки адреса нет', async () => {
 		await open([row()]);
 		expect(screen.queryByRole('columnheader', { name: 'Адрес для клиентов' })).toBeNull();

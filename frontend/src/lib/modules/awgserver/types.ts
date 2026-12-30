@@ -48,6 +48,8 @@ export interface ServerView {
 	reason?: Reason;
 	endpoint?: string;
 	foreignAcl?: string[];
+	/** Только когда восстановить нечем: ключа сервера в записи нет. */
+	restorable?: false;
 	peers: PeerView[];
 }
 
@@ -62,6 +64,7 @@ export interface ServerRow {
 	state: ServerState;
 	reason?: Reason;
 	online?: number;
+	restorable?: false;
 	mode?: ServerMode;
 	endpoint?: string;
 }

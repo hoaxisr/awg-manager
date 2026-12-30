@@ -92,24 +92,36 @@ describe('создание сервера (B8)', () => {
 	});
 
 	it.each([
-		['awgserver.subnet_occupied', 'Сеть 10.20.0.0/24 занята: Дом', 'Адрес сервера'],
-		['conflict', 'порт 51821 занят сервером «Дом»', 'Порт'],
-		['invalid_body', 'адрес для клиентов — IP или доменное имя без порта: "x"', 'Адрес для клиентов'],
-		['invalid_body', 'описание с меткой длиннее 256 байт', 'Название'],
-	])('отказ %s «%s» — под своим полем, окно открыто', async (code, message, label) => {
+		['name', 'Название'],
+		['address', 'Адрес сервера'],
+		['prefix', 'Адрес сервера'],
+		['port', 'Порт'],
+		['endpointHost', 'Адрес для клиентов'],
+	])('отказ о поле %s — под своим полем, окно открыто', async (name, label) => {
 		const fake = await open();
-		fake.replies['POST /servers'] = [[409, { code, message }]];
+		fake.replies['POST /servers'] = [[409, { code: 'conflict', message: 'не годится', details: { field: name } }]];
 		await submit();
-		expect(hintOf(label)).toContain(message);
+		expect(hintOf(label)).toContain('не годится');
 		expect(screen.queryByRole('alert')?.textContent ?? '').not.toContain('не создан');
 		expect(screen.getByRole('dialog')).toBeTruthy();
 		expect(goto).not.toHaveBeenCalled();
 	});
 
+	it.each([
+		['без поля: по тексту оно не угадывается', undefined],
+		['о поле, которого в окне нет', { field: 'mtu' }],
+	])('отказ %s — под окном', async (_, details) => {
+		const fake = await open();
+		fake.replies['POST /servers'] = [[409, { code: 'conflict', message: 'порт 51821 занят', details }]];
+		await submit();
+		expect(screen.getByRole('alert').textContent).toContain('Сервер не создан: порт 51821 занят');
+		expect(hintOf('Порт')).not.toContain('занят');
+	});
+
 	it('непринятая маскировка — у версии, прочий отказ — под окном', async () => {
 		const fake = await open();
 		fake.replies['POST /servers'] = [
-			[502, { code: 'awgserver.asc_not_applied', message: 'выберите 2.0' }],
+			[502, { code: 'awgserver.asc_not_applied', message: 'выберите 2.0', details: { field: 'mode', step: 'asc' } }],
 			[502, { code: 'ndms_timeout', message: 'NDMS не ответил', details: { step: 'interface' } }],
 		];
 		await submit();

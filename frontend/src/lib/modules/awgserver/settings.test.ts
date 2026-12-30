@@ -152,15 +152,50 @@ describe('настройки сервера', () => {
 		expect(fake.sent[1][2]).toEqual({ ...BODY, name: 'Квартира', reissue: true });
 	});
 
-	it('peers_outside_subnet — под полем адреса', async () => {
+	const described = (e: Element) => document.getElementById(e.getAttribute('aria-describedby') ?? '')?.textContent ?? '';
+	const refuse = async (details: object) => {
 		const fake = await open();
-		fake.replies['PUT /servers/s-1'] = [
-			[409, { code: 'awgserver.peers_outside_subnet', message: 'адреса клиентов не подходят к 10.9.0.0/24' }],
-		];
+		fake.replies['PUT /servers/s-1'] = [[409, { code: 'conflict', message: 'не годится', details }]];
 		await type('Название', 'Квартира');
 		await save();
-		const hint = document.getElementById(field('Адрес и маска').getAttribute('aria-describedby')!)!;
-		expect(hint.textContent).toContain('адреса клиентов не подходят');
+	};
+
+	it.each<[string, () => Element]>([
+		['name', () => field('Название')],
+		['address', () => field('Адрес и маска')],
+		['prefix', () => field('Адрес и маска')],
+		['port', () => field('Порт')],
+		['mtu', () => field('MTU')],
+		['endpointHost', () => field('Адрес')],
+		['dns', () => field('Адрес DNS')],
+		['nat', () => screen.getByRole('button', { name: /Режим/ })],
+		['policy', () => screen.getByRole('button', { name: /Политика/ })],
+	])('отказ о поле %s — под ним, правка его снимает', async (name, at) => {
+		await refuse({ field: name });
+		expect(described(at())).toContain('не годится');
+		await type('Название', 'Дача');
+		expect(described(at())).not.toContain('не годится');
+	});
+
+	it('отказ о сегментах — под флажками', async () => {
+		await refuse({ field: 'lanSegments' });
+		const under = screen.getByRole('checkbox', { name: /Home/ }).closest('.field')!;
+		expect(under.textContent).toContain('не годится');
+	});
+
+	it('отказ без поля ни под одним полем не встаёт', async () => {
+		await refuse({ step: 'settings' });
+		expect(screen.getAllByText(/не годится/)).toHaveLength(1);
+		expect(described(field('Название'))).not.toContain('не годится');
+	});
+
+	it('чужие списки доступа названы в «Доступе»; нет их — нет и строки', async () => {
+		await open();
+		expect(screen.queryByText(/Списки доступа/)).toBeNull();
+		cleanup();
+		await open('Настройки', { ...SERVER, foreignAcl: ['_WEBADMIN', 'block'] });
+		const line = screen.getByText(/Списки доступа _WEBADMIN, block поставлены не из панели/);
+		expect(line.closest('section')!.querySelector('h2')!.textContent).toBe('Доступ');
 	});
 
 	it('перечитывание по событию введённое не затирает, нетронутое обновляет', async () => {

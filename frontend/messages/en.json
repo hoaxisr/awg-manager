@@ -922,6 +922,7 @@
 	"m_awgserver_missing_text": "It was removed in Keenetic or did not survive a reset. Settings and client keys are saved: after restoring, issued files work again.",
 	"m_awgserver_missing_fields": "While the server is not on the router, only DNS and the address for clients can be changed.",
 	"m_awgserver_no_key": "The saved record has no server key, so it cannot be restored: issued files would not work. Delete the server and create a new one.",
+	"m_awgserver_foreign_acl": "Access lists {names} were set up outside this panel and also apply to clients; change them in the Keenetic web interface.",
 	"m_awgserver_mismatch_title": "The router did not accept the last change",
 	"m_awgserver_mismatch_text": "The router may differ from what is saved here. “Apply again” brings the router in line.",
 	"m_awgserver_unknown_title": "State unknown",

@@ -22,7 +22,10 @@
 
 	const missing = $derived(server.state === 'missing');
 	/** Без ключа сервера выданные файлы не заработали бы: восстанавливать нечего. */
-	const noKey = $derived(request.error instanceof ApiError && request.error.code === 'awgserver.no_private_key');
+	const noKey = $derived(
+		(missing && server.restorable === false) ||
+			(request.error instanceof ApiError && request.error.code === 'awgserver.no_private_key'),
+	);
 	const failed = $derived(request.error && !noKey ? failureText(m.m_awgserver_apply_failed(), request.error) : undefined);
 
 	async function apply() {
@@ -54,9 +57,11 @@
 				{#if failed}<p role="alert">{failed}</p>{/if}
 			</div>
 			<div class="actions">
-				<Button size="md" variant="primary" disabled={request.busy || noKey} onclick={() => void apply()}>
-					{missing ? m.m_awgserver_restore() : m.m_awgserver_apply()}
-				</Button>
+				{#if !noKey}
+					<Button size="md" variant="primary" disabled={request.busy} onclick={() => void apply()}>
+						{missing ? m.m_awgserver_restore() : m.m_awgserver_apply()}
+					</Button>
+				{/if}
 				{#if missing}
 					<Button size="md" variant="danger" onclick={() => (deleting = true)}>{m.common_delete()}</Button>
 				{/if}

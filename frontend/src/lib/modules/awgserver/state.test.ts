@@ -55,7 +55,19 @@ describe('состояния сервера', () => {
 		await fireEvent.click(button('Восстановить')!);
 		await settle();
 		expect(screen.getByText(/В записи нет ключа сервера/)).toBeTruthy();
-		expect(button('Восстановить')!.disabled).toBe(true);
+		expect(button('Восстановить')).toBeNull();
+	});
+
+	it('restorable: false — причина сразу, «Восстановить» не предлагается, «Удалить» есть', async () => {
+		await open({ state: 'missing', restorable: false });
+		expect(screen.getByText(/В записи нет ключа сервера/)).toBeTruthy();
+		expect([!!button('Восстановить'), !!button('Удалить')]).toEqual([false, true]);
+	});
+
+	it('restorable: false при несовпадении «Применить заново» не убирает', async () => {
+		await open({ state: 'mismatch', restorable: false });
+		expect(!!button('Применить заново')).toBe(true);
+		expect(screen.queryByText(/В записи нет ключа сервера/)).toBeNull();
 	});
 
 	it('не совпадает: «Применить заново», отказ — в плашке', async () => {
