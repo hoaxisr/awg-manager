@@ -5,17 +5,15 @@ use awgm_proto::log::take_lines;
 use serde_json::{Value, json};
 
 use crate::api::SERVERS_PATH;
-use crate::fixtures::{ours, owned, second, server};
+use crate::fixtures::server;
 use crate::testrig::Keenetic;
 
 const PEERS: &str = "/api/m/awgserver/servers/s-0a1b2c3d/peers";
 const ONE: &str = "/api/m/awgserver/servers/s-0a1b2c3d/peers/p-1";
 
-/// Два сервера (`Wireguard2`, `Wireguard3`); на первом стоит пир из записи.
+/// [`Keenetic::two`]: на обоих стоит пир из записи.
 async fn two(name: &str) -> Keenetic {
-    let ifaces = vec![ours("Wireguard2", "Дом", "s-0a1b2c3d", "10.8.0.1"), ours("Wireguard3", "Офис", "s-00000002", "10.9.0.1")];
-    let links = json!({"s-0a1b2c3d": owned("Wireguard2", "nwg3"), "s-00000002": owned("Wireguard3", "nwg4")});
-    let h = Keenetic::new(name, ifaces).await.with(json!([server(), second()]), links);
+    let h = Keenetic::two(name).await;
     for id in ["Wireguard2", "Wireguard3"] {
         h.stand().peers.insert(id.into(), vec!["PEER-PUBLIC".into()]);
     }

@@ -9,16 +9,14 @@ use tokio::io::AsyncWriteExt;
 
 use super::*;
 use crate::api::SERVERS_PATH;
-use crate::fixtures::{data, iface, ours, owned, second, server};
+use crate::fixtures::{data, iface, ours, owned, second};
 use crate::testrig::Keenetic;
 
 const FIRST: &str = "/api/m/awgserver/servers/s-0a1b2c3d";
 
-/// Два сервера: `Wireguard2` и `Wireguard3`.
+/// [`Keenetic::two`] с привязками.
 async fn two(name: &str) -> Keenetic {
-    let ifaces = vec![ours("Wireguard2", "Дом", "s-0a1b2c3d", "10.8.0.1"), ours("Wireguard3", "Офис", "s-00000002", "10.9.0.1")];
-    let links = json!({"s-0a1b2c3d": owned("Wireguard2", "nwg3"), "s-00000002": owned("Wireguard3", "nwg4")});
-    let h = Keenetic::new(name, ifaces).await.with(json!([server(), second()]), links);
+    let h = Keenetic::two(name).await;
     h.stand().egress = json!({"nat": true, "static": ["PPPoE0", "LTE0"], "policy": "Policy0"});
     h
 }

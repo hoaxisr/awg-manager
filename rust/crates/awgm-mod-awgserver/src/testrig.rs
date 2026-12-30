@@ -10,7 +10,7 @@ use awgm_proto::ndms::IfaceOut;
 use awgm_proto::testkit::Recorded;
 use serde_json::{Value, json};
 
-use crate::fixtures::iface;
+use crate::fixtures::{iface, ours, owned, second, server};
 use crate::module::{NAME, run};
 use crate::owned::server_of;
 
@@ -57,6 +57,13 @@ impl Keenetic {
         let h = Keenetic { rig, stand };
         h.answers();
         h
+    }
+
+    /// Два сервера: `Wireguard2` и `Wireguard3`.
+    pub async fn two(name: &str) -> Keenetic {
+        let ifaces = vec![ours("Wireguard2", "Дом", "s-0a1b2c3d", "10.8.0.1"), ours("Wireguard3", "Офис", "s-00000002", "10.9.0.1")];
+        let links = json!({"s-0a1b2c3d": owned("Wireguard2", "nwg3"), "s-00000002": owned("Wireguard3", "nwg4")});
+        Keenetic::new(name, ifaces).await.with(json!([server(), second()]), links)
     }
 
     /// Ответы стенда. Хуки идут по очереди: хук теста, который меняет стенд, ставится раньше — потом ответы
