@@ -5,13 +5,13 @@ use super::refusals::via;
 use super::reroute::live;
 use super::swap::OLD;
 
-fn parent() -> TunnelId {
+pub(super) fn parent() -> TunnelId {
     PARENT.parse().unwrap()
 }
 
 /// Через что ядро узнаёт о сносе.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum By {
+pub(super) enum By {
     Hook,
     Boot,
     Enable,
@@ -21,7 +21,7 @@ const ALL: [By; 4] = [By::Hook, By::Boot, By::Enable, By::Web];
 
 impl Fx {
     /// Записи родителя на роутере нет; карта о том уже знает.
-    async fn parent_dropped(&self) {
+    pub(super) async fn parent_dropped(&self) {
         self.f.drop_iface("Wireguard4");
         self.w.ndms.ifaces().mark_dirty();
         self.w.ndms.ifaces().snapshot(Duration::MAX).await.unwrap();
@@ -37,7 +37,7 @@ impl Fx {
 }
 
 /// Ребёнок под снесённым родителем; `silent` — свежего списка роутер не отдаёт.
-async fn orphan(by: By, silent: bool) -> Fx {
+pub(super) async fn orphan(by: By, silent: bool) -> Fx {
     let mut x = fx(Be::N, if by == By::Web { "disabled" } else { "running" }, None, |_| {}).await;
     x.wg.set("nwg2", vec![live(OLD, true)]);
     x.under(&parent(), "running").await;
@@ -58,7 +58,7 @@ async fn orphan(by: By, silent: bool) -> Fx {
     }
     crate::log::take_lines();
     match by {
-        By::Hook => x.on(Event::ParentLost).await,
+        By::Hook => x.on(Event::ParentLost(parent())).await,
         By::Boot => x.on(Event::Boot).await,
         By::Enable => x.on(Event::Enable).await,
         By::Web => {
@@ -149,12 +149,12 @@ async fn tunnels_b18_lost_parent_stops_rising_child() {
     x.on(Event::Enable).await;
     x.conf("disabled");
     x.parent_dropped().await;
-    x.on(Event::ParentLost).await;
+    x.on(Event::ParentLost(parent())).await;
     assert_eq!((x.ups(), x.reason()), (vec![true, false], Some(Reason::ParentGone)));
 }
 
 /// Работающий через родителя.
-async fn child() -> Fx {
+pub(super) async fn child() -> Fx {
     let mut x = fx(Be::N, "running", None, |_| {}).await;
     x.wg.set("nwg2", vec![live(OLD, true)]);
     x.under(&parent(), "running").await;
@@ -166,10 +166,10 @@ async fn child() -> Fx {
 // причину снять хуком → красный.
 #[tokio::test(start_paused = true)]
 async fn tunnels_b18_lost_down_answer_keeps_reason() {
-    let mut x = child().await;
+    let x = child().await;
     x.parent_dropped().await;
     x.f.rule("\"up\":false", Reply::Transport);
-    x.on(Event::ParentLost).await;
+    x.on(Event::ParentLost(parent())).await;
     x.f.clear_rules();
     x.hooks(x.conf_hook("disabled"), true).await;
     assert!(matches!(x.reason(), Some(Reason::Ndms(_))), "{:?}", x.reason());
@@ -182,25 +182,23 @@ async fn tunnels_b18_lost_down_answer_keeps_reason() {
     assert_eq!((x.ups(), x.reason()), (vec![false, true], None));
 }
 
-// Не гасится: запись родителя на месте; туннель идёт через WAN, а к снесённому родителю ведёт ждущая правка;
+// Не гасится: туннель идёт через WAN, а к снесённому родителю ведёт ждущая правка;
 // выключенный, поднятый не нами (Р5). Мутация: снять любое из условий → красный.
 #[tokio::test(start_paused = true)]
 async fn tunnels_b18_lost_parent_only_for_its_child() {
-    for case in ["на месте", "правка", "выключен"] {
+    for case in ["правка", "выключен"] {
         let mut x = fx(Be::N, "running", None, |_| {}).await;
         x.wg.set("nwg2", vec![live(OLD, true)]);
         if case == "правка" { x.add_parent(&parent(), "running").await } else { x.under(&parent(), "running").await }
         x.adopted().await;
-        if case != "на месте" {
-            x.parent_dropped().await;
-        }
+        x.parent_dropped().await;
         if case == "правка" {
             x.parent_link(None).await;
             x.edit(via(&parent())).await;
             assert_eq!((x.reason(), x.t().restart_pending()), (Some(Reason::ParentGone), true));
         }
         x.intent(case != "выключен").await;
-        x.on(Event::ParentLost).await;
+        x.on(Event::ParentLost(parent())).await;
         assert_eq!(x.posts(), Vec::<Value>::new(), "{case}");
     }
 }
@@ -209,7 +207,7 @@ async fn tunnels_b18_lost_parent_only_for_its_child() {
 // записи → красный.
 #[tokio::test(start_paused = true)]
 async fn tunnels_b18_lost_acting_parent_stops_child_with_waiting_edit() {
-    let mut x = child().await;
+    let x = child().await;
     let next = x.other("running").await;
     x.f.rule("Wireguard5", Reply::Status("нет такого"));
     x.edit(via(&next)).await;
@@ -217,7 +215,7 @@ async fn tunnels_b18_lost_acting_parent_stops_child_with_waiting_edit() {
     x.f.clear_rules();
     x.parent_dropped().await;
     x.f.clear();
-    x.on(Event::ParentLost).await;
+    x.on(Event::ParentLost(parent())).await;
     x.assert_down_first("правка");
     assert_eq!((x.ups(), x.reason()), (vec![false], Some(Reason::ParentGone)));
 }

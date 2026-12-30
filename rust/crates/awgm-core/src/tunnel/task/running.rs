@@ -47,7 +47,7 @@ impl Task {
                 }
             }
             // B18, F806: маршрут ребёнка — в поднявшегося родителя.
-            Event::ParentUp(_) if !self.routed => match self.endpoint(t).await {
+            Event::ParentUp(_) if kernel && !self.routed => match self.endpoint(t).await {
                 Ok(ep) => self.retarget(t, map, ep).await,
                 Err(e) => crate::log::warn(format_args!("туннель {}: адрес endpoint: {e}", self.id)),
             },

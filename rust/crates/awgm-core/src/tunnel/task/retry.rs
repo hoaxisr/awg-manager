@@ -14,7 +14,7 @@ impl Reason {
             // `KmodLoaded` — отказ `Suspend` без ответа NDMS: перезагрузки модуля не было,
             // а остановка могла пройти наполовину; поднять обратно (финальное ревью).
             Reason::Ndms(_) | Reason::NdmsSilent => {
-                outside || matches!(ev, E::Wan(_) | E::Boot | E::Enable | E::Disable | E::Edited(_) | E::KmodLoaded)
+                outside || matches!(ev, E::Wan(_) | E::ParentUp(_) | E::Boot | E::Enable | E::Disable | E::Edited(_) | E::KmodLoaded)
             }
             // Р28: отказ на те же данные детерминирован, по хукам не повторяется.
             Reason::Rejected(_) => matches!(ev, E::Enable | E::Disable | E::Edited(_)),

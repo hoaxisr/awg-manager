@@ -86,6 +86,9 @@ impl Task {
             let Some(t) = self.w.store.get().tunnels.get(&self.id).cloned() else { return };
             let counted = counted(&ev);
             let flow = self.handle(ev, &t).await;
+            if flow.is_continue() {
+                self.keep_parent().await;
+            }
             self.route_freed(&t);
             let drained = counted && self.load.leave();
             if flow.is_break() {
@@ -164,7 +167,7 @@ impl Task {
             Event::Settle(g) => self.settle(g, t).await,
             Event::ParentUp(p) | Event::Parent(p, true) if t.backend() == Backend::Kernel => drop(self.parent_up(p, t).await),
             Event::Parent(p, false) => self.parent_fell(p, t).await,
-            Event::ParentLost => drop(self.orphaned(t).await),
+            Event::ParentLost(p) => self.parent_lost(&p, t).await,
             Event::Hook(h) if h.kind == HookKind::IfDestroyed && t.link().is_some_and(|l| l.ndms() == h.id) => {
                 self.destroyed(t, &h.id).await;
             }
@@ -177,7 +180,7 @@ impl Task {
                 }
                 // NDMS промолчал — шаг по старой карте сменил бы `Ndms` причиной без повтора по хукам. Правку не пропускаем.
                 if self.asks_parent(&ev)
-                    && self.orphaned(t).await
+                    && self.orphaned(t, false).await
                     && (matches!(ev, Event::Boot | Event::World | Event::Hook(_)) || (self.silent() && !matches!(ev, Event::Edited(_))))
                 {
                     return ControlFlow::Continue(());

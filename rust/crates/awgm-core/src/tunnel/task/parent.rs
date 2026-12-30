@@ -50,13 +50,17 @@ impl Task {
         matches!(self.mem.borrow().reason, Some(Reason::Ndms(_)))
     }
 
+    /// Показано молчание NDMS, и `ev` — повод его повторить.
+    pub(super) fn silent_again(&self, ev: &Event) -> bool {
+        matches!(&self.mem.borrow().reason, Some(r @ Reason::Ndms(_)) if r.retry_on(ev, self.busy()))
+    }
+
     /// Повод повторить `Ndms`: подъёмы, на которых NDMS промолчал, — раньше обычного шага: он путь через прежнего
     /// родителя и при ждущей правке не ставит. Запись — каждый раз свежая: подъём мог применить правку.
     /// `true` — попытка была, и он молчит по-прежнему.
     pub(super) async fn reread(&mut self, ev: &Event) -> bool {
         let mut tried = false;
-        let again = matches!(&self.mem.borrow().reason, Some(r @ Reason::Ndms(_)) if r.retry_on(ev, self.busy()));
-        for p in if again { self.fallen.clone() } else { BTreeSet::new() } {
+        for p in if self.silent_again(ev) { self.fallen.clone() } else { BTreeSet::new() } {
             let Some(t) = self.w.store.get().tunnels.get(&self.id).filter(|t| t.enabled()).cloned() else { return false };
             tried |= self.parent_up(p, &t).await;
         }

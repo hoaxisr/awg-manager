@@ -80,7 +80,7 @@ pub(in crate::tunnel) enum Event {
     /// Хук `conf` родителя, записанного или действующего: поднят он или нет. Только kernel.
     Parent(TunnelId, bool),
     /// Запись родителя снесли мимо нас. Только nativewg.
-    ParentLost,
+    ParentLost(TunnelId),
     KmodLoaded,
     /// Остановить, намерение не менять.
     Suspend(oneshot::Sender<Result<(), Reason>>),
@@ -322,6 +322,7 @@ mod tests {
     mod bare_peer;
     mod native_parent;
     mod orphan;
+    mod rebound;
     mod parent_hook;
     mod lying;
     mod parent_map;

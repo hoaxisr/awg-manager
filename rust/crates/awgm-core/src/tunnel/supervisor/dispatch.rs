@@ -154,7 +154,7 @@ impl Inner {
         };
         self.each_child(id, |c, t| match (t.backend(), h.kind) {
             (Backend::Kernel, _) => drop(self.send(c, Event::Parent(id.clone(), up))),
-            (Backend::NativeWg, HookKind::IfDestroyed) => drop(self.send(c, Event::ParentLost)),
+            (Backend::NativeWg, HookKind::IfDestroyed) => drop(self.send(c, Event::ParentLost(id.clone()))),
             (Backend::NativeWg, _) => self.w.bus.publish(BusEvent::Core(CoreEvent::TunnelChanged { id: c.clone() })),
         });
     }

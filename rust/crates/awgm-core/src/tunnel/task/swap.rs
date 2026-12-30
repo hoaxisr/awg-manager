@@ -56,7 +56,11 @@ impl Task {
         // Одно на смену и возврат: между ними пир стоит без сетей.
         let _hold = self.w.ndms.saver().hold_for_edit().await;
         let was = self.old_endpoint(&from, t).await;
-        let r = native::apply_edit(&self.w, &self.id, &from, t, was, !first).await;
+        let r = if self.leads_nowhere(t).await {
+            Report { result: Err(Reason::ParentGone), sent: Sent::default() }
+        } else {
+            native::apply_edit(&self.w, &self.id, &from, t, was, !first).await
+        };
         let r = self.put(&from, t, r).await;
         let refused = match r.result {
             Ok(()) => {

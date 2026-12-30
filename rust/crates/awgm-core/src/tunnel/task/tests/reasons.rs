@@ -125,8 +125,8 @@ fn tunnels_q3_retry_table() {
     let table: [(Reason, &[&str]); 12] = [
         (Reason::NoModule(String::new()), &["KmodLoaded", "Enable"]),
         (Reason::Dns(String::new()), &["World", "Hook", "WanUp", "WanAddr", "Enable", "Edited"]),
-        (Reason::Ndms(String::new()), &["World", "Hook", "WanUp", "WanDown", "WanAddr", "Boot", "Enable", "Disable", "Edited", "KmodLoaded"]),
-        (Reason::NdmsSilent, &["World", "Hook", "WanUp", "WanDown", "WanAddr", "Boot", "Enable", "Disable", "Edited", "KmodLoaded"]),
+        (Reason::Ndms(String::new()), &["World", "Hook", "WanUp", "WanDown", "WanAddr", "ParentUp", "Boot", "Enable", "Disable", "Edited", "KmodLoaded"]),
+        (Reason::NdmsSilent, &["World", "Hook", "WanUp", "WanDown", "WanAddr", "ParentUp", "Boot", "Enable", "Disable", "Edited", "KmodLoaded"]),
         (Reason::Rejected(String::new()), &["Enable", "Disable", "Edited"]),
         (Reason::WanDown, &["WanUp", "Boot", "Edited"]),
         (Reason::ParentDown, &["ParentUp", "Edited"]),
