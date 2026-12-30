@@ -105,6 +105,7 @@ pub(super) fn origin(dir: &Path) -> Option<Origin> {
 mod tests {
     mod find;
     mod sweep;
+    mod remove;
     mod accept;
     use find::*;
     use super::*;

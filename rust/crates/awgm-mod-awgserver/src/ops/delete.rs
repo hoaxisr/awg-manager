@@ -29,6 +29,7 @@ pub async fn delete(st: St, id: OwnId) -> Result<(), Fail> {
     st.record(move |data: &mut Data| {
         data.servers.retain(|s| s.id != gone);
         data.owned.remove(&gone);
+        data.mismatched.remove(&gone);
     })
     .await?;
     st.marks().remove(&id);
@@ -56,7 +57,7 @@ async fn remove(st: &St, id: &OwnId, own: &OwnedIface) -> Result<(), Fail> {
         },
     };
     if touched || unrouted {
-        st.mismatch(id).await;
+        st.mark(id, |_| ()).await;
     }
     Err(at(step, refusal))
 }

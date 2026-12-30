@@ -16,7 +16,11 @@ pub struct Shift {
     pub unset: Vec<Value>,
     /// В `set` есть `ip nat`.
     pub full: bool,
-    /// Выходы, на которые static NAT поставил модуль, после перехода (`owned.staticNat`).
+    /// Выходы, на которые `set` ставит static NAT.
+    pub new: Vec<String>,
+    /// Выходы, с которых его снимает `unset` — первыми командами, в этом порядке.
+    pub gone: Vec<String>,
+    /// Выходы модуля после перехода (`owned.staticNat`).
     pub exits: Vec<String>,
 }
 
@@ -25,27 +29,46 @@ pub fn exits(list: &[IfaceOut]) -> Vec<&str> {
     list.iter().filter(|i| i.global && server_of(i).is_none()).map(|i| i.id.as_str()).collect()
 }
 
-/// Выходы, на которые `ip static` ещё не стоит.
-pub fn lacking<'a>(list: &'a [IfaceOut], stands: &Egress) -> Vec<&'a str> {
-    exits(list).into_iter().filter(|to| stands.r#static.iter().all(|s| s != to)).collect()
+/// Выходы, которых хочет режим.
+pub fn wanted(mode: Nat, list: &[IfaceOut]) -> Vec<&str> {
+    if mode == Nat::InternetOnly { exits(list) } else { Vec::new() }
 }
 
-/// `placed` — выходы, поставленные модулем: прочие `ip static` поставил человек, их не снимают. О выходе, которого
-/// на роутере нет, команды не бывает; строка на него остаётся за модулем.
-pub fn shift(own: &OwnedIface, mode: Nat, list: &[IfaceOut], stands: &Egress, placed: &[String]) -> Shift {
-    let wanted = if mode == Nat::InternetOnly { exits(list) } else { Vec::new() };
-    let mine = stands.r#static.iter().filter(|to| placed.contains(to));
-    let (gone, mut kept): (Vec<_>, Vec<_>) =
-        mine.cloned().partition(|to| !wanted.contains(&to.as_str()) && list.iter().any(|i| i.id == *to));
-    let new = if mode == Nat::InternetOnly { lacking(list, stands) } else { Vec::new() };
-    kept.extend(new.iter().map(|to| (*to).to_owned()));
+/// Выходы сервера: недостающие — поставить, стоящие и не `kept` — снять. `placed` — поставленные модулем: прочие
+/// `ip static` поставил человек, их не снимают. О выходе, которого на роутере нет, команды не бывает; он остаётся за
+/// модулем, даже если строки сейчас не видно: она вернётся вместе с ним.
+fn outs(own: &OwnedIface, mode: Nat, list: &[IfaceOut], stands: &Egress, placed: &[String], kept: impl Fn(&str) -> bool) -> Shift {
+    let here = |to: &String| list.iter().any(|i| i.id == *to);
+    let stands_on = |to: &String| stands.r#static.contains(to);
+    let new: Vec<_> = wanted(mode, list).into_iter().map(str::to_owned).filter(|to| !stands_on(to)).collect();
+    let gone: Vec<_> = placed.iter().filter(|to| here(to) && stands_on(to) && !kept(to)).cloned().collect();
+    // Порядок записи прежний: без перемен она не переписывается.
+    let mut exits: Vec<_> = placed.iter().filter(|to| new.contains(to) || !gone.contains(to) && (!here(to) || stands_on(to))).cloned().collect();
+    exits.extend(new.iter().filter(|to| !placed.contains(to)).cloned());
+    Shift {
+        set: new.iter().map(|to| forms::static_nat(own, to)).collect(),
+        unset: gone.iter().map(|to| forms::no_static_nat(own, to)).collect(),
+        full: false,
+        new,
+        gone,
+        exits,
+    }
+}
 
-    let mut set: Vec<_> = new.iter().map(|to| forms::static_nat(own, to)).collect();
-    let full = mode == Nat::Full && !stands.nat;
-    set.extend(full.then(|| forms::nat(own)));
-    let mut unset: Vec<_> = gone.iter().map(|to| forms::no_static_nat(own, to)).collect();
-    unset.extend((mode != Nat::Full && stands.nat).then(|| forms::no_nat(own)));
-    Shift { set, unset, full, exits: kept }
+/// Правка: роутер — к режиму.
+pub fn shift(own: &OwnedIface, mode: Nat, list: &[IfaceOut], stands: &Egress, placed: &[String]) -> Shift {
+    let wanted = wanted(mode, list);
+    let mut shift = outs(own, mode, list, stands, placed, |to| wanted.contains(&to));
+    shift.full = mode == Nat::Full && !stands.nat;
+    shift.set.extend(shift.full.then(|| forms::nat(own)));
+    shift.unset.extend((mode != Nat::Full && stands.nat).then(|| forms::no_nat(own)));
+    shift
+}
+
+/// Пересчёт по событию: только выходы, `ip nat` — дело правки. «Только интернет» их лишь добавляет: у
+/// вернувшегося туннеля `ip global` появляется позже него самого.
+pub fn revise(own: &OwnedIface, mode: Nat, list: &[IfaceOut], stands: &Egress, placed: &[String]) -> Shift {
+    outs(own, mode, list, stands, placed, |_| mode == Nat::InternetOnly)
 }
 
 /// Режиму «только интернет» нужен выход: без него `no ip nat` отрезал бы клиентов.
