@@ -216,3 +216,42 @@ async fn tunnels_b18_native_ddns_goes_via_parent() {
         assert_eq!((x.reason(), x.mem().active_wan), (None, None));
     }
 }
+
+// Выключенному сменили путь — к родителю, даже лежащему, и обратно на WAN: привязка уходит записи сразу, одна,
+// без адреса и DNS. Иначе включение в веб-морде пошло бы по прежней. Мутация: лежащей записи привязку не слать /
+// слать адрес → красный.
+#[tokio::test(start_paused = true)]
+async fn tunnels_b18_native_down_record_is_rebound() {
+    let mut x = fx(Be::N, "disabled", None, |c| c.peer.endpoint = format!("{HOST}:51820")).await;
+    x.dns(&[]);
+    x.add_parent(&parent(), "disabled").await;
+    x.intent(false).await;
+    x.go();
+    x.on(Event::Boot).await;
+    let auto = record::TunnelEdit { wan: Some(WanRef::Auto), ..Default::default() };
+    for (e, connect) in [(via(&parent()), json!({"via": "Wireguard4"})), (auto, json!(true))] {
+        x.f.clear();
+        x.edit(e).await;
+        let peer = json!({"interface": {"Wireguard2": {"wireguard": {"peer": [{"key": KEY, "connect": connect}]}}}});
+        assert_eq!(x.posts(), [json!([peer])]);
+        assert_eq!((x.reason(), x.t().on_router().is_some(), x.t().stale()), (None, false, false));
+    }
+}
+
+// Записи у нового родителя ещё нет — привязать не к чему: правка выключенного не выдаётся за применённую и не
+// уходит «через любой WAN», а ставит её «Включить». Мутация: нет записи — пропустить / «любой» → красный.
+#[tokio::test(start_paused = true)]
+async fn tunnels_b18_native_down_record_waits_for_parent_record() {
+    let mut x = fx(Be::N, "disabled", None, |_| {}).await;
+    x.add_parent(&parent(), "running").await;
+    x.parent_link(None).await;
+    x.intent(false).await;
+    x.go();
+    x.edit(via(&parent())).await;
+    assert_eq!((x.posts(), x.reason(), x.t().on_router().is_some()), (vec![], Some(Reason::ParentDown), true));
+    x.parent_link(Some(4)).await;
+    x.intent(true).await;
+    x.on(Event::Enable).await;
+    assert_eq!((x.reason(), x.ups(), x.t().on_router().is_some()), (None, vec![true], false));
+    assert!(x.batch_text().contains(VIA), "{}", x.batch_text());
+}

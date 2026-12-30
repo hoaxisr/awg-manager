@@ -146,9 +146,9 @@ async fn tunnels_m3_native_retarget_v6_wg_set_only_when_running() {
 }
 
 // Приёмка (стенд KN-1810): прежний сеанс после смены WAN молчал 16 с — пир ставится заново, как при
-// смене сервера, на прежний адрес: имя не разрешается, а правка проходит. Выключенную запись
-// привяжет старт. Мутация: только `connect` / резолв вместо известного адреса / пир и у выключенной
-// → красный.
+// смене сервера, на прежний адрес: имя не разрешается, а правка проходит. Выключенной записи
+// сеанс терять нечего — ей одна привязка (B18). Мутация: только `connect` у поднятой / резолв вместо известного
+// адреса / пир и у выключенной / выключенной ничего → красный.
 #[tokio::test]
 async fn tunnels_m4_native_wan_change_updates_connect() {
     let ep: SocketAddr = "192.0.2.9:51820".parse().unwrap();
@@ -160,7 +160,7 @@ async fn tunnels_m4_native_wan_change_updates_connect() {
             let old = x.edit_with(move |e, _| e.wan = Some(wan)).await;
             let r = super::super::apply_edit(&x.w, &x.id, &old, &x.t(), Some(ep), false).await.result;
             if conf == "disabled" {
-                assert_eq!((r, x.posts()), (Ok(None), vec![]));
+                assert_eq!((r, x.posts()), (Ok(None), vec![json!([peer_b(json!({"key": KEY, "connect": connect}))])]));
                 continue;
             }
             assert_eq!(r, Ok(Some(ep)));

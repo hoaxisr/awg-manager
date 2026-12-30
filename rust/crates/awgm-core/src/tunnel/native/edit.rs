@@ -33,11 +33,13 @@ pub(super) async fn edit_steps(
     let own = claim(op, l).await?.ok_or(Reason::RemovedExternally)?;
     // Новый пир или новый endpoint — адрес разрешается здесь, отказ — до любой команды
     // (B13). Ключ и endpoint прежние — endpoint не шлётся (у пира остаётся свой), а при смене
-    // WAN он известен: DNS правку не держит (R2). WAN лежащей записи поставит старт.
+    // WAN он известен: DNS правку не держит (R2). Лежащей записи смена WAN — одна привязка: сеанса у неё нет,
+    // а включить её могут и в веб-морде, без нашего старта (B18).
     let running = own.iface().conf == "running";
     let moved = server_changed(t, old);
     let renewed = moved || (running && t.wan() != old.wan());
-    let via = if renewed { via_of(&w.store.get(), t)? } else { None };
+    let rebound = !renewed && t.wan() != old.wan();
+    let via = if renewed || rebound { via_of(&w.store.get(), t)? } else { None };
     let ep = match known {
         _ if !renewed => None,
         Some(ep) if !moved || pass == Pass::Back => Some(ep),
@@ -73,6 +75,9 @@ pub(super) async fn edit_steps(
     if peer_changed || renewed {
         cmds.extend(peer_cmds(&own, t, old, ep, via.as_deref()));
     }
+    if rebound {
+        cmds.push(own.peer(own::peer_connect(&t.peer().public_key, via.as_deref(), None)));
+    }
     // У лежащей записи рукопожатия не будет, ждать адреса нечего — сети сразу, тем же батчем: между
     // двумя запросами ядро может упасть.
     let p = t.peer();
@@ -80,7 +85,7 @@ pub(super) async fn edit_steps(
     if !running {
         cmds.extend(nets.take());
     }
-    // Изменилось только то, что живёт от старта (DNS и WAN выключенной записи), — слать нечего.
+    // Изменилось только то, что живёт от старта (DNS выключенной записи), — слать нечего.
     if cmds.is_empty() {
         return Ok(None);
     }
