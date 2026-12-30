@@ -13,6 +13,7 @@ use serde::Serialize;
 
 use crate::api::server_id;
 use crate::api::view::{Listed, ServerRow, ServerView};
+use crate::data::Server;
 use crate::endpoint;
 use crate::ops::{St, create, delete, toggle};
 
@@ -25,20 +26,32 @@ async fn listed(st: &St, query: Option<&str>) -> Listed {
 pub async fn list(State(st): State<St>, RawQuery(query): RawQuery) -> Json<Vec<ServerRow>> {
     // Серверов нет — роутер не спрашивается: ответ от него не зависит.
     let list = if st.store.get().servers.is_empty() { Ok(Vec::new()) } else { listed(&st, query.as_deref()).await };
+    // Один на все серверы без заданного адреса: читается только если такие есть.
+    let found = match st.store.get().servers.iter().any(|s| s.endpoint_host.is_none()) {
+        true => host(&st, &list, None).await,
+        false => None,
+    };
     let data = st.store.get();
-    Json(data.servers.iter().map(|s| ServerRow::new(&st, &data, &list, s)).collect())
+    let row = |s: &Server| {
+        let host = s.endpoint_host.as_deref().or(found.as_deref());
+        ServerRow::new(&st, &data, &list, s, host.map(|h| endpoint::with_port(h, s.port)))
+    };
+    Json(data.servers.iter().map(row).collect())
+}
+
+/// Адрес для клиентов (B21) без порта; нет — не определился. Список не прочитан — новых чтений не ждём.
+async fn host(st: &St, list: &Listed, stored: Option<&str>) -> Option<String> {
+    match list {
+        Ok(list) => endpoint::find(&st.core, stored, list).await.ok(),
+        Err(_) => endpoint::resolve(stored, None, None).ok(),
+    }
 }
 
 pub async fn one(State(st): State<St>, Path(id): Path<String>, RawQuery(query): RawQuery) -> Result<Json<ServerView>, Fail> {
     let data = st.store.get();
     let server = data.server(&server_id(&id)?)?;
     let list = listed(&st, query.as_deref()).await;
-    let stored = server.endpoint_host.as_deref();
-    let host = match &list {
-        Ok(list) => endpoint::find(&st.core, stored, list).await.ok(),
-        // Роутер молчит: новых чтений не ждём.
-        Err(_) => endpoint::resolve(stored, None, None).ok(),
-    };
+    let host = host(&st, &list, server.endpoint_host.as_deref()).await;
     let endpoint = host.map(|h| endpoint::with_port(&h, server.port));
     Ok(Json(ServerView::new(&st, &data, &list, server, endpoint)))
 }

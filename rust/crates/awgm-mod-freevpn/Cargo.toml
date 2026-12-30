@@ -19,6 +19,7 @@ sha2 = "0.11"
 thiserror = "2"
 tokio = { version = "1", default-features = false, features = ["rt", "net", "sync", "io-util", "macros", "process", "time"] }
 zeroize = { version = "1", default-features = false, features = ["alloc"] }
+awgm-net = { path = "../awgm-net" }
 awgm-proto = { path = "../awgm-proto", features = ["start", "client", "keys"] }
 awgm-store = { path = "../awgm-store" }
 

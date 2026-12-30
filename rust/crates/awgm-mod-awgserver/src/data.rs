@@ -60,6 +60,13 @@ pub struct Server {
     pub peers: Vec<Peer>,
 }
 
+impl Server {
+    /// Клиент по id; `Err` — отказ 404.
+    pub fn peer(&self, id: &str) -> Result<&Peer, Fail> {
+        self.peers.iter().find(|p| p.id == id).ok_or_else(|| Fail::common(Code::NotFound, format!("клиента {id} нет")))
+    }
+}
+
 #[derive(Clone, Copy, Serialize, Deserialize)]
 pub enum Mode {
     #[serde(rename = "2.0")]

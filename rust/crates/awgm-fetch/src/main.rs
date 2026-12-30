@@ -1,7 +1,10 @@
 mod fetch;
 mod file;
+mod frame;
 mod module;
+mod phobos;
 mod request;
+mod tarball;
 #[cfg(test)]
 mod testkit;
 mod unpack;
@@ -17,9 +20,10 @@ fn main() -> ExitCode {
         Some("module") => module_cmd(&args[1..]),
         Some("file") => orphan_dies(|| file::cmd(&args[1..])),
         Some("request") => orphan_dies(|| request::cmd(&args[1..])),
+        Some("phobos-package") => orphan_dies(|| phobos::cmd(&args[1..])),
         // Аргументов не повторяем: в них могла оказаться ссылка с ключом.
         _ => {
-            complain("usage: awgm-fetch module|file|request < запрос.json");
+            complain("usage: awgm-fetch module|file|request|phobos-package < запрос.json");
             ExitCode::from(exit::USAGE)
         }
     }

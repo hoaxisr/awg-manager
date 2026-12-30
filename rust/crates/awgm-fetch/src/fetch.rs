@@ -9,7 +9,7 @@ use sha2::{Digest, Sha256};
 use tokio::io::AsyncWriteExt;
 use tokio::time::timeout;
 
-use crate::request::{RequestError, classify_tls_error};
+use crate::request::{RequestError, classify_tls_error, host_header};
 
 #[derive(Debug, thiserror::Error)]
 pub enum FetchError {
@@ -255,8 +255,7 @@ async fn request(uri: &hyper::Uri, opts: &Opts) -> Result<hyper::Response<hyper:
     let host = uri.host().ok_or(FetchError::InvalidUrl)?;
     let port = uri.port_u16().unwrap_or(443);
     let path = uri.path_and_query().map_or("/", |p| p.as_str());
-    // RFC 9110 §7.2: порт в Host, если он не порт схемы по умолчанию.
-    let host_hdr = if port == 443 { host.to_owned() } else { format!("{host}:{port}") };
+    let host_hdr = host_header(host, port);
 
     let cfg = build_tls_config(&opts.roots)?;
     let name = rustls::pki_types::ServerName::try_from(host.to_owned()).map_err(|_| FetchError::InvalidUrl)?;

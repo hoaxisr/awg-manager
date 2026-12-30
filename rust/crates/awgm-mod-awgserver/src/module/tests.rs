@@ -36,6 +36,9 @@ async fn awgserver_refuses_a_foreign_core() {
         ("DELETE", "/api/m/awgserver/servers/s-0a1b2c3d", ""),
         ("POST", "/api/m/awgserver/servers/s-0a1b2c3d/start", ""),
         ("POST", "/api/m/awgserver/servers/s-0a1b2c3d/stop", ""),
+        ("POST", "/api/m/awgserver/servers/s-0a1b2c3d/peers", r#"{"name":"Дача"}"#),
+        ("PUT", "/api/m/awgserver/servers/s-0a1b2c3d/peers/p-1", r#"{"enabled":false}"#),
+        ("DELETE", "/api/m/awgserver/servers/s-0a1b2c3d/peers/p-1", ""),
     ];
     foreign_core(&h.rig, h.started().await, api::SERVERS_PATH, &writes).await;
 }
@@ -194,8 +197,8 @@ async fn awgserver_b44_lists_servers_without_secrets() {
     let h = h.with(json!([server(), second()]), json!({"s-0a1b2c3d": owned("Wireguard2", "nwg3"), "s-00000002": owned("Wireguard3", "nwg4")}));
     let m = h.started().await;
     let rows = json!([
-        {"id": "s-0a1b2c3d", "name": "Дом", "port": 51820, "address": "10.8.0.1", "prefix": 24, "peers": 1, "state": "running"},
-        {"id": "s-00000002", "name": "Офис", "port": 51821, "address": "10.9.0.1", "prefix": 24, "peers": 1, "state": "missing"},
+        {"id": "s-0a1b2c3d", "name": "Дом", "port": 51820, "address": "10.8.0.1", "prefix": 24, "peers": 1, "state": "running", "mode": "2.0"},
+        {"id": "s-00000002", "name": "Офис", "port": 51821, "address": "10.9.0.1", "prefix": 24, "peers": 1, "state": "missing", "mode": "2.0"},
     ]);
     assert_eq!(h.rig.call("GET", api::SERVERS_PATH, "").await, (200, rows));
     assert_eq!(m.stop().await, awgm_proto::exit::OK);

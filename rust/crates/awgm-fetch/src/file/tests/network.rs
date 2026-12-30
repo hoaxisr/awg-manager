@@ -44,7 +44,7 @@ async fn file_reasons_name_host_only() {
         (pki(Validity::Ok), reply("503 Unavailable", "Content-Length: 0\r\n", b""), 10, "localhost: http 503"),
         (pki(Validity::Ok), reply("302 Found", "Content-Length: 0\r\n", b""), 10, "localhost: http 302"),
         (pki(Validity::NotYet), ok(b"x"), 14, "localhost: сертификат ещё не действует"),
-        (Pki { roots: rustls::RootCertStore::empty(), server: pki(Validity::Ok).server }, ok(b"x"), 14, "localhost: неизвестный издатель сертификата"),
+        (Pki { roots: rustls::RootCertStore::empty(), ..pki(Validity::Ok) }, ok(b"x"), 14, "localhost: неизвестный издатель сертификата"),
     ] {
         let (port, _) = serve_once(p.server.clone(), act).await;
         assert_eq!(refused(&d.job(port, json!({"sha256": sha(&b), "headers": {"X-T": "SECRET"}})), &p).await, (code, text.to_owned()));

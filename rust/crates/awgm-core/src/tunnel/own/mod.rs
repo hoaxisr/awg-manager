@@ -7,8 +7,8 @@ mod forms;
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
-pub use awgm_proto::ndms::peer::{Psk, peer_connect, peer_full, peer_new, peer_no};
-use awgm_proto::ndms::peer::{keepalive, nets};
+pub use awgm_proto::ndms::peer::{Psk, peer_allow_no, peer_connect, peer_full, peer_nets, peer_new, peer_no};
+use awgm_proto::ndms::peer::keepalive;
 use serde_json::{Value, json};
 
 use super::link::{self, Link};
@@ -156,22 +156,6 @@ pub fn peer_endpoint(key: &str, endpoint: &str) -> Value {
 /// записи без keepalive (приёмка задачи 17).
 pub fn peer_keepalive(key: &str, ka: Option<&str>) -> Value {
     json!({"key": key, "keepalive-interval": keepalive(ka)})
-}
-
-/// Снять одну сеть пира: поле `allow-ips` инкрементальное, полный пир лишнюю не снимает
-/// (приёмка задачи 17). Форма — 2.x (`peerAllowIPPayload`, стенд 5.02.A.11); на
-/// 5.02.C.2 и для IPv6 (`адрес` + длина префикса) не снята — CARRY стенда.
-pub fn peer_allow_no(key: &str, (address, mask): &(String, String)) -> Value {
-    json!({"key": key, "allow-ips": [{"address": address, "mask": mask, "no": true}]})
-}
-
-/// Сети и keepalive нового пира. `ka: None` — поля нет: у нового пира снимать нечего.
-pub fn peer_nets(key: &str, allowed: &[(String, String)], ka: Option<&str>) -> Value {
-    let mut p = json!({"key": key, "allow-ips": nets(allowed)});
-    if ka.is_some() {
-        p["keepalive-interval"] = keepalive(ka);
-    }
-    p
 }
 
 #[cfg(test)]

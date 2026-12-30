@@ -1,12 +1,11 @@
 //! Создание сервера (B8–B12).
 
 use std::fs::File;
-use std::io::{self, Read};
+use std::io::Read;
 use std::net::Ipv4Addr;
 
 use awgm_proto::asc::{self, read};
 use awgm_proto::core::{Core, CoreError};
-use awgm_proto::error::Code;
 use awgm_proto::fail::Fail;
 use awgm_proto::log;
 use awgm_proto::name::OwnId;
@@ -16,7 +15,7 @@ use serde::Deserialize;
 
 use crate::data::{Data, Mode, Nat, Owned, Server};
 use crate::occupied::{Editing, occupied};
-use crate::ops::{St, at, discard, write};
+use crate::ops::{St, at, discard, no_random, without_secrets, write};
 use crate::owned::{OwnedIface, labeled, orphans};
 use crate::{ascgen, check, forms, keys};
 
@@ -49,7 +48,7 @@ impl NewServer {
         let dns = check::ips(&self.dns)?;
         let (private_key, public_key) = keys::pair(random).map_err(no_random)?;
         Ok(Server {
-            id: new_id(data, random).map_err(no_random)?,
+            id: new_id(data, random)?,
             name: self.name.trim().to_owned(),
             mode: self.mode,
             address: self.address,
@@ -69,20 +68,9 @@ impl NewServer {
     }
 }
 
-fn no_random(e: io::Error) -> Fail {
-    Fail::common(Code::Internal, format!("/dev/urandom: {e}"))
-}
-
-/// `s-` и 32 случайных бита: id, которого нет в записях (B2).
-fn new_id(data: &Data, random: &mut impl Read) -> io::Result<OwnId> {
-    loop {
-        let mut bits = [0; 4];
-        random.read_exact(&mut bits)?;
-        let id: OwnId = format!("s-{:08x}", u32::from_le_bytes(bits)).parse().expect("буквы и цифры");
-        if data.servers.iter().all(|s| s.id != id) {
-            return Ok(id);
-        }
-    }
+fn new_id(data: &Data, random: &mut impl Read) -> Result<OwnId, Fail> {
+    let taken = |id: &str| data.servers.iter().any(|s| s.id.to_string() == id);
+    Ok(keys::id("s", random, taken).map_err(no_random)?.parse().expect("буквы и цифры"))
 }
 
 pub async fn create(st: St, new: NewServer) -> Result<OwnId, Fail> {
@@ -150,7 +138,8 @@ fn left_behind(own: &OwnedIface) -> String {
 }
 
 async fn configure(core: &Core, own: &OwnedIface, s: &Server) -> Result<(), Fail> {
-    write(core, "settings", forms::settings(own, s)).await.map_err(|e| without_secrets(e, s))?;
+    let secrets = [s.private_key.as_str(), &s.asc.header_protection_key];
+    write(core, "settings", forms::settings(own, s)).await.map_err(|e| without_secrets(e, &secrets))?;
     write(core, "nat", vec![forms::nat(own)]).await?;
     write(core, "up", vec![forms::up(own, true)]).await?;
     asc_applied(core, own, s).await
@@ -174,19 +163,6 @@ async fn record(st: &St, server: Server, made: CreatedIface) -> Result<(), Fail>
         data.servers.push(server);
     })
     .await
-}
-
-/// NDMS в отказе цитирует значение, а в настройках есть ключи (B7).
-fn without_secrets(fail: Fail, s: &Server) -> Fail {
-    let clean = |text: String| {
-        let secrets = [&s.private_key, &s.asc.header_protection_key].into_iter().filter(|k| !k.is_empty());
-        secrets.fold(text, |text, key| text.replace(key.as_str(), "<ключ>"))
-    };
-    let Fail(status, mut body) = fail;
-    body.message = clean(body.message);
-    // В base64 и в замене нет знаков, которые JSON экранирует: разбор возвращает то же дерево.
-    body.details = body.details.map(|d| clean(d.to_string()).parse().expect("JSON остался JSON"));
-    Fail(status, body)
 }
 
 #[cfg(test)]
