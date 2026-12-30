@@ -50,7 +50,7 @@ use crate::tunnel::supervisor::Tunnels;
 
 /// Срок от запуска до `POST /ready`.
 pub const READY_BOUND: Duration = Duration::from_secs(60);
-/// Срок хука удаления (`bin uninstall`) от запуска до SIGTERM.
+/// Срок хука удаления (`bin uninstall`) и `bin release` от запуска до SIGTERM.
 pub const HOOK_BOUND: Duration = Duration::from_secs(60);
 /// Срок от SIGTERM до SIGKILL группе и процессу.
 pub const STOP_BOUND: Duration = Duration::from_secs(5);
@@ -130,6 +130,8 @@ pub(crate) struct Owner {
     gone: Option<oneshot::Receiver<()>>,
     left: Option<Reason>,
     closing: bool,
+    /// Модуль кончился и ждёт `release`; внутри — остановки, ждущие его конца.
+    owed: Option<Vec<oneshot::Sender<Result<(), ActionError>>>>,
     #[cfg(test)]
     syncs: Vec<oneshot::Sender<()>>,
     #[cfg(test)]
@@ -188,6 +190,7 @@ impl Owner {
             gone: None,
             left: None,
             closing: false,
+            owed: None,
             #[cfg(test)]
             syncs: Vec::new(),
             #[cfg(test)]
@@ -236,6 +239,10 @@ impl Owner {
                         }
                     }
                 },
+            }
+            if let Some(waiters) = self.owed.take() {
+                self.release().await;
+                answer(waiters);
             }
         }
     }
@@ -320,6 +327,7 @@ pub(crate) mod tests {
     mod claim;
     mod broken;
     mod hook;
+    mod release;
     mod lifecycle;
     mod prior;
     mod unverified;
@@ -406,10 +414,16 @@ while :; do sleep 1000 & wait; done"#;
     }
 
     /// Модуль-скрипт `<d>/<name>/run.sh`: первая строка — запись в счётчик запусков `count`;
-    /// в каталоге FIFO `up` (скрипт → тест) и `cmd` (тест → скрипт).
+    /// в каталоге FIFO `up` (скрипт → тест) и `cmd` (тест → скрипт). `release` в счётчик не идёт:
+    /// строка в `released`, затем `release.sh` из того же каталога, если он есть, и выход 0.
     pub(crate) fn module(d: &Path, name: &str, body: &str) -> Installed {
         let dir = d.join(name);
-        executable(&dir.join("run.sh"), &format!("#!/bin/sh\necho run >> \"$AWGM_MODULE_DIR/count\"\n{body}\n"));
+        let release = r#"if [ "$1" = release ]; then
+echo release >> "$AWGM_MODULE_DIR/released"
+[ -f "$AWGM_MODULE_DIR/release.sh" ] && . "$AWGM_MODULE_DIR/release.sh"
+exit 0
+fi"#;
+        executable(&dir.join("run.sh"), &format!("#!/bin/sh\n{release}\necho run >> \"$AWGM_MODULE_DIR/count\"\n{body}\n"));
         fifo(&dir.join("up"));
         fifo(&dir.join("cmd"));
         let mut m = crate::grant::manifest(&[]);

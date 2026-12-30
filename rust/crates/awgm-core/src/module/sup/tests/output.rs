@@ -42,6 +42,8 @@ async fn module_socket_file_removed_after_crash() {
     assert!(sock.exists() && run.join("conf").exists());
     kill(pid, libc::SIGKILL);
     x.expect("hello", Failed).await;
+    // За `release`: каталог прогона он заводит и снимает свой.
+    x.m.sync().await;
     assert!(!sock.exists() && !run.exists());
     x.fin().await;
 }

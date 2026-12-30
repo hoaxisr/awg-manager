@@ -55,6 +55,8 @@ impl Owner {
             RunEv::Deadline => {
                 if r.hook.is_some() {
                     log::warn(format_args!("модуль {name}: хук удаления не закончил за {} с, остановка", HOOK_BOUND.as_secs()));
+                } else if r.release {
+                    log::warn(format_args!("модуль {name}: release не закончил за {} с, остановка", HOOK_BOUND.as_secs()));
                 } else {
                     log::warn(format_args!("модуль {name}: не готов за {} с, остановка", READY_BOUND.as_secs()));
                 }
@@ -96,33 +98,43 @@ impl Owner {
         r.err.drain().into_iter().for_each(|l| self.line(l));
         let status = reap(&mut r.child, &self.slot.sh);
         self.tidy();
+        let why = r.stop.as_ref().map(|s| s.why);
+        // Чем кончился хук или `release`, если не успехом.
+        let how = |last_e: Option<String>| {
+            last_e.unwrap_or_else(|| match why {
+                Some(Why::Deadline) => format!("не закончил за {} с", HOOK_BOUND.as_secs()),
+                _ => ended(status),
+            })
+        };
+        let clean = status.is_some_and(|s| s.success());
+        if r.release {
+            if why.is_some() || !clean {
+                let how = how(self.last_e.take());
+                log::error(format_args!("модуль {}: release: {how}", self.name()));
+            }
+            return;
+        }
         if let Some(acks) = r.hook {
-            let why = r.stop.as_ref().map(|s| s.why);
             let res = match why {
                 // Прерван остановкой ядра, чем бы ни кончился.
                 _ if self.closing => Err(HookError::Closed),
-                None if status.is_some_and(|s| s.success()) => Ok(()),
+                None if clean => Ok(()),
                 _ => {
-                    let how = match why {
-                        Some(Why::Deadline) => format!("не закончил за {} с", HOOK_BOUND.as_secs()),
-                        _ => ended(status),
-                    };
-                    let how = self.last_e.take().unwrap_or(how);
+                    let how = how(self.last_e.take());
                     Err(hook_failed(self.name(), how))
                 }
             };
             for a in acks {
                 let _ = a.send(res.clone());
             }
-            for a in r.stop.map_or(Vec::new(), |s| s.acks) {
-                let _ = a.send(Ok(()));
-            }
+            answer(r.stop.map_or(Vec::new(), |s| s.acks));
             // Хук пережил `Claim`: «Запустить» применимо только теперь.
             if !self.claimed() {
                 self.bus.publish(released());
             }
             return;
         }
+        let mut waiters = Vec::new();
         if let Some(s) = r.stop {
             match s.why {
                 Why::Deadline => {
@@ -131,11 +143,22 @@ impl Owner {
                 }
                 Why::User | Why::Shutdown => self.set(ModuleState::Stopped, None),
             }
-            for a in s.acks {
-                let _ = a.send(Ok(()));
-            }
-            return;
+            waiters = s.acks;
+        } else {
+            self.on_own_exit(status, r.ready, r.blocked);
         }
+        // Конец без перезапуска: упавший, убитый или не поднявшийся сам за собой не снял (B96
+        // модуля shoes). Вышедший с 0 и ждущий зависимости (69) — сняли сами.
+        let state = self.state();
+        if self.run.is_none() && (state == ModuleState::Failed || !clean && state != ModuleState::Waiting) {
+            self.owed = Some(waiters);
+        } else {
+            answer(waiters);
+        }
+    }
+
+    /// Конец, о котором не просили.
+    fn on_own_exit(&mut self, status: Option<ExitStatus>, ready: bool, blocked: Option<(Dep, Option<Met>)>) {
         let code = status.and_then(|s| s.code());
         let is = |c: u8| code == Some(i32::from(c));
         if is(exit::OK) {
@@ -145,7 +168,7 @@ impl Owner {
             self.failed(Reason::new(ReasonCode::Refused, why));
         } else if is(exit::BLOCKED) {
             // В10: без `/blocked` ждать нечего.
-            match r.blocked {
+            match blocked {
                 None => self.failed(Reason::new(ReasonCode::BlockedUnnamed, format!("код {} без /blocked", exit::BLOCKED))),
                 Some((dep, Some(by))) => self.launch_met(dep, by),
                 Some((dep, None)) => {
@@ -158,7 +181,7 @@ impl Owner {
             self.failed(Reason::new(ReasonCode::EventsLost, "компонент потерял поток событий"));
         } else {
             let how = ended_reason(status);
-            if r.ready {
+            if ready {
                 // Один немедленный перезапуск; новый запуск — без `ready`.
                 log::warn(format_args!("модуль {}: упал после готовности ({}), перезапуск", self.name(), how.message));
                 self.launch_after(Some(&how.message));

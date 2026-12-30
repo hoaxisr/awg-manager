@@ -125,6 +125,6 @@ impl Owner {
         drop(cmd);
         let pid = child.id() as i32;
         let deadline = Some(Instant::now() + bound);
-        Ok(Run { child, pid, chld, err, ready: false, deadline, stop: None, blocked: None, hook: None })
+        Ok(Run { child, pid, chld, err, ready: false, deadline, stop: None, blocked: None, hook: None, release: false })
     }
 }

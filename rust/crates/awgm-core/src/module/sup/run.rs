@@ -2,7 +2,7 @@
 
 use super::*;
 
-/// Процесс модуля этого запуска или хук его удаления.
+/// Процесс модуля этого запуска, хук его удаления или снятие за ним (`release`).
 pub(super) struct Run {
     pub(super) child: Child,
     pub(super) pid: i32,
@@ -16,6 +16,8 @@ pub(super) struct Run {
     /// Хук удаления и кто ждёт его итога; `None` — сам модуль. Состояния модуля хук не меняет:
     /// `/ready` от него не считается, `/blocked` и код 69 до ожидания не доходят (`on_exit`).
     pub(super) hook: Option<Vec<oneshot::Sender<Result<(), HookError>>>>,
+    /// Это `bin release`: состояния модуля он не меняет (`Owner::release`).
+    pub(super) release: bool,
 }
 
 /// Чем выполнена зависимость.
