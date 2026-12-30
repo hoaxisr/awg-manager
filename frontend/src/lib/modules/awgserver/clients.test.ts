@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/svelte';
 
 vi.mock('$app/stores', async () => (await import('$lib/test-utils/kitStores')).pageAt('http://router/servers/wireguard/s-1'));
-vi.mock('$app/navigation', () => ({ goto: vi.fn() }));
+vi.mock('$app/navigation', () => ({ goto: vi.fn(), beforeNavigate: vi.fn() }));
 vi.mock('$lib/utils/copyNotify', () => ({ copyNotify: vi.fn() }));
 vi.mock('$lib/utils/saveConf', () => ({ saveConf: vi.fn() }));
 const draw = vi.hoisted(() => vi.fn(async () => '<svg viewBox="0 0 185 185"/>'));

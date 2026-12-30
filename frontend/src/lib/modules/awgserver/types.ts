@@ -116,3 +116,21 @@ export interface ServerOptions {
 	endpointHost?: string;
 	modes: ServerMode[];
 }
+
+/** `PUT /servers/{id}` (B14): раздел целиком — не присланное необязательное снимается. */
+export interface ServerSettings {
+	name: string;
+	address: string;
+	prefix: number;
+	port: number;
+	mtu: number;
+	/** Пустой ключ защиты заголовков — прежний. */
+	asc: ServerView['asc'];
+	endpointHost?: string;
+	dns: string[];
+	nat: ServerNat;
+	lanSegments: string[];
+	policy?: string;
+	/** Согласие, что выданные файлы перестанут работать (B15). */
+	reissue?: boolean;
+}

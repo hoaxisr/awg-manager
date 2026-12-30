@@ -1,6 +1,6 @@
 // Запросы модуля awgserver — через общий транспорт ядра: 401 обрабатывает оболочка (MODULES.md §6).
 import { apiFor } from '$lib/api/core';
-import type { NewPeer, PeerOptions, PeerPatch, PeersEvent, ServerRow, ServerView } from './types';
+import type { NewPeer, PeerOptions, PeerPatch, PeersEvent, ServerOptions, ServerRow, ServerSettings, ServerView } from './types';
 
 const api = apiFor('awgserver');
 const path = (id: string) => `/servers/${encodeURIComponent(id)}`;
@@ -11,6 +11,12 @@ const query = (fresh: boolean) => (fresh ? '?fresh=true' : '');
 export const getServers = (fresh: boolean) => api.get<ServerRow[]>(`/servers${query(fresh)}`);
 export const getServer = (id: string, fresh: boolean) => api.get<ServerView>(path(id) + query(fresh));
 export const setServerOn = (id: string, on: boolean) => api.post<void>(`${path(id)}/${on ? 'start' : 'stop'}`);
+/** Подсказки формы: сегменты, политики, адрес для клиентов (B13). */
+export const getOptions = () => api.get<ServerOptions>('/options');
+export const editServer = (id: string, settings: ServerSettings) => api.put<void>(path(id), settings);
+export const deleteServer = (id: string) => api.del<void>(path(id));
+/** Новые параметры маскировки того же режима — только ответом, без записи. */
+export const generateAsc = (id: string) => api.post<ServerView['asc']>(`${path(id)}/asc/generate`);
 const peerPath = (id: string, peer: string) => `${path(id)}/peers/${encodeURIComponent(peer)}`;
 /** Подсказки окна клиента: свободный адрес и готовые `AllowedIPs`; `/32` DNS зависит от `dns`. */
 export const getPeerOptions = (id: string, dns: string[]) =>

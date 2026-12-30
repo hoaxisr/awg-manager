@@ -5,7 +5,7 @@
 	import { getRouterTunnel, listRouterTunnels, putAsc, type RouterAsc } from '$lib/api/routerTunnels';
 	import { EmptyState, LoadError, LoadingSpinner, PageContainer, PageHeader, SaveError } from '$lib/components/layout';
 	import { BackLink, Button, ConfirmModal, LeaveGuard, SaveBar } from '$lib/components/ui';
-	import { isDirty, mergeForm } from '$lib/components/tunnels/edit/model';
+	import { isDirty, mergeForm } from '$lib/utils/formDraft';
 	import { onResourceInvalidated } from '$lib/stores/storeRegistry';
 	import { emptyAsc } from '$lib/utils/confAsc';
 	import { Loaded } from '$lib/utils/loaded.svelte';

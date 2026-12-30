@@ -16,6 +16,7 @@
 		awg3 = false,
 		errors = {},
 		hints = undefined,
+		forServer = false,
 		idPrefix = '',
 	}: {
 		params: ASCParams;
@@ -23,7 +24,8 @@
 		awg3?: boolean;
 		errors?: ASCErrorFields;
 		hints?: Record<string, string>;
-		/** Показать I1–I5: серверу они не нужны. */
+		/** Маскировка сервера: без I1–I5 (у каждого клиента свои), пустой ключ — прежний. */
+		forServer?: boolean;
 		idPrefix?: string;
 	} = $props();
 
@@ -120,7 +122,7 @@
 		</div>
 	</section>
 
-	{#if showExtended}
+	{#if showExtended && !forServer}
 		<section class="kv-section">
 			<HelpTitle title={m.asc_signature_title()} help={m.asc_signature_desc()} />
 
@@ -152,7 +154,7 @@
 			</p>
 
 			<div class="kv-fields">
-				{@render text('headerProtectionKey', 'HeaderProtectionKey', m.asc_header_key_placeholder())}
+				{@render text('headerProtectionKey', 'HeaderProtectionKey', forServer ? m.m_awgserver_key_kept() : m.asc_header_key_placeholder())}
 				<div class="asc-grid">
 					{#each awg3RangeFields as f (f.key)}
 						{@render text(f.key, f.label, (f.placeholder ?? m.asc_timer_placeholder)())}
@@ -166,7 +168,7 @@
 		<section class="kv-section">
 			<h2 class="kv-title">AmneziaWG 3.1</h2>
 			<p class="kv-desc">
-				{m.asc_awg31_note()}
+				{forServer ? m.m_awgserver_flags_note() : m.asc_awg31_note()}
 			</p>
 
 			{#each ext31Flags as f (f.key)}
