@@ -8,6 +8,9 @@ use awgm_proto::ndms::{Egress, WriteReq};
 use crate::forms;
 use crate::owned::OwnedIface;
 
+/// Отказ NDMS на команду о выходе, который с роутера исчез.
+pub const NO_EXIT: &str = "unknown interface";
+
 /// Снять стоящие привязки; `false` — снимать было нечего. Выход из `ip static` мог исчезнуть раньше строки:
 /// `unknown interface` на снятие — не отказ.
 pub async fn unbind(core: &Core, iface: &OwnedIface, bound: &Egress) -> Result<bool, CoreError> {
@@ -15,7 +18,7 @@ pub async fn unbind(core: &Core, iface: &OwnedIface, bound: &Egress) -> Result<b
     if cmds.is_empty() {
         return Ok(false);
     }
-    core.ndms_write(&WriteReq { cmds, tolerate: vec!["unknown interface".into()] }).await?;
+    core.ndms_write(&WriteReq { cmds, tolerate: vec![NO_EXIT.into()] }).await?;
     Ok(true)
 }
 
