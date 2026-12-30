@@ -39,6 +39,44 @@ async fn blocked() -> Sx {
 
 const C: &str = "t-cccccc";
 
+/// Два туннеля на один сервер, их WAN упал: каждому мешает маршрут другого, и оба уходят на второй WAN.
+async fn change_wan_together(be: Backend) {
+    let mut x = sx().await;
+    x.rec.rule("route get", Run::Ok("192.0.2.1 dev ppp0 src 10.1.1.2"));
+    x.f.rule("\"name\":\"UsbLte0\"", Reply::Raw(r#"{"show":{"interface":{"system-name":"eth4"}}}"#));
+    x.f.set_iface("UsbLte0", json!({"state": "up", "security-level": "public", "summary": {"layer": {"ipv4": "running"}}}));
+    std::fs::create_dir_all(x.w.sysfs.join("eth4")).unwrap();
+    for (i, n) in [(A, 3), (C, 5)] {
+        x.add(i, be, n, "running", Some("amneziawg"), |c| {
+            c.interface.addresses = vec![format!("10.0.0.{n}/32")];
+            c.relay_port = Some(13255 + u16::from(n)).filter(|_| be == Backend::NativeWg);
+        })
+        .await;
+    }
+    x.go();
+    x.sync().await;
+    let at = |x: &Sx| [A, C].map(|i| x.rec_of(i).unwrap().endpoint_route().map(|r| r.dev.clone()));
+    assert_eq!(at(&x), [Some("ppp0".to_owned()), Some("ppp0".to_owned())]);
+    x.wan(false).await;
+    for _ in 0..4 {
+        x.sync().await;
+    }
+    let why = [A, C].map(|i| x.t().x.mem(&id(i)).reason);
+    assert_eq!((at(&x), why), ([Some("eth4".to_owned()), Some("eth4".to_owned())], [None, None]));
+}
+
+// Мутация: об освободившемся маршруте сообщать лишь тем, у кого отказ уже виден → один остаётся с отказом, красный.
+#[tokio::test(start_paused = true)]
+async fn tunnels_b16_kernel_pair_changes_wan_together() {
+    change_wan_together(Backend::Kernel).await;
+}
+
+// То же у пары за реле (B33).
+#[tokio::test(start_paused = true)]
+async fn tunnels_b33_relayed_pair_changes_wan_together() {
+    change_wan_together(Backend::NativeWg).await;
+}
+
 // Держатель остановлен, удалён, оставлен пользователю или уехал к другому серверу — ждавший поднялся сам.
 // Мутация: об уходе маршрута не сообщать / сообщать только при остановке / оставленный
 // пользователю молчит → красный.

@@ -13,11 +13,14 @@ impl Task {
             return;
         }
         let t = was.as_ref().unwrap_or(t);
+        if t.relay_port().is_some() {
+            return self.relayed(ev, t, map).await;
+        }
         let kernel = t.backend() == Backend::Kernel;
         match ev {
             // B6, B23: приём работающего — `syncconf`, адреса, сверка маршрута; POST нет.
             // nativewg: запись и есть конфигурация — принимать нечего.
-            Event::Boot if kernel && !t.restart_pending() => self.start(t, map, DevKind::Amneziawg, true, false).await,
+            Event::Boot if kernel && !t.restart_pending() => self.start(t, map, DevKind::Amneziawg, true, false, false).await,
             // DDNS мог смениться, пока ядро не работало: один перерезолв (финальное ревью).
             // Активный WAN nativewg ядру после рестарта неизвестен — текущий выбор, иначе
             // failback (I4) не с чем сравнить (ре-ревью). Сюда же — kernel, чья правка ждёт
@@ -37,12 +40,7 @@ impl Task {
             // Q8, Р6: перерезолв по смене WAN; kernel — только авто-режим или привязка к этому
             // WAN (ре-ревью: маршрут туннеля на другом WAN событие не касается).
             Event::Wan(WanChange::Up(id) | WanChange::Addr(id)) => {
-                let ours = match t.wan() {
-                    WanRef::Auto => true,
-                    WanRef::Iface(w) => w == id,
-                    WanRef::Tunnel(_) => false,
-                };
-                if !kernel || ours {
+                if !kernel || relay::wan_ours(t, id) {
                     self.reresolve(t, map).await
                 }
             }
@@ -83,6 +81,10 @@ impl Task {
     /// предпочтительный, failback). Резолв не удался — тогда на известном адресе. Повтор на
     /// живом связь не рвёт (строка заменяется, а не снимается) и на флеш не пишет.
     pub(super) async fn reresolve(&mut self, t: &Tunnel, map: &BTreeMap<String, Iface>) {
+        if t.relay_port().is_some() {
+            self.reroute(t, map, None).await;
+            return;
+        }
         let kernel = t.backend() == Backend::Kernel;
         let failback = *t.wan() == WanRef::Auto && {
             let picked = self.wan.lock().unwrap_or_else(PoisonError::into_inner).pick(t.wan()).ok();
@@ -164,7 +166,7 @@ impl Task {
 
     /// То же без устройства.
     pub(super) fn remembered_endpoint(&self, t: &Tunnel) -> Option<SocketAddr> {
-        t.peer().endpoint.parse().ok().or(self.mem.borrow().endpoint)
+        t.peer_endpoint().parse().ok().or(self.mem.borrow().endpoint)
     }
 
     /// Адрес, на котором работает поднятый kernel: память шага, пуста (рестарт ядра) — пир

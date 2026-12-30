@@ -19,7 +19,7 @@ pub fn create(d: &mut CoreData, id: TunnelId, c: TunnelCreate, by: Option<Module
     if d.tunnels.0.contains_key(&id) {
         return Err(RecordError::Exists(id));
     }
-    let TunnelCreate { name, enabled, backend, default_route, wan, interface, mut peer, check: e_check } = c;
+    let TunnelCreate { name, enabled, backend, default_route, wan, interface, mut peer, relay_port, check: e_check } = c;
     peer.allowed_ips = networks(&peer.allowed_ips);
     let t = Tunnel {
         name: name.trim().to_owned(),
@@ -29,6 +29,7 @@ pub fn create(d: &mut CoreData, id: TunnelId, c: TunnelCreate, by: Option<Module
         wan,
         interface,
         peer,
+        relay_port,
         check: checked(CheckSettings::default(), e_check.as_ref()),
         created_at: now,
         created_by: by,
@@ -37,6 +38,7 @@ pub fn create(d: &mut CoreData, id: TunnelId, c: TunnelCreate, by: Option<Module
     };
     check(&t)?;
     check_parent(&d.tunnels, &id, &t)?;
+    relay::check_port(&d.tunnels, &id, &t)?;
     check_parent_owner(&d.tunnels, &t.wan, t.created_by.as_ref())?;
     d.tunnels.0.insert(id, t);
     Ok(())
@@ -48,7 +50,7 @@ pub fn create(d: &mut CoreData, id: TunnelId, c: TunnelCreate, by: Option<Module
 /// `working`: правка запоминает, с чем настроен туннель, — и у выключенного: выключенный из веб-морды
 /// оставляет устройство живым, Р25, — и `stale` у nativewg).
 pub fn edited(t: &Tunnel, e: &TunnelEdit) -> Result<Tunnel, RecordError> {
-    let Tunnel { name, enabled, backend, default_route, wan, interface, peer, check: settings, created_at, created_by, intent_rev, owned } =
+    let Tunnel { name, enabled, backend, default_route, wan, interface, peer, relay_port, check: settings, created_at, created_by, intent_rev, owned } =
         t.clone();
     let TunnelEdit {
         name: e_name,
@@ -56,6 +58,7 @@ pub fn edited(t: &Tunnel, e: &TunnelEdit) -> Result<Tunnel, RecordError> {
         wan: e_wan,
         interface: e_interface,
         peer: e_peer,
+        relay_port: e_relay_port,
         check: e_check,
     } = e;
     let interface = match e_interface {
@@ -93,6 +96,7 @@ pub fn edited(t: &Tunnel, e: &TunnelEdit) -> Result<Tunnel, RecordError> {
         wan: e_wan.clone().unwrap_or(wan),
         interface,
         peer,
+        relay_port: e_relay_port.or(relay_port),
         check: checked(settings, e_check.as_ref()),
         created_at,
         created_by,
@@ -139,6 +143,7 @@ pub fn edit(d: &mut CoreData, id: &TunnelId, e: TunnelEdit, by: Option<&ModuleNa
     }
     let next = edited(cur, &e)?;
     check_parent(&d.tunnels, id, &next)?;
+    relay::check_port(&d.tunnels, id, &next)?;
     // Только выставляемый правкой родитель: прежний, поставленный пользователем, правке
     // модуля не мешает.
     if let Some(w) = &e.wan {
