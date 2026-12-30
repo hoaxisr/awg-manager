@@ -2,7 +2,7 @@
 //! клиентов, адреса интерфейсов, маршруты из `show/ip/route` и статические из настроек `ip/route`.
 //! Одних `show/ip/route` мало: там нет опущенных интерфейсов и части поднятых (KN-1810, 5.2.2).
 
-use awgm_proto::core::CoreError;
+use awgm_proto::core::{Core, CoreError};
 use awgm_proto::error::Code;
 use awgm_proto::fail::Fail;
 use awgm_proto::name::OwnId;
@@ -16,11 +16,11 @@ use crate::subnet::{Occupied, own_servers};
 
 /// Что правится: своё занятым не считается.
 #[derive(Clone, Copy)]
-#[cfg_attr(not(test), expect(dead_code, reason = "потребители — М5 и М9б"))]
 pub enum Editing<'a> {
     /// Нового сервера.
     Create,
     /// Подсеть сервера: сети его клиентов по-прежнему заняты.
+    #[cfg_attr(not(test), expect(dead_code, reason = "потребитель — М5"))]
     Server(&'a OwnId),
     /// Сети клиента; `None` — клиент ещё не заведён.
     Peer(&'a OwnId, Option<&'a str>),
@@ -30,7 +30,7 @@ fn unreadable() -> Fail {
     Fail::common(Code::Unavailable, "таблица маршрутов роутера (show/ip/route) не разобрана")
 }
 
-fn unreadable_static() -> Fail {
+pub fn unreadable_static() -> Fail {
     Fail::common(Code::Unavailable, "статические маршруты роутера (ip/route) не разобраны")
 }
 
@@ -40,6 +40,11 @@ fn add(out: &mut Vec<Occupied>, net: Net, id: &str, ifaces: &[IfaceOut]) {
     if net.prefix != 0 && out.iter().all(|o| o.net != net) {
         out.push(Occupied { router: true, net, label: label(net, id, ifaces) });
     }
+}
+
+/// [`occupied`] по свежему чтению маршрутов.
+pub async fn read(core: &Core, ifaces: &[IfaceOut], data: &Data, editing: Editing<'_>) -> Result<Vec<Occupied>, Fail> {
+    occupied(core.ndms_rci("show/ip/route").await, core.ndms_rci("ip/route").await, ifaces, data, editing)
 }
 
 /// `routes` и `statics` — ответы на чтения `show/ip/route` и `ip/route` как есть (`show/rc/ip/route`

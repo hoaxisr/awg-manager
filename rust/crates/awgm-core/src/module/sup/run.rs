@@ -2,7 +2,7 @@
 
 use super::*;
 
-/// Процесс модуля этого запуска или хук его удаления.
+/// Процесс модуля этого запуска, хук его удаления или снятие за ним (`release`).
 pub(super) struct Run {
     pub(super) child: Child,
     pub(super) pid: i32,
@@ -13,9 +13,17 @@ pub(super) struct Run {
     pub(super) stop: Option<Stop>,
     /// `POST /blocked` этого запуска и чем зависимость уже выполнена (`None` — ещё нет).
     pub(super) blocked: Option<(Dep, Option<Met>)>,
-    /// Хук удаления и кто ждёт его итога; `None` — сам модуль. Состояния модуля хук не меняет:
-    /// `/ready` от него не считается, `/blocked` и код 69 до ожидания не доходят (`on_exit`).
-    pub(super) hook: Option<Vec<oneshot::Sender<Result<(), HookError>>>>,
+    pub(super) kind: Kind,
+}
+
+/// Что за процесс. Хук и снятие состояния модуля не меняют: `/ready` от них не считается,
+/// `/blocked` и код 69 до ожидания не доходят (`on_exit`).
+pub(super) enum Kind {
+    Module,
+    /// `bin uninstall` и кто ждёт его итога.
+    Hook(Vec<oneshot::Sender<Result<(), HookError>>>),
+    /// `bin release` (`Owner::release`).
+    Release,
 }
 
 /// Чем выполнена зависимость.

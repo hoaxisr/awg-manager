@@ -3,6 +3,16 @@
 use super::*;
 use crate::config::PRIVATE_RANGES;
 
+/// The address of a resolver given by one; `None` when it is given by name.
+pub(crate) fn server_address(server: &str) -> Option<IpAddr> {
+    let host = server.split_once("://").map_or("", |(_, rest)| rest);
+    let host = host.split('/').next().unwrap_or_default();
+    host.parse::<std::net::SocketAddr>()
+        .map(|a| a.ip())
+        .ok()
+        .or_else(|| host.trim_matches(['[', ']']).parse().ok())
+}
+
 impl Model {
     /// The destinations the router has to send into the TUN (B51, B60, B62),
     /// with what became of each list that was to give some, and the addresses
@@ -21,13 +31,7 @@ impl Model {
             .filter_map(|r| Some((Net::parse(r)?, Why::Private)))
             .collect();
         for server in &self.dns_servers {
-            let host = server.split_once("://").map_or("", |(_, rest)| rest);
-            let host = host.split('/').next().unwrap_or_default();
-            let address = host
-                .parse::<std::net::SocketAddr>()
-                .map(|a| a.ip())
-                .or_else(|_| host.trim_matches(['[', ']']).parse::<IpAddr>());
-            direct.extend(address.map(|a| (Net::host(a), Why::Server(a))));
+            direct.extend(server_address(server).map(|a| (Net::host(a), Why::Server(a))));
         }
         // The lists of rules that send somewhere, and what of each is routed.
         let mut used: BTreeMap<&str, BTreeSet<Net>> = BTreeMap::new();

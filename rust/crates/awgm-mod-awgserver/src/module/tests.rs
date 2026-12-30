@@ -3,7 +3,7 @@
 use super::*;
 use crate::fixtures::{ours, owned, second, server};
 use crate::ops::discard::unanswered;
-use crate::testrig::Keenetic;
+use crate::testrig::{Keenetic, bare};
 use awgm_devkit::rig::Rig;
 use awgm_devkit::soon;
 use awgm_proto::core::CoreError;
@@ -22,7 +22,7 @@ fn file(server: Value) -> String {
 // Каркас подключён. Мутация: `life` заменить на `std::future::pending` → нет `ready`.
 #[tokio::test]
 async fn awgserver_is_wired() {
-    wired(async || rig("wired").await, run, api::SERVERS_PATH).await;
+    wired(async || rig("wired").await, bare, api::SERVERS_PATH).await;
 }
 
 // Мутация: `api::router` без `routes::same_version` → красный.
@@ -39,6 +39,7 @@ async fn awgserver_refuses_a_foreign_core() {
         ("POST", "/api/m/awgserver/servers/s-0a1b2c3d/peers", r#"{"name":"Дача"}"#),
         ("PUT", "/api/m/awgserver/servers/s-0a1b2c3d/peers/p-1", r#"{"enabled":false}"#),
         ("DELETE", "/api/m/awgserver/servers/s-0a1b2c3d/peers/p-1", ""),
+        ("POST", "/api/m/awgserver/servers/s-0a1b2c3d/peers/p-1/traffic/reset", ""),
     ];
     foreign_core(&h.rig, h.started().await, api::SERVERS_PATH, &writes).await;
 }
@@ -197,8 +198,8 @@ async fn awgserver_b44_lists_servers_without_secrets() {
     let h = h.with(json!([server(), second()]), json!({"s-0a1b2c3d": owned("Wireguard2", "nwg3"), "s-00000002": owned("Wireguard3", "nwg4")}));
     let m = h.started().await;
     let rows = json!([
-        {"id": "s-0a1b2c3d", "name": "Дом", "port": 51820, "address": "10.8.0.1", "prefix": 24, "peers": 1, "state": "running", "mode": "2.0"},
-        {"id": "s-00000002", "name": "Офис", "port": 51821, "address": "10.9.0.1", "prefix": 24, "peers": 1, "state": "missing", "mode": "2.0"},
+        {"id": "s-0a1b2c3d", "name": "Дом", "port": 51820, "address": "10.8.0.1", "prefix": 24, "peers": 1, "online": 0, "state": "running", "mode": "2.0"},
+        {"id": "s-00000002", "name": "Офис", "port": 51821, "address": "10.9.0.1", "prefix": 24, "peers": 1, "online": 0, "state": "missing", "mode": "2.0"},
     ]);
     assert_eq!(h.rig.call("GET", api::SERVERS_PATH, "").await, (200, rows));
     assert_eq!(m.stop().await, awgm_proto::exit::OK);
@@ -219,7 +220,7 @@ async fn awgserver_b1_refuses_bad_data() {
         (peer_extra.as_str(), "flavour"),
         (r#"{"schema":2,"servers":[],"owned":{}}"#, "schema 2"),
     ];
-    refuses_bad_data(&rig("bad").await, run, &cases).await;
+    refuses_bad_data(&rig("bad").await, bare, &cases).await;
 }
 
 // Мутации: другой ключ в манифесте, лишнее право, другая схема — красный.
@@ -229,6 +230,6 @@ fn awgserver_manifest_is_valid_and_matches_code() {
     let m = manifest(src, NAME, env!("CARGO_PKG_NAME"));
     assert_eq!(m.capabilities, [Capability::NdmsRead, Capability::NdmsWrite]);
     assert_eq!(m.resources, ["awgserver.servers", "awgserver.card"]);
-    assert_eq!(m.streams, ["awgserver.peers"]);
+    assert!(m.streams.is_empty(), "поток клиентов — ручка модуля, не событие ядра");
     assert_eq!(m.schema, data::SCHEMA);
 }

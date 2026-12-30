@@ -2,8 +2,10 @@
 
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{FileTypeExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
+
+use crate::dnsproxy::ask::{FAKE, JUDGE};
 
 /// The shoes configuration file in the module's run directory.
 ///
@@ -61,6 +63,20 @@ impl ConfigFile {
     /// The Fake DNS addresses shoes keeps across restarts, beside the file.
     pub fn fake_dns_state(&self) -> PathBuf {
         self.path.with_file_name("fake-ip.json")
+    }
+
+    /// Removes the sockets an earlier run of shoes left (B93). shoes retires
+    /// one only with an answer of `unix_diag`, which KeeneticOS does not
+    /// have, and after a kill would refuse to start. Call it only when no
+    /// shoes runs. What is no socket stays, and shoes says what is in its way.
+    pub(crate) fn drop_sockets(&self) {
+        for name in [JUDGE, FAKE] {
+            let path = self.path.with_file_name(name);
+            if fs::symlink_metadata(&path).is_ok_and(|found| found.file_type().is_socket()) {
+                // A failure shows as the refusal of shoes.
+                let _ = fs::remove_file(path);
+            }
+        }
     }
 
     /// Deletes the Fake DNS state unless the live file shows that it was made

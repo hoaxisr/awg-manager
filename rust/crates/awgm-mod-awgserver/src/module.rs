@@ -6,24 +6,32 @@ use std::future::Future;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use awgm_net::wgnl::WgRead;
 use awgm_proto::core::Events;
 use awgm_proto::env::Env;
 use awgm_proto::events::CoreEvent;
 use awgm_proto::{log, module, start};
-use tokio::sync::Notify;
+use tokio::sync::{Notify, watch};
 
+use crate::live::Live;
 use crate::ops::St;
 use crate::{api, data};
 
 pub const NAME: &str = "awgserver";
 
 /// Модуль от чтения окружения до выхода; результат — код выхода.
-pub async fn run(get: impl Fn(&str) -> Option<String>, stop: impl Future<Output = ()>) -> u8 {
+pub async fn run(get: impl Fn(&str) -> Option<String>, stop: impl Future<Output = ()>, wg: Arc<dyn WgRead>) -> u8 {
     let load = |env: &Env| awgm_store::load(env.data_file.clone(), data::SCHEMA, |w| log::warn(w));
     let turn = Arc::default();
     let last = Arc::clone(&turn);
+    // Долгий поток сам не кончается и держал бы остановку: с ней отпускается отправитель.
+    let (alive, down) = watch::channel(());
+    let stop = async move {
+        stop.await;
+        drop(alive);
+    };
     let code = module::run(NAME, get, stop, load, |core, store| {
-        let st = St::new(core, store, turn);
+        let st = St::new(core, store, turn, Live::new(wg), down);
         (api::router(st.clone()), life(st))
     })
     .await;

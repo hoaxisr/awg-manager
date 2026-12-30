@@ -1,11 +1,10 @@
 // Стор списка и стор одного сервера: перечитывание по инвалидации (поздний ответ отбрасывается —
-// `Loaded`), живые данные пиров — потоком ядра. Таймеров нет (MODULES.md §6).
-import { onStream } from '$lib/api/events';
+// `Loaded`), живые данные пиров — потоком модуля. Таймеров нет (MODULES.md §6).
 import { onResourceInvalidated } from '$lib/stores/storeRegistry';
 import { notifyToggleFailure } from '$lib/utils/failure';
 import { Loaded } from '$lib/utils/loaded.svelte';
-import { getServer, getServers, setPeerEnabled, setServerOn } from './api';
-import type { PeerLive, PeersEvent, PeerView, ServerRow, ServerView } from './types';
+import { getServer, getServers, setPeerEnabled, setServerOn, watchPeers } from './api';
+import type { PeerLive, PeerView, ServerRow, ServerView } from './types';
 
 /** Переключатели: занят, пока запрос и перечитывание в пути; отказ — уведомлением. */
 class Switches {
@@ -79,16 +78,32 @@ export class ServerStore {
 	}
 
 	start(): () => void {
-		const offs = [
-			onResourceInvalidated('awgserver.servers', () => void this.read.reload()),
-			// Поток общий на вкладку: чужие серверы пропускаются.
-			onStream('awgserver.peers', (data) => {
-				const event = data as PeersEvent;
-				if (event.server !== this.id) return;
-				this.#live = { ...this.#live, ...Object.fromEntries(event.peers.map((p) => [p.id, p])) };
-			}),
-		];
+		let close: (() => void) | undefined;
+		// Поток открыт, пока вкладка видна: скрытая роутер не читает и соединение не занимает. Оборвавшийся
+		// открывает заново следующее перечитывание (после обрыва связи подсказка приходит сама).
+		const watch = () => {
+			if (document.hidden) {
+				close?.();
+				close = undefined;
+				return;
+			}
+			close ??= watchPeers(
+				this.id,
+				(event) => (this.#live = { ...this.#live, ...Object.fromEntries(event.peers.map((p) => [p.id, p])) }),
+				() => (close = undefined),
+			);
+		};
+		const off = onResourceInvalidated('awgserver.servers', () => {
+			void this.read.reload();
+			watch();
+		});
+		document.addEventListener('visibilitychange', watch);
 		void this.read.reload();
-		return () => offs.forEach((off) => off());
+		watch();
+		return () => {
+			off();
+			document.removeEventListener('visibilitychange', watch);
+			close?.();
+		};
 	}
 }
