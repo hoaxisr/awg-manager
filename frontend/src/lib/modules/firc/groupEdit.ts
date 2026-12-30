@@ -1,5 +1,6 @@
 // Поля группы, которые правят: в одном виде с умолчаниями `fircd` и без того, что он дописывает сам.
 import type { GroupEdit } from './groupsApi';
+import { isKnown } from './ruleWords';
 
 export type Field = keyof GroupEdit;
 
@@ -22,7 +23,8 @@ const SHAPES: { [K in Field]-?: (v: GroupEdit[K]) => GroupEdit[K] } = {
 	resolve: (v) => ({ tunnel: v?.tunnel ?? true, server: v?.server ?? '', fallback: v?.fallback ?? true }),
 	check: (v = '') => v,
 	cloudflare: (v = false) => v,
-	rules: (v = []) => v.map((r) => pick(r, RULE) as typeof r),
+	// Незнакомый вид уходит как пришёл: какие поля ему нужны, панель не знает.
+	rules: (v = []) => v.map((r) => (isKnown(r.type) ? (pick(r, RULE) as typeof r) : r)),
 	lists: (v = []) => v.map((l) => ({ ...(pick(l, LIST) as typeof l), interval: l.interval ?? 0, fetchVia: l.fetchVia || 'wan' })),
 };
 

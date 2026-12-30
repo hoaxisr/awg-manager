@@ -139,4 +139,20 @@ describe('закладка «Настройки»', () => {
 		expect(screen.getByText(m.m_firc_set_off())).toBeInTheDocument();
 		expect(h.get).not.toHaveBeenCalled();
 	});
+
+	// Мутации: показывать поле без ключа; не показывать с ключом; слать нетронутое и неизвестное.
+	it('asks about foreign DNS only when fircd knows of it', async () => {
+		await show();
+		expect(screen.queryByRole('checkbox', { name: new RegExp(m.m_firc_set_force53()) })).toBeNull();
+		expect(screen.queryByRole('textbox', { name: m.m_firc_set_force53_exclude() })).toBeNull();
+		cleanup();
+		server.now = settingsRes({ 'app.dnsProxy.forceRemap53': false, 'app.dnsProxy.forceRemap53Exclude': [], 'app.future.key': 'x' });
+		await show();
+		await press(box(new RegExp(m.m_firc_set_force53())));
+		await type(input(m.m_firc_set_force53_exclude()), '9.9.9.9\n2620:FE::fe 10.1.0.0/16\n9.9.9.9');
+		await press(button(m.common_save())!);
+		expect(h.put).toHaveBeenCalledExactlyOnceWith('/system/settings', {
+			settings: { 'app.dnsProxy.forceRemap53': true, 'app.dnsProxy.forceRemap53Exclude': ['9.9.9.9', '2620:fe::fe', '10.1.0.0/16'] },
+		});
+	});
 });

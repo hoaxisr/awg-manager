@@ -15,6 +15,7 @@ export function readRule(type: RuleType, text: string): string | null {
 	const rule = text.trim();
 	if (rule === '') return null;
 	if (type === 'regex') return rule;
+	if (type === 'dscp') return /^([1-9]|[1-5]\d|6[0-3])$/.test(rule) ? rule : null;
 	if (type === 'wildcard') return isMask(rule) ? rule : null;
 	if (type === 'subnet' || type === 'subnet6') return isNet(rule) && isIPv6Entry(rule) === (type === 'subnet6') ? rule : null;
 	return hostName(rule.replace(/\.$/, ''));

@@ -7,6 +7,7 @@
 	import RuleDrawer from './RuleDrawer.svelte';
 	import { readLines, type RuleLine } from './ruleLines';
 	import { ruleNote } from './ruleWords';
+	import { kindOf, takesDscp } from './targetChoice';
 
 	interface Props {
 		group: Group;
@@ -50,6 +51,7 @@
 	value={text}
 	rows={6}
 	hint={m.m_firc_lines_hint()}
+	help={takesDscp(kindOf(group)) ? m.m_firc_lines_help() : undefined}
 	spellcheck={false}
 	oninput={(v) => (text = v)}
 	fullWidth

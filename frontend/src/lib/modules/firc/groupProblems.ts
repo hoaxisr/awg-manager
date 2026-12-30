@@ -3,8 +3,8 @@ import { m } from '$lib/i18n';
 import type { Group, Rule } from './groupTypes';
 import { isCheckUrl } from './checkUrl';
 import { namedServer } from './resolveChoice';
-import { isSubnet } from './ruleWords';
-import { kindOf, MAX_TUNNELS, tunnelsOf } from './targetChoice';
+import { isKnown, isSubnet } from './ruleWords';
+import { kindOf, MAX_TUNNELS, takesDscp, tunnelsOf } from './targetChoice';
 
 export type CardId = 'lists' | 'rules' | 'target' | 'devices' | 'check' | 'dns';
 
@@ -18,6 +18,9 @@ export const MAX_LISTS = 16;
 function ruleProblem(rule: Rule, group: Group): string {
 	const kind = kindOf(group);
 	const name = { rule: rule.rule };
+	// О незнакомом виде судит только `fircd`.
+	if (!isKnown(rule.type)) return '';
+	if (rule.type === 'dscp' && !takesDscp(kind)) return m.m_firc_problem_dscp(name);
 	if ((kind === 'dns' || kind === 'hosts') && isSubnet(rule.type)) return m.m_firc_problem_subnet(name);
 	if (kind === 'hosts' && !rule.answer) return m.m_firc_problem_no_answer(name);
 	if (kind !== 'hosts' && kind !== 'tunnels' && rule.answer) return m.m_firc_problem_answer(name);

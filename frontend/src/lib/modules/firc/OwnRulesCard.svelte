@@ -10,7 +10,7 @@
 	import type { Overlap } from './overlap';
 	import PageCard from '$lib/components/routing/PageCard.svelte';
 	import RuleDrawer from './RuleDrawer.svelte';
-	import { ruleNote } from './ruleWords';
+	import { isKnown, ruleNote } from './ruleWords';
 
 	interface Props {
 		/** С правками. */
@@ -80,7 +80,7 @@
 				warn={overlapText(rule)}
 				bad={rule.strategyError ? m.m_firc_rule_way_broken({ reason: withoutUrls(rule.strategyError) }) : undefined}
 				off={!rule.enable}
-				onopen={readonly ? undefined : () => (opened = rule)}
+				onopen={readonly || !isKnown(rule.type) ? undefined : () => (opened = rule)}
 				lead={movable ? handle : undefined}
 			>
 				<Toggle
@@ -96,7 +96,9 @@
 				{#if !readonly}
 					<RowMenu ariaLabel={m.m_firc_rule_actions({ rule: rule.rule })}>
 						{#snippet menu(close: () => void)}
-							<RowMenuItem {close} onclick={() => (opened = rule)}>{m.common_edit()}</RowMenuItem>
+							{#if isKnown(rule.type)}
+								<RowMenuItem {close} onclick={() => (opened = rule)}>{m.common_edit()}</RowMenuItem>
+							{/if}
 							<!-- Клавиатуре и диктору порядок меняют пункты меню. -->
 							{#if movable}
 								<RowMenuItem {close} disabled={i === 0} onclick={() => move(i, i - 1)}>{m.m_firc_rule_up()}</RowMenuItem>

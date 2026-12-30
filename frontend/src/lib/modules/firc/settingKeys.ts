@@ -28,6 +28,11 @@ export const FIELDS: Record<string, Field> = {
 	'app.dnsProxy.upstream.address': field('text', m.m_firc_set_upstream_address),
 	'app.dnsProxy.upstream.port': field('number', m.m_firc_set_port),
 	'app.dnsProxy.disableRemap53': field('toggle', m.m_firc_set_remap53, m.m_firc_set_remap53_hint),
+	'app.dnsProxy.forceRemap53': helped('toggle', m.m_firc_set_force53, m.m_firc_set_force53_help),
+	'app.dnsProxy.forceRemap53Exclude': {
+		...helped('names', m.m_firc_set_force53_exclude, m.m_firc_set_force53_exclude_help),
+		hint: m.m_firc_set_force53_exclude_hint,
+	},
 	'app.dnsProxy.disableDropAAAA': helped('toggle', m.m_firc_set_aaaa, m.m_firc_set_aaaa_hint),
 	'app.autolist.failThreshold': field('number', m.m_firc_set_fail_count),
 	'app.autolist.failTime': field('number', m.m_firc_set_fail_time),

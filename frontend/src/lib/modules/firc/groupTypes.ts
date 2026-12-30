@@ -1,6 +1,6 @@
 // Формы fircd (swagger, types.*): только то, что читают страницы.
 
-export type RuleType = 'domain' | 'namespace' | 'wildcard' | 'regex' | 'subnet' | 'subnet6';
+export type RuleType = 'domain' | 'namespace' | 'wildcard' | 'regex' | 'subnet' | 'subnet6' | 'dscp';
 
 /** Способ обхода, закреплённый за правилом; без протокола — подбирает сам. */
 export interface RuleStrategy {
