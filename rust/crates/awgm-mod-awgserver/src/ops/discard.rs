@@ -59,6 +59,11 @@ pub fn reached(refusal: &CoreError) -> bool {
     !matches!(refusal, CoreError::Api { status: 400 | 403 | 503, .. })
 }
 
+/// Команда могла примениться, ответа о ней нет: повторять вслепую нельзя.
+pub fn uncertain(refusal: &CoreError) -> bool {
+    matches!(refusal, CoreError::Transport(_) | CoreError::Api { status: 500 | 504, .. })
+}
+
 /// Роутер молчал или связь оборвалась: повтор имеет смысл. Отказ самого роутера повтор не изменит.
 pub fn unanswered(refusal: &CoreError) -> bool {
     matches!(refusal, CoreError::Transport(_) | CoreError::Api { status: 503 | 504, .. })

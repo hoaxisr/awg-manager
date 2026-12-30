@@ -14,8 +14,9 @@ use awgm_proto::tunnel::TunnelLink;
 use serde::Deserialize;
 
 use crate::data::{Data, Mode, Nat, Owned, Server};
-use crate::occupied::{Editing, occupied};
-use crate::ops::{St, at, discard, no_random, without_secrets, write};
+use crate::occupied::{self, Editing};
+use crate::ops::discard::{discard, uncertain};
+use crate::ops::{St, at, no_random, without_secrets, write};
 use crate::owned::{OwnedIface, labeled, orphans};
 use crate::{ascgen, check, forms, keys};
 
@@ -83,8 +84,7 @@ pub async fn create(st: St, new: NewServer) -> Result<OwnId, Fail> {
             ifaces.retain(|i| i.id != orphan.id());
         }
     }
-    let (routes, statics) = (core.ndms_rci("show/ip/route").await, core.ndms_rci("ip/route").await);
-    let busy = occupied(routes, statics, &ifaces, &data, Editing::Create)?;
+    let busy = occupied::read(core, &ifaces, &data, Editing::Create).await?;
     let mut random = File::open("/dev/urandom").map_err(no_random)?;
     let server = new.record(&data, &mut random)?;
     check::server(&server, &data.servers, &busy)?;
@@ -114,7 +114,7 @@ pub async fn create(st: St, new: NewServer) -> Result<OwnId, Fail> {
 /// Ядро не ответило номером интерфейса. С нашей меткой он мог остаться — снимаем; без метки снять нельзя,
 /// скажем человеку.
 async fn not_made(core: &Core, id: &OwnId, refusal: CoreError) -> Fail {
-    let maybe = !matches!(&refusal, CoreError::Api { status, .. } if !matches!(status, 500 | 504));
+    let maybe = uncertain(&refusal);
     let left = labeled(&core.ndms_interfaces(true).await.unwrap_or_default(), id);
     let mut fail = at("interface", refusal);
     for own in &left {

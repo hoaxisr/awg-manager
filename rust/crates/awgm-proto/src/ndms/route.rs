@@ -50,6 +50,10 @@ pub fn route_add(iface: &str, net: Net, comment: &str, reject: bool) -> Value {
     })
 }
 
+/// Отказы снятия, после которых маршрута нет: `file exists` роутер отвечает на прошедшее снятие, когда на ту же
+/// сеть есть другой маршрут. Для постановки это настоящий отказ.
+pub const GONE: &[&str] = &["no such interface", "no such route", "file exists"];
+
 /// Снятие: называется сеть и интерфейс.
 pub fn route_no(iface: &str, net: Net) -> Value {
     command(iface, net, |route| route["no"] = json!(true))

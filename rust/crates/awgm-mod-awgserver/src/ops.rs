@@ -12,22 +12,26 @@ use awgm_proto::fail::Fail;
 use awgm_proto::invalidate::invalidate;
 use awgm_proto::log;
 use awgm_proto::name::OwnId;
-use awgm_proto::ndms::WriteReq;
+use awgm_proto::ndms::{IfaceOut, WriteReq};
 use awgm_proto::whole::whole;
 use awgm_store::{StoreHandle, UpdateError};
 use serde_json::{Map, Value};
+use tokio::sync::watch;
 
 use crate::data::Data;
+use crate::live::Live;
 use crate::owned::orphans;
 
 pub mod create;
 pub mod delete;
 pub mod discard;
+pub mod peernets;
 pub mod peers;
 pub mod toggle;
 
 use crate::owned::{OwnedIface, prove};
 use discard::{discard, unanswered};
+use peernets::Broken;
 
 const RESOURCE: &str = "awgserver.servers";
 
@@ -39,11 +43,15 @@ pub struct St {
     turn: Arc<tokio::sync::Mutex<()>>,
     /// Серверы, у которых правка прошла частично (B25). Живёт до удаления сервера или перезапуска модуля.
     mismatched: Arc<Mutex<BTreeSet<OwnId>>>,
+    /// Чтение клиентов и накопленный трафик (B29, B30).
+    pub live: Arc<Live>,
+    /// Закрыт — модуль останавливается.
+    pub down: watch::Receiver<()>,
 }
 
 impl St {
-    pub fn new(core: Core, store: StoreHandle<Data>, turn: Arc<tokio::sync::Mutex<()>>) -> St {
-        St { store, core, turn, mismatched: Arc::default() }
+    pub fn new(core: Core, store: StoreHandle<Data>, turn: Arc<tokio::sync::Mutex<()>>, live: Live, down: watch::Receiver<()>) -> St {
+        St { store, core, turn, mismatched: Arc::default(), live: Arc::new(live), down }
     }
 
     /// Правка в свою очередь.
@@ -84,6 +92,18 @@ impl St {
         self.changed("mismatch").await;
     }
 
+    /// Отказ правки клиента или его маршрутов: отметка, если роутер мог разойтись с записью; отказ шага — ещё и в
+    /// журнал (B40).
+    async fn broken(&self, server: &OwnId, Broken { fail, unsure }: Broken) -> Fail {
+        if unsure {
+            self.mismatch(server).await;
+        }
+        if let Some(step) = fail.1.details.as_ref().and_then(|d| d["step"].as_str()) {
+            log::warn(format_args!("сервер {server}: отказ на шаге {step}: {}", fail.1.message));
+        }
+        fail
+    }
+
     pub async fn changed(&self, reason: &str) {
         invalidate(&self.core, RESOURCE, reason).await;
     }
@@ -108,8 +128,11 @@ impl St {
 
 /// Свой интерфейс сервера по свежему списку (B2); нет его — команд не будет.
 async fn on_router(st: &St, data: &Data, server: &OwnId) -> Result<OwnedIface, Fail> {
-    let list = st.core.ndms_interfaces(true).await?;
-    prove(&list, data, server)
+    proved(&st.core.ndms_interfaces(true).await?, data, server)
+}
+
+fn proved(list: &[IfaceOut], data: &Data, server: &OwnId) -> Result<OwnedIface, Fail> {
+    prove(list, data, server)
         .ok_or_else(|| Fail::module(409, "awgserver.not_on_router", "сервера нет на роутере: его интерфейс удалён или больше не наш"))
 }
 

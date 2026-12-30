@@ -8,7 +8,7 @@
   "group": "servers",
   "capabilities": ["ndms.read", "ndms.write"],
   "resources": ["awgserver.servers", "awgserver.card"],
-  "streams": ["awgserver.peers"],
+  "streams": [],
   "public": [],
   "menu": [
     {"section": "servers", "id": "awgserver", "href": "/servers/wireguard",

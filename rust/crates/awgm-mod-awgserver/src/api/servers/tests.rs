@@ -31,7 +31,8 @@ async fn servers_b7_card_has_no_secrets() {
     asc.as_object_mut().unwrap().remove("headerProtectionKey");
     let peer = |id: &str, has_secret: bool| {
         json!({"id": id, "name": "Ноутбук", "publicKey": "PEER-PUBLIC", "address": "10.8.0.2", "enabled": true, "hasSecret": has_secret,
-               "dns": [], "allowedIps": ["0.0.0.0/0"], "remoteSubnets": []})
+               "dns": [], "allowedIps": ["0.0.0.0/0"], "remoteSubnets": [],
+               "online": false, "rx": 0, "tx": 0})
     };
     assert_eq!(
         card,

@@ -51,7 +51,7 @@ export interface ServerView {
 	peers: PeerView[];
 }
 
-/** Строка списка `GET /servers`. «На связи» модуль пока не отдаёт. */
+/** Строка списка `GET /servers`. `online` нет — прочитать не удалось. */
 export interface ServerRow {
 	id: string;
 	name: string;
@@ -66,7 +66,7 @@ export interface ServerRow {
 	endpoint?: string;
 }
 
-/** Живые данные пира из потока `awgserver.peers` (B29). */
+/** Живые данные пира: в `GET /servers/{id}` и в потоке `awgserver.peers` (B29). */
 export type PeerLive = Pick<PeerView, 'id' | 'online' | 'handshake' | 'endpoint' | 'rx' | 'tx'>;
 
 export interface PeersEvent {

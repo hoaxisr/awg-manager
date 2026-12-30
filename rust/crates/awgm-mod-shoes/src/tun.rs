@@ -7,7 +7,7 @@ use std::collections::BTreeSet;
 
 use awgm_proto::core::{Core, CoreError};
 use awgm_proto::log;
-use awgm_proto::ndms::route::{configured, destination, route_add, route_no};
+use awgm_proto::ndms::route::{GONE, configured, destination, route_add, route_no};
 use awgm_proto::ndms::{CreateIface, IfaceClass, WriteReq, owner_of};
 use serde_json::{Value, json};
 
@@ -200,13 +200,7 @@ pub async fn route(
     remove: &[String],
     add: &[String],
 ) -> Result<(), CoreError> {
-    // What means the route is not there: `toleratesRouteRemoval` of 2.x, whose
-    // `file exists` is an answer to a removal that was made, and `no such
-    // route`, which its stand notes for a route that is not on the router.
-    // Nothing is tolerated of an addition: there `file exists` is a refusal
-    // (`tolerate_file_exists` of the core).
-    let gone: &[&str] = &["no such interface", "no such route", "file exists"];
-    for (destinations, add, tolerate) in [(remove, false, gone), (add, true, &[])] {
+    for (destinations, add, tolerate) in [(remove, false, GONE), (add, true, &[])] {
         for batch in destinations.chunks(ROUTE_BATCH) {
             let nets = batch.iter().filter_map(|d| Net::parse(d));
             let cmds = nets.map(|net| route_command(id, net, add)).collect();

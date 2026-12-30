@@ -4,10 +4,8 @@ import { flushSync } from 'svelte';
 
 vi.mock('$app/stores', async () => (await import('$lib/test-utils/kitStores')).pageAt('http://router/servers/wireguard/s-1'));
 vi.mock('$app/navigation', () => ({ goto: vi.fn() }));
-vi.mock('$lib/api/events', () => import('$lib/test-utils/coreStream'));
-
-import { event, stream } from '$lib/test-utils/coreStream';
-import { peer, router, view } from './pages.test-helper';
+import { event } from '$lib/test-utils/coreStream';
+import { peer, router, Source, view } from './pages.test-helper';
 import ServerPage from './ServerPage.svelte';
 
 const NOW = new Date('2026-12-30T12:00:00Z');
@@ -22,12 +20,12 @@ const FOUR = [
 beforeEach(() => {
 	vi.useFakeTimers();
 	vi.setSystemTime(NOW);
-	stream.clear();
 });
 afterEach(() => {
 	cleanup();
 	vi.useRealTimers();
 	vi.unstubAllGlobals();
+	vi.restoreAllMocks();
 });
 
 async function open(server = view({ peers: FOUR, endpoint: 'home.example.net:51820' })) {
@@ -39,8 +37,12 @@ async function open(server = view({ peers: FOUR, endpoint: 'home.example.net:518
 const line = (name: string) => screen.getByText(name, { selector: '.name-text' }).closest('tr')!;
 const text = (name: string) => line(name).textContent!.replace(/\s+/g, ' ');
 const live = (data: unknown) => {
-	for (const fn of stream.get('awgserver.peers') ?? []) fn(data);
+	for (const source of Source.open) source.send('awgserver.peers', data);
 	flushSync();
+};
+const hide = (hidden: boolean) => {
+	vi.spyOn(document, 'hidden', 'get').mockReturnValue(hidden);
+	document.dispatchEvent(new Event('visibilitychange'));
 };
 
 describe('страница сервера', () => {
@@ -78,13 +80,36 @@ describe('страница сервера', () => {
 		expect(sent).toEqual([['POST', '/servers/s-1/stop', undefined]]);
 	});
 
-	it('поток своего сервера меняет связь, чужого — нет (B44)', async () => {
+	it('подписка называет сервер, поток меняет связь (B44)', async () => {
 		await open();
-		live({ server: 's-2', peers: [{ id: 'p2', online: false }] });
-		expect(screen.getByText('На связи 2 из 4.')).toBeTruthy();
+		expect(Source.open.map((s) => s.url)).toEqual(['/api/m/awgserver/servers/s-1/live']);
 		live({ server: 's-1', peers: [{ id: 'p4', online: true, handshake: AT, rx: 2048, tx: 2048 }] });
 		expect(screen.getByText('На связи 3 из 4.')).toBeTruthy();
 		expect(text('Дача')).toContain('↓ 2 КБ ↑ 2 КБ');
+	});
+
+	it('скрытая вкладка и уход со страницы поток закрывают (B29)', async () => {
+		await open();
+		hide(true);
+		expect(Source.open).toEqual([]);
+		await event('awgserver.servers');
+		expect(Source.open).toEqual([]);
+		hide(false);
+		expect(Source.open).toHaveLength(1);
+		cleanup();
+		expect(Source.open).toEqual([]);
+	});
+
+	it('оборванный поток открывает следующее перечитывание, не таймер', async () => {
+		await open();
+		const first = Source.open[0];
+		first.onerror!();
+		await vi.advanceTimersByTimeAsync(600_000);
+		expect(Source.open).toEqual([]);
+		await event('awgserver.servers');
+		await event('awgserver.servers');
+		expect(Source.open).toHaveLength(1);
+		expect(Source.open[0]).not.toBe(first);
 	});
 
 	it('перечитывание не монтирует страницу заново', async () => {
