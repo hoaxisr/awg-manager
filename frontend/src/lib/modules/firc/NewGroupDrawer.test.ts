@@ -44,6 +44,10 @@ const press = async (el: Element) => {
 	await fireEvent.click(el);
 	await flush();
 };
+const direct = async (name = /^nwg0/) => {
+	await press(screen.getByLabelText(m.m_firc_card_target()));
+	await press(screen.getByRole('option', { name }));
+};
 const tile = (name: string) => screen.getByRole('checkbox', { name });
 const name = () => screen.getByLabelText<HTMLInputElement>(m.m_proxy_new_name());
 const type = async (field: Element, value: string) => {
@@ -52,7 +56,7 @@ const type = async (field: Element, value: string) => {
 };
 
 describe('новая группа', () => {
-	// Мутации: создать без состава; затирать введённое название; не переставить в начало.
+	// Мутации: создать без состава; подставить первый туннель; затирать введённое название; не переставить в начало.
 	it('takes its name from the tiles until one is typed, and is put first', async () => {
 		await open();
 		// Название есть, а состава нет.
@@ -62,6 +66,10 @@ describe('новая группа', () => {
 		const ondone = await open();
 		await press(tile('Netflix'));
 		await press(tile('Spotify'));
+		// Туннель сам не выбирается.
+		expect(create()).toBeDisabled();
+		await direct();
+		expect(create()).toBeEnabled();
 		expect(name()).toHaveValue('Netflix и Spotify');
 		await type(name(), 'Кино');
 		await press(tile('Spotify'));
@@ -83,6 +91,7 @@ describe('новая группа', () => {
 		const ondone = await open();
 		h.put.mockRejectedValue(new ApiError('firc.daemon', 'нет', 400));
 		await press(tile('Netflix'));
+		await direct();
 		await press(create());
 		expect(ondone).toHaveBeenCalledExactlyOnceWith(true);
 	});
@@ -90,6 +99,7 @@ describe('новая группа', () => {
 	it('at the bottom: nothing to reorder', async () => {
 		await open();
 		await press(tile('Netflix'));
+		await direct();
 		await press(screen.getByLabelText(m.m_firc_new_place()));
 		await press(screen.getByRole('option', { name: m.m_firc_new_last() }));
 		await press(create());
@@ -101,6 +111,7 @@ describe('новая группа', () => {
 		await open();
 		await press(button(m.m_firc_card_rules()));
 		await type(screen.getByLabelText(m.m_firc_lines_label()), 'a.example');
+		await direct();
 		expect(create()).toBeDisabled();
 		await type(name(), 'Своё');
 		expect(create()).toBeEnabled();
