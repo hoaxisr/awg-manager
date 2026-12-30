@@ -2,9 +2,10 @@
 //! outside: whatever it is, the answer is a value or `None`.
 
 use std::borrow::Cow;
-use std::net::{Ipv4Addr, Ipv6Addr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 use awgm_net::{QTYPE_A as A, QTYPE_AAAA as AAAA, Record, record, skip_name};
+use awgm_proto::net::Net;
 
 /// The header of a message.
 const HEADER: usize = 12;
@@ -14,6 +15,10 @@ const IN: u16 = 1;
 
 pub const SERVFAIL: u8 = 2;
 pub const NOTIMP: u8 = 4;
+
+/// The pools of the judging group, which nobody routes (B93).
+pub const JUDGE_POOL_V4: Net = Net { address: IpAddr::V4(Ipv4Addr::new(240, 0, 0, 0)), prefix: 8 };
+pub const JUDGE_POOL_V6: Net = Net { address: IpAddr::V6(Ipv6Addr::new(0x100, 0, 0, 0, 0, 0, 0, 0)), prefix: 64 };
 
 /// The largest UDP answer: without EDNS, and with it (B97).
 const PLAIN_UDP: u16 = 512;
@@ -64,18 +69,22 @@ pub fn passes_rules(query: &[u8]) -> bool {
     odd
 }
 
-/// Whether the answer has an address of the judging pools, `240.0.0.0/8` or
-/// `100::/64` (B93). `None`: the answer cannot be read, so nothing says that it
-/// has none.
+/// Whether `net` holds an address of the judging pools.
+pub fn in_judge_pools(net: &Net) -> bool {
+    JUDGE_POOL_V4.overlaps(net) || JUDGE_POOL_V6.overlaps(net)
+}
+
+/// Whether the answer has an address of the judging pools (B93). `None`: the
+/// answer cannot be read, so nothing says that it has none.
 pub fn judged(reply: &[u8]) -> Option<bool> {
     let mut found = false;
     records(reply, |r| {
-        found |= match r.rtype {
-            A => <[u8; 4]>::try_from(r.rdata).is_ok_and(|o| Ipv4Addr::from(o).octets()[0] == 240),
-            AAAA => <[u8; 16]>::try_from(r.rdata)
-                .is_ok_and(|o| Ipv6Addr::from(o).segments()[..4] == [0x100, 0, 0, 0]),
-            _ => false,
+        let address = match r.rtype {
+            A => <[u8; 4]>::try_from(r.rdata).ok().map(IpAddr::from),
+            AAAA => <[u8; 16]>::try_from(r.rdata).ok().map(IpAddr::from),
+            _ => None,
         };
+        found |= address.is_some_and(|address| in_judge_pools(&Net::host(address)));
     })?;
     Some(found)
 }
