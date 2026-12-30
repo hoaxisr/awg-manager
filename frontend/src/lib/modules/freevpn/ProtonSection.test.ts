@@ -38,6 +38,7 @@ let targets: TunnelTarget[];
 let routes: ScanRoute[];
 let holders: AddressHolder[];
 let checks: ReturnType<typeof check>;
+let known: typeof holders;
 let sent: [string, unknown][];
 const answers = new Map<string, () => Response>();
 
@@ -52,7 +53,11 @@ async function fetchMock(url: string, init: RequestInit = {}): Promise<Response>
 	if (reply) return reply();
 	const replies: Record<string, () => unknown> = {
 		'/state': () => state,
-		'/targets': () => ({ targets, obfuscationSources: [], routes, usedIpv4: holders.map((h) => h.address), usedIpv4By: holders }),
+		'/targets': () => {
+			// Подключения роутера модуль перечитывает только по этой просьбе.
+			if (url.includes('fresh=true')) known = holders;
+			return { targets, obfuscationSources: [], routes, usedIpv4: known.map((h) => h.address), usedIpv4By: known };
+		},
 		'/api/tunnels': () => targets.map((t) => ({ id: t.id, name: t.name, wan: t.isProton ? { tunnel: WARP.id } : 'auto', enabled: true, state: 'running', rx: 0, tx: 0, stale: false, check: checks })),
 		'/api/wan': () => [{ id: 'PPPoE0', label: 'Ростелеком', up: true }],
 		'/api/system': () => ({ backends: { nativewg: true, kernel: { available: true } } }),

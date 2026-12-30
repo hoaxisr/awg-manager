@@ -102,7 +102,7 @@ export class ProtonControls {
 			(e) => {
 				notifyFailed(e);
 				// Адрес могли занять, пока страница открыта: кем — в списке.
-				return this.#st.reloadTunnels();
+				return this.#st.reloadTunnels(true);
 			},
 		);
 	}

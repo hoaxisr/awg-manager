@@ -31,7 +31,7 @@ async fn stop_auto_replace(st: &St, err: &FreeVpnError) {
 async fn stop_autoswap(st: &St) -> Result<UserTurn, FreeVpnError> {
     let turn = st.scanner.yield_auto().await;
     if st.scanner.is_auto_writing() {
-        return Err(FreeVpnError::ScannerBusy(
+        return Err(FreeVpnError::Conflict(
             "автоподмена сейчас меняет сервер туннеля — повторите через несколько секунд".to_owned(),
         ));
     }

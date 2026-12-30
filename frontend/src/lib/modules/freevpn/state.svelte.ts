@@ -88,7 +88,9 @@ export class FreeVpnState {
 		return this.apply({ autoswap: this.data?.autoswap.map((a) => (a.tunnelId === row.tunnelId ? row : a)) });
 	}
 
-	reloadTunnels(): Promise<void> {
+	/** `fresh` — и названия подключений роутера из нового списка. */
+	reloadTunnels(fresh = false): Promise<void> {
+		this.#fresh ||= fresh;
 		this.#tunnelsVersion++;
 		return this.#readTunnels();
 	}
