@@ -9,6 +9,7 @@ import {
 	getState,
 	getTargets,
 	listCoreTunnels,
+	type AddressHolder,
 	type AutoswapRow,
 	type CheckEntry,
 	type CheckEvent,
@@ -30,6 +31,7 @@ export class FreeVpnState {
 	masking = $state.raw<TunnelMasking[]>([]);
 	routes = $state.raw<ScanRoute[]>([]);
 	usedIpv4 = $state.raw<string[]>([]);
+	usedIpv4By = $state.raw<AddressHolder[]>([]);
 	coreTunnels = $state.raw<CoreTunnel[]>([]);
 	/** Последние проверки по туннелям. */
 	checks = $state.raw<Record<string, CheckEntry[]>>({});
@@ -105,7 +107,7 @@ export class FreeVpnState {
 			const fresh = this.#fresh;
 			this.#fresh = false;
 			try {
-				const [{ targets, obfuscationSources, routes, usedIpv4 }, core, kmod] = await Promise.all([
+				const [{ targets, obfuscationSources, routes, usedIpv4, usedIpv4By }, core, kmod] = await Promise.all([
 					getTargets(fresh),
 					listCoreTunnels(),
 					// Только подсказка для вида нового туннеля: без неё список всё равно показываем.
@@ -116,6 +118,7 @@ export class FreeVpnState {
 				this.masking = obfuscationSources;
 				this.routes = routes;
 				this.usedIpv4 = usedIpv4;
+				this.usedIpv4By = usedIpv4By;
 				this.coreTunnels = core.map((t) => ({ ...t, check: this.#streamed.get(t.id) ?? t.check }));
 				this.kmodAvailable = kmod;
 				this.tunnelsLoaded = true;

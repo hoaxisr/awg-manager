@@ -6,7 +6,7 @@
 	import { Button } from '$lib/components/ui';
 	import { locale, m } from '$lib/i18n';
 	import { notifyFailed, type TunnelControls } from './controls.svelte';
-	import { keyNotice, wanLabel } from './proton';
+	import { addressTaken, keyNotice, tunnelRoute, wanLabel } from './proton';
 	import type { ProtonControls } from './proton.svelte';
 	import ProtonAdvanced from './ProtonAdvanced.svelte';
 	import ProtonCreate from './ProtonCreate.svelte';
@@ -38,9 +38,9 @@
 	let editing = $state<'servers' | 'import' | 'via' | null>(null);
 
 	const account = $derived(st.data?.proton ?? null);
-	const route = $derived(st.data?.config.warpApiRoute?.ifname ?? '');
+	const route = $derived(st.data?.config.protonApiRoute?.ifname ?? '');
 	const busy = $derived(pc.acting !== null);
-	const notice = $derived(account && st.data ? keyNotice(account, st.data) : null);
+	const notice = $derived(account && st.data ? keyNotice(account, st.data, tunnelRoute(st.routes, route) !== undefined) : null);
 	/** Почему туннель сейчас не создать и не переключить: модуль занят WARP либо ключ негоден. */
 	const blocked = $derived.by(() => {
 		if (st.data?.getWarp.running) return m.m_freevpn_proton_blocked();
@@ -74,6 +74,7 @@
 			{fix.label()}
 		</Button>
 	{/if}
+	{#if notice?.detour}<Button variant="link" disabled={busy} onclick={openVia}>{m.m_freevpn_proton_cause_pick()}</Button>{/if}
 {/snippet}
 
 {#snippet escape()}
@@ -99,7 +100,7 @@
 			onimport={openImport}
 		/>
 	{:else if notice}
-		<StateNotice tone={notice.tone} text={notice.text} action={notice.fix ? fixKey : undefined}>{notice.title}</StateNotice>
+		<StateNotice tone={notice.tone} text={notice.text} action={notice.fix || notice.detour ? fixKey : undefined}>{notice.title}</StateNotice>
 	{/if}
 
 	{#if row}
@@ -122,7 +123,7 @@
 			controls={pc}
 			servers={account.servers}
 			targets={st.targets}
-			usedIpv4={st.usedIpv4}
+			taken={addressTaken(st.usedIpv4, st.usedIpv4By)}
 			{wans}
 			preferred={st.routes.find((r) => r.name === route)?.tunnelId ?? ''}
 			{blocked}
@@ -158,7 +159,7 @@
 		error={pc.importError}
 		replaces={account !== null}
 		onsave={async (confs) => {
-			if (await pc.import(confs)) editing = null;
+			if ((await pc.import(confs)) || !pc.importError) editing = null;
 		}}
 		onclose={() => (editing = null)}
 	/>

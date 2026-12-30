@@ -1,7 +1,7 @@
 // Запросы раздела ProtonVPN. Поля — по rust/crates/awgm-mod-freevpn/src/proton.rs.
 import { apiFor } from '$lib/api/core';
 import type { WanRef } from '$lib/api/tunnels';
-import type { ApplyResult, TargetMode } from './api';
+import type { ApplyResult, FetchRoute, TargetMode } from './api';
 
 const api = apiFor('freevpn');
 
@@ -35,8 +35,8 @@ export interface ProtonAccount {
 	needKey?: boolean;
 }
 
-/** Вход и новый ключ — один запрос. Идёт путём из настроек (`warpApiRoute`). */
-export const connectProton = (): Promise<ProtonAccount> => api.post('/proton/connect', {});
+/** Вход и новый ключ — один запрос. Путь `null` — основное подключение, нет — сохранённый; новый модуль запишет вместе с аккаунтом. */
+export const connectProton = (protonApiRoute?: FetchRoute | null): Promise<ProtonAccount> => api.post('/proton/connect', { protonApiRoute });
 export const importProton = (confs: string[]): Promise<ProtonAccount> => api.post('/proton/import', { confs });
 export const refreshProton = (): Promise<ProtonAccount> => api.post('/proton/refresh', {});
 export const pingProton = (wan: WanRef): Promise<ProtonAccount> => api.post('/proton/ping', { wan });
@@ -47,6 +47,8 @@ export interface ProtonCreate {
 	colo?: string;
 	mode: TargetMode;
 	wan: WanRef;
+	/** Менять ли сервер самому, когда связь пропала. */
+	autoswap: boolean;
 }
 
 export const createProton = (req: ProtonCreate): Promise<ApplyResult> =>

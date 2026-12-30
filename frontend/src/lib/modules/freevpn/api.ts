@@ -73,6 +73,8 @@ export interface FetchRoute {
 
 export interface FreeVpnConfig {
 	warpApiRoute?: FetchRoute;
+	/** Через что идут запросы к Proton; нет — основное подключение. */
+	protonApiRoute?: FetchRoute;
 	scanInterface?: string;
 	excludeColos: string[];
 	awg: AwgParams;
@@ -130,6 +132,8 @@ export interface FreevpnState {
 	proton: ProtonAccount | null;
 	/** Чем кончилось последнее обновление ключа и списка серверов; нет — удачей. */
 	protonErrorCode?: string;
+	/** Из-за чего: код, каким ответил бы сам запрос к Proton. */
+	protonErrorCause?: string;
 	/** Почему подключения остались на прежнем ключе. */
 	protonMoveErrorCode?: string;
 }
@@ -229,12 +233,22 @@ export interface ScanRoute {
 	tunnelId?: string;
 }
 
+/** Туннель панели (`tunnelId`) либо подключение роутера (`interface` — id в NDMS). */
+export interface AddressHolder {
+	address: string;
+	name: string;
+	tunnelId?: string;
+	interface?: string;
+}
+
 export interface FreevpnTargets {
 	targets: TunnelTarget[];
 	routes: ScanRoute[];
 	obfuscationSources: TunnelMasking[];
 	/** Адреса, занятые на роутере, — и не туннелями тоже. */
 	usedIpv4: string[];
+	/** Кем заняты; адреса, о которых это неизвестно, здесь нет. */
+	usedIpv4By: AddressHolder[];
 }
 
 /** Туннель ядра — поля, нужные странице. */
@@ -264,8 +278,8 @@ export async function stopGetWarp(runId: number): Promise<void> {
 	await api.post('/get-warp/stop', { runId });
 }
 
-/** `warpApiRoute: null` — снова основное подключение. */
-export type ConfigPatch = Partial<Pick<FreeVpnConfig, 'excludeColos' | 'scanInterface'>> & { warpApiRoute?: FetchRoute | null };
+/** `protonApiRoute: null` — снова основное подключение. */
+export type ConfigPatch = Partial<Pick<FreeVpnConfig, 'excludeColos' | 'scanInterface'>> & { protonApiRoute?: FetchRoute | null };
 
 export function saveConfig(patch: ConfigPatch): Promise<FreeVpnConfig> {
 	return api.post('/config', patch);

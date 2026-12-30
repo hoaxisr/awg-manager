@@ -8,7 +8,7 @@
 	import { autoBackend, backendLabel, backendUnavailable } from '$lib/utils/backendAvailability';
 	import { formatMs } from '$lib/utils/format';
 	import type { TunnelTarget } from './api';
-	import { PROTON_ADDRESS, addressTaken, loadsKnown, parentTunnels, serverPlaceLabel } from './proton';
+	import { PROTON_ADDRESS, loadsKnown, parentTunnels, serverPlaceLabel } from './proton';
 	import type { ProtonControls } from './proton.svelte';
 	import type { ProtonServer } from './protonApi';
 	import ProtonServers from './ProtonServers.svelte';
@@ -19,7 +19,8 @@
 		controls: ProtonControls;
 		servers: ProtonServer[];
 		targets: TunnelTarget[];
-		usedIpv4: string[];
+		/** Адрес ProtonVPN занят — кем. */
+		taken: { name: string; tunnelId?: string } | null;
 		wans: WanEntry[];
 		/** Туннель, через который вошли: через него и подключаться. */
 		preferred: string;
@@ -28,7 +29,7 @@
 		locale: string;
 	}
 
-	let { controls, servers, targets, usedIpv4, wans, preferred, blocked, locale }: Props = $props();
+	let { controls, servers, targets, taken, wans, preferred, blocked, locale }: Props = $props();
 
 	let info = $state.raw<SystemInfo | null>(null);
 	// Без ответа вид — средствами Keenetic: откажет само ядро, с причиной.
@@ -59,18 +60,16 @@
 		(['nativewg', 'kernel'] as const).map((value) => ({ value, label: backendLabel(value), disabled: backendUnavailable(value, info) !== '' })),
 	);
 
-	const taken = $derived(addressTaken(targets, usedIpv4));
-	const takenBy = $derived(controls.takenBy.join(', ') || taken?.name || '');
-
 	const wanName = $derived(options.find((o) => o.value === wan)?.label ?? '');
 
 	function connect(): void {
-		void controls.create(
-			{ endpoint: server.endpoint, colo: server.city, mode: backend === 'kernel' ? 'kernel' : 'native', wan: wanRef(wan) },
-			autoswap,
-		);
+		void controls.create({ endpoint: server.endpoint, colo: server.city, mode: backend === 'kernel' ? 'kernel' : 'native', wan: wanRef(wan), autoswap });
 	}
 </script>
+
+{#snippet openHolder()}
+	{#if taken?.tunnelId}<a class="kv-link" href="/tunnels/{encodeURIComponent(taken.tunnelId)}">{m.m_freevpn_proton_delete_open()}</a>{/if}
+{/snippet}
 
 {#if server}
 	{#if !blocked}<p class="kv-desc">{m.m_freevpn_proton_ready()}</p>{/if}
@@ -126,12 +125,9 @@
 		/>
 	</div>
 
-	{#if taken || takenBy}
-		<StateNotice tone="warn" text={m.m_freevpn_proton_taken_text()}>
-			{takenBy ? m.m_freevpn_proton_taken_by({ address: PROTON_ADDRESS, name: takenBy }) : m.m_freevpn_proton_taken({ address: PROTON_ADDRESS })}
-			{#snippet action()}
-				<a class="kv-link" href={taken?.id ? `/tunnels/${encodeURIComponent(taken.id)}` : '/tunnels'}>{taken?.id ? m.m_freevpn_proton_delete_open() : m.m_freevpn_proton_taken_open()}</a>
-			{/snippet}
+	{#if taken}
+		<StateNotice tone="warn" text={m.m_freevpn_proton_taken_text()} action={taken.tunnelId ? openHolder : undefined}>
+			{taken.name ? m.m_freevpn_proton_taken_by({ address: PROTON_ADDRESS, name: taken.name }) : m.m_freevpn_proton_taken({ address: PROTON_ADDRESS })}
 		</StateNotice>
 	{/if}
 

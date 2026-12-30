@@ -26,27 +26,41 @@
 	let files = $state.raw<ConfFile[]>([]);
 	let text = $state('');
 
-	const confs = $derived([...files.flatMap((f) => splitConfs(f.content)), ...splitConfs(text)]);
+	/** `from` — имя файла; у вставленного текста его нет. */
+	const parts = $derived([
+		...files.flatMap((f) => splitConfs(f.content).map((conf) => ({ conf, from: f.name }))),
+		...splitConfs(text).map((conf) => ({ conf, from: '' })),
+	]);
+	/** Откуда взято отправленное: после отказа список могли поправить. */
+	let sent: string[] = [];
 
 	async function add(file: File): Promise<void> {
 		const conf = await readConfFile(file);
 		if (conf) files = [...files, conf];
 	}
 
-	/** Общий текст отказа не говорит, какие файлы нужны. */
-	const problem = $derived(
-		error instanceof ApiError && error.code === 'freevpn.invalid_input' ? m.m_freevpn_proton_import_bad() : apiErrorMessage(error),
-	);
+	/** Общий текст отказа не говорит, какие файлы нужны. Номер негодного модуль считает с единицы. */
+	const problem = $derived.by(() => {
+		if (!(error instanceof ApiError) || error.code !== 'freevpn.invalid_input') return apiErrorMessage(error);
+		const from = sent[Number(error.details?.conf) - 1];
+		if (from === undefined) return m.m_freevpn_proton_import_bad();
+		return from ? m.m_freevpn_proton_import_bad_file({ name: from }) : m.m_freevpn_proton_import_bad_text();
+	});
+
+	function save(): void {
+		sent = parts.map((p) => p.from);
+		onsave(parts.map((p) => p.conf));
+	}
 </script>
 
 <DraftDrawer
 	open
 	title={m.m_freevpn_proton_import_title()}
-	dirty={confs.length > 0}
+	dirty={parts.length > 0}
 	{saving}
 	saveLabel={m.m_freevpn_proton_import_save()}
-	saveDisabled={confs.length === 0 || confs.length > MAX}
-	onsave={() => onsave(confs)}
+	saveDisabled={parts.length === 0 || parts.length > MAX}
+	onsave={save}
 	{onclose}
 >
 	<p>{m.m_freevpn_proton_import_desc()}</p>
@@ -65,7 +79,7 @@
 		spellcheck={false}
 		placeholder="[Interface]"
 		disabled={saving}
-		error={confs.length > MAX ? m.m_freevpn_proton_import_max({ max: MAX }) : undefined}
+		error={parts.length > MAX ? m.m_freevpn_proton_import_max({ max: MAX }) : undefined}
 		fullWidth
 	/>
 	{#if error}<StateNotice tone="error" alert>{problem}</StateNotice>{/if}

@@ -1,7 +1,7 @@
 // Чистые функции раздела ProtonVPN: строки, отбор серверов, что сказать о ключе. Без Svelte и запросов.
 import { m } from '$lib/i18n';
 import type { WanEntry, WanRef } from '$lib/api/tunnels';
-import type { CoreTunnel, FreevpnState, ScanRoute, TunnelTarget } from './api';
+import type { AddressHolder, CoreTunnel, FreevpnState, ScanRoute, TunnelTarget } from './api';
 import { errorText } from './errors';
 import { countryLabel, placeLabel } from './places';
 import type { ProtonAccount, ProtonServer } from './protonApi';
@@ -42,11 +42,10 @@ export function findServers(servers: ProtonServer[], query: string, country: str
 /** В файлах `.conf` загрузки нет: у таких серверов она нулевая. */
 export const loadsKnown = (servers: ProtonServer[]): boolean => servers.some((s) => s.load > 0);
 
-/** Адрес ProtonVPN занят другим туннелем; имя пусто — кем, неизвестно. */
-export function addressTaken(targets: TunnelTarget[], usedIpv4: string[]): { id: string; name: string } | null {
-	const by = targets.find((t) => t.addressV4 === PROTON_ADDRESS);
-	if (by) return { id: by.id, name: by.name };
-	return usedIpv4.includes(PROTON_ADDRESS) ? { id: '', name: '' } : null;
+/** Кем занят адрес ProtonVPN: имя пусто — неизвестно, `tunnelId` — у туннеля панели; `null` — свободен. */
+export function addressTaken(used: string[], by: AddressHolder[]): { name: string; tunnelId?: string } | null {
+	const holder = by.find((h) => h.address === PROTON_ADDRESS);
+	return holder ?? (used.includes(PROTON_ADDRESS) ? { name: '' } : null);
 }
 
 /** Туннели, через которые можно подключить ProtonVPN сразу: другого модуль при создании не примет. */
@@ -61,8 +60,11 @@ export function wanLabel(wan: WanRef, wans: WanEntry[], tunnels: CoreTunnel[]): 
 	return tunnels.find((t) => t.id === wan.tunnel)?.name ?? wan.tunnel;
 }
 
-/** Через что войти, когда прямой путь закрыт: первый рабочий туннель. */
-export const detour = (routes: ScanRoute[]): string => routes.find((r) => r.kind !== 'wan' && r.up)?.name ?? '';
+/** Через что войти, когда путь `tried` закрыт: первый рабочий туннель, кроме него. */
+export const detour = (routes: ScanRoute[], tried: string): string => routes.find((r) => r.kind !== 'wan' && r.up && r.name !== tried)?.name ?? '';
+
+/** Туннель, через который идут запросы; у основного и прочих подключений роутера его нет. */
+export const tunnelRoute = (routes: ScanRoute[], ifname: string): ScanRoute | undefined => routes.find((r) => r.name === ifname && r.kind !== 'wan');
 
 /** Отказы, при которых другой путь может помочь. */
 const BLOCKED = ['freevpn.proton_spoofed', 'freevpn.proton_upstream_error', 'freevpn.scan_route_unavailable'];
@@ -80,18 +82,28 @@ export interface KeyNotice {
 	text: string;
 	/** Чем помочь: `import` — загрузить файлы заново. */
 	fix: 'rekey' | 'refresh' | 'import' | null;
+	/** Прямой путь к Proton закрыт: предложить туннель для запросов. */
+	detour: boolean;
 }
 
-/** Что не так с ключом и списком; `null` — всё в порядке. Первым — то, что мешает связи. */
-export function keyNotice(p: ProtonAccount, s: Pick<FreevpnState, 'protonErrorCode' | 'protonMoveErrorCode'>): KeyNotice | null {
+type KeyErrors = Pick<FreevpnState, 'protonErrorCode' | 'protonErrorCause' | 'protonMoveErrorCode'>;
+
+/** Что не так с ключом и списком; `null` — всё в порядке. Первым — то, что мешает связи. `tunneled` — запросы к Proton идут через туннель. */
+export function keyNotice(p: ProtonAccount, s: KeyErrors, tunneled: boolean): KeyNotice | null {
 	const code = s.protonErrorCode;
 	const custom = p.source === 'custom';
+	const detour = s.protonErrorCause === 'freevpn.proton_spoofed';
+	// Туннель могли выбрать уже после отказа: что закрыт и он, утверждать нельзя.
+	const spoofed = tunneled ? m.m_freevpn_proton_cause_spoofed_tunnel : m.m_freevpn_proton_cause_spoofed;
+	const cause = detour ? spoofed() : s.protonErrorCause ? errorText(s.protonErrorCause) : '';
+	const withCause = (text: string) => [cause, text].filter(Boolean).join(' ');
 	if (p.needKey || code === 'freevpn.proton_need_key' || p.expired) {
 		return {
 			tone: 'error',
 			title: p.expired && p.certExpiresUnix ? m.m_freevpn_proton_key_expired({ date: longDate(p.certExpiresUnix) }) : m.m_freevpn_proton_key_dead(),
-			text: custom ? m.m_freevpn_proton_key_dead_custom() : m.m_freevpn_proton_key_dead_text(),
+			text: withCause(custom ? m.m_freevpn_proton_key_dead_custom() : m.m_freevpn_proton_key_dead_text()),
 			fix: custom ? 'import' : 'rekey',
+			detour,
 		};
 	}
 	const refresh = p.hasSession ? 'refresh' : null;
@@ -100,14 +112,15 @@ export function keyNotice(p: ProtonAccount, s: Pick<FreevpnState, 'protonErrorCo
 		return {
 			tone: 'warn',
 			title: why ? m.m_freevpn_proton_move_failed() : m.m_freevpn_proton_moving(),
-			text: why ? errorText(why) : m.m_freevpn_proton_moving_text(),
+			text: why ? withCause(errorText(why)) : m.m_freevpn_proton_moving_text(),
 			fix: why ? refresh : null,
+			detour: detour && why !== undefined,
 		};
 	}
 	if (code === 'freevpn.proton_renew_failed') {
-		return { tone: 'warn', title: m.m_freevpn_err_proton_renew_failed(), text: m.m_freevpn_proton_renew_text({ date: longDate(p.certExpiresUnix) }), fix: refresh };
+		return { tone: 'warn', title: m.m_freevpn_err_proton_renew_failed(), text: withCause(m.m_freevpn_proton_renew_text({ date: longDate(p.certExpiresUnix) })), fix: refresh, detour };
 	}
-	if (code) return { tone: 'warn', title: errorText(code), text: '', fix: refresh };
-	if (p.servers.length === 0) return { tone: 'warn', title: m.m_freevpn_proton_no_servers(), text: '', fix: custom ? 'import' : refresh };
+	if (code) return { tone: 'warn', title: errorText(code), text: cause, fix: refresh, detour };
+	if (p.servers.length === 0) return { tone: 'warn', title: m.m_freevpn_proton_no_servers(), text: '', fix: custom ? 'import' : refresh, detour };
 	return null;
 }

@@ -5,7 +5,7 @@
 	import { Button, Checkbox, Dropdown } from '$lib/components/ui';
 	import type { ScanRoute } from './api';
 	import { apiErrorMessage } from './errors';
-	import { detour, pathMatters } from './proton';
+	import { detour, pathMatters, tunnelRoute } from './proton';
 	import { viaOptions } from './scanVia';
 	import StateBox from './StateBox.svelte';
 
@@ -28,18 +28,33 @@
 	let agreed = $state(false);
 	/** Выбор человека; нет — подсказанный. */
 	let picked = $state<string | null>(null);
+	/** Каким путём шёл последний вход; нет — сохранённым. */
+	let sent = $state<string | null>(null);
 
 	const code = $derived(error instanceof ApiError ? error.code : '');
 	const spoofed = $derived(code === 'freevpn.proton_spoofed');
-	const via = $derived(picked ?? (spoofed ? detour(routes) || route : route));
+	const tried = $derived(sent ?? route);
+	/** Туннель, который подмену не обошёл. */
+	const failed = $derived(spoofed ? tunnelRoute(routes, tried) : undefined);
+	const via = $derived(picked ?? (spoofed ? detour(routes, tried) || tried : tried));
 	const noTunnels = $derived(spoofed && !routes.some((r) => r.kind !== 'wan'));
+
+	function retry(): void {
+		// Дело не в пути — тем же и повторить.
+		if (!pathMatters(code)) return onlogin(sent ?? undefined);
+		sent = via;
+		picked = null;
+		onlogin(via);
+	}
 </script>
 
 {#if error}
 	<StateBox>
 		<div class="text" role="alert">
 			<b>{m.m_freevpn_proton_login_failed()}</b>
-			<div class="why">{spoofed ? m.m_freevpn_proton_spoofed_text() : apiErrorMessage(error)}</div>
+			<div class="why">
+				{failed ? m.m_freevpn_proton_spoofed_tunnel({ name: failed.label }) : spoofed ? m.m_freevpn_proton_spoofed_text() : apiErrorMessage(error)}
+			</div>
 			{#if noTunnels}<div class="why">{m.m_freevpn_proton_spoofed_no_tunnels()}</div>{/if}
 		</div>
 		{#if pathMatters(code)}
@@ -54,7 +69,7 @@
 				/>
 			</div>
 		{/if}
-		<Button variant="primary" size="md" {loading} disabled={busy} onclick={() => onlogin(pathMatters(code) ? via : undefined)}>
+		<Button variant="primary" size="md" {loading} disabled={busy} onclick={retry}>
 			{m.common_retry()}
 		</Button>
 		<Button variant="link" disabled={busy} onclick={onimport}>{m.m_freevpn_proton_import_open()}</Button>
