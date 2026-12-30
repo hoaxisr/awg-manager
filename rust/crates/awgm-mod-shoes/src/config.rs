@@ -9,6 +9,7 @@ mod conditions;
 mod dns;
 mod groups;
 mod hosts;
+mod judge;
 mod proxy;
 mod refusal;
 mod render;
@@ -277,6 +278,7 @@ pub(crate) mod tests {
     mod fake_dns;
     mod groups;
     mod harness;
+    mod judge;
     mod proxies;
     mod refusals;
     mod render_file;
