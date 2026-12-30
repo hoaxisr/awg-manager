@@ -72,7 +72,13 @@ refused() { # $1 = имя, $2 = образец отказа, дальше — п
     grep -q -- "$want" "$LOG" || fail "$what: нет '$want' в: $(cat "$LOG")"
 }
 resum() { sha256sum -- $(ls | grep -vx SHA256SUMS) >"$T/sums" && cp "$T/sums" SHA256SUMS; }
-flip() { printf '\xff' | dd of="$1" bs=1 seek=20 conv=notrunc status=none; resum; }
+# Байт заменяется своей инверсией: постоянное значение могло уже стоять в архиве.
+flip() {
+    local byte
+    byte=$(od -An -tu1 -j20 -N1 "$1")
+    printf "\\x$(printf %02x $((byte ^ 255)))" | dd of="$1" bs=1 seek=20 conv=notrunc status=none
+    resum
+}
 refused "байт архива" 'shoes-mips.tar.zst: sha256 differs' flip shoes-mips.tar.zst
 grow() { echo x >>"$1"; resum; }
 refused "размер" 'firc-mipsel.tar.zst: size differs' grow firc-mipsel.tar.zst
