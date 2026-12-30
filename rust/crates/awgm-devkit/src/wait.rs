@@ -53,6 +53,14 @@ pub fn exit_within(mut child: Child, bound: Duration) -> ExitStatus {
     }
 }
 
+/// Ждёт того, что наступит само. Копию слушателя, уже закрытого тестом, держит процесс, который запускает
+/// параллельный тест, — до своего `exec`. Ожидание занимает поток: задачи теста за это время не идут.
+/// Попыток меньше, чем мест в очереди `listen`.
+#[track_caller]
+pub fn by_itself(mut ok: impl FnMut() -> bool) {
+    assert!((0..100).any(|_| ok() || { thread::sleep(Duration::from_millis(50)); false }), "само не наступило");
+}
+
 /// Процесс `pid` подобран: и зомби от него не осталось.
 pub fn assert_reaped(pid: u32) {
     assert!(!Path::new(&format!("/proc/{pid}")).exists(), "процесс {pid} не подобран");
