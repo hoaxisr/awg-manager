@@ -1489,21 +1489,24 @@ tunnel interfaces that already exist, and never passes through the module itself
   rewritten to one the module listens on at that same address. LAN addresses are the IPv4 addresses of the `Bridge`
   interfaces in `GET /ndms/interfaces`. The rules live in the chain `AWGM_SHOES_DNS` of `nat`, entered from the first
   line of `PREROUTING`. A client needs no DNS setting. Not covered: a device that asks another resolver, DNS over TLS
-  or HTTPS, queries over IPv6, the router's own queries.
+  or HTTPS, queries over IPv6, the router's own queries. A bridge whose address is `0.0.0.0` has none.
 
 - **B93 - shoes judges every name, the router answers what no rule names.** Source: R106. The module passes the query
   to shoes on `judge.sock`: a group whose resolver is the router at `127.0.0.1:53`, with the rewrites of the model and a
   Fake DNS pool nobody routes, `240.0.0.0/8` and, when the model has an IPv6 pool, `100::/64`. An answer from that pool
   means a rule names the query: the module asks `fake.sock`, which shares the pool of the TUN, and sends that answer.
-  Any other answer is sent as it is. An address of the judging pool is never sent. `ANY` is answered `NOTIMP`. Nothing
-  is cached. A range, a rewrite or a resolver of the model inside the judging pools is refused.
+  Any other answer is sent as it is. An address of the judging pool is never sent. Nothing is cached. A range, a
+  rewrite or a resolver of the model inside the judging pools is refused.
+  shoes hands some queries to its resolver without looking at the rules, and the answer would be the real address. The
+  module answers these `NOTIMP` itself: `ANY`, a class other than `IN`, a query with `TC`, with a non-zero RCODE (that
+  of EDNS too), or with any record besides the question and `OPT`.
 
 - **B94 - The rules outlive a restart of shoes.** Source: R106, B12. They are set when shoes is ready for the first
   time (B58) with Fake DNS on, and stay through a crash and its restart (B12), a reload and a stop-and-start of B10.
   While shoes does not answer, a query waits for it to be ready, no longer than 6 s, then is answered `SERVFAIL`; no
-  real address is given meanwhile. The rules are removed when shoes is stopped for good or on request, on disable, when
-  Fake DNS goes off, when the module ends, and by the uninstall hook: then the router answers. A start of the module
-  removes what an earlier run left, before anything else.
+  real address is given meanwhile. Once shoes is stopped for good nobody waits. The rules are removed when shoes is
+  stopped for good or on request, on disable, when Fake DNS goes off, when the module ends, and by the uninstall hook:
+  then the router answers. A start of the module removes what an earlier run left, before anything else.
 
 - **B95 - Addresses follow the router.** Source: R106. On every `iface.changed`, whatever the interface (B91 is about
   exits), the list is read again: new sockets and lines first, then the old ones go. A read that fails keeps what stands
@@ -1517,8 +1520,13 @@ tunnel interfaces that already exist, and never passes through the module itself
 
 - **B97 - Limits.** Source: R106. 64 queries at work and 32 TCP clients; at the limit the module stops reading and the
   kernel queues or drops. A UDP answer larger than the client's EDNS size (512 without it, 1232 at most) is sent
-  truncated with `TC`. A TCP client silent for 10 s is closed. A packet shorter than a header, or a response, is
-  dropped.
+  truncated with `TC`. A TCP client silent for 10 s is closed: that is the time for a whole query, however slowly it
+  comes, and for taking an answer. While all 32 places are taken, a client is closed as soon as it has no further query
+  waiting, so that nobody keeps a place for nothing.
+  One address has 48 of the 64 queries and 16 of the 32 clients at most. Above that a UDP query is dropped, a client is
+  closed as it comes, and one that asks over TCP is closed. An answer that cannot be sent over UDP at once is dropped.
+  That a limit was reached is one line in the log for as long as the proxy lives. shoes closes the connection on a query it cannot read: when it does so twice in a row, the answer
+  is `SERVFAIL` at once, not after the wait of B94. A packet shorter than a header, or a response, is dropped.
 
 - **B98 - What the state says and what is not there.** Source: R106. `dnsRedirect`:
   `{"active": bool, "addresses": [..], "reason"?}`, `reason` one of `off`, `no_fake_dns`, `not_running`, `no_iptables`,

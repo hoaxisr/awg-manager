@@ -11,8 +11,8 @@ fn rci_only_transport_connects_to_79() {
     let (mut found, mut saw_transport, mut saw_scgi) = (Vec::new(), false, false);
     for (rel, code) in crate::testutil::prod_sources() {
         for needle in ["TcpStream", "hyper::client", "LOCALHOST, 79)", "\"http://", "ndm.scgi.socket", "UnixStream::connect", "awgm_net::"] {
-            // `wgnl` — netlink к ядру Linux, TCP не открывает.
-            if !code.replace("awgm_net::wgnl", "").contains(needle) {
+            // `wgnl` — netlink к ядру Linux, `accept` и `sockopt` — приём: TCP не открывают.
+            if !code.replace("awgm_net::wgnl", "").replace("awgm_net::{accept, sockopt}", "").contains(needle) {
                 continue;
             }
             match (rel.as_str(), needle) {
@@ -26,7 +26,7 @@ fn rci_only_transport_connects_to_79() {
                 // Прокси `/api/m/*` — сокет модуля, не RCI.
                 ("module/proxy.rs", "UnixStream::connect" | "hyper::client") => {}
                 // Принятые соединения панели и входа.
-                ("module/proxy.rs" | "conn.rs" | "sys/accept.rs", "TcpStream") if !code.contains("TcpStream::connect") => {}
+                ("module/proxy.rs" | "conn.rs", "TcpStream") if !code.contains("TcpStream::connect") => {}
                 // Вход — цели модулей: сокет или порт из их заявок, не RCI.
                 ("ingress.rs", "UnixStream::connect" | "hyper::client" | "TcpStream") => {}
                 // Проба туннеля — всегда из его интерфейса: до RCI на loopback ей не дойти.
