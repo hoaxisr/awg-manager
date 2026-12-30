@@ -7,9 +7,21 @@ fn released(x: &Mx, name: &str) -> usize {
     std::fs::read_to_string(x.d.join(name).join("released")).map_or(0, |s| s.lines().count())
 }
 
-/// Модуль, объявивший `release` в манифесте.
+/// `release` в счётчик запусков не идёт: строка в `released`, затем `release.sh` из каталога
+/// модуля, если он есть, и выход 0.
+const ON_RELEASE: &str = r#"if [ "$1" = release ]; then
+echo release >> "$AWGM_MODULE_DIR/released"
+[ -f "$AWGM_MODULE_DIR/release.sh" ] && . "$AWGM_MODULE_DIR/release.sh"
+exit 0
+fi"#;
+
+/// `module`, объявивший `release` в манифесте и отвечающий на него.
 fn rel(d: &Path, name: &str, body: &str) -> Installed {
-    edit(module(d, name, body), |m| m.release = true)
+    let m = module(d, name, body);
+    let run = m.dir.join("run.sh");
+    let text = std::fs::read_to_string(&run).unwrap().replacen('\n', &format!("\n{ON_RELEASE}\n"), 1);
+    executable(&run, &text);
+    edit(m, |m| m.release = true)
 }
 
 /// Стенд с одним таким `hello`.
@@ -257,7 +269,7 @@ async fn release_that_cannot_start_is_logged() {
 // Мутация: не смотреть на поле → красный.
 #[tokio::test]
 async fn module_without_release_field_is_not_called() {
-    let mut x = mx(|d| vec![module(d, "hello", "exit 78")]).await;
+    let mut x = mx(|d| vec![edit(rel(d, "hello", "exit 78"), |m| m.release = false)]).await;
     x.expect("hello", Starting).await;
     x.expect("hello", Failed).await;
     x.m.sync().await;

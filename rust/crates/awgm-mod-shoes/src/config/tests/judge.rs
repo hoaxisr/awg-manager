@@ -14,7 +14,8 @@ fn b93_groups_and_sockets_without_ipv6() {
         ipv6_range: None,
         state_file: PathBuf::from("/run/x/fake-ip.json"),
     });
-    let expected = r#"
+    let expected = concat!(
+        r#"
 - dns_group: awgm-dns
   dns_servers: ["udp://192.168.1.1"]
   hosts:
@@ -38,26 +39,9 @@ fn b93_groups_and_sockets_without_ipv6() {
     https_records: suppress
     only_rule_source_group: awgm-fake
 
-- path: "/run/x/judge.sock"
-  protocol: {type: portforward, targets: "192.0.2.1:53"}
-  dns: {servers: awgm-judge}
-  rules: allow-all-direct
-
-- path: "/run/x/fake.sock"
-  protocol: {type: portforward, targets: "192.0.2.1:53"}
-  dns: {servers: awgm-dns}
-  rules: allow-all-direct
-
-- device_name: "opkgtun0"
-  name: awgm.tun
-  external_configuration: true
-  mtu: 1500
-  udp_idle_timeout_secs: 300
-  sniff: true
-  dns_hijack: true
-  dns: {servers: awgm-dns}
-  rules:
-"#;
+"#,
+        sockets_and_tun!()
+    );
     let yaml = render(&config).expect("renders");
     assert!(yaml.contains(expected), "{yaml}");
 }

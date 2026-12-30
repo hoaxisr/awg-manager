@@ -34,7 +34,8 @@ fn b13_b18_minimal_file() {
 // B14-B17: the whole model in one file, byte for byte.
 #[test]
 fn b14_b17_full_file() {
-    let expected = r#"- global_settings:
+    let expected = concat!(
+        r#"- global_settings:
     dns_https_records: suppress
 
 - clash_api_path: "/run/x/clash.sock"
@@ -104,26 +105,9 @@ fn b14_b17_full_file() {
     https_records: suppress
     only_rule_source_group: awgm-fake
 
-- path: "/run/x/judge.sock"
-  protocol: {type: portforward, targets: "192.0.2.1:53"}
-  dns: {servers: awgm-judge}
-  rules: allow-all-direct
-
-- path: "/run/x/fake.sock"
-  protocol: {type: portforward, targets: "192.0.2.1:53"}
-  dns: {servers: awgm-dns}
-  rules: allow-all-direct
-
-- device_name: "opkgtun0"
-  name: awgm.tun
-  external_configuration: true
-  mtu: 1500
-  udp_idle_timeout_secs: 300
-  sniff: true
-  dns_hijack: true
-  dns: {servers: awgm-dns}
-  rules:
-    - conditions: {ip_cidr: ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "127.0.0.0/8", "169.254.0.0/16", "224.0.0.0/4", "0.0.0.0/32", "fc00::/7", "::1/128", "fe80::/10", "ff00::/8", "::/128"]}
+"#,
+        sockets_and_tun!(),
+        r#"    - conditions: {ip_cidr: ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "127.0.0.0/8", "169.254.0.0/16", "224.0.0.0/4", "0.0.0.0/32", "fc00::/7", "::1/128", "fe80::/10", "ff00::/8", "::/128"]}
       client_chain: {protocol: {type: direct}}
       no_resolve: true
     - conditions: {protocol: quic}
@@ -137,7 +121,8 @@ fn b14_b17_full_file() {
       client_chain: "via.t-work"
     - conditions: {any_destination: true}
       client_chain: {protocol: {type: direct}}
-"#;
+"#
+    );
     let mut config = full(Path::new("/run/x"));
     config.dns.suppress_https = true;
     config.groups = vec![group("spare", GroupKind::Fallback, &["t-work", "t-7f3k2q"])];

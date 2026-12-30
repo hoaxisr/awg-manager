@@ -425,16 +425,10 @@ while :; do sleep 1000 & wait; done"#;
     }
 
     /// Модуль-скрипт `<d>/<name>/run.sh`: первая строка — запись в счётчик запусков `count`;
-    /// в каталоге FIFO `up` (скрипт → тест) и `cmd` (тест → скрипт). `release` (зовётся только у
-    /// модуля с полем `release`) в счётчик не идёт: строка в `released`, затем `release.sh` из того же каталога, если он есть, и выход 0.
+    /// в каталоге FIFO `up` (скрипт → тест) и `cmd` (тест → скрипт).
     pub(crate) fn module(d: &Path, name: &str, body: &str) -> Installed {
         let dir = d.join(name);
-        let release = r#"if [ "$1" = release ]; then
-echo release >> "$AWGM_MODULE_DIR/released"
-[ -f "$AWGM_MODULE_DIR/release.sh" ] && . "$AWGM_MODULE_DIR/release.sh"
-exit 0
-fi"#;
-        executable(&dir.join("run.sh"), &format!("#!/bin/sh\n{release}\necho run >> \"$AWGM_MODULE_DIR/count\"\n{body}\n"));
+        executable(&dir.join("run.sh"), &format!("#!/bin/sh\necho run >> \"$AWGM_MODULE_DIR/count\"\n{body}\n"));
         fifo(&dir.join("up"));
         fifo(&dir.join("cmd"));
         let mut m = crate::grant::manifest(&[]);
