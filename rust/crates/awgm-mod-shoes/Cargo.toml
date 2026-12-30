@@ -9,7 +9,7 @@ workspace = true
 [dependencies]
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
 awgm-net = { path = "../awgm-net" }
-awgm-proto = { path = "../awgm-proto", features = ["start", "client"] }
+awgm-proto = { path = "../awgm-proto", features = ["start", "client", "child"] }
 awgm-store = { path = "../awgm-store" }
 base64 = "0.22"
 blake3 = { version = "1", default-features = false, features = ["pure"] }

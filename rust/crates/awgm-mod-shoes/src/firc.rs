@@ -8,9 +8,8 @@ use std::path::PathBuf;
 use std::process::{Command, ExitStatus, Stdio};
 use std::thread;
 
+use awgm_proto::child::for_each_line;
 use awgm_proto::log;
-
-use crate::lines::for_each_line;
 
 /// The name of FIRC for the user, as in `exclusive.locks` of the manifest.
 pub const TITLE: &str = "FIRC";
