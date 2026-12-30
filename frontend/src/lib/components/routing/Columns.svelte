@@ -15,16 +15,17 @@
 </script>
 
 <fieldset {disabled}>
-	<div>{@render main()}</div>
-	<div>{@render side()}</div>
+	<div class="columns" class:sticky={below}>
+		<div>{@render main()}</div>
+		<div>{@render side()}</div>
+	</div>
 	{#if below}<div class="below">{@render below()}</div>{/if}
 </fieldset>
 
 <style>
 	fieldset {
 		display: grid;
-		grid-template-columns: minmax(0, 1.75fr) minmax(280px, 1fr);
-		align-items: start;
+		grid-template-columns: minmax(0, 1fr);
 		gap: 12px;
 		min-width: 0;
 		margin: 0;
@@ -38,22 +39,22 @@
 		min-width: 0;
 	}
 
-	/* Рядом с длинным списком короткая боковая колонка остаётся на виду. */
-	div:has(+ .below) {
+	.columns {
+		grid-template-columns: minmax(0, 1.75fr) minmax(280px, 1fr);
+		align-items: start;
+	}
+
+	/* Рядом с длинным списком короткая боковая колонка остаётся на виду. Липкая держится в пределах своей сетки, поэтому `below` — вне её. */
+	.sticky > div:last-child {
 		position: sticky;
 		top: calc(var(--app-header-height) + 12px);
 	}
 
 	.below {
-		grid-column: 1 / -1;
 		grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
 	}
 
 	@media (max-width: 760px) {
-		fieldset {
-			grid-template-columns: minmax(0, 1fr);
-		}
-
 		/* Колонки растворяются: длинный список узлов — после настроек, а не над ними. */
 		div {
 			display: contents;
