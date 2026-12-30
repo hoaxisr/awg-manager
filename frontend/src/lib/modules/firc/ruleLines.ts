@@ -4,7 +4,7 @@ import { newId } from './groupEdit';
 import type { Rule, RuleType } from './groupTypes';
 import { readRule } from './ruleInput';
 import { isSubnet } from './ruleWords';
-import { kindOf, type Kind } from './targetChoice';
+import { kindOf, takesDscp, type Kind } from './targetChoice';
 
 export interface RuleLine {
 	/** Как вставили. */
@@ -30,6 +30,12 @@ function typeOf(text: string): RuleType {
 const siteOf = (text: string) => /^(?:[a-z][a-z0-9+.-]*:\/\/)?(?:[^/@\s]*@)?([^/:?#\s]+)(?::\d+)?(?=[/?#:]|$)/i.exec(text)?.[1];
 
 function read(text: string, kind: Kind): Omit<RuleLine, 'line'> {
+	const mark = /^dscp:(.*)$/i.exec(text)?.[1];
+	if (mark !== undefined) {
+		if (!takesDscp(kind)) return { rule: null, problem: m.m_firc_line_dscp() };
+		const rule = readRule('dscp', mark);
+		return rule ? { rule: { id: newId(), type: 'dscp', rule, enable: true } } : { rule: null, problem: m.m_firc_rule_bad_dscp() };
+	}
 	const type = typeOf(text);
 	if ((kind === 'dns' || kind === 'hosts') && isSubnet(type)) return { rule: null, problem: m.m_firc_line_subnet() };
 	let value = readRule(type, text);
