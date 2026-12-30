@@ -46,9 +46,3 @@ export function targetNote(t: TargetView, live: boolean): string {
 	if (live && now.use === 'failed') return m.m_shoes_tunnel_failed_sites();
 	return note ?? (live ? delayText(now.delayMs) : '');
 }
-
-export function emptyText(fallback: TargetView): string {
-	if (fallback.kind === 'direct') return m.m_shoes_rules_empty();
-	if (fallback.kind === 'block') return m.m_shoes_rules_empty_blocked();
-	return m.m_shoes_rules_empty_via({ name: targetText(fallback) });
-}

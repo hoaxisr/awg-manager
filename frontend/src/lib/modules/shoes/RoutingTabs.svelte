@@ -1,6 +1,5 @@
 <!-- Закладки страницы: правила, группы, списки и настройки одного черновика. -->
 <script lang="ts" module>
-	import type { Target } from './api';
 	import type { Place } from './model';
 
 	export type Section = Exclude<Place['section'], 'model'>;
@@ -21,7 +20,7 @@
 	import RulesTable from './RulesTable.svelte';
 	import SettingsSection from './SettingsSection.svelte';
 	import type { ShoesPage } from './state.svelte';
-	import { mode, ruleRow, targetView, warnings } from './view';
+	import { mode, ruleRow, warnings } from './view';
 	import { PROBLEMS } from './words';
 
 	interface Props {
@@ -72,8 +71,6 @@
 		}),
 	);
 
-	const setFallback = (fallback: Target) => page.edit({ ...draft, model: { ...model, fallback } });
-
 	const view = $derived([page.state, page.nodes, page.tunnels] as const);
 	const unrouted = $derived(page.state && page.noted ? warnings(page.state, page.noted).unroutedByRow : new Map<number, never>());
 </script>
@@ -84,18 +81,13 @@
 	<RulesTable
 		{draft}
 		rows={model.rules.map((r) => ruleRow(r, model, ...view))}
-		fallback={targetView(model.fallback, model, ...view)}
-		state={page.state}
-		tunnels={page.tunnels}
 		live={page.state !== null && mode(page.state) === 'on'}
 		{unrouted}
 		{listTitle}
-		error={refused?.section === 'rules' ? { row: refused.index ?? null, text: refusal } : null}
+		error={errorIn('rules')}
 		focus={last}
 		onmove={(i, to) => page.edit(moveRule(draft, i, to))}
 		onopen={onrule}
-		onfallback={setFallback}
-		onnewgroup={() => onedit({ kind: 'group', tag: null, added: (group) => setFallback({ group }) })}
 	/>
 {:else if tab === 'groups'}
 	<GroupsSection

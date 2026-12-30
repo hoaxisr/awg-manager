@@ -36,7 +36,7 @@ import One from '../../../../routes/(m-shoes)/engine/shoes/proxy/[id]/+page.svel
 const ON = shoesState();
 const OFF = shoesState({ running: false, ready: false, right: { held: false, holder: null, lock: null, error: null } });
 const NODES = [node('nl', { name: '🇳🇱 NL-1' }), node('de', { name: '🇩🇪 DE-1' })];
-const BUSY = proxy({ nodes: NODES, chosen: 'nl', usedIn: { rules: [0], groups: [], fallback: false } });
+const BUSY = proxy({ nodes: NODES, chosen: 'nl', usedIn: { rules: [0], groups: [] } });
 let saved = proxy({ nodes: NODES, chosen: 'nl' });
 const answer = () => ({
 	tunnels: [],

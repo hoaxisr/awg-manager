@@ -205,9 +205,9 @@ export function listUsers(m: Model, tag: string): number[] {
 	return indexes(m.rules, (r) => r.ruleSets.includes(tag));
 }
 
-export function groupUsers(m: Model, tag: string): { rules: number[]; fallback: boolean } {
+export function groupUsers(m: Model, tag: string): { rules: number[] } {
 	const uses = (t: Target) => typeof t === 'object' && 'group' in t && t.group === tag;
-	return { rules: indexes(m.rules, (r) => uses(r.target)), fallback: uses(m.fallback) };
+	return { rules: indexes(m.rules, (r) => uses(r.target)) };
 }
 
 /** Снимает список с правил; правило, оставшееся без условий, удаляется. `removedRules` — номера в `d`. */
@@ -224,8 +224,7 @@ export function removeList(d: Draft, tag: string): { draft: Draft; removedRules:
 
 /** `null`, пока на группу есть ссылки: другое направление выбирает пользователь. */
 export function removeGroup(d: Draft, tag: string): Draft | null {
-	const users = groupUsers(d.model, tag);
-	if (users.rules.length > 0 || users.fallback) return null;
+	if (groupUsers(d.model, tag).rules.length > 0) return null;
 	return patch(d, { groups: d.model.groups.filter((g) => g.tag !== tag) });
 }
 
@@ -337,7 +336,6 @@ export function problems(m: Model): { place: Place; kind: ProblemKind }[] {
 		if (emptyRule(r) && !r.quic) found.push({ place: { section: 'rules', index }, kind: 'emptyRule' });
 		if (noTarget(r.target)) found.push({ place: { section: 'rules', index, field: 'target' }, kind: 'noTarget' });
 	});
-	if (noTarget(m.fallback)) found.push({ place: { section: 'rules', field: 'fallback' }, kind: 'noTarget' });
 	m.groups.forEach((g, index) => {
 		if (g.members.length === 0) found.push({ place: { section: 'groups', index, field: 'members' }, kind: 'noMembers' });
 	});
@@ -378,8 +376,6 @@ export function fieldPlace(field: string | undefined): Place {
 	if (list === 'rewrites') return { section: 'settings', index: Number(index), field: own ? `rewrites.${own}` : 'rewrites' };
 	if (list) return { section: ROWS[list], index: Number(index), ...(own ? { field: own } : {}) };
 	switch (field) {
-		case 'fallback':
-			return { section: 'rules', field };
 		case 'dnsServers':
 		case 'fakeIp.ipv4Range':
 		case 'fakeIp.ipv6Range':

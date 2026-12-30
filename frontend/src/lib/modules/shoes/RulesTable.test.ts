@@ -7,7 +7,7 @@ import { clicksBack, dragRow } from '$lib/test-utils/pointer';
 import { members, model, rule, shoesState } from './fixtures.test-helper';
 import { draftOf, moveRule } from './model';
 import RulesTable from './RulesTable.svelte';
-import { ruleRow, targetView } from './view';
+import { ruleRow } from './view';
 
 const TUNNELS: CoreTunnel[] = [
 	{ id: 't-1', name: 'Хельсинки', enabled: true, state: 'running' },
@@ -33,27 +33,21 @@ const propsOf = (m: Model, live: boolean) => {
 	return {
 		draft: draftOf(m),
 		rows: m.rules.map((r) => ruleRow(r, m, s, NODES, TUNNELS)),
-		fallback: targetView(m.fallback, m, s, NODES, TUNNELS),
 		live,
 	};
 };
 function show(m: Model = M, changes: Record<string, unknown> = {}) {
 	const onmove = vi.fn();
 	const onopen = vi.fn();
-	const onfallback = vi.fn();
 	const props = {
 		...propsOf(m, true),
-		state: shoesState(),
-		tunnels: TUNNELS,
 		unrouted: new Map<number, ShoesState['unrouted']>(),
 		listTitle: (tag: string) => tag,
 		onmove,
 		onopen,
-		onfallback,
-		onnewgroup: vi.fn(),
 		...changes,
 	};
-	return { onmove, onopen, onfallback, ...render(RulesTable, { props }) };
+	return { onmove, onopen, ...render(RulesTable, { props }) };
 }
 const bodyRows = () => screen.getAllByRole('row').slice(1);
 /** Что слышно в «что» и «куда»: стрелка между ними — только на вид. */
@@ -83,7 +77,7 @@ describe('shoes rules table', () => {
 			['youtube.com, googlevideo.com, ytimg.com 3 сайта', 'Куда: Самый быстрый Хельсинки · 42 мс'],
 			['Telegram Список', 'Куда: Франкфурт туннель остановлен, сайты не откроются'],
 			['192.0.2.0/24 Адрес · только QUIC', 'Куда: t-gone туннель удалён'],
-			['Всё остальное', 'Напрямую'],
+			['Всё остальное', 'Куда: Как обычно'],
 		]);
 		// У работающей группы на месте точки — значок.
 		expect(dots()).toEqual(['', 'error', 'error', '']);
@@ -116,27 +110,20 @@ describe('shoes rules table', () => {
 			{ id: 't-1', name: 'Хельсинки', enabled: true, state: 'starting' },
 			{ id: 't-2', name: 'Франкфурт', enabled: true, state: 'error' },
 		];
-		const m = { ...M, fallback: { tunnel: 't-1' } };
 		const s = shoesState({ unavailableTunnels: ['t-1', 't-2'] });
 		const props = {
-			rows: m.rules.map((r) => ruleRow(r, m, s, NODES, tunnels)),
-			fallback: targetView(m.fallback, m, s, NODES, tunnels),
-			state: s,
-			tunnels,
+			rows: M.rules.map((r) => ruleRow(r, M, s, NODES, tunnels)),
 		};
-		const { rerender } = show(m, props);
+		const { rerender } = show(M, props);
 		expect(bodyRows().map((r) => cells(r)[1])).toEqual([
 			'Куда: Самый быстрый Хельсинки · туннель подключается',
 			'Куда: Франкфурт туннель не работает, сайты не откроются',
 			'Куда: t-gone туннель удалён',
-			'Хельсинки (подключается) туннель подключается, сайты пока не откроются',
+			'Куда: Как обычно',
 		]);
-		expect(dots()).toEqual(['warning', 'error', 'error', 'warning']);
-		await fireEvent.click(screen.getByRole('button', { name: 'Всё остальное: Хельсинки (подключается)' }));
-		expect(screen.getByRole('option', { name: 'Франкфурт (не работает)' })).toBeInTheDocument();
+		expect(dots()).toEqual(['warning', 'error', 'error', '']);
 		await rerender({ live: false });
 		expect(cells(bodyRows()[1])[1]).toBe('Куда: Франкфурт туннель не работает');
-		expect(cells(bodyRows()[3])[1]).toBe('Хельсинки (подключается) туннель подключается');
 	});
 
 	it('with routing off nothing is said of the present', () => {
@@ -207,46 +194,27 @@ describe('shoes rules table', () => {
 	});
 
 	it('a refused rule is marked at its row', () => {
-		show(M, { error: { row: 1, text: 'Здесь есть неверный адрес' } });
+		show(M, { error: { index: 1, text: 'Здесь есть неверный адрес' } });
 		expect(bodyRows().map((r) => r.textContent!.includes('Здесь есть неверный адрес'))).toEqual([false, true, false, false]);
 	});
 
-	it('everything else takes any direction; stopped and deleted tunnels are told', async () => {
-		const m = { ...M, fallback: { tunnel: 't-gone' } };
-		const { onfallback } = show(m, propsOf(m, true));
-		await fireEvent.click(screen.getByRole('button', { name: 'Всё остальное: t-gone (удалён)' }));
-		expect(screen.getAllByRole('option').map((o) => o.textContent!.trim())).toEqual([
-			'Напрямую',
-			'Заблокировать',
-			'Самый быстрый',
-			'Новая группа… Несколько туннелей: самый быстрый или запасной',
-			'Хельсинки',
-			'Франкфурт (остановлен)',
-			't-gone (удалён)',
-		]);
-		await fireEvent.click(screen.getByRole('option', { name: 'Франкфурт (остановлен)' }));
-		expect(onfallback.mock.calls).toEqual([[{ tunnel: 't-2' }]]);
+	// Мутации: в строке оставлен выбор, ссылка или подпись; без правил строки нет; текст не «Как обычно» → красный.
+	it('everything else goes as usual, with rules and without: there is nothing to press', () => {
+		for (const m of [M, model()]) {
+			show(m, propsOf(m, true));
+			const last = bodyRows().at(-1)!;
+			expect(cells(last)).toEqual(['Всё остальное', 'Куда: Как обычно']);
+			expect(last.querySelector('button, a, input, select, summary, [tabindex], [role="button"], small, .dot')).toBeNull();
+			expect(last.querySelector('.where [data-icon]')).toBeNull();
+			cleanup();
+		}
 	});
 
-	it('without the list of tunnels the ones already in the settings can be chosen', async () => {
-		show(M, { tunnels: null });
-		await fireEvent.click(screen.getByRole('button', { name: 'Всё остальное: Напрямую' }));
-		const names = screen.getAllByRole('option').map((o) => o.textContent!.trim());
-		expect(names).toEqual(['Напрямую', 'Заблокировать', 'Самый быстрый', 'Новая группа… Несколько туннелей: самый быстрый или запасной', 't-2', 't-gone', 't-1']);
-	});
-
-	it('without rules it says where the traffic goes, lets it be changed and offers to add one', async () => {
-		const { onopen, onfallback } = show(model(), propsOf(model(), true));
+	it('without rules it says where the traffic goes and offers to add one', async () => {
+		const { onopen } = show(model(), propsOf(model(), true));
 		expect(screen.getByText('Правил пока нет: весь трафик идёт напрямую.')).toBeInTheDocument();
-		expect(bodyRows().map(cells)).toEqual([['Всё остальное', 'Напрямую']]);
-		await fireEvent.click(screen.getByRole('button', { name: 'Всё остальное: Напрямую' }));
-		await fireEvent.click(screen.getByRole('option', { name: 'Заблокировать' }));
-		expect(onfallback.mock.calls).toEqual([['block']]);
+		expect(bodyRows()).toHaveLength(1);
 		await fireEvent.click(screen.getByRole('button', { name: 'Добавить правило' }));
 		expect(onopen.mock.calls).toEqual([['new']]);
-		cleanup();
-		const m = model({ groups: M.groups, fallback: { group: 'g' } });
-		show(m, propsOf(m, true));
-		expect(screen.getByText('Правил пока нет: весь трафик идёт через «Самый быстрый».')).toBeInTheDocument();
 	});
 });

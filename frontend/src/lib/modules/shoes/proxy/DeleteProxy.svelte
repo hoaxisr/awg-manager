@@ -17,7 +17,7 @@
 
 	let { proxy, model, onremove, onclose }: Props = $props();
 
-	const used = $derived(!!proxy && (proxy.usedIn.rules.length > 0 || proxy.usedIn.groups.length > 0 || proxy.usedIn.fallback));
+	const used = $derived(!!proxy && (proxy.usedIn.rules.length > 0 || proxy.usedIn.groups.length > 0));
 </script>
 
 <ConfirmModal

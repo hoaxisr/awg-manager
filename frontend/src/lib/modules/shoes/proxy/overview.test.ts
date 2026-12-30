@@ -41,7 +41,7 @@ async function open(list = [proxy({ nodes: NODES, chosen: 'nl', sources: [sub] }
 
 beforeEach(() => {
 	h.getNodes.mockResolvedValue(answer([{ key: 'nl', delayMs: 61 }, { key: 'de', delayMs: null }]));
-	h.getModel.mockResolvedValue({ rules: [], groups: [], fallback: null });
+	h.getModel.mockResolvedValue({ rules: [], groups: [] });
 	h.listTunnels.mockResolvedValue([]);
 	h.updateProxy.mockResolvedValue(undefined);
 });

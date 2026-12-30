@@ -26,8 +26,8 @@
 		tail?: Snippet<[RouteRow<K>]>;
 		/** Под подписью названия. */
 		extra?: Snippet<[RouteRow<K>]>;
-		/** Последняя строка — для всего, что не подошло: места не меняет, направление выбирают в ней самой. */
-		rest?: { icons: string[]; title: string; target: Omit<RouteTarget, 'title'>; choice: Snippet };
+		/** Последняя строка — для всего, что не подошло: места не меняет, нажать в ней нечего. */
+		rest?: { icons: string[]; title: string; text: string };
 	}
 
 	let { rows, words, pick, readonly = false, onopen, onmove, tail, extra, rest }: Props = $props();
@@ -119,7 +119,8 @@
 				<td class="n"></td>
 				<td class="what"><div class="cell"><IconStack names={rest.icons} />{rest.title}</div></td>
 				<td class="where" colspan={1 + Number(onmove !== undefined) + Number(tail !== undefined)}>
-					{@render where(rest.target, rest.choice)}
+					{#snippet title()}<span class="sr-only">{words.where}:</span> {rest.text}{/snippet}
+					{@render where({}, title)}
 				</td>
 			</tr>
 		{/if}

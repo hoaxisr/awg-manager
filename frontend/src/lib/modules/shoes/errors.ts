@@ -50,7 +50,6 @@ const SILENT = ['shoes.enable_cancelled', 'shoes.not_selectable', 'auth_required
 const FIELDS: Record<string, () => string> = {
 	'rules.': m.m_shoes_field_rule_empty,
 	'rules.target': m.m_shoes_field_target,
-	'rules.fallback': m.m_shoes_field_target,
 	'rules.domains': m.m_shoes_field_sites,
 	'rules.domainSuffixes': m.m_shoes_field_sites,
 	'rules.ipCidrs': m.m_shoes_field_nets,
