@@ -77,17 +77,28 @@ pub fn nat(i: &OwnedIface) -> Value {
     json!({"ip": {"nat": {"interface": i.id()}}})
 }
 
+pub fn no_nat(i: &OwnedIface) -> Value {
+    json!({"ip": {"nat": [{"no": true, "interface": i.id()}]}})
+}
+
+/// Подмена источника только на выходе `to`.
+pub fn static_nat(i: &OwnedIface, to: &str) -> Value {
+    json!({"ip": {"static": {"interface": i.id(), "to-interface": to}}})
+}
+
+pub fn no_static_nat(i: &OwnedIface, to: &str) -> Value {
+    json!({"ip": {"static": [{"no": true, "interface": i.id(), "to-interface": to}]}})
+}
+
 /// Снятие привязок, стоящих у интерфейса (B16а). Только стоящих: повтор снятия `ip static` прошивка
 /// отвергает.
 pub fn unbind(i: &OwnedIface, bound: &Egress) -> Vec<Value> {
-    let id = i.id();
-    let mut all: Vec<Value> =
-        bound.r#static.iter().map(|to| json!({"ip": {"static": [{"no": true, "interface": id, "to-interface": to}]}})).collect();
+    let mut all: Vec<Value> = bound.r#static.iter().map(|to| no_static_nat(i, to)).collect();
     if bound.nat {
-        all.push(json!({"ip": {"nat": [{"no": true, "interface": id}]}}));
+        all.push(no_nat(i));
     }
     if bound.policy.is_some() {
-        all.push(json!({"ip": {"hotspot": {"policy": {"no": true, "interface": id}}}}));
+        all.push(json!({"ip": {"hotspot": {"policy": {"no": true, "interface": i.id()}}}}));
     }
     all
 }

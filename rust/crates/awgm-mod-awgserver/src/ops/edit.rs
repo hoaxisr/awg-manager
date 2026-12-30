@@ -11,14 +11,14 @@ use awgm_proto::tunnel::AwgParams;
 use serde::Deserialize;
 use serde_json::json;
 
-use crate::data::{Data, Mode, Server, same};
+use crate::check;
+use crate::data::{Data, Mode, Nat, Server, same};
 use crate::forms::{self, Stands};
+use crate::nat::{self, Shift};
 use crate::occupied::{self, Editing};
 use crate::ops::create::asc_applied;
-use crate::ops::peernets::Broken;
-use crate::ops::{St, Trail, proved, without_secrets};
+use crate::ops::{St, Trail, at, proved, without_secrets};
 use crate::subnet::{free_of, is_host, server_net};
-use crate::check;
 
 /// Все правимые поля; необязательного нет — значит, оно снято.
 #[derive(Deserialize)]
@@ -33,6 +33,7 @@ pub struct Settings {
     #[serde(default)]
     endpoint_host: Option<String>,
     dns: Vec<String>,
+    nat: Nat,
     /// Человек предупреждён, что выданные файлы перестанут работать (B15).
     #[serde(default)]
     reissue: bool,
@@ -50,6 +51,7 @@ impl Settings {
         }
         new.endpoint_host = check::stored_host(self.endpoint_host)?;
         new.dns = check::ips(&self.dns)?;
+        new.nat = self.nat;
         Ok(new)
     }
 }
@@ -69,42 +71,57 @@ pub async fn edit(st: St, id: OwnId, wanted: Settings) -> Result<(), Fail> {
 
     let mut trail = Trail::default();
     let done = async {
-        tell(&st, &data, old, &new, &mut trail).await?;
+        let static_nat = tell(&st, &data, old, &new, &mut trail).await?;
         let new = new.clone();
-        st.record(move |data| data.servers.iter_mut().filter(|s| s.id == new.id).for_each(|s| *s = new.clone())).await
+        st.record(move |data| {
+            if let Some(owned) = data.owned.get_mut(&new.id) {
+                owned.static_nat = static_nat;
+            }
+            data.servers.iter_mut().filter(|s| s.id == new.id).for_each(|s| *s = new.clone());
+        })
+        .await
     };
     if let Err(fail) = done.await {
-        return Err(st.broken(&id, Broken { fail, unsure: trail.touched() }).await);
+        return Err(st.halted(&id, trail, fail).await);
     }
     log::info(format_args!("сервер «{}» ({id}) изменён", new.name));
     st.changed("edited").await;
     Ok(())
 }
 
-/// Разница — роутеру. Чтения и проверки по ним — до первой команды; то, что рвёт связь с клиентами, — последним.
-async fn tell(st: &St, data: &Data, old: &Server, new: &Server, trail: &mut Trail) -> Result<(), Fail> {
-    let (core, was) = (&st.core, Stands::of(old));
-    let basics = was != Stands::of(new);
-    if !basics && old.name == new.name {
-        return Ok(());
+/// Разница — роутеру; ответ — выходы static NAT после неё. Чтения и проверки по ним — до первой команды; то, что
+/// рвёт связь с клиентами, — последним.
+async fn tell(st: &St, data: &Data, old: &Server, new: &Server, trail: &mut Trail) -> Result<Vec<String>, Fail> {
+    let (core, id) = (&st.core, &new.id);
+    let exits = data.owned.get(id).map(|o| o.static_nat.clone()).unwrap_or_default();
+    // Роутера не касаются: адрес для клиентов и DNS действуют на следующие выдачи (B15).
+    if same(&Server { endpoint_host: new.endpoint_host.clone(), dns: new.dns.clone(), ..old.clone() }, new) {
+        return Ok(exits);
     }
     let list = core.ndms_interfaces(true).await?;
-    let own = proved(&list, data, &new.id)?;
+    let own = proved(&list, data, id)?;
     let net = server_net(new.address, new.prefix);
     if net != server_net(old.address, old.prefix) {
-        free_of(net, &occupied::read(core, &list, data, Editing::Server(&new.id)).await?)?;
+        free_of(net, &occupied::read(core, &list, data, Editing::Server(id)).await?)?;
     }
+    let mut shift = Shift { exits, ..Shift::default() };
+    if old.nat != new.nat {
+        nat::reachable(new.nat, &list)?;
+        let bound = core.ndms_egress(own.id()).await.map_err(|e| at("egress", e))?;
+        shift = nat::shift(&own, new.nat, &list, &bound, &st.placed(data, id));
+    }
+
+    trail.nat(core, &shift).await?;
     if old.name != new.name {
         trail.note("name", core.ndms_describe_iface(own.id(), &new.name).await)?;
     }
-    if basics {
-        let sent = trail.write(core, "settings", forms::settings(&own, &was, new)).await;
-        sent.map_err(|e| without_secrets(e, &[&new.asc.header_protection_key]))?;
-        if was.asc != Stands::of(new).asc {
-            asc_applied(core, &own, new, "").await?;
-        }
+    let was = Stands::of(old);
+    let sent = trail.write(core, "settings", forms::settings(&own, &was, new)).await;
+    sent.map_err(|e| without_secrets(e, &[&new.asc.header_protection_key]))?;
+    if was.asc != Stands::of(new).asc {
+        asc_applied(core, &own, new, "").await?;
     }
-    Ok(())
+    Ok(shift.exits)
 }
 
 /// Режим не правится, а адреса клиентов остаются в подсети (B15, B16).

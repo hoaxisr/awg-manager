@@ -12,6 +12,7 @@ mod forms;
 mod keys;
 mod live;
 mod module;
+mod nat;
 mod observe;
 mod occupied;
 mod ops;

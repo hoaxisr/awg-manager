@@ -21,9 +21,14 @@ pub const SERVER: &str = "/api/m/awgserver/servers/s-0a1b2c3d";
 pub const PEERS: &str = "/api/m/awgserver/servers/s-0a1b2c3d/peers";
 pub const ONE: &str = "/api/m/awgserver/servers/s-0a1b2c3d/peers/p-1";
 
+/// Интерфейс, на котором стоит `ip global`.
+pub fn exit_iface(id: &str) -> IfaceOut {
+    IfaceOut { global: true, ..iface(id, "PPPoE", "", "", "") }
+}
+
 /// Тело правки, совпадающей с записью сервера.
 pub fn settings(record: &Value) -> Value {
-    let fields = ["name", "address", "prefix", "port", "mtu", "asc", "dns"];
+    let fields = ["name", "address", "prefix", "port", "mtu", "asc", "dns", "nat"];
     fields.iter().map(|f| ((*f).to_owned(), record[f].clone())).collect::<serde_json::Map<_, _>>().into()
 }
 
