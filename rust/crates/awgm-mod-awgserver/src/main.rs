@@ -1,5 +1,6 @@
 //! Компонент «Сервер AmneziaWG» (BEHAVIOR.md): сервер держит прошивка, модуль — его запись.
 
+mod acl;
 mod api;
 mod ascgen;
 mod check;

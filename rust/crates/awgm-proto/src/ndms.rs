@@ -96,6 +96,9 @@ pub struct Egress {
     pub policy: Option<String>,
 }
 
+/// Пар в наборе `PUT /ndms/interfaces/{id}/acl`.
+pub const ACL_MAX: usize = 64;
+
 /// Пара «откуда — куда» списка доступа интерфейса: IPv4 CIDR без битов узла.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

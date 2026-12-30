@@ -28,7 +28,7 @@ pub fn exit_iface(id: &str) -> IfaceOut {
 
 /// Тело правки, совпадающей с записью сервера.
 pub fn settings(record: &Value) -> Value {
-    let fields = ["name", "address", "prefix", "port", "mtu", "asc", "dns", "nat"];
+    let fields = ["name", "address", "prefix", "port", "mtu", "asc", "dns", "nat", "lanSegments"];
     fields.iter().map(|f| ((*f).to_owned(), record[f].clone())).collect::<serde_json::Map<_, _>>().into()
 }
 
@@ -188,6 +188,11 @@ fn line(r: &Recorded) -> String {
     }
 }
 
+/// Интерфейс, чей набор доступа меняет запрос.
+fn acl_of(path: &str) -> Option<&str> {
+    path.strip_prefix("/ndms/interfaces/")?.strip_suffix("/acl")
+}
+
 impl Stand {
     fn answer(&mut self, r: &Recorded) -> (u16, Value) {
         let line = line(r);
@@ -196,6 +201,9 @@ impl Stand {
                 if status == 504 || status == 502 && !cmd.to_string().contains(part) {
                     self.apply(cmd);
                 }
+            }
+            if let ("PUT", 504, Some(id)) = (r.method.as_str(), status, acl_of(&r.path)) {
+                self.acl.insert(id.to_owned(), r.body.clone());
             }
             let text = format!("отказ: {line}");
             return (status, json!({"code": "ndms_rejected", "message": text, "details": {"cmds": text}}));
@@ -219,11 +227,11 @@ impl Stand {
                 (204, Value::Null)
             }
             "PUT" => {
-                let (id, what) = path.strip_prefix("interfaces/").unwrap().split_once('/').unwrap();
-                if what == "acl" {
+                if let Some(id) = acl_of(&r.path) {
                     self.acl.insert(id.to_owned(), r.body.clone());
                     return (200, r.body.clone());
                 }
+                let id = path.strip_prefix("interfaces/").unwrap().strip_suffix("/description").unwrap();
                 let iface = self.ifaces.iter_mut().find(|i| i.id == id).unwrap();
                 let label = iface.description.split_once(" [").unwrap().1;
                 iface.description = format!("{} [{label}", r.body["description"].as_str().unwrap());

@@ -14,7 +14,8 @@ use serde::Serialize;
 use crate::api::server_id;
 use crate::api::view::{Listed, ServerRow, ServerView};
 use crate::ops::{St, create, delete, edit, toggle};
-use crate::{endpoint, live};
+use crate::owned::prove;
+use crate::{acl, endpoint, live};
 
 /// Интерфейсы для состояний; `?fresh=true` — человек открыл страницу, список читается с роутера заново. Не
 /// прочитан — записи всё равно отдаются (B25).
@@ -57,7 +58,12 @@ pub async fn one(State(st): State<St>, Path(id): Path<String>, RawQuery(query): 
     let host = host(&st, &list, server.endpoint_host.as_deref()).await;
     let endpoint = host.map(|h| endpoint::with_port(&h, server.port));
     let seen = live::read(&st, &server.id, live::unix_now(), None).await;
-    Ok(Json(ServerView::new(&st, &data, &list, server, endpoint, seen)))
+    let mut view = ServerView::new(&st, &data, &list, server, endpoint, seen);
+    if let Some(own) = list.as_ref().ok().and_then(|list| prove(list, &data, &server.id)) {
+        let settings = st.core.ndms_rci(&format!("show/rc/interface/{}", own.id())).await.ok();
+        view.foreign_acl = settings.map(|s| acl::foreign(&own, &s));
+    }
+    Ok(Json(view))
 }
 
 #[derive(Serialize)]

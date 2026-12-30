@@ -3,12 +3,12 @@
 use awgm_proto::error::ErrorBody;
 use awgm_proto::fail::Fail;
 use awgm_proto::ndms::IfaceOut;
-use awgm_proto::net::Net;
 use axum::extract::State;
 use axum::response::Json;
 use serde::Serialize;
 use serde_json::Value;
 
+use crate::acl;
 use crate::data::Mode;
 use crate::endpoint::{resolve, wan};
 use crate::occupied::{Editing, iface_name, occupied};
@@ -70,10 +70,8 @@ pub async fn get(State(st): State<St>) -> Result<Json<Options>, Fail> {
     }))
 }
 
-/// Домашний сегмент — мост с подсетью.
 fn segment(i: &IfaceOut) -> Option<Segment> {
-    let subnet = Net::with_mask(&i.address, &i.mask).filter(|_| i.r#type == "Bridge")?;
-    Some(Segment { id: i.id.clone(), name: iface_name(i).to_owned(), subnet: subnet.to_string() })
+    Some(Segment { id: i.id.clone(), name: iface_name(i).to_owned(), subnet: acl::segment(i)?.to_string() })
 }
 
 /// `show/ip/policy` — объект по id политики; политик нет — пусто.

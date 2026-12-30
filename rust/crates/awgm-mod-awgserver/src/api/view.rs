@@ -56,6 +56,9 @@ pub struct ServerView {
     lan_segments: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     policy: Option<String>,
+    /// Списки доступа, привязанные к интерфейсу человеком (B24); нет — не прочитались.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub foreign_acl: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     link: Option<TunnelLink>,
     #[serde(flatten)]
@@ -127,6 +130,7 @@ impl ServerView {
             nat: s.nat,
             lan_segments: s.lan_segments.clone(),
             policy: s.policy.clone(),
+            foreign_acl: None,
             link: data.owned.get(&s.id).map(|o| o.link.clone()),
             status: status(list, data, &s.id, st.is_mismatched(&s.id)),
             endpoint,

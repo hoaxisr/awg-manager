@@ -7,16 +7,18 @@ use awgm_proto::error::Code;
 use awgm_proto::fail::Fail;
 use awgm_proto::log;
 use awgm_proto::name::OwnId;
+use awgm_proto::ndms::{AclSet, IfaceOut};
 use awgm_proto::tunnel::AwgParams;
 use serde::Deserialize;
 use serde_json::json;
 
-use crate::check;
+use crate::{acl, check};
 use crate::data::{Data, Mode, Nat, Server, same};
 use crate::forms::{self, Stands};
 use crate::nat::{self, Shift};
 use crate::occupied::{self, Editing};
 use crate::ops::create::asc_applied;
+use crate::ops::peernets::ACL;
 use crate::ops::{St, Trail, at, proved, without_secrets};
 use crate::subnet::{free_of, is_host, server_net};
 
@@ -34,6 +36,7 @@ pub struct Settings {
     endpoint_host: Option<String>,
     dns: Vec<String>,
     nat: Nat,
+    lan_segments: Vec<String>,
     /// Человек предупреждён, что выданные файлы перестанут работать (B15).
     #[serde(default)]
     reissue: bool,
@@ -52,6 +55,7 @@ impl Settings {
         new.endpoint_host = check::stored_host(self.endpoint_host)?;
         new.dns = check::ips(&self.dns)?;
         new.nat = self.nat;
+        new.lan_segments = self.lan_segments;
         Ok(new)
     }
 }
@@ -104,6 +108,7 @@ async fn tell(st: &St, data: &Data, old: &Server, new: &Server, trail: &mut Trai
     if net != server_net(old.address, old.prefix) {
         free_of(net, &occupied::read(core, &list, data, Editing::Server(id)).await?)?;
     }
+    let access = access(old, new, &list)?;
     let mut shift = Shift { exits, ..Shift::default() };
     if old.nat != new.nat {
         nat::reachable(new.nat, &list)?;
@@ -111,6 +116,9 @@ async fn tell(st: &St, data: &Data, old: &Server, new: &Server, trail: &mut Trai
         shift = nat::shift(&own, new.nat, &list, &bound, &st.placed(data, id));
     }
 
+    if let Some(set) = access {
+        trail.note(ACL, core.set_acl(own.id(), &set).await)?;
+    }
     trail.nat(core, &shift).await?;
     if old.name != new.name {
         trail.note("name", core.ndms_describe_iface(own.id(), &new.name).await)?;
@@ -122,6 +130,21 @@ async fn tell(st: &St, data: &Data, old: &Server, new: &Server, trail: &mut Trai
         asc_applied(core, &own, new, "").await?;
     }
     Ok(shift.exits)
+}
+
+/// Новый набор доступа (B24); `None` — правка его не меняет.
+fn access(old: &Server, new: &Server, list: &[IfaceOut]) -> Result<Option<AclSet>, Fail> {
+    let missing = acl::missing(new, list);
+    if let Some(unknown) = missing.iter().find(|id| old.lan_segments.iter().all(|o| o != *id)) {
+        return Err(Fail::common(Code::InvalidBody, format!("домашнего сегмента {unknown} на роутере нет")));
+    }
+    // Выбранный раньше сегмент пропал: остальным он не мешает.
+    for gone in missing {
+        log::warn(format_args!("сервер «{}»: сегмента {gone} на роутере нет, доступа в него не будет", new.name));
+    }
+    let set = acl::permits(new, list)?;
+    let changed = old.lan_segments != new.lan_segments || acl::permits(old, list).is_ok_and(|stands| stands != set);
+    Ok(changed.then_some(set))
 }
 
 /// Режим не правится, а адреса клиентов остаются в подсети (B15, B16).

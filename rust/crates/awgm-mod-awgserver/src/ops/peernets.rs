@@ -7,14 +7,14 @@ use std::net::Ipv4Addr;
 use awgm_proto::core::{Core, CoreError};
 use awgm_proto::error::Code;
 use awgm_proto::fail::Fail;
-use awgm_proto::ndms::WriteReq;
+use awgm_proto::ndms::{AclSet, IfaceOut, WriteReq};
 use awgm_proto::ndms::peer::{peer_allow_no, peer_nets, with_comment};
 use awgm_proto::ndms::route::{GONE, configured, destination, route_add, route_no};
 use awgm_proto::net::Net;
 use serde_json::Value;
 
 use crate::data::{Peer, Server};
-use crate::forms;
+use crate::{acl, forms};
 use crate::occupied::unreadable_static;
 use crate::ops::at;
 use crate::ops::discard::{reached, uncertain};
@@ -22,6 +22,9 @@ use crate::owned::OwnedIface;
 
 /// Начало метки маршрута; дальше — первые 8 знаков ключа клиента.
 const LABEL: &str = "awgm-peer:";
+
+/// Шаг набора доступа.
+pub const ACL: &str = "acl";
 
 pub fn label(key: &str) -> String {
     LABEL.chars().chain(key.chars().take(8)).collect()
@@ -45,12 +48,15 @@ impl Broken {
     }
 }
 
-/// Клиент, чьё место на роутере правится. `peer` — каким он там стоит: имя из него несёт каждая команда (B18).
+/// Клиент, чьё место на роутере правится. `list` — свежий список интерфейсов: из него подсети сегментов (B24). `peer` — каким он там стоит: имя из него несёт каждая команда (B18).
 pub struct Client<'a> {
     pub core: &'a Core,
     pub own: &'a OwnedIface,
     pub server: &'a Server,
     pub peer: &'a Peer,
+    pub list: &'a [IfaceOut],
+    /// Прошлая правка сервера прошла частично: набор доступа на роутере мог разойтись с записью.
+    pub doubt: bool,
 }
 
 /// Что стоит у клиента на роутере.
@@ -60,19 +66,33 @@ pub struct Stood {
     allow: BTreeSet<Net>,
     /// Все маршруты через интерфейс с комментариями; `None` — правка маршрутов не касается.
     routes: Option<BTreeMap<Net, String>>,
+    /// Набор доступа: сравнивает его со стоящим ядро, поэтому «было» — по записи. `None` — неизвестно или
+    /// правка его не касается.
+    acl: Option<AclSet>,
 }
 
 /// Одна запись на роутер.
-struct Step {
-    name: &'static str,
-    cmds: Vec<Value>,
-    tolerate: &'static [&'static str],
+enum Step {
+    Cmds { name: &'static str, cmds: Vec<Value>, tolerate: &'static [&'static str] },
+    Acl(AclSet),
 }
 
 impl Step {
-    async fn send(self, core: &Core) -> Result<(), CoreError> {
-        let tolerate = self.tolerate.iter().map(|t| (*t).to_owned()).collect();
-        core.ndms_write(&WriteReq { cmds: self.cmds, tolerate }).await.map(drop)
+    fn name(&self) -> &'static str {
+        match self {
+            Step::Cmds { name, .. } => name,
+            Step::Acl(_) => ACL,
+        }
+    }
+
+    async fn send(self, core: &Core, own: &OwnedIface) -> Result<(), CoreError> {
+        match self {
+            Step::Cmds { cmds, tolerate, .. } => {
+                let tolerate = tolerate.iter().map(|t| (*t).to_owned()).collect();
+                core.ndms_write(&WriteReq { cmds, tolerate }).await.map(drop)
+            }
+            Step::Acl(set) => core.set_acl(own.id(), &set).await.map(drop),
+        }
     }
 }
 
@@ -81,17 +101,30 @@ impl Client<'_> {
     /// этим отменяет [`Client::back`]. Отказ шага откатывает сделанное (B40). Пира нет — отказ до первой записи:
     /// любая команда о нём его создала бы.
     pub async fn bring(&self, address: Ipv4Addr, nets: Option<&[Net]>) -> Result<Option<Stood>, Broken> {
-        let before = self.stood(nets.is_some()).await.map_err(Broken::clean)?;
+        let mut before = self.stood(nets.is_some()).await.map_err(Broken::clean)?;
+        let mut after = self.wanted(&before, address, nets);
+        let recorded = self.access(None).ok().flatten();
+        if nets.is_some() {
+            after.acl = self.access(nets).map_err(Broken::clean)?;
+            before.acl = recorded.clone().filter(|_| !self.doubt);
+        }
+        let steps = self.steps(&before, &after);
+        // Набор возвращается, только если до него дошло.
+        before.acl = None;
         let mut sent = false;
-        for step in self.steps(&before, &self.wanted(&before, address, nets)) {
-            let name = step.name;
-            if let Err(e) = step.send(self.core).await {
-                sent |= reached(&e);
+        for step in steps {
+            let name = step.name();
+            let done = step.send(self.core, self.own).await;
+            let went = done.as_ref().err().is_none_or(reached);
+            sent |= went;
+            if went && name == ACL {
+                before.acl.clone_from(&recorded);
+            }
+            if let Err(e) = done {
                 // Ответа нет — команда может примениться и после отката.
                 let broken = Broken { unsure: uncertain(&e), fail: at(name, e) };
                 return Err(if sent { self.back(&before, broken).await } else { broken });
             }
-            sent = true;
         }
         Ok(sent.then_some(before))
     }
@@ -101,8 +134,8 @@ impl Client<'_> {
         let returned = async {
             let now = self.stood(before.routes.is_some()).await?;
             for step in self.steps(&now, before).into_iter().rev() {
-                let name = step.name;
-                step.send(self.core).await.map_err(|e| at(name, e))?;
+                let name = step.name();
+                step.send(self.core, self.own).await.map_err(|e| at(name, e))?;
             }
             Ok::<_, Fail>(())
         };
@@ -126,7 +159,21 @@ impl Client<'_> {
         }
         allow.retain(|n| n.address.is_ipv4() && n.prefix > 0);
         let routes = if routes { Some(routes_via(self.core, self.own).await?) } else { None };
-        Ok(Stood { allow, routes })
+        Ok(Stood { allow, routes, acl: None })
+    }
+
+    /// Набор доступа сервера (B24), у клиента которого за спиной `nets`; `None` в `nets` — как в записи. Сегменты
+    /// не выбраны — набора нет.
+    fn access(&self, nets: Option<&[Net]>) -> Result<Option<AclSet>, Fail> {
+        if self.server.lan_segments.is_empty() {
+            return Ok(None);
+        }
+        let mut server = self.server.clone();
+        if let Some(nets) = nets {
+            server.peers.retain(|p| p.id != self.peer.id);
+            server.peers.push(Peer { remote_subnets: nets.iter().map(Net::to_string).collect(), ..self.peer.clone() });
+        }
+        acl::permits(&server, self.list).map(Some)
     }
 
     fn wanted(&self, before: &Stood, address: Ipv4Addr, nets: Option<&[Net]>) -> Stood {
@@ -147,7 +194,7 @@ impl Client<'_> {
         after
     }
 
-    /// Разница в порядке B39: allow-ips → маршруты; в каждом сначала новое. Чужой маршрут (без метки модуля) не
+    /// Разница в порядке B39: allow-ips → маршруты → набор доступа; в каждом сначала новое. Чужой маршрут (без метки модуля) не
     /// снимается и не переписывается: повтор заменил бы его комментарий.
     fn steps(&self, from: &Stood, to: &Stood) -> Vec<Step> {
         let key = &self.peer.public_key;
@@ -162,11 +209,12 @@ impl Client<'_> {
             unset.extend(from.iter().filter(|(n, c)| ours(c) && !to.contains_key(n)).map(|(n, _)| *n));
         }
         let mut all = vec![
-            Step { name: "allow-ips", cmds: allow, tolerate: &[] },
-            Step { name: "routes", cmds: set, tolerate: &[] },
+            Step::Cmds { name: "allow-ips", cmds: allow, tolerate: &[] },
+            Step::Cmds { name: "routes", cmds: set, tolerate: &[] },
             routes_no(self.own, &unset),
         ];
-        all.retain(|s| !s.cmds.is_empty());
+        all.retain(|s| !matches!(s, Step::Cmds { cmds, .. } if cmds.is_empty()));
+        all.extend(to.acl.clone().filter(|set| from.acl.as_ref() != Some(set)).map(Step::Acl));
         all
     }
 }
@@ -201,7 +249,7 @@ async fn routes_via(core: &Core, own: &OwnedIface) -> Result<BTreeMap<Net, Strin
 }
 
 fn routes_no(own: &OwnedIface, nets: &[Net]) -> Step {
-    Step { name: "routes", cmds: nets.iter().map(|n| route_no(own.id(), *n)).collect(), tolerate: GONE }
+    Step::Cmds { name: "routes", cmds: nets.iter().map(|n| route_no(own.id(), *n)).collect(), tolerate: GONE }
 }
 
 /// Снять маршруты через интерфейс, чьи метки назвал `whose` (B41): ищутся на роутере, а не по записи. `false` —
@@ -212,7 +260,7 @@ pub async fn unroute(core: &Core, own: &OwnedIface, whose: impl Fn(&str) -> bool
     if nets.is_empty() {
         return Ok(false);
     }
-    let sent = routes_no(own, &nets).send(core).await;
+    let sent = routes_no(own, &nets).send(core, own).await;
     sent.map(|()| true).map_err(|e| Broken { unsure: reached(&e), fail: at("routes", e) })
 }
 
