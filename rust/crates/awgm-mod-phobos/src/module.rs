@@ -74,4 +74,4 @@ async fn follow(core: &Core, store: &StoreHandle<Data>, engine: &Engine, events:
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
