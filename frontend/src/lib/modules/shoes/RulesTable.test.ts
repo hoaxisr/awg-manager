@@ -212,7 +212,7 @@ describe('shoes rules table', () => {
 
 	it('without rules it says where the traffic goes and offers to add one', async () => {
 		const { onopen } = show(model(), propsOf(model(), true));
-		expect(screen.getByText('Правил пока нет: весь трафик идёт напрямую.')).toBeInTheDocument();
+		expect(screen.getByText(m.m_shoes_rules_empty())).toBeInTheDocument();
 		expect(bodyRows()).toHaveLength(1);
 		await fireEvent.click(screen.getByRole('button', { name: 'Добавить правило' }));
 		expect(onopen.mock.calls).toEqual([['new']]);
