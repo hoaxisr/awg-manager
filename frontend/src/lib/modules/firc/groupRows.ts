@@ -3,13 +3,14 @@ import { m } from '$lib/i18n';
 import type { RouteRow } from '$lib/components/routing/routeRows';
 import type { Group } from './groupTypes';
 import { iconsOf } from './listIcons';
+import { isSite } from './ruleWords';
 import { targetOf, type TargetContext } from './targets';
 
-/** Своё в группе: у своих ответов — имена, с адресами подсетей — правила, иначе сайты. */
+/** Своё в группе: у своих ответов — имена, с адресами или метками — правила, иначе сайты. */
 function ownNote(group: Group, count: number): string {
 	if ([group.interface].flat()[0] === 'hosts') return m.m_firc_count_names({ count });
-	const nets = group.rules?.some((r) => r.type.startsWith('subnet'));
-	return (nets ? m.m_firc_count_rules : m.m_firc_count_sites)({ count });
+	const other = group.rules?.some((r) => !isSite(r.type));
+	return (other ? m.m_firc_count_rules : m.m_firc_count_sites)({ count });
 }
 
 /** «3 списка, 4 своих сайта. Только выбранные: 3». */

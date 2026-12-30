@@ -12,7 +12,7 @@
 	import { listRules, patchListRule } from './groupsApi';
 	import type { GroupList, ListRule, ListRulesPage, RuleType } from './groupTypes';
 	import { listTitle } from './listRows';
-	import { TYPE_WORDS } from './ruleWords';
+	import { TYPE_WORDS, typeWord } from './ruleWords';
 
 	interface Props {
 		group: string;
@@ -80,7 +80,7 @@
 		<p class="kv-muted" role="status">{matched ? m.m_firc_list_matched({ count: matched }) : m.common_nothing_found()}</p>
 	{/if}
 	{#each rules as rule (rule.id)}
-		<CardRow title={rule.rule} note={SITES.includes(rule.type) && !readonly ? undefined : TYPE_WORDS[rule.type]()} off={!rule.enable}>
+		<CardRow title={rule.rule} note={SITES.includes(rule.type) && !readonly ? undefined : typeWord(rule.type)} off={!rule.enable}>
 			{#if SITES.includes(rule.type) && !readonly}
 				<Dropdown
 					plain
