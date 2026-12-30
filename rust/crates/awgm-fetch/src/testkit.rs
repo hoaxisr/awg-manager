@@ -5,6 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use rcgen::{CertificateParams, KeyPair};
+use rustls::pki_types::CertificateDer;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
@@ -13,6 +14,8 @@ use crate::fetch::{Opts, part_path};
 pub(crate) struct Pki {
     pub(crate) roots: rustls::RootCertStore,
     pub(crate) server: rustls::ServerConfig,
+    /// Сертификат узла.
+    pub(crate) cert: CertificateDer<'static>,
 }
 
 pub(crate) enum Validity {
@@ -49,16 +52,32 @@ pub(crate) fn pki_named(host: &str, v: Validity) -> Pki {
     let leaf = leaf_params.signed_by(&leaf_key, &ca, &ca_key).unwrap();
     let mut roots = rustls::RootCertStore::empty();
     roots.add(ca.der().clone()).unwrap();
-    let server = rustls::ServerConfig::builder_with_provider(Arc::new(rustls_rustcrypto::provider()))
-        .with_safe_default_protocol_versions()
+    let cert = leaf.der().clone();
+    Pki { roots, server: server(&cert, &leaf_key, rustls::ALL_VERSIONS), cert }
+}
+
+/// Самоподписанный: `ca` — с пометкой CA, как у `openssl req -x509`. Корни чужие.
+pub(crate) fn self_signed(host: &str, ca: bool) -> Pki {
+    let key = KeyPair::generate().unwrap();
+    let mut params = CertificateParams::new(vec![host.into()]).unwrap();
+    // Имя по умолчанию у rcgen одно на всех: издателем сошёл бы корень теста.
+    params.distinguished_name.push(rcgen::DnType::CommonName, host);
+    if ca {
+        params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+    }
+    let cert = params.self_signed(&key).unwrap().der().clone();
+    Pki { roots: pki(Validity::Ok).roots, server: server(&cert, &key, rustls::ALL_VERSIONS), cert }
+}
+
+/// Сервер с сертификатом `cert`; ключ может быть и не от него.
+pub(crate) fn server(cert: &CertificateDer<'static>, key: &KeyPair, versions: &[&'static rustls::SupportedProtocolVersion]) -> rustls::ServerConfig {
+    let provider = Arc::new(rustls_rustcrypto::provider());
+    let key = provider.key_provider.load_private_key(rustls::pki_types::PrivateKeyDer::Pkcs8(key.serialize_der().into())).unwrap();
+    rustls::ServerConfig::builder_with_provider(provider)
+        .with_protocol_versions(versions)
         .unwrap()
         .with_no_client_auth()
-        .with_single_cert(
-            vec![leaf.der().clone()],
-            rustls::pki_types::PrivateKeyDer::Pkcs8(leaf_key.serialize_der().into()),
-        )
-        .unwrap();
-    Pki { roots, server }
+        .with_cert_resolver(Arc::new(rustls::sign::SingleCertAndKey::from(rustls::sign::CertifiedKey::new(vec![cert.clone()], key))))
 }
 
 pub(crate) enum Act {

@@ -8,28 +8,7 @@ pub type IfaceIpv4 = Arc<dyn Fn() -> io::Result<Vec<String>> + Send + Sync>;
 /// IPv4-адреса всех интерфейсов роутера, и опущенных тоже: адрес у них остаётся, и второй такой же
 /// NDMS не примет.
 pub fn iface_ipv4() -> io::Result<Vec<String>> {
-    let mut list = std::ptr::null_mut();
-    // SAFETY: `list` — место под указатель; при успехе там список, который ниже освобождается.
-    if unsafe { libc::getifaddrs(&mut list) } != 0 {
-        return Err(io::Error::last_os_error());
-    }
-    let mut out = Vec::new();
-    let mut cur = list;
-    while !cur.is_null() {
-        // SAFETY: `cur` — элемент ещё не освобождённого списка.
-        let ifa = unsafe { &*cur };
-        // SAFETY: непустой `ifa_addr` — sockaddr своего семейства, у AF_INET это sockaddr_in.
-        if !ifa.ifa_addr.is_null()
-            && i32::from(unsafe { (*ifa.ifa_addr).sa_family }) == libc::AF_INET
-        {
-            let sin = unsafe { ifa.ifa_addr.cast::<libc::sockaddr_in>().read_unaligned() };
-            out.push(Ipv4Addr::from(u32::from_be(sin.sin_addr.s_addr)).to_string());
-        }
-        cur = ifa.ifa_next;
-    }
-    // SAFETY: список получен от `getifaddrs`, ссылок на него больше нет.
-    unsafe { libc::freeifaddrs(list) };
-    Ok(out)
+    Ok(awgm_net::own_addrs()?.into_iter().filter(IpAddr::is_ipv4).map(|ip| ip.to_string()).collect())
 }
 
 /// Снимок туннелей ядра, собранный свежим `GET /tunnels` (и опционально NDMS-маршрутами).
