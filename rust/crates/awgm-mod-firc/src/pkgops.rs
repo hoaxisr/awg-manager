@@ -30,7 +30,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
-use awgm_proto::fetch::{FileRequest, exit};
+use awgm_proto::fetch::FileRequest;
+use awgm_proto::fetch::file::{self, Fail, FileErrorKind};
 use awgm_proto::flock;
 
 use crate::command::{self, Limits, Output, with_detail};
@@ -40,7 +41,7 @@ use crate::oplock::OwnedOpGuard;
 use crate::package::{
     MINIMUM_VERSION, PackageInfo, UnsupportedReason, compare_versions, detect, is_supported,
 };
-use crate::process::ReadyCancel;
+use crate::process::{ExitInfo, ReadyCancel};
 
 const PACKAGE_NAME: &str = "firc";
 
@@ -65,11 +66,7 @@ const OPKG_LIMITS: Limits = Limits {
 /// Срок загрузки: своего у `awgm-fetch file` нет (MODULES.md §8). Молчащий узел
 /// он бросает сам через 30 с, здесь — предел для медленного: 2,2 МиБ на 4 КБ/с.
 /// Не успевшее следующая попытка докачает, поэтому SIGKILL — сразу.
-const FETCH_LIMITS: Limits = Limits {
-    bound: Duration::from_secs(10 * 60),
-    grace: None,
-    outlives: false,
-};
+const FETCH_BOUND: Duration = Duration::from_secs(10 * 60);
 
 /// Отказ пакетной операции.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -139,7 +136,7 @@ pub struct PackageOps {
     fetch: Option<PathBuf>,
     cancel: ReadyCancel,
     opkg_limits: Limits,
-    fetch_limits: Limits,
+    fetch_bound: Duration,
 }
 
 impl PackageOps {
@@ -163,7 +160,7 @@ impl PackageOps {
             fetch,
             cancel,
             opkg_limits: OPKG_LIMITS,
-            fetch_limits: FETCH_LIMITS,
+            fetch_bound: FETCH_BOUND,
         }
     }
 
@@ -304,27 +301,34 @@ impl PackageOps {
     }
 
     fn download(&self, fetch: &Path, request: &FileRequest) -> Result<(), String> {
-        let body = serde_json::to_vec(request).map_err(|e| e.to_string())?;
-        let mut command = Command::new(fetch);
-        command.arg("file");
-        let out = command::run(command, Some(&body), self.fetch_limits, &self.dir, &self.cancel)?;
-        // Только stderr: в stdout — ход загрузки.
-        let why = command::tail(&out.stderr);
-        if let Some(cut) = &out.cut {
-            return Err(with_detail(cut, &why));
+        let program = fetch.display();
+        if self.cancel.is_cancelled() {
+            return Err(format!("{program}: не запущена, модуль останавливается"));
         }
-        if out.status.success() {
+        // Свой рантайм: операция идёт в блокирующем потоке, и он ждёт загрузчика до конца.
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(|e| format!("{program}: {e}"))?;
+        let bound = self.fetch_bound;
+        let Err(e) = rt.block_on(file::file(fetch, request, bound, self.cancel.cancelled())) else {
             return Ok(());
-        }
-        let what = match out.status.code().and_then(|c| u8::try_from(c).ok()) {
-            Some(exit::USAGE) => "запрос отклонён",
-            Some(exit::DOWNLOAD) => "загрузка не удалась",
-            Some(exit::HASH) => "файл не тот, что записан в фиде",
-            Some(exit::NO_SPACE) => "нет места",
-            Some(exit::TLS) => "сертификат узла не принят",
-            _ => "сбой загрузчика",
         };
-        Err(with_detail(&format!("{what} ({})", out.exit()), &why))
+        // Только stderr: в stdout — ход загрузки.
+        let why = command::tail(&String::from_utf8_lossy(&e.stderr));
+        let what = match e.kind {
+            FileErrorKind::Io(e) => format!("{program}: {e}"),
+            FileErrorKind::Stopped => "снята по отмене".to_owned(),
+            FileErrorKind::Timeout => format!("не закончилась за {} с, снята", bound.as_secs()),
+            FileErrorKind::Failed { fail, status } => {
+                let what = match fail {
+                    Fail::Hash => "файл не тот, что записан в фиде",
+                    other => other.reason(),
+                };
+                format!("{what} ({})", ExitInfo::from_status(status))
+            }
+        };
+        Err(with_detail(&what, &why))
     }
 
     fn install(&self, ipk: &Path, expected: &str) -> Result<(), PackageOpError> {

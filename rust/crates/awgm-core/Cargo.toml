@@ -36,7 +36,7 @@ subtle = { version = "2.6", default-features = false }
 zeroize = { version = "1", default-features = false, features = ["alloc"] }
 awgm-store = { path = "../awgm-store" }
 # `keys` — открытый ключ туннеля (R036).
-awgm-proto = { path = "../awgm-proto", features = ["keys"] }
+awgm-proto = { path = "../awgm-proto", features = ["client", "keys"] }
 awgm-net = { path = "../awgm-net" }
 
 [dev-dependencies]
