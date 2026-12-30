@@ -941,7 +941,7 @@
 	],
 	"m_shoes_rules_title": "Правила",
 	"m_shoes_rules_desc": "Проверяются сверху вниз, действует первое подходящее.",
-	"m_shoes_rules_empty": "Правил пока нет: весь трафик идёт напрямую.",
+	"m_shoes_rules_empty": "Правил пока нет: всё идёт как обычно.",
 	"m_shoes_rule_add": "Добавить правило",
 	"m_shoes_col_what": "Что",
 	"m_shoes_col_where": "Куда",

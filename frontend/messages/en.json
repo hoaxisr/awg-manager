@@ -921,7 +921,7 @@
 	],
 	"m_shoes_rules_title": "Rules",
 	"m_shoes_rules_desc": "Checked from top to bottom, the first match applies.",
-	"m_shoes_rules_empty": "No rules yet: all traffic goes directly.",
+	"m_shoes_rules_empty": "No rules yet: everything goes as usual.",
 	"m_shoes_rule_add": "Add a rule",
 	"m_shoes_col_what": "What",
 	"m_shoes_col_where": "Where to",
