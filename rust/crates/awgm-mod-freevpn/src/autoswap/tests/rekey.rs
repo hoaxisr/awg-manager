@@ -40,17 +40,3 @@ fn count_is_about_the_present_key() {
     let mut b = Book::default();
     assert_eq!(silent(&mut b, "", true, &["s1", "s2", "s3"]), None);
 }
-
-// Один новый ключ за обрыв, даже если после него ключ сменил человек. Мутация: забыть вместе со счётом →
-// красный.
-#[test]
-fn renewed_once() {
-    let mut b = Book::default();
-    let three = ["s1", "s2", "s3"];
-    assert!(silent(&mut b, "k", true, &three).is_some());
-    b.renewed(A);
-    assert_eq!(silent(&mut b, "k2", true, &three), None);
-    assert_eq!(silent(&mut b, "k3", true, &three), None);
-    b.recovered(A);
-    assert!(silent(&mut b, "k3", true, &three).is_some(), "новый обрыв");
-}

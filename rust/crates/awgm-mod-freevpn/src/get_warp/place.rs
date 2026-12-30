@@ -72,7 +72,7 @@ pub(super) async fn place_found(
                 awg: found.put_awg.clone(),
                 reuse_account: false,
             };
-            let refused_key = if auto { st.auto().book.rekey_due(target_id) } else { None };
+            let refused_key = if auto { st.rekey_due(target_id) } else { None };
             let st_put = st.clone();
             let put = GetWarpPut {
                 cancel: args.cancel_rx.clone(),
@@ -135,9 +135,8 @@ pub(super) async fn place_found(
             Ok(Connection::Cancelled) => return StepOutcome::Cancelled,
             // Автоподмена повторяет поиск, пока туннель лежит: о неудаче говорит строка об операции.
             Ok(Connection::Silent) if auto => {
-                let mut state = st.auto();
-                state.book.deaf(&result.tunnel_id, &result.endpoint);
-                if state.book.rekey_due(&result.tunnel_id).is_some() {
+                st.auto().book.deaf(&result.tunnel_id, &result.endpoint);
+                if st.rekey_due(&result.tunnel_id).is_some() {
                     left = candidates.len();
                 }
             }

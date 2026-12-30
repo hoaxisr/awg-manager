@@ -55,7 +55,12 @@ pub(crate) async fn swap_with_new_key(
     let Some((account, warnings)) = got else {
         return Ok(None);
     };
-    st.auto().book.renewed(&id);
+    let renewed = id.clone();
+    st.update(move |d| {
+        d.renewed_keys.insert(renewed);
+        Ok(())
+    })
+    .await?;
 
     let draft_id = account.id.clone();
     if let Some(auto) = &mut put.auto {
