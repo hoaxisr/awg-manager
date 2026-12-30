@@ -696,7 +696,8 @@ tunnel interfaces that already exist, and never passes through the module itself
   (`singbox/router/config_fakeip.go`). A client uses `172.18.0.2` as its DNS
   server, set by the user as in 2.x. The state gives the address whether routing
   is on or off: once it is off, a page has to name the server to be taken off the
-  router. 2.x also redirects the DNS of chosen VPN
+  router. Before routing is switched off the page asks `router-dns` and, when
+  the router names the address, confirms first. 2.x also redirects the DNS of chosen VPN
   server interfaces with netfilter rules (`fakeip_ingress.go`); that belongs to
   the servers module and is not here (Q19).
 
@@ -1521,6 +1522,7 @@ Under `/api/m/shoes`:
 | `POST enable`, `POST disable` | 204 (B44) | 409 `shoes.not_ready`, 409 `conflict` with `details.holder` or `details.lock`, 502 `shoes.teardown_failed`, the codes of B55 |
 | `GET model`, `PUT model` | the model / 204 (B42) | 400 `invalid_body`, 400 `shoes.invalid_model` with `details.field` or `details.stage` (B42) |
 | `GET nodes` | B53, B83 | 409 `shoes.not_running`, 502 `shoes.engine_error` |
+| `GET router-dns` | `{"listed"}`: the router's `ip name-server` has the address of B52; read on every request | 503 and 504 of the core |
 | `GET ifaces` | the connections of the router to choose from and those in use (B90) | |
 | `POST delay` `{"tunnel"\|"iface"\|"group"\|"proxy", "node"?, "url"?}` (`node` with `proxy` only) | `{"outcome","delayMs"?}` or `{"members":{…}}` | 409 `shoes.not_running`, 502 `shoes.engine_error`, 404, 404 `shoes.no_proxy`, `shoes.no_node`, 400 `shoes.node_unused` (B84) |
 | `POST select` `{"group","tunnel"}`, `{"group","iface"}` or `{"group","proxy"}` | 204, `shoes.state` is published | 409 `shoes.not_running`, 502 `shoes.engine_error`, 404, 400 `shoes.not_selectable`, 500 `shoes.choice_not_kept` (B34) |

@@ -34,6 +34,7 @@
 	<div class="field">
 		<Dropdown
 			label={m.m_firc_fallback()}
+			help={m.m_firc_fallback_help()}
 			value={tunnel.desyncFallback ?? ''}
 			options={fallbackOptions(tunnel, names)}
 			disabled={locked}

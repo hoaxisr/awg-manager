@@ -146,6 +146,11 @@ export function enable(): Promise<void> {
 	return api.post('/enable');
 }
 
+/** Прописан ли в роутере DNS shoes (B52). */
+export function getRouterDns(): Promise<{ listed: boolean }> {
+	return api.get('/router-dns');
+}
+
 export function disable(): Promise<void> {
 	return api.post('/disable');
 }

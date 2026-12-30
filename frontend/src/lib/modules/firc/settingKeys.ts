@@ -8,15 +8,18 @@ export interface Field {
 	label: () => string;
 	kind: FieldKind;
 	hint?: () => string;
+	/** Пояснение за «?». */
+	help?: () => string;
 	/** Только у `choice`. */
 	options?: { value: string; label: string }[];
 }
 
 const field = (kind: FieldKind, label: () => string, hint?: () => string): Field => ({ kind, label, hint });
+const helped = (kind: FieldKind, label: () => string, help: () => string): Field => ({ kind, label, help });
 
 export const FIELDS: Record<string, Field> = {
 	'app.link': field('list', m.m_firc_set_lan),
-	'app.check.url': field('text', m.m_firc_set_check_url),
+	'app.check.url': helped('text', m.m_firc_set_check_url, m.m_firc_set_check_url_help),
 	'app.check.interval': field('number', m.m_firc_set_check_interval),
 	'app.check.timeout': field('number', m.m_firc_set_check_timeout),
 	'app.dnsProxy.disableStats': field('toggle', m.m_firc_set_stats, m.m_firc_set_stats_hint),
@@ -25,16 +28,16 @@ export const FIELDS: Record<string, Field> = {
 	'app.dnsProxy.upstream.address': field('text', m.m_firc_set_upstream_address),
 	'app.dnsProxy.upstream.port': field('number', m.m_firc_set_port),
 	'app.dnsProxy.disableRemap53': field('toggle', m.m_firc_set_remap53, m.m_firc_set_remap53_hint),
-	'app.dnsProxy.disableDropAAAA': field('toggle', m.m_firc_set_aaaa, m.m_firc_set_aaaa_hint),
+	'app.dnsProxy.disableDropAAAA': helped('toggle', m.m_firc_set_aaaa, m.m_firc_set_aaaa_hint),
 	'app.autolist.failThreshold': field('number', m.m_firc_set_fail_count),
 	'app.autolist.failTime': field('number', m.m_firc_set_fail_time),
 	'app.autolist.exclude': field('names', m.m_firc_set_exclude, m.m_firc_set_exclude_hint),
 	'app.autolist.recheck': field('toggle', m.m_firc_set_recheck),
 
 	'app.addressPool.v4.pool': field('text', m.m_firc_set_pool4),
-	'app.addressPool.v4.chunk': field('number', m.m_firc_set_chunk4),
+	'app.addressPool.v4.chunk': helped('number', m.m_firc_set_chunk4, m.m_firc_set_chunk_help),
 	'app.addressPool.v6.pool': field('text', m.m_firc_set_pool6, m.m_firc_set_pool6_hint),
-	'app.addressPool.v6.chunk': field('number', m.m_firc_set_chunk6),
+	'app.addressPool.v6.chunk': helped('number', m.m_firc_set_chunk6, m.m_firc_set_chunk_help),
 	'app.addressPool.ttlClamp': field('number', m.m_firc_set_ttl_clamp),
 	'app.addressPool.maxNames': field('number', m.m_firc_set_max_names),
 
@@ -48,7 +51,7 @@ export const FIELDS: Record<string, Field> = {
 	'app.dnsProxy.maxConcurrent': field('number', m.m_firc_set_max_concurrent),
 	'app.dnsProxy.maxIdleConns': field('number', m.m_firc_set_max_idle),
 	'app.dnsProxy.unmatchedTtl': field('number', m.m_firc_set_unmatched_ttl, m.m_firc_set_unmatched_ttl_hint),
-	'app.dnsProxy.dropHttps': field('toggle', m.m_firc_set_drop_https, m.m_firc_set_drop_https_hint),
+	'app.dnsProxy.dropHttps': helped('toggle', m.common_drop_https, m.common_drop_https_help),
 	'app.dnsProxy.host.address': field('text', m.m_firc_set_listen_address),
 	'app.dnsProxy.host.port': field('number', m.m_firc_set_port),
 

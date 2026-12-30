@@ -94,7 +94,7 @@ describe('shoes settings', () => {
 
 	it('HTTPS records and own answers', async () => {
 		const { last, onopen } = show(model({ rewrites: [{ pattern: 'nas.home', addresses: ['192.168.1.20', '::1'] }] }));
-		await fireEvent.click(field('Не отвечать на запросы HTTPS-записей'));
+		await fireEvent.click(field('Убирать записи HTTPS'));
 		expect(last().suppressHttps).toBe(true);
 		expect(screen.getByRole('button', { name: 'nas.home' }).closest('.kv-row')).toHaveTextContent('nas.home 192.168.1.20, ::1');
 		await press('nas.home');

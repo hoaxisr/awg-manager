@@ -198,6 +198,7 @@ mod tests {
     mod errors;
     mod follow;
     mod route_router;
+    mod router_dns;
     mod router_ifaces;
     mod routes;
     mod ordering;

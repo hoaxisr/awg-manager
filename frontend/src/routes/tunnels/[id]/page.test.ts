@@ -137,7 +137,7 @@ describe('карточка туннеля', () => {
 		set([tunnel({ hasPresharedKey: true })]);
 		render(Page);
 		expect(pskState()).toBe(m.tunnel_card_key_set());
-		await type('Endpoint', 'nl.example:51820');
+		await type('Адрес сервера (Endpoint)', 'nl.example:51820');
 		await type(PSK, KEY);
 		await click(m.tunnel_card_psk_remove());
 		expect(field(PSK).disabled).toBe(true);
@@ -280,7 +280,7 @@ describe('карточка туннеля', () => {
 		]);
 		render(Page);
 		await tab('Маршруты');
-		const trigger = screen.getByLabelText('WAN');
+		const trigger = screen.getByLabelText('Через что подключаться к серверу');
 		await waitFor(() => expect(trigger.textContent).toContain('Gone0 — сейчас нет на роутере'));
 		await fireEvent.click(trigger);
 		const options = screen.getAllByRole('option').map((o) => o.textContent!.trim());
@@ -292,9 +292,9 @@ describe('карточка туннеля', () => {
 		render(Page);
 		await tab('Маршруты');
 		await waitFor(() => expect(h.wan).toHaveBeenCalled());
-		await fireEvent.click(screen.getByLabelText('WAN'));
+		await fireEvent.click(screen.getByLabelText('Через что подключаться к серверу'));
 		expect(screen.queryByRole('option', { name: /Сосед/ })).toBeNull();
-		expect(screen.getByRole<HTMLInputElement>('checkbox', { name: 'Маршрут по умолчанию' }).disabled).toBe(true);
+		expect(screen.getByRole<HTMLInputElement>('checkbox', { name: 'Показывать среди интернет-выходов роутера' }).disabled).toBe(true);
 		expect(screen.getByText(m.tunnel_card_default_route_nativewg())).toBeTruthy();
 	});
 });

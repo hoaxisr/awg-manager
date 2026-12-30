@@ -2,6 +2,7 @@
 <script lang="ts">
 	import { issueKey, revokeKey } from '$lib/api/coreSettings';
 	import { Badge, Button, ConfirmModal, Modal } from '$lib/components/ui';
+	import HelpTitle from '$lib/components/ui/HelpTitle.svelte';
 	import { Request } from '$lib/utils/request.svelte';
 	import { m } from '$lib/i18n';
 	import { copyNotify } from '$lib/utils/copyNotify';
@@ -32,7 +33,7 @@
 </script>
 
 <section class="kv-section">
-	<h2 class="kv-title">{m.settings_key_title()}</h2>
+	<HelpTitle title={m.settings_key_title()} help={m.settings_key_help()} />
 	<p class="kv-desc">{m.settings_key_desc()}</p>
 	<div class="kv-row">
 		<span class="kv-label">{m.settings_key_state()}</span>

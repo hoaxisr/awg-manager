@@ -167,6 +167,7 @@
 {#if !trouble}
 	<div class="kv-actions">
 		<Button size="md" disabled={busy || !row.enabled} onclick={onswitch}>{m.m_freevpn_switch()}</Button>
+		<p class="kv-desc">{m.m_freevpn_switch_keeps()}</p>
 	</div>
 {/if}
 

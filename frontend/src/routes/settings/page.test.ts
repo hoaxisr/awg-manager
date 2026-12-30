@@ -76,7 +76,7 @@ afterEach(() => {
 describe('страница «Настройки панели»', () => {
 	it('пять разделов и никаких других', async () => {
 		await shown();
-		expect(screen.getAllByRole('heading', { level: 2 }).map((h) => h.textContent)).toEqual([
+		expect(screen.getAllByRole('heading', { level: 2 }).map((h) => h.textContent?.trim())).toEqual([
 			'Язык',
 			'Вход в панель',
 			'Адрес панели',

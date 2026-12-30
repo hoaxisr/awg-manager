@@ -4,6 +4,7 @@ import { m } from '$lib/i18n';
 import Input from './Input.svelte';
 import Dropdown from './Dropdown.svelte';
 import Toggle from './Toggle.svelte';
+import Checkbox from './Checkbox.svelte';
 
 const HELP = 'Что делает это поле';
 
@@ -44,6 +45,14 @@ describe('field help («?» at the label)', () => {
 		await expectHelpBehindButton('Автопилот');
 		expect(onchange).not.toHaveBeenCalled();
 		expect(screen.getByLabelText<HTMLInputElement>('Автопилот').checked).toBe(false);
+	});
+
+	it('Checkbox: help sits behind «?», outside the label, and clicking it does not tick the box', async () => {
+		const onchange = vi.fn();
+		const { container } = render(Checkbox, { checked: false, label: 'Копии', help: HELP, onchange });
+		await expectHelpBehindButton('Копии');
+		expect(onchange).not.toHaveBeenCalled();
+		expect(container.querySelector('label button')).toBeNull();
 	});
 
 	it('mouse: opens on hover after a delay, closes on leave; a click keeps it open', async () => {

@@ -38,6 +38,7 @@
 </script>
 
 <EditDrawer title={m.m_firc_tune()} ready touched={Object.keys(typed).length > 0} ondone={done} {onclose}>
+	<p class="kv-desc">{m.m_firc_tune_empty()}</p>
 	{#each fields as f (tuneId(f))}
 		<SettingField
 			field={f}

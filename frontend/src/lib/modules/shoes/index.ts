@@ -1,5 +1,6 @@
 export { Added } from './added';
 export * from './api';
+export { default as DisableAsk } from './DisableAsk.svelte';
 export { addFromCatalog, addSets, putRuleWithSets } from './catalog';
 export * from './errors';
 export * from './model';

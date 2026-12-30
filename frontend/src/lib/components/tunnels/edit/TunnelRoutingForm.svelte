@@ -56,35 +56,24 @@
 <div class="tab-form">
 	<section class="kv-section">
 		<h2 class="kv-title">{m.tunnel_detail_section_isp()}</h2>
-		<p class="kv-desc">{m.tunnel_detail_isp_hint()}</p>
 		<div class="kv-fields">
-			<Dropdown label="WAN" value={form.wan} {options} onchange={(v) => (form.wan = v)} fullWidth />
+			<Dropdown label={m.tunnel_card_wan()} help={m.tunnel_card_wan_help()} value={form.wan} {options} onchange={(v) => (form.wan = v)} fullWidth />
 		</div>
 		{#if native}<p class="kv-desc">{m.tunnel_card_wan_nativewg()}</p>{/if}
 	</section>
 
 	<section class="kv-section">
 		<h2 class="kv-title">{m.tunnel_detail_section_default_route()}</h2>
-		<p class="kv-desc">
-			{#if native}
-				{m.tunnel_card_default_route_nativewg()}
-			{:else}
-				{m.tunnel_detail_default_route_desc_1()} <br>
-				{m.tunnel_detail_default_route_desc_2()} <br>
-				{m.tunnel_detail_default_route_desc_3()}
-			{/if}
-		</p>
-		<div class="kv-row">
-			<span class="kv-label">NDMS Default Route</span>
-			<span class="kv-value">
-				<Toggle
-					checked={form.defaultRoute}
-					onchange={(on) => (form.defaultRoute = on)}
-					disabled={native}
-					ariaLabel={m.tunnel_detail_section_default_route()}
-					spinner="none"
-				/>
-			</span>
+		<div class="kv-fields">
+			<Toggle
+				checked={form.defaultRoute}
+				onchange={(on) => (form.defaultRoute = on)}
+				disabled={native}
+				label={m.tunnel_card_default_route()}
+				help={m.tunnel_card_default_route_help()}
+				spinner="none"
+			/>
 		</div>
+		{#if native}<p class="kv-desc">{m.tunnel_card_default_route_nativewg()}</p>{/if}
 	</section>
 </div>

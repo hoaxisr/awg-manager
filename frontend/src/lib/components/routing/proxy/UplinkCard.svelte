@@ -7,6 +7,7 @@
 
 	interface Props {
 		title: string;
+		help?: string;
 		value: string;
 		options: DropdownOption[];
 		readonly?: boolean;
@@ -15,7 +16,7 @@
 		children?: Snippet;
 	}
 
-	let { title, value, options, readonly = false, problem, onchange, children }: Props = $props();
+	let { title, help, value, options, readonly = false, problem, onchange, children }: Props = $props();
 
 	/** Выбранный, которого уже нет, из списка не пропадает. */
 	const shown = $derived(
@@ -23,7 +24,7 @@
 	);
 </script>
 
-<PageCard id="uplink" {title} {problem}>
+<PageCard id="uplink" {title} {help} {problem}>
 	<div class="fields">
 		<Dropdown ariaLabel={title} {value} options={shown} disabled={readonly} fullWidth {onchange} />
 		{@render children?.()}

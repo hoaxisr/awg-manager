@@ -20,9 +20,9 @@ describe('tunnel i18n', () => {
 	});
 
 	it('подсказки AWG берут текст при вызове', () => {
-		expect(awgParamHints().jc).toContain('Диапазон: 0-128');
+		expect(awgParamHints().jc).toContain('перед подключением');
 		locale.set('en');
-		expect(awgParamHints().jc).toContain('Range: 0-128');
+		expect(awgParamHints().jc).toContain('before connecting');
 	});
 
 

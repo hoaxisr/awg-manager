@@ -89,7 +89,7 @@ describe('список туннелей', () => {
 		set([tunnel()]);
 		render(Page);
 		await openMenu('WARP');
-		expect(menuItems()).toEqual(['Изменить', 'Проверить связь', 'Измерить скорость', 'Скачать .conf', 'Перезапустить', 'Удалить']);
+		expect(menuItems()).toEqual(['Изменить', 'Проверить связь', 'Измерить скорость', 'Скачать .conf с ключами', 'Перезапустить', 'Удалить']);
 	});
 
 	it.each([
@@ -99,7 +99,7 @@ describe('список туннелей', () => {
 		set([tunnel(over)]);
 		render(Page);
 		await openMenu('WARP');
-		expect(menuItems()).toEqual(['Изменить', 'Скачать .conf', 'Удалить']);
+		expect(menuItems()).toEqual(['Изменить', 'Скачать .conf с ключами', 'Удалить']);
 	});
 
 	it('переключатель: занят, пока идёт запрос, без переворота; отказ — текст ядра', async () => {
@@ -144,7 +144,7 @@ describe('список туннелей', () => {
 		set([tunnel({ name: 'Дом/работа' })]);
 		render(Page);
 		await openMenu('Дом/работа');
-		await fireEvent.click(screen.getByRole('menuitem', { name: 'Скачать .conf' }));
+		await fireEvent.click(screen.getByRole('menuitem', { name: 'Скачать .conf с ключами' }));
 		await waitFor(() => expect(h.download).toHaveBeenCalledWith('Дом_работа.conf', '[Interface]'));
 		expect(h.exportConf).toHaveBeenCalledWith('t1');
 	});

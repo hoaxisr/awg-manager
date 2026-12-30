@@ -28,6 +28,7 @@
 
 <UplinkCard
 	title={m.m_proxy_uplink()}
+	help={m.m_firc_uplink_help()}
 	value={uplinkValue(tunnel.uplink)}
 	options={uplinkOptions(tunnel, tunnels, ctx)}
 	{readonly}

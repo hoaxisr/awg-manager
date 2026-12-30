@@ -54,6 +54,7 @@
 </script>
 
 <EditDrawer title={m.m_firc_ports()} {ready} {touched} ondone={done} {onclose}>
+	<p class="kv-desc">{m.m_firc_port_help()}</p>
 	{#each rows as row, i (i)}
 		<fieldset>
 			<legend>{m.m_firc_port_n({ n: i + 1 })}</legend>

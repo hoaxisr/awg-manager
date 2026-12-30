@@ -10,6 +10,7 @@
 	import { m } from '$lib/i18n';
 	import {
 		Added,
+		DisableAsk,
 		EditWindow,
 		fieldPlace,
 		errorText,
@@ -30,6 +31,7 @@
 	} from '$lib/modules/shoes';
 
 	const shoes = new ShoesPage();
+	let disabling = $state<DisableAsk>();
 	/** Добавленное окнами из открытого правила и готовых наборов: закрытые без применения ничего не оставляют. */
 	const added = new Added(shoes);
 	onMount(() => {
@@ -181,10 +183,11 @@
 				tunnelName={(id) => tunnelName(id, shoes.tunnels)}
 				busy={shoes.toggling}
 				error={shoes.toggleError}
-				ontoggle={(on) => shoes.setEnabled(on)}
+				ontoggle={(on) => (on ? shoes.setEnabled(true) : void disabling?.ask())}
 				onrecheck={() => void shoes.loadState()}
 				onopenlist={failedListHere ? (tag, focus) => (editing = { kind: 'list', tag, focus }) : undefined}
 			/>
+			<DisableAsk bind:this={disabling} dns={shoes.state.clientDns} ondisable={() => shoes.setEnabled(false)} />
 		{:else if !shoes.stateError}
 			<LoadingSpinner />
 		{/if}
