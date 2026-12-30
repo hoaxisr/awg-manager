@@ -196,6 +196,7 @@ version = "3.0.0"
 dependencies = [
  "aes-gcm",
  "awgm-devkit",
+ "awgm-net",
  "awgm-proto",
  "awgm-store",
  "axum",
@@ -285,6 +286,7 @@ name = "awgm-net"
 version = "3.0.0"
 dependencies = [
  "awgm-devkit",
+ "awgm-proto",
  "libc",
  "thiserror",
  "tokio",
