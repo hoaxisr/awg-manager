@@ -9,7 +9,7 @@ mod replies;
 mod socket;
 pub mod wgnl;
 
-pub use dns::{resolve_v4_via_dns, resolve_via_dns};
+pub use dns::{QTYPE_A, QTYPE_AAAA, Record, record, resolve_v4_via_dns, resolve_via_dns, skip_name};
 #[cfg(any(test, feature = "testkit"))]
 pub use replies::{build_dns_reply, serve_dns};
 pub use socket::{connect_tcp_addrs, validate_interface};

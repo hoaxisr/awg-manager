@@ -12,6 +12,7 @@ mod card;
 mod config;
 mod controller;
 pub mod data;
+pub mod dnsproxy;
 mod engine;
 mod exits;
 mod firc;
