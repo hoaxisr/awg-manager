@@ -1,5 +1,7 @@
 //! Отказ API ProtonVPN.
 
+use awgm_proto::fetch::{CERT_WRONG_HOST, TLS_BROKEN};
+
 use super::*;
 
 /// Ошибка обращения к API ProtonVPN (HTTP, транспорт `awgm-fetch` или разбор ответа).
@@ -69,12 +71,19 @@ impl ProtonApiError {
 
     pub fn to_domain_error(&self) -> FreeVpnError {
         if self.status == 429 {
-            return FreeVpnError::RateLimited(
+            return FreeVpnError::ProtonRateLimited(
                 "API Proton: превышен лимит запросов (HTTP 429) — повторите позже".to_owned(),
             );
         }
         if self.status == 0 {
-            return FreeVpnError::Upstream(sanitize_api_message(&self.message));
+            let why = sanitize_api_message(&self.message);
+            // Провайдер под этим именем отдаёт свой адрес: чужой сертификат либо обрыв на входе.
+            if [CERT_WRONG_HOST, TLS_BROKEN].iter().any(|s| why.contains(s)) {
+                return FreeVpnError::ProtonSpoofed(format!(
+                    "провайдер, похоже, не пускает к Proton: {why} — войдите через туннель, выбрав его для запросов к Proton"
+                ));
+            }
+            return FreeVpnError::ProtonUpstream(format!("запрос к Proton не удался: {why}"));
         }
         let mut msg = format!(
             "API Proton: HTTP {}, код {}: {}",
@@ -89,7 +98,7 @@ impl ProtonApiError {
         } else if self.code == PROTON_CODE_OLD_APP || self.code == PROTON_CODE_OLD_API {
             msg.push_str(" — Proton не принимает эту версию клиента, обновите AWG Manager");
         }
-        FreeVpnError::Upstream(msg)
+        FreeVpnError::ProtonUpstream(msg)
     }
 }
 

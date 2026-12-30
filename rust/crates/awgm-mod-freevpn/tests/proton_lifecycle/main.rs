@@ -56,6 +56,7 @@ mod interaction;
 mod wan;
 mod path;
 mod address;
+mod refusals;
 mod parity;
 mod places;
 mod core_write;

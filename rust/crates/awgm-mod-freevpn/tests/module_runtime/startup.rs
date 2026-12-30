@@ -107,6 +107,7 @@ fn freevpn_manifest_matches_code() {
         }]
     );
     assert_eq!(m.title, m.menu[0].label, "модуль и страница зовутся одинаково");
+    assert!([&m.description.ru, &m.description.en].iter().all(|d| d.contains("WARP") && d.contains("ProtonVPN")));
     assert_eq!(m.ui.routes, ["/free-vpn"]);
     assert_eq!(
         m.capabilities,

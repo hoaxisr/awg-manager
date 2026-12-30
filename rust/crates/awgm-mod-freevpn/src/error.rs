@@ -76,6 +76,18 @@ pub enum FreeVpnError {
     #[error("{0}")]
     Upstream(String),
 
+    /// Proton ограничил запросы (HTTP 429). У отказов Proton свои коды: по общим страница называет Cloudflare.
+    #[error("{0}")]
+    ProtonRateLimited(String),
+
+    /// API Proton не ответил или отказал.
+    #[error("{0}")]
+    ProtonUpstream(String),
+
+    /// Под именем API Proton отвечает не он, либо соединение с ним рвут по дороге (B84).
+    #[error("{0}")]
+    ProtonSpoofed(String),
+
     #[error("{0}")]
     TunnelsUnavailable(String),
 
@@ -129,6 +141,9 @@ impl FreeVpnError {
             Self::ScanRouteUnavailable(_) => "freevpn.scan_route_unavailable",
             Self::RateLimited(_) => "freevpn.rate_limited",
             Self::Upstream(_) => "freevpn.upstream_error",
+            Self::ProtonRateLimited(_) => "freevpn.proton_rate_limited",
+            Self::ProtonUpstream(_) => "freevpn.proton_upstream_error",
+            Self::ProtonSpoofed(_) => "freevpn.proton_spoofed",
             Self::TunnelsUnavailable(_) => "freevpn.tunnels_unavailable",
             Self::OutcomeUnknown(_) => "freevpn.outcome_unknown",
             Self::TunnelError(_) => "freevpn.tunnel_error",
@@ -161,9 +176,11 @@ impl FreeVpnError {
             | Self::ScanRouteUnavailable(_)
             | Self::ProtonNoSession(_)
             | Self::ProtonKeyExpired(_) => 409,
-            Self::RateLimited(_) => 429,
+            Self::RateLimited(_) | Self::ProtonRateLimited(_) => 429,
             Self::Storage(_) => 500,
             Self::Upstream(_)
+            | Self::ProtonUpstream(_)
+            | Self::ProtonSpoofed(_)
             | Self::TunnelsUnavailable(_)
             | Self::OutcomeUnknown(_)
             | Self::TunnelError(_)

@@ -116,8 +116,8 @@ pub(super) async fn load_and_save_servers(
     .await?;
 
     if parsed.servers.is_empty() {
-        return Err(AuthedError::Domain(FreeVpnError::Upstream(
-            "список серверов: бесплатных серверов в работе нет — повторите позже".to_owned(),
+        return Err(AuthedError::Domain(FreeVpnError::ProtonUpstream(
+            "список серверов Proton: бесплатных серверов в работе нет — повторите позже".to_owned(),
         )));
     }
 
