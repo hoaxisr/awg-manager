@@ -59,19 +59,21 @@ async fn echo(sock: &UdpSocket, ips: &[Ipv4Addr], window: Duration) -> io::Resul
     // Ответы бывают длиннее запроса только у чужих пакетов: их хвост не нужен.
     let mut buf = [0u8; 128];
     for _ in 0..ROUNDS {
+        let until = Instant::now() + window / ROUNDS;
         for ip in ips.iter().filter(|ip| !best.contains_key(*ip)) {
             let packet = request(run, sent.len() as u32);
             sent.push((*ip, Instant::now()));
-            match sock.send_to(&packet, (*ip, 0)).await {
-                Ok(_) => went = true,
-                Err(e) => refused = Some(e),
+            // Буфер сокета полон — ждать его дольше срока незачем.
+            match timeout_at(until, sock.send_to(&packet, (*ip, 0))).await {
+                Ok(Ok(_)) => went = true,
+                Ok(Err(e)) => refused = Some(e),
+                Err(_) => break,
             }
         }
         // Не ушёл ни один: дороги нет, ждать нечего.
-        if let Some(e) = refused.take().filter(|_| !went) {
-            return Err(e);
+        if !went && !ips.is_empty() {
+            return Err(refused.unwrap_or_else(|| io::ErrorKind::TimedOut.into()));
         }
-        let until = Instant::now() + window / ROUNDS;
         while best.len() < ips.len() {
             let Ok(got) = timeout_at(until, sock.recv_from(&mut buf)).await else {
                 break;
