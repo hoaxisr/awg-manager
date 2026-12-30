@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc as std_mpsc;
 
 use awgm_devkit::fetch::{FakeReply, FetchServer};
-use awgm_devkit::rig::{Rig, Running};
+use awgm_devkit::rig::{Rig, Running, ended};
 use awgm_devkit::wired::{foreign_core, manifest, refuses_bad_data, wired};
 use awgm_devkit::within;
 use awgm_proto::events::{CoreEvent, HookName};
@@ -19,11 +19,11 @@ use super::*;
 use crate::engine;
 use crate::uninstall;
 
-const MINE: &str = "t-aaaaaa";
+pub(crate) const MINE: &str = "t-aaaaaa";
 const NEW: &str = "новый движок";
 const OLD: &str = "прежний движок";
 
-fn sum(text: &str) -> &'static str {
+pub(crate) fn sum(text: &str) -> &'static str {
     Sha256::digest(text).iter().map(|b| format!("{b:02x}")).collect::<String>().leak()
 }
 
@@ -32,27 +32,57 @@ pub(crate) fn pin() -> Pin {
     Pin { version: "9.9", url: "https://h/engine", size: NEW.len() as u64, sha256: sum(NEW) }
 }
 
+/// Туннель модуля, каким его отдаёт ядро; рукопожатия не было.
+pub(crate) fn tunnel(id: &str, enabled: bool) -> Value {
+    let mut t: Value = serde_json::from_str(include_str!("../../../awgm-proto/testdata/tunnel.json")).unwrap();
+    for (field, value) in [("id", json!(id)), ("enabled", json!(enabled)), ("relayPort", json!(13255)), ("createdBy", json!(NAME)), ("handshake", Value::Null)] {
+        t[field] = value;
+    }
+    t
+}
+
 pub(crate) struct Stand {
     pub rig: Rig,
-    dir: PathBuf,
+    pub dir: PathBuf,
 }
 
 impl Stand {
     pub async fn new(name: &str) -> Stand {
         let rig = Rig::new(name, NAME).await;
         let dir = rig.d.join("engine");
+        // Каталог на tmpfs модулю даёт ядро.
+        std::fs::create_dir(rig.d.join("run")).unwrap();
         Stand { rig, dir }
     }
 
-    /// Файл данных с одним туннелем модуля и, если задано, прежним движком версии 1.0.
+    pub fn write_data(&self, tunnels: Value, owned: Value) {
+        std::fs::write(self.rig.data(), json!({"schema": 1, "tunnels": tunnels, "owned": owned}).to_string()).unwrap();
+    }
+
+    /// Файл данных с одним туннелем модуля, у ядра он выключен; если задано — и прежний движок версии 1.0.
     fn data(&self, old: Option<&str>) {
         let mut owned = json!({});
         if let Some(text) = old {
             let path = self.put("wg-obfuscator-1.0", text);
             owned = json!({"engine": {"version": "1.0", "sha256": sum(OLD), "path": path}});
         }
-        let file = json!({"schema": 1, "tunnels": {MINE: {"key": "секрет"}}, "owned": owned});
-        std::fs::write(self.rig.data(), file.to_string()).unwrap();
+        self.write_data(json!({MINE: {"key": "секрет"}}), owned);
+        self.tunnels(&[tunnel(MINE, false)]);
+    }
+
+    /// Туннели у ядра — все, какие есть.
+    pub fn tunnels(&self, all: &[Value]) {
+        let fake = &self.rig.fake;
+        fake.rule("GET", "/tunnels", 200, json!(all));
+        fake.rule("GET", "/tunnels/", 404, json!({"code": "not_found", "message": "нет такого туннеля"}));
+        for t in all {
+            fake.rule("GET", &format!("/tunnels/{}", t["id"].as_str().unwrap()), 200, t.clone());
+        }
+    }
+
+    /// Параметры туннеля в файле данных; `Null` — записи нет.
+    pub fn saved(&self, id: &str) -> Value {
+        std::fs::read(self.rig.data()).ok().map_or(Value::Null, |b| serde_json::from_slice::<Value>(&b).unwrap()["tunnels"][id].clone())
     }
 
     fn put(&self, name: &str, text: &str) -> PathBuf {
@@ -67,7 +97,7 @@ impl Stand {
         data["owned"]["engine"].clone()
     }
 
-    fn files(&self) -> Vec<String> {
+    pub fn files(&self) -> Vec<String> {
         let mut all: Vec<String> =
             std::fs::read_dir(&self.dir).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
         all.sort();
@@ -93,28 +123,31 @@ impl Stand {
         self.rig.started(move |get, stop| run(cfg, get, stop)).await
     }
 
-    async fn engine(&self) -> Value {
+    pub async fn state(&self) -> Value {
         let (status, body) = self.rig.call("GET", api::STATE_PATH, "").await;
         assert_eq!(status, 200, "{body}");
-        body["engine"].clone()
+        body
     }
 
-    fn tunnel(&self, id: &str, enabled: bool) {
-        let mut t: Value = serde_json::from_str(include_str!("../../../awgm-proto/testdata/tunnel.json")).unwrap();
-        (t["id"], t["enabled"]) = (json!(id), json!(enabled));
-        self.rig.fake.rule("GET", &format!("/tunnels/{id}"), 200, t);
+    async fn engine(&self) -> Value {
+        self.state().await["engine"].clone()
     }
 
-    fn changed(&self) {
+    pub fn changed(&self) {
         self.rig.fake.emit(CoreEvent::TunnelChanged { id: MINE.parse().unwrap() });
     }
 
-    /// Всё, что послано до обрыва потока, разобрано и загрузки не заказало: заказ виден в состоянии сразу,
-    /// раньше запуска загрузчика, а кончившуюся выдаст счёт запусков.
-    async fn quiet(&self, fetch: &FetchServer, state: &str, calls: usize) {
+    /// Все посланные события разобраны: переподключение — после них.
+    pub async fn heard(&self) {
         let mut again = self.rig.hits("GET", "/events");
         self.rig.fake.drop_events();
         within("переподключение", again.recv()).await.unwrap();
+    }
+
+    /// Посланное разобрано и загрузки не заказало: заказ виден в состоянии сразу, раньше запуска загрузчика, а
+    /// кончившуюся выдаст счёт запусков.
+    async fn quiet(&self, fetch: &FetchServer, state: &str, calls: usize) {
+        self.heard().await;
         assert_eq!(self.engine().await["state"], state);
         assert_eq!(fetch.calls().len(), calls);
     }
@@ -193,9 +226,10 @@ async fn phobos_b4_wrong_sum_is_damaged_until_the_button() {
     let file = h.put("wg-obfuscator-9.9", "подменён");
     let fetch = h.fetch(&[0]);
     let mut done = h.finished();
-    h.tunnel(MINE, true);
+    h.tunnels(&[tunnel(MINE, true)]);
     let m = h.started(pin()).await;
-    assert_eq!(h.engine().await["state"], "damaged");
+    let state = h.state().await;
+    assert_eq!((state["engine"]["state"].as_str(), state["tunnels"][0]["state"].as_str()), (Some("damaged"), Some("no_engine")), "{state}");
     h.changed();
     h.quiet(&fetch, "damaged", 0).await;
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "подменён");
@@ -257,14 +291,13 @@ async fn phobos_b3_changed_enabled_tunnel_asks_once_more() {
     h.data(None);
     let fetch = h.fetch(&[10]);
     let mut done = h.finished();
-    h.tunnel(MINE, false);
-    h.tunnel("t-bbbbbb", true);
+    h.tunnels(&[tunnel(MINE, false), tunnel("t-bbbbbb", true)]);
     let m = h.started(pin()).await;
     finish(&mut done).await;
     h.changed();
     h.rig.fake.emit(CoreEvent::TunnelChanged { id: "t-bbbbbb".parse().unwrap() });
     h.quiet(&fetch, "missing", 1).await;
-    h.tunnel(MINE, true);
+    h.tunnels(&[tunnel(MINE, true)]);
     h.changed();
     finish(&mut done).await;
     assert_eq!(fetch.calls().len(), 2);
@@ -278,7 +311,6 @@ async fn phobos_b5_certificate_refusal_waits_for_the_clock() {
     h.data(None);
     let fetch = h.fetch(&[14, 10]);
     let mut done = h.finished();
-    h.tunnel(MINE, false);
     let m = h.started(pin()).await;
     finish(&mut done).await;
     h.changed();
@@ -310,10 +342,7 @@ async fn phobos_b5_clock_set_during_the_download_is_not_lost() {
     let (status, body) = h.rig.call("POST", api::DOWNLOAD_PATH, "").await;
     assert_eq!((status, body["code"].as_str()), (409, Some("phobos.busy")), "{body}");
     h.rig.fake.emit(CoreEvent::ClockSet {});
-    // Сверка разобрана: переподключение — после неё.
-    let mut again = h.rig.hits("GET", "/events");
-    h.rig.fake.drop_events();
-    within("переподключение", again.recv()).await.unwrap();
+    h.heard().await;
     release.send(()).unwrap();
     finish(&mut done).await;
     release.send(()).unwrap();
@@ -338,6 +367,27 @@ async fn phobos_b10_overdue_download_is_cut_and_keeps_the_part() {
     assert_eq!((state["state"].as_str(), state["reason"].as_str()), (Some("missing"), Some("загрузка не уложилась в срок")));
     assert!(part.exists());
     assert_eq!(m.stop().await, exit::OK);
+}
+
+// B60. Мутация: не стирать → красный.
+#[tokio::test]
+async fn phobos_b60_params_of_a_missing_tunnel_are_erased_at_start() {
+    let h = Stand::new("b60").await;
+    h.write_data(json!({MINE: {"key": "а"}, "t-bbbbbb": {"key": "б"}}), json!({}));
+    h.tunnels(&[tunnel(MINE, false)]);
+    let m = h.started(pin()).await;
+    assert_eq!((h.saved(MINE), h.saved("t-bbbbbb")), (json!({"key": "а"}), Value::Null));
+    assert_eq!(m.stop().await, exit::OK);
+}
+
+// B60. Мутация: отказ ядра принять за пустой список → параметры стёрты: красный.
+#[tokio::test]
+async fn phobos_b60_unread_list_erases_nothing() {
+    let h = Stand::new("b60no").await;
+    h.data(None);
+    h.rig.fake.rule("GET", "/tunnels", 500, json!({"code": "internal", "message": "нет"}));
+    assert_eq!(ended(h.rig.spawn(routed(&h.dir)).task).await, exit::CORE_GONE);
+    assert_eq!(h.saved(MINE)["key"], "секрет");
 }
 
 // B63. Мутации: не удалять `.part`; отсутствие каталога — отказ; отказ удаления молчит → красный.

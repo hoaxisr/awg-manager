@@ -34,7 +34,8 @@ rust/
   crates/awgm-proto/     the module contract as types: wire formats, manifest, release catalog,
                          environment, exit codes, the `Core` client, module log; feature
                          `start` = the frame of a module: open, run, stop, refusals, request
-                         body, core version check; feature `testkit` = fake core.sock
+                         body, core version check; feature `child` = a process a module keeps
+                         running; feature `testkit` = fake core.sock
   crates/awgm-store/     atomic JSON store: owner task, update(|data| …) with a pure mutator
   crates/awgm-devkit/    dev tool and test library: fake RCI, fake /auth, hook spool, temp dir, a
                          module under a fake core (`rig`) and the checks of its frame (`wired`);

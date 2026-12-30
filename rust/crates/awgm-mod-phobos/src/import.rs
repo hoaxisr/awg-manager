@@ -64,6 +64,8 @@ pub async fn create(engine: Engine, parsed: Parsed, name: String) -> Result<(Tun
                 Fail::common(Code::Internal, why).with_details(json!({ "tunnel": id }))
             })?;
         engine.want();
+        // Своё `tunnel.changed` туннель дал ещё без параметров: оно пропущено.
+        engine.runner.edited(id.clone());
         awgm_proto::invalidate::invalidate(&engine.core, engine::RESOURCE, "import").await;
         Ok((id, ignored))
     })

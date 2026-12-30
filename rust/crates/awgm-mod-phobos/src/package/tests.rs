@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 
 use crate::api::IMPORT_PATH;
 use crate::instance::tests::AUTHOR;
-use crate::module::tests::{Stand, pin};
+use crate::module::tests::{Stand, pin, tunnel};
 
 const TOKEN: &str = "0123456789abcdef0123456789abcdef";
 const ID: &str = "t-cccccc";
@@ -34,6 +34,7 @@ struct Panel {
 async fn panel(name: &str, reply: impl Fn(&Value) -> FakeReply + Send + 'static) -> Panel {
     let mut h = Stand::new(name).await;
     h.rig.fake.rule("POST", "/tunnels", 201, json!({"id": ID}));
+    h.rig.fake.rule("GET", &format!("/tunnels/{ID}"), 200, tunnel(ID, false));
     // Движок есть на месте: загрузчик зовут только за пакетом.
     std::fs::create_dir_all(h.rig.d.join("engine")).unwrap();
     std::fs::write(h.rig.d.join("engine/wg-obfuscator-9.9"), "новый движок").unwrap();

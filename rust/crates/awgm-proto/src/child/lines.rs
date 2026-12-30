@@ -1,14 +1,14 @@
 use std::io::{self, Read};
 
 /// Longest line passed on; the rest of a longer line is dropped.
-pub(crate) const MAX_LINE: usize = 1024;
+pub(super) const MAX_LINE: usize = 1024;
 
 /// Reads `reader` to its end and calls `line` for every line of text.
 ///
 /// Memory does not depend on the amount of output or on line length: a line is
 /// cut at [`MAX_LINE`] bytes. Invalid UTF-8 is replaced, `\r\n` ends a line
 /// like `\n`, and a final line without a terminator is still delivered.
-pub(crate) fn for_each_line(mut reader: impl Read, mut line: impl FnMut(&str)) -> io::Result<()> {
+pub fn for_each_line(mut reader: impl Read, mut line: impl FnMut(&str)) -> io::Result<()> {
     let mut chunk = [0u8; 4096];
     let mut current = Vec::with_capacity(MAX_LINE);
     let mut emit = |current: &mut Vec<u8>| {
