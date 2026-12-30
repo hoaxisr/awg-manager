@@ -51,14 +51,17 @@ async fn b47_an_uplink_that_goes_takes_the_nodes_with_it() {
     assert_eq!(state["unavailableTunnels"], json!([]));
     let bound = "bind_interface: \"nwg0\"\n          address: \"b.example:443\"";
     assert!(h.yaml().contains(bound), "{}", h.yaml());
+    h.settled(1).await;
     h.fake.rule("GET", "/tunnels", 200, tunnels(&[("t-aaaaaa", None)]));
     h.events(1).await;
+    h.settled(2).await;
     assert_eq!(h.get("state").await.1["unavailableTunnels"], json!(["t-aaaaaa"]));
     let yaml = h.yaml();
     assert!(yaml.contains("\"px.p1.none\"") && !yaml.contains("\"px.p1.none\"\n          address"), "{yaml}");
     assert_eq!((yaml.matches("b.example").count(), h.hups()), (1, 1), "{yaml}");
     h.fake.rule("GET", "/tunnels", 200, tunnels(&[("t-aaaaaa", Some("nwg0"))]));
     h.events(1).await;
+    h.settled(2).await;
     assert!(h.yaml().contains(bound), "{}", h.yaml());
     assert_eq!((h.hups(), h.starts().len()), (2, 1));
     assert_eq!(m.stop().await, exit::OK);
