@@ -38,8 +38,12 @@ pub enum FreeVpnError {
         tunnels: Vec<String>,
     },
 
-    #[error("{0}")]
-    AddressInUse(String),
+    /// Адрес занят; чем, если известно, — в `tunnels` (имена), они уходят в `details` ответа.
+    #[error("{message}")]
+    AddressInUse {
+        message: String,
+        tunnels: Vec<String>,
+    },
 
     #[error("{0}")]
     TokenRequired(String),
@@ -114,7 +118,7 @@ impl FreeVpnError {
             Self::RouterRefused(_) => "freevpn.router_refused",
             Self::NoAccount(_) => "freevpn.no_account",
             Self::KeyInUse { .. } => "freevpn.key_in_use",
-            Self::AddressInUse(_) => "freevpn.address_in_use",
+            Self::AddressInUse { .. } => "freevpn.address_in_use",
             Self::TokenRequired(_) => "freevpn.token_required",
             Self::LicenseDeviceLimit(_) => "freevpn.license_device_limit",
             Self::Conflict(_) => "freevpn.conflict",
@@ -147,7 +151,7 @@ impl FreeVpnError {
             Self::TunnelGone(_) => 404,
             Self::NoAccount(_)
             | Self::KeyInUse { .. }
-            | Self::AddressInUse(_)
+            | Self::AddressInUse { .. }
             | Self::TokenRequired(_)
             | Self::LicenseDeviceLimit(_)
             | Self::Conflict(_)

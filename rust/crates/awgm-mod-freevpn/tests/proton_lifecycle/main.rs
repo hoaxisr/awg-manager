@@ -55,6 +55,7 @@ mod stop_and_save;
 mod interaction;
 mod wan;
 mod path;
+mod address;
 mod parity;
 mod places;
 mod core_write;

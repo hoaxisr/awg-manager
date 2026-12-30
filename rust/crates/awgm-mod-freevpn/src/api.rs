@@ -95,6 +95,9 @@ impl From<FreeVpnError> for Fail {
         let fail = Fail::module(e.http_status(), e.code(), e.to_string());
         match e {
             FreeVpnError::KeyInUse { tunnels, .. } => fail.with_details(json!({"tunnels": tunnels})),
+            FreeVpnError::AddressInUse { tunnels, .. } if !tunnels.is_empty() => {
+                fail.with_details(json!({"tunnels": tunnels}))
+            }
             _ => fail,
         }
     }

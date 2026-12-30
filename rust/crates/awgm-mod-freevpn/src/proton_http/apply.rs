@@ -139,6 +139,7 @@ pub(crate) async fn proton_create(
             });
         }
         check_wan(&snapshot, &req.wan)?;
+        check_address_free(st, &snapshot).await?;
 
         let name = if req.name.trim().is_empty() {
             "ProtonVPN".to_owned()

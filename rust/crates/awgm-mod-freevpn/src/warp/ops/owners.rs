@@ -126,9 +126,10 @@ pub fn check_address_available(candidate: &str, used_ipv4: &[String]) -> Result<
         .filter_map(|u| bare_ip_host(u))
         .any(|h| h == cand_host)
     {
-        return Err(FreeVpnError::AddressInUse(format!(
-            "IPv4-адрес {cand_host} уже занят туннелем или интерфейсом роутера"
-        )));
+        return Err(FreeVpnError::AddressInUse {
+            message: format!("IPv4-адрес {cand_host} уже занят туннелем или интерфейсом роутера"),
+            tunnels: Vec::new(),
+        });
     }
     Ok(())
 }
