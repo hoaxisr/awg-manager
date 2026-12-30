@@ -56,6 +56,7 @@ impl Manager {
                 .or_else(|| self.not_kept.clone()),
             unrouted: self.unrouted.clone(),
             blocked: self.blocked(ready),
+            dns_redirect: self.dns_shown(),
         };
         let (changed, moved) = {
             let mut shared = lock(&self.shared);

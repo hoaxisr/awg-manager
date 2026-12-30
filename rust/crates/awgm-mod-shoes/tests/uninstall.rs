@@ -60,3 +60,14 @@ async fn b68_uninstall_without_the_record_says_what_may_stay() {
     assert!(said.contains("89.109.251.21"), "{said}");
     assert!(!said.contains("nothing of the module is left"), "{said}");
 }
+
+// B96: `awgm-mod-shoes release`: nothing to take off, nothing asked of the core, 0.
+// Mutation: the word is not known: the module starts and does not leave, red.
+#[tokio::test]
+async fn b96_release_real_binary() {
+    let h = Rig::new("shoes-release", "shoes").await;
+    let status = exited(h.command(BIN).arg("release").spawn().unwrap()).await;
+    assert_eq!(status.code(), Some(0), "{status:?}");
+    assert_eq!(h.requests(), Vec::<String>::new());
+    assert!(!h.sock().exists());
+}

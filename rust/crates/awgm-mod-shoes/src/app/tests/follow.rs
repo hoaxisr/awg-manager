@@ -232,6 +232,7 @@ async fn b59_an_old_stream_is_not_listened_to() {
             config: h.path("firc.conf"),
             lock: h.lock(),
         },
+        netfilter: netfilter(&h.d),
         now: Box::new(right_time),
     };
     let (tx, rx) = std::sync::mpsc::channel();

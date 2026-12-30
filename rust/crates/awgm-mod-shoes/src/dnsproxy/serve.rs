@@ -6,7 +6,7 @@ use std::io;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 use awgm_net::accept::{self, Acceptor};
@@ -40,8 +40,8 @@ const QUERY: usize = 4096;
 /// What the owner of shoes knows of it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Shoes {
-    /// Not ready yet: queries wait for it.
-    Starting,
+    /// This run of it is not ready yet: queries wait for it.
+    Starting(u64),
     Ready,
     /// For good: queries are answered `SERVFAIL` at once.
     Stopped,
@@ -69,12 +69,14 @@ pub struct Old {
 
 impl Proxy {
     /// Listens nowhere yet. `run_dir` has the sockets of shoes, which counts as
-    /// [`Shoes::Starting`].
-    pub fn new(rt: Handle, run_dir: PathBuf) -> Self {
+    /// [`Shoes::Starting`]. `on_unserved` hears once for each word but
+    /// [`Shoes::Ready`] that a query had no answer from shoes for it.
+    pub fn new(rt: Handle, run_dir: PathBuf, on_unserved: impl Fn(Shoes) + Send + Sync + 'static) -> Self {
         let shared = Shared {
             run_dir,
-            shoes: watch::Sender::new(Shoes::Starting),
-            late: AtomicBool::new(false),
+            shoes: watch::Sender::new((1, Shoes::Starting(0))),
+            unserved: AtomicU32::new(0),
+            on_unserved: Box::new(on_unserved),
             queries: Limit::new(QUERIES, QUERIES_OF_ONE, "queries"),
             clients: Limit::new(CLIENTS, CLIENTS_OF_ONE, "TCP clients"),
             freed: Notify::new(),
@@ -109,8 +111,7 @@ impl Proxy {
     /// Every word wakes the waiting queries, the same one as before too: a query
     /// can be waiting for a shoes whose end was not told yet.
     pub fn tell(&self, shoes: Shoes) {
-        self.shared.late.store(false, Ordering::Relaxed);
-        self.shared.shoes.send_replace(shoes);
+        self.shared.shoes.send_modify(|word| *word = (word.0 + 1, shoes));
     }
 }
 
@@ -137,9 +138,12 @@ impl Listener {
 
 struct Shared {
     run_dir: PathBuf,
-    shoes: watch::Sender<Shoes>,
-    /// It was said that shoes is late, and nothing was heard of it since.
-    late: AtomicBool,
+    /// The last word and its number.
+    shoes: watch::Sender<(u32, Shoes)>,
+    /// The last word for which it was said that a query had no answer. By number: a
+    /// new word is one nothing was said of from the moment it is there.
+    unserved: AtomicU32,
+    on_unserved: Box<dyn Fn(Shoes) + Send + Sync>,
     queries: Limit,
     clients: Limit,
     /// A TCP client is gone, and its descriptor with it.
@@ -153,8 +157,15 @@ impl Shared {
             return refusal(query, NOTIMP);
         }
         let answer = timeout(ANSWER, self.ask_ready(query)).await;
-        if answer.is_err() && !self.late.swap(true, Ordering::Relaxed) {
-            log::warn(format_args!("DNS: shoes did not answer in {} s", ANSWER.as_secs()));
+        let (number, word) = *self.shoes.borrow();
+        let unserved = answer.is_err() || (word == Shoes::Stopped && answer == Ok(None));
+        if unserved && self.unserved.fetch_max(number, Ordering::Relaxed) < number {
+            if answer.is_err() {
+                log::warn(format_args!("DNS: shoes did not answer in {} s", ANSWER.as_secs()));
+            }
+            if word != Shoes::Ready {
+                (self.on_unserved)(word);
+            }
         }
         answer.ok().flatten().or_else(|| refusal(query, SERVFAIL))
     }
@@ -166,10 +177,10 @@ impl Shared {
         let mut closed = false;
         loop {
             // Seen before the question: a word that comes meanwhile is not missed.
-            let word = *words.borrow_and_update();
+            let (_, word) = *words.borrow_and_update();
             match word {
                 Shoes::Stopped => return None,
-                Shoes::Starting => {}
+                Shoes::Starting(_) => {}
                 Shoes::Ready => match ask(&self.run_dir, query).await {
                     Ok(answer) => return answer,
                     Err(Lost::Absent) => {}
