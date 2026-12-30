@@ -1,6 +1,7 @@
 //! What the DNS proxy asks shoes (B93): the judging group, the entries on the two
 //! sockets, and the values of the model the judging pools must not hold.
 
+use crate::rulelist::shown_origin;
 use std::fmt::Write as _;
 use std::net::IpAddr;
 use std::path::Path;
@@ -55,7 +56,7 @@ pub(super) fn outside_pools(dns: &Dns, fake: &FakeIp) -> Result<(), Refused> {
     }
     for server in &dns.servers {
         let net = server_address(server).map(Net::host);
-        refuse("dnsServers".to_owned(), server, net)?;
+        refuse("dnsServers".to_owned(), &shown_origin(server), net)?;
     }
     Ok(())
 }

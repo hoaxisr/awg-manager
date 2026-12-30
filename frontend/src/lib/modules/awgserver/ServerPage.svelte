@@ -1,6 +1,6 @@
 <!-- Один сервер: `/servers/wireguard/<id>`. Монтируется заново на каждый id (`{#key}` у маршрута). -->
 <script lang="ts">
-	import { onMount } from 'svelte';
+	import { onMount, untrack } from 'svelte';
 	import { Copy } from 'lucide-svelte';
 	import { ApiError } from '$lib/api/core';
 	import { LoadError, PageContainer } from '$lib/components/layout';
@@ -11,7 +11,11 @@
 	import { m } from '$lib/i18n';
 	import { copyNotify } from '$lib/utils/copyNotify';
 	import ClientsTab from './ClientsTab.svelte';
+	import { ServerDraft } from './draft.svelte';
+	import MaskingTab from './MaskingTab.svelte';
+	import SavePanel from './SavePanel.svelte';
 	import { serverOn, serverReason, serverState } from './serverState';
+	import SettingsTab from './SettingsTab.svelte';
 	import { ServerStore } from './state.svelte';
 
 	let { id }: { id: string } = $props();
@@ -20,13 +24,21 @@
 	const store = new ServerStore(id);
 	onMount(() => store.start());
 
+	// Черновик живёт выше закладок: переход между ними введённое не теряет.
+	// svelte-ignore state_referenced_locally
+	const draft = new ServerDraft(id, () => store.read.reload());
+	// Только чтения: живые данные клиентов черновика не касаются.
+	$effect(() => {
+		const data = store.read.data;
+		if (data) untrack(() => draft.take(data));
+	});
+
 	const error = $derived(store.read.error);
 	// Сервер удалён (и в другой вкладке тоже): прежние данные показывать нечего.
 	const gone = $derived(error instanceof ApiError && error.status === 404);
 	const server = $derived(gone ? null : store.server);
 	const view = $derived(server && serverState(server.state));
 
-	// «Настройки» и «Маскировка» пока пусты (Ф3).
 	let tab = $state('clients');
 	const tabs = $derived([
 		{ id: 'clients', label: m.m_awgserver_tab_clients(), badge: server?.peers.length },
@@ -70,8 +82,22 @@
 		</div>
 		<Tabs {tabs} active={tab} onchange={(next) => (tab = next)} urlParam="tab" defaultTab="clients" />
 		{#if tab === 'clients'}
-			<ClientsTab {server} busy={store.switches.busy} ontoggle={(peer, on) => void store.togglePeer(peer, on)} />
+			<ClientsTab
+				{server}
+				busy={store.switches.busy}
+				ontoggle={(peer, on) => void store.togglePeer(peer, on)}
+				onchanged={() => store.read.reload()}
+			/>
+		{:else if draft.form}
+			<div class="tab-content">
+				{#if tab === 'settings'}
+					<SettingsTab {server} {draft} />
+				{:else}
+					<MaskingTab mode={server.mode} {draft} />
+				{/if}
+			</div>
 		{/if}
+		<SavePanel {server} {draft} />
 	{/if}
 </PageContainer>
 

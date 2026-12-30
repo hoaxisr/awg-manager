@@ -10,6 +10,7 @@ use tokio::io::AsyncWriteExt;
 use super::*;
 use crate::api::SERVERS_PATH;
 use crate::fixtures::{data, iface, ours, owned, second};
+use crate::ops::discard::reached;
 use crate::testrig::Keenetic;
 
 const FIRST: &str = "/api/m/awgserver/servers/s-0a1b2c3d";

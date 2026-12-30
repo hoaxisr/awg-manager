@@ -700,15 +700,12 @@ tunnel interfaces that already exist, and never passes through the module itself
   at.
 
 - **B52 - Clients reach shoes by DNS.** Source: `DeriveTunDNS`
-  (`singbox/router/config_fakeip.go`). A client uses `172.18.0.2` as its DNS
-  server, set by the user as in 2.x. The state gives the address whether routing
-  is on or off: once it is off, a page has to name the server to be taken off the
-  router. Before routing is switched off the page asks `router-dns` and, when
-  the router names the address, confirms first. 2.x also redirects the DNS of chosen VPN
-  server interfaces with netfilter rules (`fakeip_ingress.go`); that belongs to
-  the servers module and is not here (Q19). Changed 2026-12-29 (R106): with
-  Fake DNS on, the router's own DNS address leads to shoes too (B92), no client
-  setting is needed.
+  (`singbox/router/config_fakeip.go`). With Fake DNS on, the router's own DNS address leads to shoes (B92), and no
+  client setting is needed: no page offers `172.18.0.2` as a server to set. A client that was given it by hand, as in
+  2.x, works as before. The state gives the address whether routing is on or off, for a page to name the server such a
+  user has to take off the router. Before routing is switched off the page asks `router-dns` and, when the router names
+  the address, confirms first. 2.x also redirects the DNS of chosen VPN server interfaces with netfilter rules
+  (`fakeip_ingress.go`); that belongs to the servers module and is not here (Q19). Changed 2026-12-29 (R106).
 
 - **B53 - Nodes, delay tests and selection.** Source: B23-B26. `nodes` lists the
   tunnels and the connections of the router (`iface:<id>`, B89) by id and the groups with their members and choice; `delay` tests a

@@ -18,7 +18,9 @@ use awgm_store::{StoreHandle, UpdateError};
 use serde_json::{Map, Value};
 use tokio::sync::watch::Receiver;
 
+use crate::card;
 use crate::data::{Data, Tried};
+use crate::diag::Memo;
 use crate::live::Live;
 use crate::nat::Shift;
 use crate::owned::orphans;
@@ -51,12 +53,16 @@ pub struct St {
     pub live: Arc<Live>,
     /// Закрыт — модуль останавливается.
     pub down: Receiver<()>,
+    /// Что панель видела на карточке (B36); `None` — её не спрашивали.
+    pub shown: card::Shown,
+    /// Что помнит диагностика (B37).
+    pub memo: Arc<Memo>,
 }
 
 impl St {
     pub fn new(core: Core, store: StoreHandle<Data>, turn: Arc<tokio::sync::Mutex<()>>, live: Live, down: Receiver<()>) -> St {
         let mismatched = Arc::new(Mutex::new(store.get().mismatched.clone()));
-        St { store, core, turn, mismatched, live: Arc::new(live), down }
+        St { store, core, turn, mismatched, live: Arc::new(live), down, shown: Default::default(), memo: Default::default() }
     }
 
     /// Правка в свою очередь.
@@ -67,6 +73,12 @@ impl St {
             change.await
         })
         .await
+    }
+
+    /// [`St::alone`] для правки сервера: отказ шага остаётся в памяти (B37).
+    pub async fn alone_on<T: Send + 'static>(&self, server: &OwnId, change: impl Future<Output = Result<T, Fail>> + Send + 'static) -> Result<T, Fail> {
+        let (st, id) = (self.clone(), server.clone());
+        self.alone(async move { change.await.inspect_err(|fail| st.note(&id, fail)) }).await
     }
 
     /// Снять сирот (B27); `false` — снятие не дошло: роутер молчал.
@@ -116,6 +128,7 @@ impl St {
 
     pub async fn changed(&self, reason: &str) {
         invalidate(&self.core, RESOURCE, reason).await;
+        card::refresh(self, reason).await;
     }
 
     fn marks(&self) -> MutexGuard<'_, BTreeMap<OwnId, Tried>> {

@@ -3,7 +3,7 @@ import { cleanup, fireEvent, render, screen, within } from '@testing-library/sve
 import { flushSync } from 'svelte';
 
 vi.mock('$app/stores', async () => (await import('$lib/test-utils/kitStores')).pageAt('http://router/servers/wireguard/s-1'));
-vi.mock('$app/navigation', () => ({ goto: vi.fn() }));
+vi.mock('$app/navigation', () => ({ goto: vi.fn(), beforeNavigate: vi.fn() }));
 import { event } from '$lib/test-utils/coreStream';
 import { peer, router, Source, view } from './pages.test-helper';
 import ServerPage from './ServerPage.svelte';
@@ -34,7 +34,7 @@ async function open(server = view({ peers: FOUR, endpoint: 'home.example.net:518
 	await vi.advanceTimersByTimeAsync(0);
 	return fake;
 }
-const line = (name: string) => screen.getByText(name, { selector: '.name-text' }).closest('tr')!;
+const line = (name: string) => screen.getByText(name, { selector: '.name-link' }).closest('tr')!;
 const text = (name: string) => line(name).textContent!.replace(/\s+/g, ' ');
 const live = (data: unknown) => {
 	for (const source of Source.open) source.send('awgserver.peers', data);

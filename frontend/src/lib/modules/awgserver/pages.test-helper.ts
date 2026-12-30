@@ -62,6 +62,8 @@ export const view = (over: Partial<ServerView> = {}): ServerView => ({
 
 /** `gets` — ответы по пути от `/api/m/awgserver`, тест их меняет; `sent` — изменяющие запросы. */
 export function router(gets: Record<string, unknown>) {
+	/** Ответы изменяющим запросам по «МЕТОД путь»; нет — 204. Ответ расходуется. */
+	const replies: Record<string, [number, unknown][]> = {};
 	const sent: [string, string, unknown][] = [];
 	const asked: string[] = [];
 	Source.open = [];
@@ -72,7 +74,8 @@ export function router(gets: Record<string, unknown>) {
 			const path = url.replace('/api/m/awgserver', '');
 			if (init.method && init.method !== 'GET') {
 				sent.push([init.method, path, init.body ? JSON.parse(init.body as string) : undefined]);
-				return new Response(null, { status: 204 });
+				const reply = replies[`${init.method} ${path}`]?.shift();
+				return reply ? new Response(JSON.stringify(reply[1]), { status: reply[0] }) : new Response(null, { status: 204 });
 			}
 			// Оболочка спрашивает и своё (`/api/modules`): в счёт идут только запросы модуля.
 			if (url.startsWith('/api/m/')) asked.push(path);
@@ -82,5 +85,5 @@ export function router(gets: Record<string, unknown>) {
 				: new Response(JSON.stringify({ code: 'not_found', message: 'нет' }), { status: 404 });
 		}),
 	);
-	return { gets, sent, asked };
+	return { gets, sent, asked, replies };
 }

@@ -1,3 +1,4 @@
+import type { Copy } from 'lucide-svelte';
 import type { WarpAutopilotInfo } from '$lib/types';
 import type { SingboxDelayState } from '$lib/utils/singboxDelay';
 
@@ -41,6 +42,8 @@ export interface TunnelRowView {
 	activity?: 'online' | 'offline';
 	/** Кнопка копирования этого значения рядом с именем. */
 	copy?: string;
+	/** Кнопка-значок перед «⋮». `disabled` — причина словами: кнопка недоступна. */
+	quick?: { label: string; icon: typeof Copy; disabled?: string; onclick: () => void };
 	/** Нет — колонка переключателя пустая. */
 	toggle?: TunnelRowToggle;
 	/** «AmneziaWG 2.0», «ядро». Нет — ячейка пустая. */

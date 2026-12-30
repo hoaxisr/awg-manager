@@ -153,6 +153,12 @@ impl Keenetic {
         self.stand.lock().unwrap()
     }
 
+    /// Ответ на запрос — этот отказ, что бы стенд ни ответил.
+    pub fn answer_instead(&self, method: &'static str, path: &'static str, status: u16, body: Value) {
+        let fake = self.rig.fake.clone();
+        self.rig.fake.on(method, path, move |r| fake.rule(&r.method, &r.path, status, body.clone()));
+    }
+
     /// Тот же стенд для хука теста.
     pub fn shared(&self) -> Arc<Mutex<Stand>> {
         self.stand.clone()

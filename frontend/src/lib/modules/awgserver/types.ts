@@ -66,6 +66,38 @@ export interface ServerRow {
 	endpoint?: string;
 }
 
+/** Сигнатура I1–I5 клиента; создаёт браузер, на экране полей нет. */
+export interface PeerSignature {
+	profile: string;
+	i1: string;
+	i2: string;
+	i3: string;
+	i4: string;
+	i5: string;
+}
+
+/** `GET …/peer-options`. */
+export interface PeerOptions {
+	/** Нет — свободных не осталось. */
+	address?: string;
+	homeOnly: string[];
+	allButHome: string[];
+}
+
+/** `POST …/peers` (B17). `address` нет — модуль берёт первый свободный. */
+export interface NewPeer {
+	name: string;
+	address?: string;
+	dns: string[];
+	/** Пустой — весь трафик. */
+	allowedIps: string[];
+	remoteSubnets: string[];
+	signature?: PeerSignature;
+}
+
+/** `PUT …/peers/{pid}`: меняется только присланное. */
+export type PeerPatch = Partial<Omit<NewPeer, 'signature'>> & { enabled?: boolean };
+
 /** Живые данные пира: в `GET /servers/{id}` и в потоке `awgserver.peers` (B29). */
 export type PeerLive = Pick<PeerView, 'id' | 'online' | 'handshake' | 'endpoint' | 'rx' | 'tx'>;
 
@@ -82,5 +114,25 @@ export interface ServerOptions {
 	policies: { id: string; name: string }[];
 	policiesReason?: Reason;
 	endpointHost?: string;
+	/** LAN-адрес роутера; нет — не определён. */
+	routerDns?: string;
 	modes: ServerMode[];
+}
+
+/** `PUT /servers/{id}` (B14): раздел целиком — не присланное необязательное снимается. */
+export interface ServerSettings {
+	name: string;
+	address: string;
+	prefix: number;
+	port: number;
+	mtu: number;
+	/** Пустой ключ защиты заголовков — прежний. */
+	asc: ServerView['asc'];
+	endpointHost?: string;
+	dns: string[];
+	nat: ServerNat;
+	lanSegments: string[];
+	policy?: string;
+	/** Согласие, что выданные файлы перестанут работать (B15). */
+	reissue?: boolean;
 }

@@ -1,6 +1,8 @@
 //! Состояние сервера — наблюдение (B25): включён ли он, запись не хранит.
 
+use awgm_proto::core::Core;
 use awgm_proto::error::ErrorBody;
+use awgm_proto::fail::Fail;
 use awgm_proto::name::OwnId;
 use awgm_proto::ndms::IfaceOut;
 use serde::Serialize;
@@ -21,9 +23,17 @@ pub enum State {
     Unknown,
 }
 
+/// Интерфейсы роутера или почему их нет.
+pub type Listed = Result<Vec<IfaceOut>, ErrorBody>;
+
+/// Список для состояний; `fresh` — читать с роутера заново. Не прочитан — записи всё равно отдаются (B25).
+pub async fn listed(core: &Core, fresh: bool) -> Listed {
+    core.ndms_interfaces(fresh).await.map_err(|e| Fail::from(e).1)
+}
+
 #[derive(Debug, PartialEq, Serialize)]
 pub struct Status {
-    state: State,
+    pub state: State,
     /// Почему `unknown`.
     #[serde(skip_serializing_if = "Option::is_none")]
     reason: Option<ErrorBody>,
