@@ -211,6 +211,10 @@ async fn phobos_b69_two_imports_at_once_do_not_mix() {
         FakeReply { code: 0, stdout: format!("{body}\n"), stderr: String::new() }
     })
     .await;
+    // Созданное ядро отдаёт: параметры неизвестного ему туннеля модуль стёр бы.
+    for id in ["t-aaaaaa", "t-bbbbbb"] {
+        p.h.rig.fake.rule("GET", &format!("/tunnels/{id}"), 200, tunnel(id, false));
+    }
     // Ядро: занятый порт — 409, номер туннеля — по имени.
     let (fake, taken) = (p.h.rig.fake.clone(), std::sync::Mutex::new(Vec::new()));
     p.h.rig.fake.on("POST", "/tunnels", move |r| {
