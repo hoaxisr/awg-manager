@@ -312,6 +312,8 @@ pub struct ProtonApplyRequest {
     pub awg: Option<AwgParams>,
     /// Через что пойдёт новый туннель; смена сервера путь не трогает.
     pub wan: WanRef,
+    /// Автоподмена нового туннеля; у существующего её меняет `/autoswap`.
+    pub autoswap: bool,
 }
 
 // ── Криптография Ed25519/X25519 через audited curve25519-dalek ───────────

@@ -81,8 +81,28 @@ async fn proton_create_tells_the_core_refusal() {
     assert_eq!(m.stop().await, exit::OK);
 }
 
-// B81: смена сервера путь не трогает и принять его не может; у WARP поля нет.
-// Мутация: убрать отказ в `apply_post` → красный.
+// B70: выключатель автоподмены — в самом запросе создания, одной записью с туннелем.
+// Мутация: в `proton_create` не писать `autoswap_off`, писать всегда → красный.
+#[tokio::test]
+async fn proton_create_takes_the_autoswap_switch() {
+    for (sent, off) in [(json!(false), vec!["t-p2wwww"]), (json!(true), vec![]), (Value::Null, vec![])] {
+        let h = H::with_clock("fv-p-create-auto", 1_700_000_000).await;
+        let m = started_with(&h, json!([])).await;
+        let mut body = create_request(json!("auto"));
+        if !sent.is_null() {
+            body["autoswap"] = sent;
+        }
+        let (s, v) = h.post("/api/m/freevpn/apply", &body).await;
+        assert_eq!(s, 200, "{v}");
+        let disk: ModuleData = h.disk();
+        assert_eq!(disk.owned, ["t-p2wwww"]);
+        assert_eq!(disk.autoswap_off.iter().collect::<Vec<_>>(), off);
+        assert_eq!(m.stop().await, exit::OK);
+    }
+}
+
+// B81: смена сервера путь не трогает и принять его не может, как и выключатель автоподмены; у WARP этих полей
+// нет. Мутация: убрать отказ в `apply_post` для любого из полей → красный.
 #[tokio::test]
 async fn proton_swap_keeps_the_path() {
     let h = H::with_clock("fv-p-wan-swap", 1_700_000_000).await;
@@ -92,7 +112,7 @@ async fn proton_swap_keeps_the_path() {
     let m = started_with(&h, json!([own, parent_tunnel("t-parent", "WARP HEL", "nativewg", true)])).await;
     h.fake.rule("PUT", "/tunnels/", 204, Value::Null);
     let mut puts = h.hits("PUT", "/tunnels/t-p2wwww");
-    let mut swap = json!({
+    let swap = json!({
         "provider": "proton",
         "action": "swap",
         "targetId": "t-p2wwww",
@@ -104,9 +124,14 @@ async fn proton_swap_keeps_the_path() {
     assert_eq!(body["peer"]["endpoint"], "203.0.113.20:51820");
     assert!(body.get("wan").is_none(), "{body}");
 
-    swap["wan"] = json!({"tunnel": "t-parent"});
-    let warp = json!({"action": "create", "endpoint": "162.159.192.1:2408", "wan": "auto"});
-    for refused in [swap, warp] {
+    let warp = json!({"action": "create", "endpoint": "162.159.192.1:2408"});
+    for (mut refused, field, value) in [
+        (swap.clone(), "wan", json!({"tunnel": "t-parent"})),
+        (warp.clone(), "wan", json!("auto")),
+        (swap, "autoswap", json!(false)),
+        (warp, "autoswap", json!(false)),
+    ] {
+        refused[field] = value;
         let (s, v) = h.post("/api/m/freevpn/apply", &refused).await;
         assert_eq!((s, v["code"].as_str()), (400, Some("freevpn.invalid_input")), "{v}");
     }

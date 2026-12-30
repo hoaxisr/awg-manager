@@ -213,6 +213,9 @@ pub(crate) async fn proton_create(
             d.mark_owned(tid_save.clone());
             d.set_place(&tid_save, place);
             d.set_mask(&tid_save, mask);
+            if !req.autoswap {
+                d.autoswap_off.insert(tid_save);
+            }
             Ok(())
         })
         .await?;
