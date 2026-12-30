@@ -14,6 +14,10 @@ use crate::fixtures::{iface, ours, owned, second, server};
 use crate::module::{NAME, run};
 use crate::owned::server_of;
 
+/// Клиенты первого сервера и клиент, который есть в его записи.
+pub const PEERS: &str = "/api/m/awgserver/servers/s-0a1b2c3d/peers";
+pub const ONE: &str = "/api/m/awgserver/servers/s-0a1b2c3d/peers/p-1";
+
 pub struct Keenetic {
     pub rig: Rig,
     stand: Arc<Mutex<Stand>>,
@@ -23,8 +27,8 @@ pub struct Stand {
     pub ifaces: Vec<IfaceOut>,
     /// Маскировка по интерфейсу.
     pub asc: BTreeMap<String, Value>,
-    /// Пиры интерфейсов по ключу. Как NDMS: любая команда о пире с незнакомым ключом его создаёт.
-    pub peers: BTreeMap<String, Vec<String>>,
+    /// Пиры интерфейсов: ключ, `allow-ips`, имя.
+    pub peers: BTreeMap<String, Vec<Value>>,
     /// Прошивка маскировку молча не взяла.
     pub deaf_to_asc: bool,
     /// Ответы на чтения `/ndms/rci/…`.
@@ -35,7 +39,8 @@ pub struct Stand {
     pub gone: Option<&'static str>,
     /// Список, известный ядру: роутер молчит и свежего не отдаёт.
     pub stale: Option<Vec<IfaceOut>>,
-    /// Запрос со строкой `.0` (метод, путь и тело) получает отказ `.1`, который цитирует тело, как NDMS.
+    /// Запрос со строкой `.0` (метод, путь и тело) получает отказ `.1`, который цитирует тело, как NDMS. Команды
+    /// NDMS исполняет по одной: при 502 не применяется только названная, при 504 применились все, а ответа нет.
     pub refuse: Vec<(&'static str, u16)>,
 }
 
@@ -64,6 +69,16 @@ impl Keenetic {
         let ifaces = vec![ours("Wireguard2", "Дом", "s-0a1b2c3d", "10.8.0.1"), ours("Wireguard3", "Офис", "s-00000002", "10.9.0.1")];
         let links = json!({"s-0a1b2c3d": owned("Wireguard2", "nwg3"), "s-00000002": owned("Wireguard3", "nwg4")});
         Keenetic::new(name, ifaces).await.with(json!([server(), second()]), links)
+    }
+
+    /// [`Keenetic::two`]: на обоих стоит пир из записи.
+    pub async fn with_peers(name: &str) -> Keenetic {
+        let h = Keenetic::two(name).await;
+        for (id, address) in [("Wireguard2", "10.8.0.2"), ("Wireguard3", "10.9.0.2")] {
+            let peer = json!({"key": "PEER-PUBLIC", "allow-ips": [{"address": address, "mask": "255.255.255.255"}], "comment": "Ноутбук"});
+            h.stand().peers.insert(id.into(), vec![peer]);
+        }
+        h
     }
 
     /// Ответы стенда. Хуки идут по очереди: хук теста, который меняет стенд, ставится раньше — потом ответы
@@ -141,9 +156,14 @@ fn line(r: &Recorded) -> String {
 impl Stand {
     fn answer(&mut self, r: &Recorded) -> (u16, Value) {
         let line = line(r);
-        if let Some((_, status)) = self.refuse.iter().find(|(part, _)| line.contains(part)) {
+        if let Some((part, status)) = self.refuse.iter().find(|(part, _)| line.contains(part)).copied() {
+            for cmd in r.body["cmds"].as_array().into_iter().flatten() {
+                if status == 504 || status == 502 && !cmd.to_string().contains(part) {
+                    self.apply(cmd);
+                }
+            }
             let text = format!("отказ: {line}");
-            return (*status, json!({"code": "ndms_rejected", "message": text, "details": {"cmds": text}}));
+            return (status, json!({"code": "ndms_rejected", "message": text, "details": {"cmds": text}}));
         }
         let path = r.path.strip_prefix("/ndms/").unwrap();
         match r.method.as_str() {
@@ -154,7 +174,9 @@ impl Stand {
                 None => self.rci.get(path.strip_prefix("rci/").unwrap()).map_or((404, json!({"code": "not_found", "message": "нет"})), |v| (200, v.clone())),
             },
             "DELETE" => {
-                self.ifaces.retain(|i| i.id != path.strip_prefix("interfaces/").unwrap());
+                let id = path.strip_prefix("interfaces/").unwrap();
+                self.ifaces.retain(|i| i.id != id);
+                self.routes().retain(|r| r["interface"] != id);
                 (204, Value::Null)
             }
             _ if path == "interfaces" => self.create(&r.body),
@@ -162,29 +184,40 @@ impl Stand {
                 if let Some(refusal) = self.unwritable(&r.body) {
                     return refusal;
                 }
-                for (id, settings) in r.body["cmds"].as_array().unwrap().iter().filter_map(|c| c["interface"].as_object()).flatten() {
-                    if let Some(asc) = settings.pointer("/wireguard/asc").filter(|_| !self.deaf_to_asc) {
-                        self.asc.insert(id.clone(), asc.clone());
-                    }
-                    if let Some(peer) = settings.pointer("/wireguard/peer/0") {
-                        let keys = self.peers.entry(id.clone()).or_default();
-                        let key = peer["key"].as_str().unwrap().to_owned();
-                        keys.retain(|k| *k != key);
-                        if peer["no"] != true {
-                            keys.push(key);
-                        }
-                    }
-                    let iface = self.ifaces.iter_mut().find(|i| i.id == *id).unwrap();
-                    if let Some(address) = settings.pointer("/ip/address") {
-                        (iface.address, iface.mask) = (address["address"].as_str().unwrap().into(), address["mask"].as_str().unwrap().into());
-                    }
-                    if let Some(on) = settings["up"].as_bool() {
-                        iface.conf = if on { "running" } else { "disabled" }.into();
-                    }
-                }
+                r.body["cmds"].as_array().unwrap().iter().for_each(|cmd| self.apply(cmd));
                 (200, json!({"replies": []}))
             }
         }
+    }
+
+    fn apply(&mut self, cmd: &Value) {
+        for (id, settings) in cmd["interface"].as_object().into_iter().flatten() {
+            if let Some(asc) = settings.pointer("/wireguard/asc").filter(|_| !self.deaf_to_asc) {
+                self.asc.insert(id.clone(), asc.clone());
+            }
+            if let Some(peer) = settings.pointer("/wireguard/peer/0") {
+                tell_peer(self.peers.entry(id.clone()).or_default(), peer);
+            }
+            let iface = self.ifaces.iter_mut().find(|i| i.id == *id).unwrap();
+            if let Some(address) = settings.pointer("/ip/address") {
+                (iface.address, iface.mask) = (address["address"].as_str().unwrap().into(), address["mask"].as_str().unwrap().into());
+            }
+            if let Some(on) = settings["up"].as_bool() {
+                iface.conf = if on { "running" } else { "disabled" }.into();
+            }
+        }
+        // Запись ключуется сетью и интерфейсом: повтор заменяет комментарий.
+        if let Some(route) = cmd.pointer("/ip/route") {
+            self.routes().retain(|r| ["network", "mask", "interface"].iter().any(|f| r[f] != route[f]));
+            if route["no"] != true {
+                self.routes().push(route.clone());
+            }
+        }
+    }
+
+    /// Статические маршруты настроек.
+    pub fn routes(&mut self) -> &mut Vec<Value> {
+        self.rci.get_mut("ip/route").unwrap().as_array_mut().unwrap()
     }
 
     fn settings(&self, id: &str) -> Value {
@@ -192,8 +225,8 @@ impl Stand {
         if let Some(asc) = self.asc.get(id) {
             wireguard["asc"] = asc.clone();
         }
-        if let Some(keys) = self.peers.get(id) {
-            wireguard["peer"] = keys.iter().map(|k| json!({"key": k})).collect();
+        if let Some(peers) = self.peers.get(id) {
+            wireguard["peer"] = json!(peers);
         }
         json!({"wireguard": wireguard})
     }
@@ -232,4 +265,25 @@ impl Stand {
         self.ifaces.push(made);
         (201, json!({"id": id, "kernel": format!("nwg{}", n + 1)}))
     }
+}
+
+/// Как NDMS: команда о незнакомом ключе создаёт пира, `allow-ips` добавляются к стоящим, имя без `comment`
+/// стирается.
+fn tell_peer(peers: &mut Vec<Value>, told: &Value) {
+    let mut peer = match peers.iter().position(|p| p["key"] == told["key"]) {
+        Some(at) => peers.remove(at),
+        None => json!({"key": told["key"], "allow-ips": []}),
+    };
+    if told["no"] == true {
+        return;
+    }
+    let nets = peer["allow-ips"].as_array_mut().unwrap();
+    for net in told["allow-ips"].as_array().into_iter().flatten() {
+        nets.retain(|n| n["address"] != net["address"] || n["mask"] != net["mask"]);
+        if net["no"] != true {
+            nets.push(net.clone());
+        }
+    }
+    peer["comment"] = told["comment"].clone();
+    peers.push(peer);
 }

@@ -231,3 +231,27 @@ async fn delete_b25_forgets_the_mark() {
     assert!(delete(st.clone(), id.clone()).await.is_ok());
     assert!(!st.is_mismatched(&id));
 }
+
+// B41: маршруты сетей за клиентами снимаются раньше привязок и интерфейса; не сняты — сервер остаётся. Маршрут
+// человека отдельно не снимается. Мутации: `unroute` не зовётся; отказ не держит; снятые маршруты не в счёт: красный.
+#[tokio::test]
+async fn delete_b41_takes_the_routes_first() {
+    let h = two("routes").await;
+    let route = |net: &str, comment: &str| json!({"network": net, "mask": "255.255.255.0", "interface": "Wireguard2", "comment": comment});
+    h.stand().routes().extend([route("192.168.77.0", "awgm-peer:PEER-PUB"), route("192.168.78.0", "вручную")]);
+    let m = h.started().await;
+    let file = h.file();
+    let unroute = r#"POST /ndms/write [{"ip":{"route":{"interface":"Wireguard2","mask":"255.255.255.0","network":"192.168.77.0","no":true}}}]"#;
+    h.stand().refuse = vec![(r#""route""#, 503)];
+    let (status, answer) = h.rig.call("DELETE", FIRST, "").await;
+    assert_eq!((status, answer["details"]["step"].as_str()), (503, Some("routes")));
+    h.stand().refuse = vec![(UNBIND, 503)];
+    assert_eq!(h.rig.call("DELETE", FIRST, "").await.0, 503);
+    assert_eq!(h.file(), file);
+    assert_eq!(h.rig.call("GET", SERVERS_PATH, "").await.1[0]["state"], "mismatch");
+    h.stand().refuse.clear();
+    assert_eq!(h.rig.call("DELETE", FIRST, "").await.0, 204);
+    assert_eq!(h.writes(), [unroute, unroute, UNBIND, UNBIND, "DELETE /ndms/interfaces/Wireguard2"]);
+    assert_eq!(h.file(), only_second());
+    assert_eq!(m.stop().await, exit::OK);
+}

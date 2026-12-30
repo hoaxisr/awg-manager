@@ -1,4 +1,4 @@
-//! Клиенты сервера (B17–B19). Порядок: проверка → роутер → запись (B5). Команда о пире, кроме добавления, —
+//! Клиенты сервера (B17–B19, сети за ними — [`crate::ops::peernets`]). Порядок: проверка → роутер → запись (B5). Команда о пире, кроме добавления, —
 //! только когда пир на роутере есть: по отсутствующему ключу NDMS создал бы нового (B19).
 
 use std::fs::File;
@@ -6,23 +6,25 @@ use std::net::Ipv4Addr;
 
 use awgm_proto::asc::{I_MAX, check_awg, i_bytes};
 use awgm_proto::body::present;
-use awgm_proto::core::Core;
 use awgm_proto::error::Code;
 use awgm_proto::fail::Fail;
 use awgm_proto::log;
 use awgm_proto::name::OwnId;
 use awgm_proto::ndms::WriteReq;
-use awgm_proto::ndms::peer::{peer_allow_no, peer_connect, peer_nets, peer_no, peer_off, with_comment};
+use awgm_proto::ndms::peer::{peer_connect, peer_no, peer_off, with_comment};
+use awgm_proto::net::Net;
 use awgm_proto::tunnel::AwgParams;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::data::{Data, Peer, Server, Signature};
+use crate::occupied::{self, Editing};
 use crate::ops::discard::reached;
-use crate::ops::{St, at, no_random, on_router, without_secrets};
+use crate::ops::peernets::{Broken, Client, Stood, label, peer_on, unroute};
+use crate::ops::{St, at, no_random, proved, without_secrets};
 use crate::owned::{OwnedIface, prove};
-use crate::subnet::{cidr, free_address, is_host, server_net};
-use crate::{check, forms, keys};
+use crate::subnet::{cidr, free_address, free_of, is_host, server_net};
+use crate::{check, forms, keys, peernets};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -36,6 +38,8 @@ pub struct NewPeer {
     #[serde(default)]
     allowed_ips: Vec<String>,
     #[serde(default)]
+    remote_subnets: Vec<String>,
+    #[serde(default)]
     signature: Option<Signature>,
 }
 
@@ -47,6 +51,8 @@ pub struct Patch {
     address: Option<Ipv4Addr>,
     dns: Option<Vec<String>>,
     allowed_ips: Option<Vec<String>>,
+    /// Пустой список снимает все.
+    remote_subnets: Option<Vec<String>>,
     /// `null` — без сигнатуры.
     #[serde(default, deserialize_with = "present")]
     signature: Option<Option<Signature>>,
@@ -96,6 +102,17 @@ fn address(server: &Server, own: Option<&str>, address: Ipv4Addr) -> Result<Ipv4
     }
 }
 
+/// Свой интерфейс по свежему списку и сети, никем не занятые (B38).
+async fn place(st: &St, data: &Data, id: &OwnId, peer: Option<&str>, nets: &[Net]) -> Result<OwnedIface, Fail> {
+    let list = st.core.ndms_interfaces(true).await?;
+    let own = proved(&list, data, id)?;
+    if !nets.is_empty() {
+        let busy = occupied::read(&st.core, &list, data, Editing::Peer(id, peer)).await?;
+        nets.iter().try_for_each(|n| free_of(*n, &busy))?;
+    }
+    Ok(own)
+}
+
 pub async fn add(st: St, id: OwnId, new: NewPeer) -> Result<String, Fail> {
     let data = st.store.get();
     let server = data.server(&id)?;
@@ -104,6 +121,7 @@ pub async fn add(st: St, id: OwnId, new: NewPeer) -> Result<String, Fail> {
         None => free_address(server).ok_or_else(|| Fail::module(409, "awgserver.no_free_address", "свободных адресов в подсети сервера нет"))?,
     };
     let (name, dns, allowed_ips) = (name(&new.name)?, check::ips(&new.dns)?, allowed(&new.allowed_ips)?);
+    let nets = peernets::parse(&new.remote_subnets)?;
     let signature = new.signature.map(signature).transpose()?;
     let mut random = File::open("/dev/urandom").map_err(no_random)?;
     let (private, public) = keys::pair(&mut random).map_err(no_random)?;
@@ -119,29 +137,34 @@ pub async fn add(st: St, id: OwnId, new: NewPeer) -> Result<String, Fail> {
         enabled: true,
         dns,
         allowed_ips,
-        remote_subnets: Vec::new(),
+        remote_subnets: nets.iter().map(Net::to_string).collect(),
         signature,
     };
-    let own = on_router(&st, &data, &id).await?;
+    let own = place(&st, &data, &id, None, &nets).await?;
     if let Err(e) = st.core.ndms_write(&WriteReq { cmds: vec![forms::add_peer(&own, &peer)], tolerate: Vec::new() }).await {
         let went = reached(&e);
         let fail = without_secrets(at("peer", e), &[&psk]);
         // NDMS применяет payload поэлементно: ключ мог встать. Ключ свежий, чужого снятие не заденет.
         return Err(if went { undo(&st, &id, &own, &peer.public_key, fail).await } else { fail });
     }
-    let (key, peer_id, what) = (peer.public_key.clone(), peer.id.clone(), format!("клиент «{}» ({}) добавлен", peer.name, peer.id));
-    let server = id.clone();
-    let recorded = st.record(move |data| {
-        if let Some(s) = data.servers.iter_mut().find(|s| s.id == server) {
-            s.peers.push(peer);
-        }
-    });
-    if let Err(e) = recorded.await {
-        return Err(undo(&st, &id, &own, &key, e).await);
+    let client = Client { core: &st.core, own: &own, server, peer: &peer };
+    let done = async {
+        let before = if nets.is_empty() { None } else { client.bring(address, Some(&nets)).await? };
+        let (server, peer) = (id.clone(), peer.clone());
+        let recorded = st.record(move |data| {
+            if let Some(s) = data.servers.iter_mut().find(|s| s.id == server) {
+                s.peers.push(peer);
+            }
+        });
+        returning(&client, before.as_ref(), recorded.await.map_err(Broken::clean)).await
+    };
+    if let Err(broken) = done.await {
+        let fail = st.broken(&id, broken).await;
+        return Err(undo(&st, &id, &own, &peer.public_key, fail).await);
     }
-    log::info(format_args!("{what}"));
+    log::info(format_args!("клиент «{}» ({}) добавлен", peer.name, peer.id));
     st.changed("peer-added").await;
-    Ok(peer_id)
+    Ok(peer.id)
 }
 
 /// Снять только что добавленного; не снялся — сервер не совпадает с записью.
@@ -154,14 +177,12 @@ async fn undo(st: &St, id: &OwnId, own: &OwnedIface, key: &str, mut fail: Fail) 
     fail
 }
 
-/// Есть ли пир в настройках интерфейса. Незнакомая форма — отказ, а не «пира нет».
-async fn on_iface(core: &Core, own: &OwnedIface, key: &str) -> Result<bool, Fail> {
-    let settings = core.ndms_rci(&format!("show/rc/interface/{}", own.id())).await.map_err(|e| at("read", e))?;
-    let unknown = || at("read", Fail::common(Code::Unavailable, "настройки интерфейса роутера не разобраны"));
-    let settings = settings.as_object().ok_or_else(unknown)?;
-    let Some(peers) = settings.get("wireguard").and_then(|w| w.get("peer")).filter(|p| !p.is_null()) else { return Ok(false) };
-    let keys: Option<Vec<&str>> = peers.as_array().and_then(|list| list.iter().map(|p| p["key"].as_str()).collect());
-    Ok(keys.ok_or_else(unknown)?.contains(&key))
+/// Отказ следующего шага возвращает и сети клиента, если их меняли (B40).
+async fn returning(client: &Client<'_>, before: Option<&Stood>, done: Result<(), Broken>) -> Result<(), Broken> {
+    match (done, before) {
+        (Err(broken), Some(before)) => Err(client.back(before, broken).await),
+        (done, _) => done,
+    }
 }
 
 pub async fn edit(st: St, id: OwnId, pid: String, patch: Patch) -> Result<(), Fail> {
@@ -185,29 +206,46 @@ pub async fn edit(st: St, id: OwnId, pid: String, patch: Patch) -> Result<(), Fa
         new.signature = s.map(signature).transpose()?;
     }
     new.enabled = patch.enabled.unwrap_or(old.enabled);
-
-    let cmds = commands(old, &new, patch.enabled);
-    if !cmds.is_empty() {
-        let own = on_router(&st, &data, &id).await?;
-        if !on_iface(&st.core, &own, &old.public_key).await? {
-            return Err(Fail::module(409, "awgserver.peer_not_on_router", "клиента на роутере нет: удалите его и добавьте заново"));
-        }
-        let cmds = cmds.into_iter().map(|p| forms::peer(&own, p)).collect();
-        if let Err(e) = st.core.ndms_write(&WriteReq { cmds, tolerate: Vec::new() }).await {
-            if reached(&e) {
-                st.mismatch(&id).await;
-            }
-            return Err(at("peer", e));
-        }
+    let nets = patch.remote_subnets.as_deref().map(peernets::parse).transpose()?;
+    // Снимать нечего — роутер не спрашивается; но после неудачного отката на нём мог остаться лишний маршрут.
+    let nets = nets.filter(|n| !n.is_empty() || !old.remote_subnets.is_empty() || st.is_mismatched(&id));
+    if let Some(nets) = &nets {
+        new.remote_subnets = nets.iter().map(Net::to_string).collect();
     }
+
+    let command = command(old, &new, patch.enabled);
+    let own = match nets.is_some() || command.is_some() || old.address != new.address {
+        true => Some(place(&st, &data, &id, Some(&pid), nets.as_deref().unwrap_or_default()).await?),
+        false => None,
+    };
     let changed = serde_json::to_value(old).ok() != serde_json::to_value(&new).ok();
-    if changed {
-        let (server, peer) = (id.clone(), new.clone());
-        let done = st.record(move |data| replace(data, &server, peer)).await;
-        if let Err(e) = done {
-            st.mismatch(&id).await;
-            return Err(e);
+    let done = async {
+        let client = own.as_ref().map(|own| Client { core: &st.core, own, server, peer: old });
+        let before = match &client {
+            Some(client) => client.bring(new.address, nets.as_deref()).await?,
+            None => None,
+        };
+        let told = command.is_some();
+        let rest = async {
+            if let (Some(own), Some(command)) = (&own, command) {
+                let sent = st.core.ndms_write(&WriteReq { cmds: vec![forms::peer(own, command)], tolerate: Vec::new() }).await;
+                sent.map_err(|e| Broken { unsure: reached(&e), fail: at("peer", e) })?;
+            }
+            if changed {
+                let (server, peer) = (id.clone(), new.clone());
+                st.record(move |data| replace(data, &server, peer)).await.map_err(|fail| Broken { fail, unsure: told })?;
+            }
+            Ok(())
+        };
+        match &client {
+            Some(client) => returning(client, before.as_ref(), rest.await).await,
+            None => rest.await,
         }
+    };
+    if let Err(broken) = done.await {
+        return Err(st.broken(&id, broken).await);
+    }
+    if changed {
         log::info(format_args!("клиент «{}» ({pid}) изменён", new.name));
     }
     if changed || patch.enabled.is_some() {
@@ -216,24 +254,15 @@ pub async fn edit(st: St, id: OwnId, pid: String, patch: Patch) -> Result<(), Fa
     Ok(())
 }
 
-/// Что сказать роутеру; имя несёт каждая команда (B18). `connect` — по присланному `enabled`, даже если запись
-/// уже такая: так человек приводит роутер к ней.
-fn commands(old: &Peer, new: &Peer, enabled: Option<bool>) -> Vec<Value> {
+/// Что сказать роутеру, кроме адреса и сетей; имя несёт каждая команда (B18). `connect` — по присланному
+/// `enabled`, даже если запись уже такая: так человек приводит роутер к ней.
+fn command(old: &Peer, new: &Peer, enabled: Option<bool>) -> Option<Value> {
     let (key, name) = (old.public_key.as_str(), Some(new.name.as_str()));
-    let mut all = Vec::new();
-    if old.address != new.address {
-        all.push(with_comment(peer_nets(key, &[forms::host(new.address)], None), name));
-        all.push(with_comment(peer_allow_no(key, &forms::host(old.address)), name));
-    }
     match enabled {
-        Some(true) => all.push(peer_connect(key, None, name)),
-        Some(false) => all.push(peer_off(key, name)),
-        None => {}
+        Some(true) => Some(peer_connect(key, None, name)),
+        Some(false) => Some(peer_off(key, name)),
+        None => (old.name != new.name).then(|| with_comment(json!({"key": key}), name)),
     }
-    if all.is_empty() && old.name != new.name {
-        all.push(with_comment(json!({"key": key}), name));
-    }
-    all
 }
 
 fn replace(data: &mut Data, server: &OwnId, peer: Peer) {
@@ -243,30 +272,36 @@ fn replace(data: &mut Data, server: &OwnId, peer: Peer) {
     }
 }
 
-/// Пира на роутере уже нет (или нет самого интерфейса) — успех: снимается только запись (B19).
+/// Пира на роутере уже нет (или нет самого интерфейса) — успех: снимается только запись (B19). Маршруты — раньше
+/// пира, найденные по метке: без него их уже никто не снял бы (B41).
 pub async fn delete(st: St, id: OwnId, pid: String) -> Result<(), Fail> {
     let data = st.store.get();
     let peer = data.server(&id)?.peer(&pid)?;
+    let key = &peer.public_key;
     let list = st.core.ndms_interfaces(true).await?;
-    if let Some(own) = prove(&list, &data, &id)
-        && on_iface(&st.core, &own, &peer.public_key).await?
-    {
-        let cmds = vec![forms::peer(&own, peer_no(&peer.public_key))];
-        if let Err(e) = st.core.ndms_write(&WriteReq { cmds, tolerate: vec!["no input".into()] }).await {
-            if reached(&e) {
-                st.mismatch(&id).await;
+    let done = async {
+        let mut touched = false;
+        if let Some(own) = prove(&list, &data, &id) {
+            let present = peer_on(&st.core, &own, key).await.map_err(Broken::clean)?.is_some();
+            touched = unroute(&st.core, &own, |comment| comment == label(key)).await?;
+            if present {
+                let req = WriteReq { cmds: vec![forms::peer(&own, peer_no(key))], tolerate: vec!["no input".into()] };
+                st.core.ndms_write(&req).await.map_err(|e| Broken { unsure: touched || reached(&e), fail: at("peer", e) })?;
+                touched = true;
             }
-            return Err(at("peer", e));
         }
+        let (server, gone) = (id.clone(), pid.clone());
+        let recorded = st.record(move |data| {
+            for s in data.servers.iter_mut().filter(|s| s.id == server) {
+                s.peers.retain(|p| p.id != gone);
+            }
+        });
+        recorded.await.map_err(|fail| Broken { fail, unsure: touched })
+    };
+    if let Err(broken) = done.await {
+        return Err(st.broken(&id, broken).await);
     }
-    let (server, gone) = (id.clone(), pid.clone());
-    let name = peer.name.clone();
-    st.record(move |data| {
-        for s in data.servers.iter_mut().filter(|s| s.id == server) {
-            s.peers.retain(|p| p.id != gone);
-        }
-    })
-    .await?;
+    let name = &peer.name;
     log::info(format_args!("клиент «{name}» ({pid}) удалён"));
     st.changed("peer-deleted").await;
     Ok(())
