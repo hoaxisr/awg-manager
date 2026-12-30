@@ -1,4 +1,4 @@
-//! API за прокси ядра: состояние движка и «Скачать заново» (BEHAVIOR.md, «API и события»).
+//! API за прокси ядра: состояние движка, «Скачать заново» и импорт (BEHAVIOR.md, «API и события»).
 
 use awgm_proto::fail::Fail;
 use awgm_proto::routes::{refusals, same_version};
@@ -10,11 +10,14 @@ use serde::Serialize;
 
 use crate::engine::{self, Engine};
 
+mod import;
+
 pub const STATE_PATH: &str = "/api/m/phobos/state";
 pub const DOWNLOAD_PATH: &str = "/api/m/phobos/engine/download";
+pub const IMPORT_PATH: &str = "/api/m/phobos/import";
 
 pub fn router(engine: Engine) -> Router {
-    let app = Router::new().route(STATE_PATH, get(state)).route(DOWNLOAD_PATH, post(download));
+    let app = Router::new().route(STATE_PATH, get(state)).route(DOWNLOAD_PATH, post(download)).route(IMPORT_PATH, post(import::post));
     same_version(refusals(app)).with_state(engine)
 }
 

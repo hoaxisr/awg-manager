@@ -28,17 +28,17 @@ fn sum(text: &str) -> &'static str {
 }
 
 /// Закреплённый в тесте «выпуск»: сумма — от [`NEW`].
-fn pin() -> Pin {
+pub(crate) fn pin() -> Pin {
     Pin { version: "9.9", url: "https://h/engine", size: NEW.len() as u64, sha256: sum(NEW) }
 }
 
-struct Stand {
-    rig: Rig,
+pub(crate) struct Stand {
+    pub rig: Rig,
     dir: PathBuf,
 }
 
 impl Stand {
-    async fn new(name: &str) -> Stand {
+    pub async fn new(name: &str) -> Stand {
         let rig = Rig::new(name, NAME).await;
         let dir = rig.d.join("engine");
         Stand { rig, dir }
@@ -75,7 +75,7 @@ impl Stand {
     }
 
     /// Загрузчик: кладёт `NEW` на место и выходит с кодом по номеру запуска.
-    fn fetch(&mut self, codes: &'static [u8]) -> FetchServer {
+    pub fn fetch(&mut self, codes: &'static [u8]) -> FetchServer {
         let n = std::sync::atomic::AtomicUsize::new(0);
         FetchServer::install_replies(&mut self.rig, move |req| {
             let i = n.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -84,11 +84,11 @@ impl Stand {
     }
 
     /// Концы загрузок; ставить до старта.
-    fn finished(&self) -> UnboundedReceiver<Recorded> {
+    pub fn finished(&self) -> UnboundedReceiver<Recorded> {
         self.rig.hits_where("POST", "/events", |r| r.body["reason"] == "engine")
     }
 
-    async fn started(&self, pin: Pin) -> Running {
+    pub async fn started(&self, pin: Pin) -> Running {
         let cfg = Cfg { dir: self.dir.clone(), pin, bound: Duration::from_secs(60) };
         self.rig.started(move |get, stop| run(cfg, get, stop)).await
     }
@@ -128,7 +128,7 @@ fn reply(req: &Value, code: u8) -> FakeReply {
     FakeReply::refused(code, "h: отказ")
 }
 
-async fn finish(rx: &mut UnboundedReceiver<Recorded>) {
+pub(crate) async fn finish(rx: &mut UnboundedReceiver<Recorded>) {
     within("конец загрузки", rx.recv()).await.unwrap();
 }
 

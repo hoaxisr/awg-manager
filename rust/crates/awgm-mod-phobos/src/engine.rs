@@ -48,8 +48,8 @@ struct Status {
 
 #[derive(Clone)]
 pub struct Engine {
-    core: Core,
-    store: StoreHandle<Data>,
+    pub core: Core,
+    pub store: StoreHandle<Data>,
     pin: Pin,
     dir: PathBuf,
     /// Общий срок загрузки (B10).
