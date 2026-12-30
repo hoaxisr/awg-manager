@@ -6,6 +6,7 @@
 
 pub mod accept;
 mod dns;
+mod guard;
 #[cfg(any(test, feature = "testkit"))]
 mod replies;
 mod socket;
@@ -13,6 +14,7 @@ pub mod sockopt;
 pub mod wgnl;
 
 pub use dns::{QTYPE_A, QTYPE_AAAA, Record, read_message, record, resolve_v4_via_dns, resolve_via_dns, skip_name, write_message};
+pub use guard::{is_outside, own_addrs};
 #[cfg(any(test, feature = "testkit"))]
 pub use replies::{build_dns_reply, serve_dns};
 pub use socket::{bind_udp_ahead, connect_tcp_addrs, validate_interface};
