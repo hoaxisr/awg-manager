@@ -31,13 +31,14 @@ const UNBIND: &str = concat!(
 );
 
 // B16а, B44: привязки → интерфейс → запись; о втором сервере ни одной команды. Мутации: привязки не
-// снимаются или снимаются после интерфейса; `retain` убирает не ту запись; `owned` остаётся: красный.
+// снимаются или снимаются после интерфейса; `retain` убирает не ту запись; `owned` остаётся; список не свежий: красный.
 #[tokio::test]
 async fn delete_b16a_only_the_named_server() {
     let h = two("delete").await;
     let m = h.rig.started(run).await;
     assert_eq!(h.rig.call("DELETE", FIRST, "").await, (204, Value::Null));
     assert_eq!(h.writes(), [UNBIND, "DELETE /ndms/interfaces/Wireguard2"]);
+    assert!(h.lists_are_fresh());
     assert_eq!(h.file(), only_second());
     assert_eq!(h.rig.events(), [json!({"resource": "awgserver.servers", "reason": "deleted"})]);
     let (status, answer) = h.rig.call("DELETE", FIRST, "").await;

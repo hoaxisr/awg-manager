@@ -23,7 +23,6 @@ pub async fn delete(st: St, id: OwnId) -> Result<(), Fail> {
         data.owned.remove(&gone);
     })
     .await?;
-    st.marks().remove(&id);
     st.changed("deleted").await;
     Ok(())
 }

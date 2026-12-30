@@ -64,6 +64,11 @@ impl Keenetic {
         std::fs::read(self.rig.data()).map_or(Value::Null, |b| serde_json::from_slice(&b).unwrap())
     }
 
+    /// Список интерфейсов каждый раз читался заново: доказательство своего — только по свежему (B2).
+    pub fn lists_are_fresh(&self) -> bool {
+        self.rig.fake.requests().iter().filter(|r| r.path == "/ndms/interfaces" && r.method == "GET").all(|r| r.query == "fresh=true")
+    }
+
     /// Команды роутеру: метод, путь и тело.
     pub fn writes(&self) -> Vec<String> {
         let all = self.rig.fake.requests().into_iter();
@@ -90,7 +95,7 @@ impl Stand {
             "GET" if path == "interfaces" => (200, json!(self.ifaces)),
             "GET" if path.ends_with("/egress") => (200, json!({"nat": true, "static": ["PPPoE0", "LTE0"], "policy": "Policy0"})),
             "GET" => match path.strip_prefix("rci/show/rc/interface/") {
-                Some(id) => (200, json!({"wireguard": {"asc": self.asc.get(id)}})),
+                Some(id) => (200, self.asc.get(id).map_or(json!({"wireguard": {}}), |asc| json!({"wireguard": {"asc": asc}}))),
                 None => self.rci.get(path.strip_prefix("rci/").unwrap()).map_or((404, json!({"code": "not_found", "message": "нет"})), |v| (200, v.clone())),
             },
             "DELETE" => {

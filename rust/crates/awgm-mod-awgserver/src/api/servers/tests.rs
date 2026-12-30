@@ -7,7 +7,7 @@ use crate::module::run;
 use crate::testrig::Keenetic;
 
 // B7, B21, B25: всё из записи, кроме ключей; состояние, `link` и адрес для клиентов. Мутации: `Masking` отдаёт
-// ключ защиты заголовков; `hasSecret` всегда `true`; заданный адрес не раньше WAN; IPv6 без скобок: красный.
+// ключ защиты заголовков; `hasSecret` всегда `true`; KeenDNS не спрошен: красный.
 #[tokio::test]
 async fn servers_b7_card_has_no_secrets() {
     let mut record = server();
@@ -41,6 +41,9 @@ async fn servers_b7_card_has_no_secrets() {
                "link": {"ndms": "Wireguard2", "kernel": "nwg3"}, "state": "running", "endpoint": "93.184.216.34:51820",
                "peers": [peer("p-1", true), peer("p-2", false)]})
     );
+    h.stand().rci.insert("show/ndns", json!({"booked": "router", "domain": "keenetic.link", "access": "direct"}));
+    let (_, card) = h.rig.call("GET", "/api/m/awgserver/servers/s-0a1b2c3d", "").await;
+    assert_eq!(card["endpoint"], "router.keenetic.link:51820");
     for unknown in ["s-00000009", "Дом"] {
         let path = format!("/api/m/awgserver/servers/{}", unknown.replace("Дом", "%D0%94"));
         assert_eq!(h.rig.call("GET", &path, "").await.0, 404, "{unknown}");
