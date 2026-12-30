@@ -163,7 +163,7 @@ impl ScannerRuntime {
                     }
                     return Ok(None);
                 }
-                res = st.snapshot_with_routes(&data) => res?,
+                res = st.snapshot_with_routes(&data, false) => res?,
             };
             let resolved_route = scan_route::resolve(&snapshot, req_ifname, &data.config.scan_interface)?;
             if custom_i1_required && !resolved_route.outer_tunnel.as_ref().is_some_and(|t| t.is_warp)

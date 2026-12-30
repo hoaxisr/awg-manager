@@ -1450,6 +1450,13 @@ tunnel interfaces that already exist, and never passes through the module itself
   The interfaces are read only while a connection of the router is in use: a
   module that uses tunnels alone does not depend on the answer of the router.
 
+  The router says nothing when `ip global` or the description of an interface
+  changes, so the list of the core keeps the old one. `GET ifaces?fresh=true` has
+  it read anew. The panel asks so when a person opens the routing page or a proxy
+  page, comes back to its tab, opens a rule or a window of it, or presses retry;
+  never for an event (`shoes.ifaces` comes with every burst of hooks). If the
+  router does not answer, the core gives the list it has.
+
 - **B90 - Which connections can be chosen.** Source: R119. An interface with
   `global` that is not `own` (`MODULES.md`, "Чтение": tunnels of the core,
   interfaces of modules and of FIRC) and whose device has `IFF_POINTOPOINT` (0x10) or

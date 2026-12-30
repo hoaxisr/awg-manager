@@ -2,15 +2,21 @@
 
 use std::time::Duration;
 
-use awgm_proto::ndms::IfaceOut;
+use awgm_proto::ndms::{FRESH, IfaceOut};
+use axum::extract::RawQuery;
 
 use super::*;
 use crate::ndms::facade::guest_rci;
 use crate::tunnel::own::foreign::owned;
 
-pub(super) async fn list(State(st): State<St>, _g: Granted<NdmsRead>) -> Result<Json<Vec<IfaceOut>>, ApiError> {
+/// `?fresh=true` — свежий список: `global`, описание и уровень хуки не несут.
+pub(super) async fn list(State(st): State<St>, _g: Granted<NdmsRead>, RawQuery(query): RawQuery) -> Result<Json<Vec<IfaceOut>>, ApiError> {
     let ifaces = st.s.ndms.ifaces();
-    let map = ifaces.snapshot(Duration::MAX).await.map_err(|e| guest_error(guest_rci(e)))?;
+    let map = match query.as_deref() {
+        Some(FRESH) => ifaces.seen().await,
+        _ => ifaces.snapshot(Duration::MAX).await,
+    };
+    let map = map.map_err(|e| guest_error(guest_rci(e)))?;
     let data = st.s.store.get();
     Ok(Json(
         map.values()

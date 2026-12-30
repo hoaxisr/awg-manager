@@ -42,6 +42,8 @@ pub fn assert_card(card: &Value, secrets: &[&str]) {
 pub struct Recorded {
     pub method: String,
     pub path: String,
+    /// Строка запроса без `?`; пустая — её нет. Правила на неё не смотрят.
+    pub query: String,
     pub module: Option<String>,
     /// Тело JSON; пустое — `Null`, не JSON — строка как есть.
     pub body: Value,
@@ -133,6 +135,7 @@ impl FakeCore {
     async fn serve(&self, req: Request<Incoming>) -> Result<Response<Chan>, String> {
         let method = req.method().as_str().to_owned();
         let path = req.uri().path().to_owned();
+        let query = req.uri().query().unwrap_or_default().to_owned();
         let module = req.headers().get(HEADER_MODULE).and_then(|v| v.to_str().ok()).map(str::to_owned);
         let raw = req.into_body().collect().await.map_err(|e| e.to_string())?.to_bytes();
         let body = if raw.is_empty() {
@@ -140,7 +143,7 @@ impl FakeCore {
         } else {
             serde_json::from_slice(&raw).unwrap_or_else(|_| Value::String(String::from_utf8_lossy(&raw).into_owned()))
         };
-        let rec = Recorded { method, path, module, body };
+        let rec = Recorded { method, path, query, module, body };
         let hooks: Vec<Hook> = {
             let mut s = self.lock();
             s.requests.push(rec.clone());

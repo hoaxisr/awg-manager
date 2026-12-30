@@ -427,9 +427,10 @@ pub async fn snapshot(core: &Core, data: &ModuleData) -> Result<SnapshotDir, Fre
 pub async fn snapshot_with_routes(
     core: &Core,
     data: &ModuleData,
+    fresh: bool,
 ) -> Result<SnapshotDir, FreeVpnError> {
     let raw = core.tunnels().await.map_err(read_error)?;
-    let ndms_ifaces = match core.ndms_interfaces().await {
+    let ndms_ifaces = match core.ndms_interfaces(fresh).await {
         Ok(list) => list,
         Err(CoreError::Api { status: 404, .. }) => Vec::new(),
         Err(e) => {

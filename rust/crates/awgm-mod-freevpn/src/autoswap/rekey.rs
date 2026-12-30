@@ -14,8 +14,6 @@ pub(super) struct KeyTrial {
     placed: Option<String>,
     /// Разные серверы, ответившие поиску и не заработавшие у туннеля.
     deaf: Vec<String>,
-    /// Новый ключ за этот обрыв уже получен: второго не будет.
-    renewed: bool,
 }
 
 impl KeyTrial {
@@ -46,7 +44,7 @@ impl Book {
             return;
         };
         if ep.trial.key != key {
-            ep.trial = KeyTrial { key: key.to_owned(), renewed: ep.trial.renewed, ..KeyTrial::default() };
+            ep.trial = KeyTrial { key: key.to_owned(), ..KeyTrial::default() };
         }
         ep.trial.foreign = foreign;
     }
@@ -65,20 +63,23 @@ impl Book {
         }
     }
 
-    /// Пора ли операции получить туннелю новый ключ; ответ — нынешний, который Cloudflare не принимает.
+    /// Набрался ли повод для нового ключа; ответ — нынешний, который Cloudflare не принимает. Был ли уже новый
+    /// ключ за обрыв, решает [`St::rekey_due`].
     pub fn rekey_due(&self, id: &str) -> Option<String> {
         let trial = self.episodes.get(id).filter(|_| self.is_active(id)).map(|ep| &ep.trial)?;
         let due = trial.foreign
-            && !trial.renewed
             && !trial.key.is_empty()
             && trial.deaf.len() >= BAD_SWAPS_MAX as usize;
         due.then(|| trial.key.clone())
     }
+}
 
-    /// Новый ключ зарегистрирован.
-    pub fn renewed(&mut self, id: &str) {
-        if let Some(ep) = self.episodes.get_mut(id) {
-            ep.trial.renewed = true;
+impl St {
+    /// Пора ли операции получить туннелю новый ключ: повод набрался, а за этот обрыв ключ ещё не получали.
+    pub(crate) fn rekey_due(&self, id: &str) -> Option<String> {
+        if self.data().renewed_keys.contains(id) {
+            return None;
         }
+        self.auto().book.rekey_due(id)
     }
 }

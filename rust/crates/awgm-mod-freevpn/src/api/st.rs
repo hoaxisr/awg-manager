@@ -314,17 +314,19 @@ impl St {
         snapshot
     }
 
-    /// Свежий снимок туннелей, WAN-интерфейсов и маршрута по умолчанию; остановка ответа не ждёт.
+    /// Свежий снимок туннелей, WAN-интерфейсов и маршрута по умолчанию; остановка ответа не ждёт. `fresh` —
+    /// список интерфейсов роутера читается заново.
     pub(crate) async fn snapshot_with_routes(
         &self,
         data: &ModuleData,
+        fresh: bool,
     ) -> Result<SnapshotDir, FreeVpnError> {
         tokio::select! {
             biased;
             () = self.fetch.stopped() => Err(FreeVpnError::TunnelsUnavailable(
                 "модуль останавливается".to_owned(),
             )),
-            res = runtime::snapshot_with_routes(&self.core, data) => {
+            res = runtime::snapshot_with_routes(&self.core, data, fresh) => {
                 res.map(|s| self.with_router_ipv4(s))
             }
         }

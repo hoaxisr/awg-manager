@@ -49,6 +49,8 @@ export class FreeVpnState {
 	#tunnelsRead = 0;
 	#tunnelsReading: Promise<void> | null = null;
 	#life = 0;
+	/** Страницу открыл человек или вернулся на вкладку: следующее чтение — со свежими названиями подключений. */
+	#fresh = false;
 	/** Проверки, пришедшие потоком за время чтения списка: они новее его. */
 	#streamed = new Map<string, TunnelCheck>();
 	/** Последний номер журнала, до которого лента туннеля прочитана без пропусков. */
@@ -99,9 +101,11 @@ export class FreeVpnState {
 		do {
 			version = this.#tunnelsVersion;
 			this.#streamed.clear();
+			const fresh = this.#fresh;
+			this.#fresh = false;
 			try {
 				const [{ targets, obfuscationSources, routes }, core, kmod] = await Promise.all([
-					getTargets(),
+					getTargets(fresh),
 					listCoreTunnels(),
 					// Только подсказка для вида нового туннеля: без неё список всё равно показываем.
 					getKmodAvailable().catch(() => this.kmodAvailable),
@@ -177,10 +181,12 @@ export class FreeVpnState {
 			// Пока соединения не было, проверки шли мимо.
 			onStream('connected', () => this.#readChecks()),
 			onTabVisible(() => {
+				this.#fresh = true;
 				this.#reloadAll();
 				this.#readChecks();
 			}),
 		];
+		this.#fresh = true;
 		this.#reloadAll();
 		return () => {
 			for (const off of offs) off();

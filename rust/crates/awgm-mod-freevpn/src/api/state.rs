@@ -1,7 +1,8 @@
 //! `GET /state` и `GET /targets`.
 
 use awgm_proto::fail::Fail;
-use axum::extract::State;
+use awgm_proto::ndms::FRESH;
+use axum::extract::{RawQuery, State};
 use axum::response::Json;
 use serde::Serialize;
 
@@ -158,10 +159,11 @@ pub(super) async fn state_get(State(st): State<St>) -> Result<Json<StateOut>, Fa
     Ok(Json(out))
 }
 
-pub(super) async fn targets_get(State(st): State<St>) -> Result<Json<TargetsSnapshot>, Fail> {
+/// `?fresh=true` — страницу открыл человек: названия подключений роутера из нового списка.
+pub(super) async fn targets_get(State(st): State<St>, RawQuery(query): RawQuery) -> Result<Json<TargetsSnapshot>, Fail> {
     require_ready(&st)?;
     let data = st.data();
-    let snapshot = st.snapshot_with_routes(&data).await?;
+    let snapshot = st.snapshot_with_routes(&data, query.as_deref() == Some(FRESH)).await?;
     let auto = st.auto();
     Ok(Json(snapshot.into_targets_snapshot(|id| auto.book.searching(id))))
 }

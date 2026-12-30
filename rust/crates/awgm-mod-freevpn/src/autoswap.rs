@@ -137,7 +137,7 @@ async fn look(st: &St, sig: &Signal) -> Option<SnapshotDir> {
     let writing = st.scanner.is_create_in_flight();
     let mut data = st.data();
     // `tunnel.changed` приходит на каждый хук интерфейса: ждать нечего — читать незачем.
-    if *sig == Signal::Changed && st.auto().book.is_empty() && !data.awaits_verdict() {
+    if *sig == Signal::Changed && st.auto().book.is_empty() && !data.awaits_verdict() && data.renewed_keys.is_empty() {
         return None;
     }
     let snapshot = match st.snapshot(&data).await {
@@ -152,6 +152,8 @@ async fn look(st: &St, sig: &Signal) -> Option<SnapshotDir> {
     let mut verdicts = Vec::new();
     let mut settled = Vec::new();
     let mut closed = Vec::new();
+    // Обрывы, кончившиеся у туннелей с новым ключом: следующему обрыву он снова положен.
+    let mut over = Vec::new();
     let changed = {
         let mut auto = st.auto();
         auto.unread = false;
@@ -168,14 +170,21 @@ async fn look(st: &St, sig: &Signal) -> Option<SnapshotDir> {
             if data.settle_swap(&id, server) {
                 settled.push((id.clone(), server.clone()));
             }
-            if !auto.book.follow(&id, server, idle) {
+            let moved = !auto.book.follow(&id, server, idle);
+            if moved {
                 // Сервер сменил пользователь: прежний обрыв о новом ничего не говорит.
                 auto.book.forget(&id);
                 auto.last.remove(&id);
             }
             let awaits = data.awaits_verdict_of(&id, server);
+            let off = !t.enabled || data.autoswap_off.contains(&id) || state == CheckState::Off;
+            let back = matches!((state, sig), (CheckState::Ok, _))
+                || matches!((state, sig), (CheckState::Failing, Signal::Recovered(s)) if *s == id);
+            if (moved || off || back) && data.renewed_keys.contains(&id) {
+                over.push(id.clone());
+            }
             // Проверка выключена — обрыв кончился, как у выключенного туннеля.
-            let verdict = if !t.enabled || data.autoswap_off.contains(&id) || state == CheckState::Off {
+            let verdict = if off {
                 auto.book.forget(&id);
                 match state {
                     CheckState::Ok if awaits => Some(Verdict::Works),
@@ -195,10 +204,7 @@ async fn look(st: &St, sig: &Signal) -> Option<SnapshotDir> {
                     auto.book.awaits(&id, server);
                 }
                 match (state, sig) {
-                    (CheckState::Ok, _) => auto.book.recovered(&id),
-                    (CheckState::Failing, Signal::Recovered(s)) if *s == id => {
-                        auto.book.recovered(&id)
-                    }
+                    _ if back => auto.book.recovered(&id),
                     (CheckState::Down, Signal::Failed(s)) if *s == id => {
                         if rekey::is_deaf(t) {
                             auto.book.deaf(&id, server);
@@ -213,7 +219,7 @@ async fn look(st: &St, sig: &Signal) -> Option<SnapshotDir> {
         }
         before != auto.book
     };
-    let write = !verdicts.is_empty() || !settled.is_empty() || !closed.is_empty();
+    let write = !verdicts.is_empty() || !settled.is_empty() || !closed.is_empty() || !over.is_empty();
     if write {
         let saved = st
             .update(move |d| {
@@ -225,6 +231,9 @@ async fn look(st: &St, sig: &Signal) -> Option<SnapshotDir> {
                 }
                 for (id, server) in closed {
                     d.close_swap(&id, &server);
+                }
+                for id in over {
+                    d.renewed_keys.remove(&id);
                 }
                 Ok(())
             })

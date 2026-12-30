@@ -266,9 +266,9 @@ impl Tunnels {
         self.x.w.ndms.utc_offset().await
     }
 
-    /// Выходы в интернет, какими их видит модель WAN (B26), с названиями.
+    /// Выходы в интернет, какими их видит модель WAN (B26), с названиями: их спрашивает открытая форма.
     pub async fn wan_list(&self) -> Vec<WanEntry> {
-        let map = self.map().await;
+        let map = self.x.w.ndms.ifaces().seen().await.ok();
         let wan = lock(&self.x.wan);
         wan.all()
             .map(|w| {

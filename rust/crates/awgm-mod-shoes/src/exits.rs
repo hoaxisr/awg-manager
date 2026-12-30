@@ -38,12 +38,16 @@ pub struct IfaceView {
 }
 
 impl Exits {
-    /// Both kinds, or the tunnels alone for one who uses no other: what does not
-    /// need the router does not wait for it.
-    pub async fn read(core: &Core, net: &Path, ifaces: bool) -> Result<Exits, CoreError> {
+    /// Both kinds, or the tunnels alone for one who uses no other (`None`): what
+    /// does not need the router does not wait for it. `Some(true)`: the router's
+    /// list is read anew, for a person who is looking.
+    pub async fn read(core: &Core, net: &Path, ifaces: Option<bool>) -> Result<Exits, CoreError> {
         Ok(Exits {
             tunnels: core.tunnels().await?,
-            ifaces: if ifaces { core.ndms_interfaces().await? } else { Vec::new() },
+            ifaces: match ifaces {
+                Some(fresh) => core.ndms_interfaces(fresh).await?,
+                None => Vec::new(),
+            },
             net: net.to_owned(),
         })
     }
@@ -51,7 +55,7 @@ impl Exits {
     /// What `used` needs of [`Exits::read`].
     pub async fn read_for(core: &Core, net: &Path, used: &BTreeSet<Exit>) -> Result<Exits, CoreError> {
         let ifaces = used.iter().any(|exit| matches!(exit, Exit::Iface(_)));
-        Exits::read(core, net, ifaces).await
+        Exits::read(core, net, ifaces.then_some(false)).await
     }
 
     /// The device of everything that has one and can be bound to it.

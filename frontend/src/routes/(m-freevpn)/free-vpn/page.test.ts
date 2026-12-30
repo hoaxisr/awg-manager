@@ -63,7 +63,7 @@ const answers = new Map<string, () => Response>();
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
 
 async function fetchMock(url: string, init: RequestInit = {}): Promise<Response> {
-	const path = url.replace('/api/m/freevpn', '');
+	const path = url.replace('/api/m/freevpn', '').replace('?fresh=true', '');
 	if (init.method !== 'GET') sent.push([path, init.body ? JSON.parse(String(init.body)) : undefined]);
 	const custom = answers.get(path);
 	if (custom) return custom();

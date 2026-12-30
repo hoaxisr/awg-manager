@@ -337,7 +337,7 @@ async fn run_event_worker(st: St, mut ev_rx: mpsc::UnboundedReceiver<EventJob>) 
                     let data = st.data();
                     if hook != HookName::IfDestroyed
                         && st.proton_rt.needs_iface_retry_check(&data)
-                        && let Ok(snapshot) = st.snapshot_with_routes(&data).await
+                        && let Ok(snapshot) = st.snapshot_with_routes(&data, false).await
                         && crate::proton_http::is_proton_retry_iface(
                             &iface_id,
                             &data,

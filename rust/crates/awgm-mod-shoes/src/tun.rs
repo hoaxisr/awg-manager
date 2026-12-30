@@ -35,7 +35,7 @@ pub struct Iface {
 /// The interfaces that carry this module's label, as the core's list has them.
 pub async fn find(core: &Core) -> Result<Vec<Iface>, CoreError> {
     Ok(core
-        .ndms_interfaces()
+        .ndms_interfaces(false)
         .await?
         .into_iter()
         .filter(|iface| {

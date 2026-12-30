@@ -100,6 +100,10 @@ pub struct ModuleData {
     /// Туннели, у которых автоподмена выключена.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub autoswap_off: BTreeSet<String>,
+    /// Туннели, получившие новый ключ за обрыв, который ещё не кончился: второго не будет (B68). На диске —
+    /// чтобы перезапуск модуля посреди обрыва не дал ещё один; история смен конца обрыва не помнит.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub renewed_keys: BTreeSet<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pending_create: Option<PendingCreate>,
     /// Новые ключи туннелей, о которых ядро ещё не сказало, встали ли они; ключ — id туннеля.
@@ -126,6 +130,7 @@ impl Default for ModuleData {
             masks: BTreeMap::new(),
             swaps: BTreeMap::new(),
             autoswap_off: BTreeSet::new(),
+            renewed_keys: BTreeSet::new(),
             pending_create: None,
             pending_rekeys: BTreeMap::new(),
             pending_retire: Vec::new(),
@@ -252,6 +257,7 @@ impl ModuleData {
         self.masks.retain(|id, _| !gone(id));
         self.swaps.retain(|id, _| !gone(id));
         self.autoswap_off.retain(|id| !gone(id));
+        self.renewed_keys.retain(|id| !gone(id));
         let (removed, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut self.tunnel_accounts)
             .into_iter()
             .partition(|ta| gone(&ta.tunnel_id));
@@ -333,6 +339,15 @@ mod tests {
             unsure: false,
             new_key: false,
         }
+    }
+
+    // Мутация: признак нового ключа переживает туннель → красный.
+    #[test]
+    fn deleted_tunnel_takes_its_renewed_key_mark() {
+        let mut d = ModuleData::default();
+        d.renewed_keys.extend(["t-1".to_owned(), "t-2".to_owned()]);
+        d.remove_deleted_tunnel("t-1");
+        assert_eq!(d.renewed_keys.into_iter().collect::<Vec<_>>(), ["t-2"]);
     }
 
     // B69: счётчик — за всё время, записей — 20 последних. Мутация: чистить с конца / `total` по
@@ -445,7 +460,7 @@ mod tests {
         assert_eq!((d.places["t-1"].colo.as_str(), d.places["t-1"].since), ("HEL", 0));
         assert!(d.swaps.is_empty() && d.autoswap_off.is_empty());
         let out = serde_json::to_string(&d).unwrap();
-        for gone in ["autoRename", "swaps", "autoswapOff"] {
+        for gone in ["autoRename", "swaps", "autoswapOff", "renewedKeys"] {
             assert!(!out.contains(gone), "{gone}: {out}");
         }
     }

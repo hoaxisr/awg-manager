@@ -13,12 +13,13 @@ use awgm_proto::core::Core;
 use awgm_proto::error::Code;
 use awgm_proto::fail::Fail;
 use awgm_proto::log;
+use awgm_proto::ndms::FRESH;
 use awgm_proto::routes::{refusals, same_version};
 use awgm_store::{StoreHandle, UpdateError};
 use axum::Router;
 use axum::body::Bytes;
 use axum::extract::rejection::BytesRejection;
-use axum::extract::State;
+use axum::extract::{RawQuery, State};
 use axum::http::StatusCode;
 use axum::response::Json;
 use axum::routing::{get, post, put};
@@ -233,8 +234,10 @@ fn engine_error(error: ControllerError) -> Fail {
 }
 
 /// The connections of the router to choose from, and those in use (B89).
-async fn ifaces(State(st): State<St>) -> Result<Json<Vec<IfaceView>>, Fail> {
-    let exits = Exits::read(&st.core, &st.net, true).await.map_err(Fail::from)?;
+/// `?fresh=true`: from a list read anew.
+async fn ifaces(State(st): State<St>, RawQuery(query): RawQuery) -> Result<Json<Vec<IfaceView>>, Fail> {
+    let fresh = query.as_deref() == Some(FRESH);
+    let exits = Exits::read(&st.core, &st.net, Some(fresh)).await.map_err(Fail::from)?;
     Ok(Json(exits.shown(&st.store.get().exits())))
 }
 

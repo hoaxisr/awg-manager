@@ -52,7 +52,7 @@ async fn core_sends_module_header_on_every_call() {
     assert_eq!(core.tunnels().await.unwrap(), vec![]);
     let id: TunnelId = "t-abcdef".parse().unwrap();
     assert_eq!(core.tunnel(&id).await.unwrap().id, id);
-    assert_eq!(core.ndms_interfaces().await.unwrap(), vec![]);
+    assert_eq!(core.ndms_interfaces(false).await.unwrap(), vec![]);
     assert_eq!(core.ndms_rci("show/rc/interface/Wireguard2").await.unwrap(), json!({"a":1}));
     assert_eq!(core.ndms_write(&WriteReq { cmds: vec![json!({})], tolerate: vec![] }).await.unwrap(), WriteReply { replies: vec![] });
     let c = CreateIface { class: IfaceClass::Wireguard, own_id: "srv-1".parse().unwrap(), description: "d".into() };
@@ -165,7 +165,7 @@ async fn core_maps_error_body() {
     assert!(matches!(e, CoreError::Api { status: 404, ref body } if body.code == "not_found"), "{e:?}");
     // Тело не по контракту — `Transport`, не выдуманный код.
     fake.rule("GET", "/ndms/interfaces", 500, json!("oops"));
-    assert!(matches!(core.ndms_interfaces().await, Err(CoreError::Transport(_))));
+    assert!(matches!(core.ndms_interfaces(false).await, Err(CoreError::Transport(_))));
 }
 
 // Мутации: версия не `VERSION`; номер контракта не `CONTRACT` → красный.

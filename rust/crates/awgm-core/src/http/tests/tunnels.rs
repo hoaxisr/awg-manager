@@ -193,7 +193,7 @@ fn no_key(text: &str) {
     }
 }
 
-// Мутация: `label` из id при непустом описании / пустой список.
+// Мутация: `label` из id при непустом описании / пустой список; название из карты, как она есть (R124: хуков о нём нет).
 #[tokio::test]
 async fn http_wan_lists_router_exits() {
     let x = hx_prep(None, |f, w| {
@@ -215,6 +215,8 @@ async fn http_wan_lists_router_exits() {
     let desc = serde_json::from_str::<Value>(KN1810).unwrap()["PPPoE0"]["description"].as_str().unwrap_or_default().to_owned();
     assert!(!desc.is_empty());
     assert_eq!(v, json!([{"id": "PPPoE0", "label": desc, "up": true}]));
+    x._f.set_iface("PPPoE0", json!({ "description": "новое" }));
+    assert_eq!(x.call("GET", "/api/wan", None).await.1[0]["label"], "новое");
 }
 
 // Мутация: `conf` не подставляется вместо `interface`/`peer`; правка оставляет прежний PSK.

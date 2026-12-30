@@ -307,6 +307,29 @@ describe('shoes page: reading', () => {
 		expect([page.tunnels, page.tunnelsError]).toEqual([[], null]);
 	});
 
+	// Мутации: свежий список по событию; открытие страницы, правила или окна — без него; заново на каждое `hold`.
+	it('asks for a fresh list of connections for a person, not for events', async () => {
+		await open();
+		expect(h.listTunnels.mock.calls).toEqual([[true]]);
+		h.listTunnels.mockClear();
+		await event('shoes.ifaces');
+		await event('tunnels');
+		document.dispatchEvent(new Event('visibilitychange'));
+		await flush();
+		expect(h.listTunnels.mock.calls).toEqual([[false], [false], [true]]);
+		h.listTunnels.mockClear();
+		page.hold(true);
+		await flush();
+		page.hold(true);
+		await flush();
+		expect(h.listTunnels.mock.calls).toEqual([[true]]);
+		h.listTunnels.mockClear();
+		page.hold(false);
+		page.hold(true);
+		await flush();
+		expect(h.listTunnels.mock.calls).toEqual([[true]]);
+	});
+
 	it('nodes are read only from an answering engine and dropped when it refuses', async () => {
 		await open();
 		expect(h.getNodes).not.toHaveBeenCalled();

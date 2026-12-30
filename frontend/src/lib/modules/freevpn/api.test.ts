@@ -85,6 +85,12 @@ describe('freevpn api', () => {
 		expect(obfuscationSources[0]).toMatchObject({ id: 't-plcaaa', generated: false, awg: { signatureProfile: 'custom', jc: 4, i1: '<b 0x01>' } });
 	});
 
+	it('getTargets asks for a fresh list of the router when told to', async () => {
+		answer(TARGETS);
+		await getTargets(true);
+		expect(sent()).toMatchObject({ method: 'GET', url: '/api/m/freevpn/targets?fresh=true' });
+	});
+
 	it('startGetWarp sends an empty object by default and only the given fields', async () => {
 		answer('{}');
 		await startGetWarp();

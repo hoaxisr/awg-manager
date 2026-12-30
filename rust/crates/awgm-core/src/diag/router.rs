@@ -1,7 +1,5 @@
 //! Проверки роутера: интернет, часы, NDMS, сохранение настроек, модуль ядра, чужие маршруты.
 
-use std::time::Duration;
-
 use awgm_proto::check::CheckSettings;
 use serde_json::json;
 use tokio::time::Instant;
@@ -37,7 +35,7 @@ async fn internet(a: &App, w: &World) -> (Check, Check) {
     let Some(id) = a.tunnels.wans().borrow().now.clone() else {
         return (Check::new("wan", Level::Fail, "none"), no_clock);
     };
-    let map = w.ndms.ifaces().snapshot(Duration::MAX).await.ok();
+    let map = w.ndms.ifaces().seen().await.ok();
     let iface = map.as_ref().and_then(|m| m.get(&id));
     // Название — как у подключения на роутере; пустое — id.
     let name = iface.map(|i| i.description.clone()).filter(|d| !d.is_empty()).unwrap_or(id);

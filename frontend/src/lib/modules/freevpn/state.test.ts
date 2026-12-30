@@ -74,6 +74,19 @@ afterEach(() => {
 });
 
 describe('FreeVpnState', () => {
+	// Мутации: открытие страницы или возврат на вкладку без свежего списка; свежий и по событию.
+	it('asks for a fresh list of the router for a person, not for events', async () => {
+		await started();
+		expect(api.getTargets.mock.calls).toEqual([[true]]);
+		api.getTargets.mockClear();
+		show('visible');
+		await settle();
+		expect(api.getTargets.mock.calls).toEqual([[true]]);
+		api.getTargets.mockClear();
+		await event('tunnels');
+		expect(api.getTargets.mock.calls).toEqual([[false]]);
+	});
+
 	it('start reads everything once', async () => {
 		const s = createFreeVpnState();
 		expect(s.tunnelsLoaded).toBe(false);

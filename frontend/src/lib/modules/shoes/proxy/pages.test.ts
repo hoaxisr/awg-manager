@@ -72,6 +72,12 @@ afterEach(() => {
 });
 
 describe('прокси shoes', () => {
+	// Мутация: страница прокси открывается без свежего списка подключений → красный.
+	it('asks for a fresh list of connections when the page is opened', async () => {
+		await open(One);
+		expect(h.listTunnels.mock.calls).toEqual([[true]]);
+	});
+
 	// Мутации: писать состояние мимо ручки; терять выбранный узел.
 	it('switches between hand pick and automatic', async () => {
 		await open(One);

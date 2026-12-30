@@ -71,6 +71,12 @@ describe('shoes api', () => {
 		expect(fetchMock.mock.calls.map(([url]) => url)).toEqual(['/api/tunnels', '/api/m/shoes/ifaces']);
 	});
 
+	it('listTunnels asks for a fresh list of the router when told to', async () => {
+		fetchMock.mockImplementation(async () => answer('[]'));
+		await listTunnels(true);
+		expect(fetchMock.mock.calls.map(([url]) => url)).toEqual(['/api/tunnels', '/api/m/shoes/ifaces?fresh=true']);
+	});
+
 	it('goes through apiFor: 401 reaches the shell', async () => {
 		const lost = vi.fn();
 		const off = onAuthLoss(lost);
