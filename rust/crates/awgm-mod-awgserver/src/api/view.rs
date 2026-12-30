@@ -1,0 +1,144 @@
+//! Ответы о серверах: из записи — всё, кроме ключей (B7); состояние — с роутера (B25).
+
+use std::net::Ipv4Addr;
+
+use awgm_proto::error::ErrorBody;
+use awgm_proto::name::OwnId;
+use awgm_proto::ndms::IfaceOut;
+use awgm_proto::tunnel::{AwgParams, TunnelLink};
+use serde::Serialize;
+
+use crate::data::{Data, Mode, Nat, Peer, Server};
+use crate::observe::{Status, status};
+use crate::ops::St;
+
+/// Интерфейсы роутера или почему их нет.
+pub type Listed = Result<Vec<IfaceOut>, ErrorBody>;
+
+/// Строка списка (B44): без пиров.
+#[derive(Serialize)]
+pub struct ServerRow {
+    id: OwnId,
+    name: String,
+    mode: Mode,
+    port: u16,
+    address: Ipv4Addr,
+    prefix: u8,
+    peers: usize,
+    #[serde(flatten)]
+    status: Status,
+    /// Как в [`ServerView::endpoint`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    endpoint: Option<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ServerView {
+    id: OwnId,
+    name: String,
+    mode: Mode,
+    address: Ipv4Addr,
+    prefix: u8,
+    port: u16,
+    mtu: u16,
+    public_key: String,
+    asc: Masking,
+    /// Заданный человеком.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    endpoint_host: Option<String>,
+    dns: Vec<String>,
+    nat: Nat,
+    lan_segments: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    policy: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    link: Option<TunnelLink>,
+    #[serde(flatten)]
+    status: Status,
+    /// Адрес с портом, который уйдёт в `.conf` (B21); нет — не определился.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    endpoint: Option<String>,
+    peers: Vec<PeerView>,
+}
+
+/// Маскировка без ключа защиты заголовков.
+#[derive(Serialize)]
+struct Masking(AwgParams);
+
+impl Masking {
+    fn of(asc: &AwgParams) -> Masking {
+        Masking(AwgParams { header_protection_key: String::new(), ..asc.clone() })
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PeerView {
+    id: String,
+    name: String,
+    public_key: String,
+    address: Ipv4Addr,
+    enabled: bool,
+    has_secret: bool,
+    dns: Vec<String>,
+    allowed_ips: Vec<String>,
+    remote_subnets: Vec<String>,
+}
+
+impl ServerRow {
+    pub fn new(st: &St, data: &Data, list: &Listed, s: &Server, endpoint: Option<String>) -> ServerRow {
+        ServerRow {
+            id: s.id.clone(),
+            name: s.name.clone(),
+            mode: s.mode,
+            port: s.port,
+            address: s.address,
+            prefix: s.prefix,
+            peers: s.peers.len(),
+            status: status(list, data, &s.id, st.is_mismatched(&s.id)),
+            endpoint,
+        }
+    }
+}
+
+impl ServerView {
+    pub fn new(st: &St, data: &Data, list: &Listed, s: &Server, endpoint: Option<String>) -> ServerView {
+        ServerView {
+            id: s.id.clone(),
+            name: s.name.clone(),
+            mode: s.mode,
+            address: s.address,
+            prefix: s.prefix,
+            port: s.port,
+            mtu: s.mtu,
+            public_key: s.public_key.clone(),
+            asc: Masking::of(&s.asc),
+            endpoint_host: s.endpoint_host.clone(),
+            dns: s.dns.clone(),
+            nat: s.nat,
+            lan_segments: s.lan_segments.clone(),
+            policy: s.policy.clone(),
+            link: data.owned.get(&s.id).map(|o| o.link.clone()),
+            status: status(list, data, &s.id, st.is_mismatched(&s.id)),
+            endpoint,
+            peers: s.peers.iter().map(PeerView::new).collect(),
+        }
+    }
+}
+
+impl PeerView {
+    fn new(p: &Peer) -> PeerView {
+        PeerView {
+            id: p.id.clone(),
+            name: p.name.clone(),
+            public_key: p.public_key.clone(),
+            address: p.address,
+            enabled: p.enabled,
+            has_secret: p.private_key.is_some(),
+            dns: p.dns.clone(),
+            allowed_ips: p.allowed_ips.clone(),
+            remote_subnets: p.remote_subnets.clone(),
+        }
+    }
+}

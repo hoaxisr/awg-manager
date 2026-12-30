@@ -2,17 +2,22 @@
 //!
 //! Когда заданы интерфейс и серверы DNS, все пакеты (DNS и TCP) уходят строго через
 //! `SO_BINDTODEVICE` на указанный интерфейс, без отката на системный DNS или прямой маршрут.
+//! Слушающие сокеты, общие у ядра и модулей, — [`accept`] и [`bind_udp_ahead`].
 
+pub mod accept;
 mod dns;
+mod guard;
 #[cfg(any(test, feature = "testkit"))]
 mod replies;
 mod socket;
+pub mod sockopt;
 pub mod wgnl;
 
-pub use dns::{QTYPE_A, QTYPE_AAAA, Record, record, resolve_v4_via_dns, resolve_via_dns, skip_name};
+pub use dns::{QTYPE_A, QTYPE_AAAA, Record, read_message, record, resolve_v4_via_dns, resolve_via_dns, skip_name, write_message};
+pub use guard::{is_outside, own_addrs};
 #[cfg(any(test, feature = "testkit"))]
 pub use replies::{build_dns_reply, serve_dns};
-pub use socket::{connect_tcp_addrs, validate_interface};
+pub use socket::{bind_udp_ahead, connect_tcp_addrs, validate_interface};
 
 #[derive(Debug, thiserror::Error)]
 pub enum NetError {

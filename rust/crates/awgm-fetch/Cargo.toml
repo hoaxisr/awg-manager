@@ -24,6 +24,8 @@ webpki-roots = "1"
 # Архив модуля: zstd и tar на чистом Rust (на mips нет готового C).
 ruzstd = { version = "0.9", default-features = false, features = ["std"] }
 tar = { version = "0.4", default-features = false }
+# Пакет Phobos: gzip на чистом Rust (`miniz_oxide`), тот же крейт, что у модуля FIRC.
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 
 [dev-dependencies]
 awgm-devkit = { path = "../awgm-devkit" }

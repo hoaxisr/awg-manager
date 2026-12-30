@@ -139,6 +139,7 @@ dependencies = [
  "awgm-devkit",
  "awgm-net",
  "awgm-proto",
+ "flate2",
  "http-body-util",
  "hyper",
  "hyper-util",
@@ -196,6 +197,7 @@ version = "3.0.0"
 dependencies = [
  "aes-gcm",
  "awgm-devkit",
+ "awgm-net",
  "awgm-proto",
  "awgm-store",
  "axum",
@@ -244,6 +246,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "awgm-mod-phobos"
+version = "3.0.0"
+dependencies = [
+ "awgm-devkit",
+ "awgm-proto",
+ "awgm-store",
+ "axum",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tokio",
+]
+
+[[package]]
 name = "awgm-mod-shoes"
 version = "3.0.0"
 dependencies = [
@@ -285,6 +301,7 @@ name = "awgm-net"
 version = "3.0.0"
 dependencies = [
  "awgm-devkit",
+ "awgm-proto",
  "libc",
  "thiserror",
  "tokio",

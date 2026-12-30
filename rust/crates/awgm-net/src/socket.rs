@@ -1,13 +1,14 @@
 //! Сокеты через заданный интерфейс: проверка имени, `SO_BINDTODEVICE`, MSS (B12).
 
-use std::net::SocketAddr;
+use std::io;
+use std::net::{Ipv4Addr, SocketAddr};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::path::Path;
 
 use tokio::net::{TcpSocket, TcpStream, UdpSocket};
 use tokio::time::{Instant, timeout};
 
-use crate::NetError;
+use crate::{NetError, sockopt};
 
 /// Проверка имени сетевого интерфейса Linux (IFNAMSIZ - 1, безопасный ASCII).
 pub fn validate_interface(name: &str) -> Result<(), NetError> {
@@ -130,6 +131,29 @@ pub async fn connect_tcp_addrs(
     Err(last.unwrap_or(NetError::Io(std::io::ErrorKind::NotConnected)))
 }
 
+/// Сокет UDP на `address`, порт выбирает ядро. Адреса у системы может ещё не быть, как у
+/// [`crate::accept::Acceptor::bind_ahead`].
+pub fn bind_udp_ahead(address: Ipv4Addr) -> io::Result<UdpSocket> {
+    // SAFETY: socket() не обращается к памяти процесса.
+    let raw = unsafe { libc::socket(libc::AF_INET, libc::SOCK_DGRAM | libc::SOCK_CLOEXEC | libc::SOCK_NONBLOCK, 0) };
+    if raw < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: raw >= 0 — новый файловый дескриптор, владение передаётся OwnedFd.
+    let fd = unsafe { OwnedFd::from_raw_fd(raw) };
+    sockopt::set(&fd, libc::IPPROTO_IP, libc::IP_FREEBIND, 1)?;
+    // SAFETY: libc::sockaddr_in — C-структура без инвариантов, нули валидны (порт 0 — любой).
+    let mut at: libc::sockaddr_in = unsafe { std::mem::zeroed() };
+    at.sin_family = libc::AF_INET as libc::sa_family_t;
+    at.sin_addr.s_addr = u32::from(address).to_be();
+    // SAFETY: дескриптор открыт; at живёт весь вызов, длина — его.
+    let rc = unsafe { libc::bind(fd.as_raw_fd(), (&raw const at).cast(), size_of_val(&at) as libc::socklen_t) };
+    if rc != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    UdpSocket::from_std(fd.into())
+}
+
 pub(crate) async fn open_udp(server: SocketAddr, iface: Option<&str>) -> Result<UdpSocket, NetError> {
     let bind_addr = match server {
         SocketAddr::V4(_) => "0.0.0.0:0",
@@ -200,6 +224,15 @@ mod tests {
         assert_eq!(bound_device(tcp.as_raw_fd()), b"lo\0");
         let udp = open_udp(addr, Some("lo")).await.unwrap();
         assert_eq!(bound_device(udp.as_raw_fd()), b"lo\0");
+    }
+
+    // Мутации: без `IP_FREEBIND`; не тот порядок байтов адреса → красный.
+    #[tokio::test]
+    async fn udp_binds_ahead_of_address() {
+        // TEST-NET-1: ни у одной машины его нет.
+        let address = Ipv4Addr::new(192, 0, 2, 7);
+        let at = bind_udp_ahead(address).unwrap().local_addr().unwrap();
+        assert!(at.ip() == address && at.port() != 0, "{at}");
     }
 
     #[test]

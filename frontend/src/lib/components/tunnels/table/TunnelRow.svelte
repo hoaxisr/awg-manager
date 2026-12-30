@@ -29,6 +29,7 @@
 				<Toggle
 					size="sm"
 					checked={row.toggle.checked}
+					mixed={row.toggle.mixed}
 					loading={row.toggle.busy}
 					disabled={row.toggle.disabled}
 					ariaLabel={row.name}

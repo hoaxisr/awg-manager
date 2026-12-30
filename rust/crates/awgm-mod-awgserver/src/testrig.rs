@@ -1,0 +1,235 @@
+//! Модуль под фейком роутера: интерфейсы заводятся, включаются и снимаются, маскировка читается такой, какой
+//! записана.
+
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex, MutexGuard};
+
+use awgm_devkit::rig::{Rig, Running};
+use awgm_devkit::within;
+use awgm_proto::ndms::IfaceOut;
+use awgm_proto::testkit::Recorded;
+use serde_json::{Value, json};
+
+use crate::fixtures::{iface, ours, owned, second, server};
+use crate::module::{NAME, run};
+use crate::owned::server_of;
+
+pub struct Keenetic {
+    pub rig: Rig,
+    stand: Arc<Mutex<Stand>>,
+}
+
+pub struct Stand {
+    pub ifaces: Vec<IfaceOut>,
+    /// Маскировка по интерфейсу.
+    pub asc: BTreeMap<String, Value>,
+    /// Пиры интерфейсов по ключу. Как NDMS: любая команда о пире с незнакомым ключом его создаёт.
+    pub peers: BTreeMap<String, Vec<String>>,
+    /// Прошивка маскировку молча не взяла.
+    pub deaf_to_asc: bool,
+    /// Ответы на чтения `/ndms/rci/…`.
+    pub rci: BTreeMap<&'static str, Value>,
+    /// Привязки любого нашего интерфейса.
+    pub egress: Value,
+    /// Выход из `ip static`, которого на роутере больше нет.
+    pub gone: Option<&'static str>,
+    /// Список, известный ядру: роутер молчит и свежего не отдаёт.
+    pub stale: Option<Vec<IfaceOut>>,
+    /// Запрос со строкой `.0` (метод, путь и тело) получает отказ `.1`, который цитирует тело, как NDMS.
+    pub refuse: Vec<(&'static str, u16)>,
+}
+
+impl Keenetic {
+    pub async fn new(name: &str, ifaces: Vec<IfaceOut>) -> Keenetic {
+        let rig = Rig::new(name, NAME).await;
+        let rci = BTreeMap::from([("show/ip/route", json!([])), ("ip/route", json!([])), ("show/ip/policy", json!({}))]);
+        let stand = Arc::new(Mutex::new(Stand {
+            ifaces,
+            asc: BTreeMap::new(),
+            peers: BTreeMap::new(),
+            deaf_to_asc: false,
+            rci,
+            egress: json!({"nat": true, "static": []}),
+            gone: None,
+            stale: None,
+            refuse: Vec::new(),
+        }));
+        let h = Keenetic { rig, stand };
+        h.answers();
+        h
+    }
+
+    /// Два сервера: `Wireguard2` и `Wireguard3`.
+    pub async fn two(name: &str) -> Keenetic {
+        let ifaces = vec![ours("Wireguard2", "Дом", "s-0a1b2c3d", "10.8.0.1"), ours("Wireguard3", "Офис", "s-00000002", "10.9.0.1")];
+        let links = json!({"s-0a1b2c3d": owned("Wireguard2", "nwg3"), "s-00000002": owned("Wireguard3", "nwg4")});
+        Keenetic::new(name, ifaces).await.with(json!([server(), second()]), links)
+    }
+
+    /// Ответы стенда. Хуки идут по очереди: хук теста, который меняет стенд, ставится раньше — потом ответы
+    /// подключаются ещё раз.
+    fn answers(&self) {
+        for method in ["GET", "POST", "DELETE"] {
+            let (stand, fake) = (self.stand.clone(), self.rig.fake.clone());
+            self.rig.fake.on(method, "/ndms/", move |r| {
+                let (status, body) = stand.lock().unwrap().answer(r);
+                fake.rule(&r.method, &r.path, status, body);
+            });
+        }
+    }
+
+    /// Модуль после `ready` и первой уборки сирот: её запросы не перемешаны с запросами теста.
+    pub async fn started(&self) -> Running {
+        let mut sweep = self.rig.hits("GET", "/ndms/interfaces");
+        let m = self.rig.started(run).await;
+        within("уборка сирот", sweep.recv()).await.unwrap();
+        self.idle().await;
+        m
+    }
+
+    /// Роутер оживает сразу после устаревшего списка: привязки ядро отдаёт уже по свежему.
+    pub fn wakes_after_the_list(&self) {
+        let stand = self.stand.clone();
+        self.rig.fake.on("GET", "/ndms/interfaces/", move |_| stand.lock().unwrap().stale = None);
+        self.answers();
+    }
+
+    /// Начатые операции кончились: удаление несуществующего сервера ждёт ту же очередь.
+    pub async fn idle(&self) {
+        assert_eq!(self.rig.call("DELETE", "/api/m/awgserver/servers/s-ffffffff", "").await.0, 404);
+    }
+
+    pub fn stand(&self) -> MutexGuard<'_, Stand> {
+        self.stand.lock().unwrap()
+    }
+
+    /// Тот же стенд для хука теста.
+    pub fn shared(&self) -> Arc<Mutex<Stand>> {
+        self.stand.clone()
+    }
+
+    /// Файл данных до старта модуля.
+    pub fn with(self, servers: Value, owned: Value) -> Keenetic {
+        std::fs::write(self.rig.data(), json!({"schema": 1, "servers": servers, "owned": owned}).to_string()).unwrap();
+        self
+    }
+
+    /// Файл данных; `Null` — файла нет.
+    pub fn file(&self) -> Value {
+        std::fs::read(self.rig.data()).map_or(Value::Null, |b| serde_json::from_slice(&b).unwrap())
+    }
+
+    /// Список интерфейсов каждый раз читался заново: доказательство своего — только по свежему (B2).
+    pub fn lists_are_fresh(&self) -> bool {
+        self.rig.fake.requests().iter().filter(|r| r.path == "/ndms/interfaces" && r.method == "GET").all(|r| r.query == "fresh=true")
+    }
+
+    /// Команды роутеру: метод, путь и тело.
+    pub fn writes(&self) -> Vec<String> {
+        let all = self.rig.fake.requests().into_iter();
+        all.filter(|r| r.method != "GET" && r.path.starts_with("/ndms/")).map(|r| line(&r)).collect()
+    }
+}
+
+fn line(r: &Recorded) -> String {
+    match &r.body {
+        Value::Null => format!("{} {}", r.method, r.path),
+        body => format!("{} {} {}", r.method, r.path, body.get("cmds").unwrap_or(body)),
+    }
+}
+
+impl Stand {
+    fn answer(&mut self, r: &Recorded) -> (u16, Value) {
+        let line = line(r);
+        if let Some((_, status)) = self.refuse.iter().find(|(part, _)| line.contains(part)) {
+            let text = format!("отказ: {line}");
+            return (*status, json!({"code": "ndms_rejected", "message": text, "details": {"cmds": text}}));
+        }
+        let path = r.path.strip_prefix("/ndms/").unwrap();
+        match r.method.as_str() {
+            "GET" if path == "interfaces" => (200, json!(self.stale.as_ref().unwrap_or(&self.ifaces))),
+            "GET" if path.ends_with("/egress") => self.bound(path.trim_start_matches("interfaces/").trim_end_matches("/egress")),
+            "GET" => match path.strip_prefix("rci/show/rc/interface/") {
+                Some(id) => (200, self.settings(id)),
+                None => self.rci.get(path.strip_prefix("rci/").unwrap()).map_or((404, json!({"code": "not_found", "message": "нет"})), |v| (200, v.clone())),
+            },
+            "DELETE" => {
+                self.ifaces.retain(|i| i.id != path.strip_prefix("interfaces/").unwrap());
+                (204, Value::Null)
+            }
+            _ if path == "interfaces" => self.create(&r.body),
+            _ => {
+                if let Some(refusal) = self.unwritable(&r.body) {
+                    return refusal;
+                }
+                for (id, settings) in r.body["cmds"].as_array().unwrap().iter().filter_map(|c| c["interface"].as_object()).flatten() {
+                    if let Some(asc) = settings.pointer("/wireguard/asc").filter(|_| !self.deaf_to_asc) {
+                        self.asc.insert(id.clone(), asc.clone());
+                    }
+                    if let Some(peer) = settings.pointer("/wireguard/peer/0") {
+                        let keys = self.peers.entry(id.clone()).or_default();
+                        let key = peer["key"].as_str().unwrap().to_owned();
+                        keys.retain(|k| *k != key);
+                        if peer["no"] != true {
+                            keys.push(key);
+                        }
+                    }
+                    let iface = self.ifaces.iter_mut().find(|i| i.id == *id).unwrap();
+                    if let Some(address) = settings.pointer("/ip/address") {
+                        (iface.address, iface.mask) = (address["address"].as_str().unwrap().into(), address["mask"].as_str().unwrap().into());
+                    }
+                    if let Some(on) = settings["up"].as_bool() {
+                        iface.conf = if on { "running" } else { "disabled" }.into();
+                    }
+                }
+                (200, json!({"replies": []}))
+            }
+        }
+    }
+
+    fn settings(&self, id: &str) -> Value {
+        let mut wireguard = json!({});
+        if let Some(asc) = self.asc.get(id) {
+            wireguard["asc"] = asc.clone();
+        }
+        if let Some(keys) = self.peers.get(id) {
+            wireguard["peer"] = keys.iter().map(|k| json!({"key": k})).collect();
+        }
+        json!({"wireguard": wireguard})
+    }
+
+    /// Привязки ядро отдаёт по настоящему свежему списку и только владельцу.
+    fn bound(&self, id: &str) -> (u16, Value) {
+        let refusal = |status, code| (status, json!({"code": code, "message": id}));
+        match self.ifaces.iter().find(|i| i.id == id) {
+            _ if self.stale.is_some() => refusal(503, "unavailable"),
+            None => refusal(404, "not_found"),
+            Some(i) if server_of(i).is_none() => refusal(403, "not_owned"),
+            Some(_) => (200, self.egress.clone()),
+        }
+    }
+
+    /// Отказы ядра и прошивки на саму запись: пустой набор, исчезнувший выход без `tolerate`.
+    fn unwritable(&self, body: &Value) -> Option<(u16, Value)> {
+        let cmds = body["cmds"].as_array().unwrap();
+        if cmds.is_empty() {
+            return Some((400, json!({"code": "invalid_body", "message": "cmds: пусто"})));
+        }
+        let gone = self.gone?;
+        let text = format!("unknown interface \"{gone}\"");
+        let tolerated = body["tolerate"].as_array().into_iter().flatten().any(|t| text.contains(t.as_str().unwrap()));
+        let named = cmds.iter().any(|c| c.pointer("/ip/static/0/to-interface").is_some_and(|to| to == gone));
+        (named && !tolerated).then(|| (502, json!({"code": "ndms_rejected", "message": text})))
+    }
+
+    /// Номер у NDMS и у Linux разный: одно из другого не вычислить.
+    fn create(&mut self, body: &Value) -> (u16, Value) {
+        let n = (0..).find(|n| self.ifaces.iter().all(|i| i.id != format!("Wireguard{n}"))).unwrap();
+        let id = format!("Wireguard{n}");
+        let description = format!("{} [awgm:{NAME}/{}]", body["description"].as_str().unwrap(), body["ownId"].as_str().unwrap());
+        let mut made = iface(&id, "Wireguard", &description, "", "");
+        made.conf = "disabled".into();
+        self.ifaces.push(made);
+        (201, json!({"id": id, "kernel": format!("nwg{}", n + 1)}))
+    }
+}

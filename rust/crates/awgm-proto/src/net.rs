@@ -4,17 +4,25 @@ use std::net::{IpAddr, Ipv4Addr};
 
 /// Адрес из интернета: не частный, не служебный и не за NAT провайдера.
 pub fn is_public(ip: IpAddr) -> bool {
-    match ip {
+    match unwrap_v4(ip) {
         IpAddr::V4(ip) => {
             let [a, b, ..] = ip.octets();
             // 100.64/10 — адреса за NAT провайдера (RFC 6598).
             let shared = a == 100 && (64..128).contains(&b);
             !(ip.is_private() || ip.is_loopback() || ip.is_link_local() || ip.is_multicast() || a == 0 || ip.is_broadcast() || shared)
         }
-        IpAddr::V6(ip) => match ip.to_ipv4_mapped() {
-            Some(v4) => is_public(v4.into()),
-            None => !(ip.is_unspecified() || ip.is_loopback() || ip.is_multicast() || ip.is_unique_local() || ip.is_unicast_link_local()),
-        },
+        IpAddr::V6(ip) => !(ip.is_unspecified() || ip.is_loopback() || ip.is_multicast() || ip.is_unique_local() || ip.is_unicast_link_local()),
+    }
+}
+
+/// IPv4, вложенный в IPv6: `::ffff:0:0/96`, NAT64 `64:ff9b::/96`, 6to4 `2002::/16`. Прочий адрес — как есть.
+pub fn unwrap_v4(ip: IpAddr) -> IpAddr {
+    let IpAddr::V6(v6) = ip else { return ip };
+    let bits = u128::from(v6);
+    match v6.segments() {
+        [0, 0, 0, 0, 0, 0xffff, ..] | [0x64, 0xff9b, 0, 0, 0, 0, ..] => Ipv4Addr::from(bits as u32).into(),
+        [0x2002, ..] => Ipv4Addr::from((bits >> 80) as u32).into(),
+        _ => ip,
     }
 }
 
@@ -71,12 +79,16 @@ impl std::fmt::Display for Net {
     }
 }
 
+/// The dotted mask of an IPv4 prefix.
+pub fn mask4(prefix: u8) -> Ipv4Addr {
+    u32::MAX.checked_shl(32 - u32::from(prefix)).unwrap_or(0).into()
+}
+
 /// `address` with everything after `prefix` bits cleared.
 pub fn masked(address: IpAddr, prefix: u8) -> IpAddr {
     match address {
         IpAddr::V4(a) => {
-            let mask = u32::MAX.checked_shl(32 - u32::from(prefix)).unwrap_or(0);
-            IpAddr::V4((u32::from(a) & mask).into())
+            IpAddr::V4(a & mask4(prefix))
         }
         IpAddr::V6(a) => {
             let mask = u128::MAX.checked_shl(128 - u32::from(prefix)).unwrap_or(0);
@@ -89,13 +101,15 @@ pub fn masked(address: IpAddr, prefix: u8) -> IpAddr {
 mod tests {
     use super::*;
 
-    // Мутации: снята любая из проверок (частные, 100.64/10, v4-в-v6, ULA) → красный.
+    // Мутации: снята любая из проверок (частные, 100.64/10, v4-в-v6 трёх видов, ULA) → красный.
     #[test]
     fn is_public_b21_only_addresses_of_the_internet() {
         let public = |s: &str| is_public(s.parse().expect("адрес"));
         assert!(public("93.184.216.34") && public("2606:4700::1111") && public("::ffff:93.184.216.34") && public("100.128.0.1"));
+        assert!(public("64:ff9b::5db8:d822") && public("2002:5db8:d822::1"));
         for no in ["10.0.0.1", "172.16.0.1", "192.168.1.1", "127.0.0.1", "169.254.1.1", "224.0.0.1", "0.1.2.3", "255.255.255.255",
-                   "100.64.0.1", "100.127.255.255", "::", "::1", "fe80::1", "fd00::1", "ff02::1", "::ffff:10.0.0.1"] {
+                   "100.64.0.1", "100.127.255.255", "::", "::1", "fe80::1", "fd00::1", "ff02::1", "::ffff:10.0.0.1",
+                   "64:ff9b::10.0.0.1", "2002:a00:1::1"] {
             assert!(!public(no), "{no}");
         }
     }
@@ -112,5 +126,6 @@ mod tests {
         assert_eq!(Net::parse("10.0.0.0/33"), None);
         assert_eq!(Net::with_mask("192.168.5.7", "255.255.255.0"), Some(net("192.168.5.0/24")));
         assert_eq!(Net::with_mask("192.168.5.7", ""), None);
+        assert_eq!([0, 22, 32].map(|p| mask4(p).to_string()), ["0.0.0.0", "255.255.252.0", "255.255.255.255"]);
     }
 }

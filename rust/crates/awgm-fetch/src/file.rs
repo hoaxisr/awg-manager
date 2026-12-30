@@ -6,7 +6,7 @@
 use std::ffi::OsStr;
 use std::fs::OpenOptions;
 use std::future::Future;
-use std::io::{ErrorKind, Read, Write};
+use std::io::{ErrorKind, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::PathBuf;
@@ -17,10 +17,10 @@ use awgm_proto::fetch::{FileRequest, HttpRequest, MAX_REDIRECTS, Progress, is_sh
 use hyper::header::{CONTENT_LENGTH, CONTENT_RANGE, HeaderName, IF_RANGE, RANGE};
 use tokio::fs::File;
 use tokio::io::AsyncWriteExt;
-use tokio::signal::unix::{SignalKind, signal};
 use tokio::time::Instant;
 
 use crate::fetch::{self, CONNECT_TIMEOUT, FetchError, Got, IDLE_TIMEOUT, Sum};
+use crate::frame;
 use crate::module::{self, Fail, Pace, io_fail};
 use crate::request::{self, RequestError, RunConfig, ValidatedRequest};
 
@@ -51,7 +51,7 @@ fn spoiled(why: Fail) -> Stop {
 }
 
 /// `host` — узел, давший отказ; пуст, если до него не дошло.
-fn fail(host: &str, e: RequestError) -> Fail {
+pub(crate) fn fail(host: &str, e: RequestError) -> Fail {
     let at = |m: String| if host.is_empty() { m } else { format!("{host}: {m}") };
     match e {
         RequestError::Usage(m) => Fail::Usage(m),
@@ -62,36 +62,12 @@ fn fail(host: &str, e: RequestError) -> Fail {
 }
 
 pub(crate) fn cmd(args: &[String]) -> ExitCode {
-    match start(args) {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(e) => {
-            crate::complain(request::sanitize_line(&e.to_string()));
-            ExitCode::from(e.code())
-        }
-    }
-}
-
-fn start(args: &[String]) -> Result<(), Fail> {
-    if !args.is_empty() {
-        return Err(Fail::Usage("usage: awgm-fetch file < запрос.json".into()));
-    }
-    let mut input = Vec::new();
-    std::io::stdin().lock().take(request::MAX_STDIN + 1).read_to_end(&mut input).map_err(|e| io_fail("stdin", e))?;
-    if input.len() as u64 > request::MAX_STDIN {
-        return Err(Fail::Usage("запрос больше предела".into()));
-    }
-    let job = parse(&input)?;
-    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|e| io_fail("runtime", e))?;
-    let r = rt.block_on(async {
-        let mut term = signal(SignalKind::terminate()).map_err(|e| io_fail("SIGTERM", e))?;
+    frame::cmd("file", args, parse, async |job, mut term| {
         let stop = async {
             term.recv().await;
         };
         run(&job, &RunConfig::web(), &mut std::io::stdout().lock(), stop).await
-    });
-    // Drop рантайма ждал бы getaddrinfo дольше срока соединения.
-    rt.shutdown_background();
-    r
+    })
 }
 
 pub(crate) fn parse(input: &[u8]) -> Result<Job, Fail> {

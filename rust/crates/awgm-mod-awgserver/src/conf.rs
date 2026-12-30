@@ -1,6 +1,5 @@
 //! Текст `.conf` клиента (B20). Всё из записи, кроме адреса для клиентов (B21). Внутри ключи:
 //! у типа нет `Debug`, в журнал и ошибки текст не идёт (B7).
-#![cfg_attr(not(test), expect(dead_code, reason = "потребитель — М4"))]
 
 use std::net::{Ipv4Addr, Ipv6Addr};
 
@@ -9,6 +8,7 @@ use awgm_proto::fail::Fail;
 use awgm_proto::tunnel::AwgParams;
 
 use crate::data::{Peer, Server};
+use crate::endpoint::with_port;
 
 pub struct Conf {
     pub text: String,
@@ -16,10 +16,15 @@ pub struct Conf {
     pub no_dns: bool,
 }
 
+/// Отказ пиру без секрета (B28).
+pub fn no_secret() -> Fail {
+    Fail::module(409, "awgserver.no_secret", "ключа клиента у модуля нет: он остался у клиента")
+}
+
 /// `host` — без порта и скобок (`endpoint::resolve`), `lan` — LAN-адрес роутера.
 pub fn client(server: &Server, peer: &Peer, host: &str, lan: Option<Ipv4Addr>) -> Result<Conf, Fail> {
     let Some(private) = &peer.private_key else {
-        return Err(Fail::module(409, "awgserver.no_secret", "ключа клиента у модуля нет: он остался у клиента"));
+        return Err(no_secret());
     };
     // IPv6 без своего адреса Android пускает мимо туннеля (2.x #1209): ULA из IPv4 клиента,
     // сервер его не знает, и IPv6 глохнет, а не течёт.
@@ -44,7 +49,7 @@ pub fn client(server: &Server, peer: &Peer, host: &str, lan: Option<Ipv4Addr>) -
     [awg.i1, awg.i2, awg.i3, awg.i4, awg.i5] =
         peer.signature.as_ref().map_or_else(Default::default, |s| [&s.i1, &s.i2, &s.i3, &s.i4, &s.i5].map(Clone::clone));
     write_awg(&mut text, &awg, str::to_owned);
-    let endpoint = if host.contains(':') { format!("[{host}]:{}", server.port) } else { format!("{host}:{}", server.port) };
+    let endpoint = with_port(host, server.port);
     write_peer(&mut text, &server.public_key, peer.preshared_key.as_deref(), &peer.allowed_ips, Some(endpoint), "25");
     Ok(Conf { text, no_dns: dns.is_empty() })
 }

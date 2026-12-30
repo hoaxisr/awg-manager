@@ -31,7 +31,7 @@ fn run_cli(args: &[&str], stdin_bytes: &[u8]) -> Output {
 // B6. Мутация: `eprintln!` → паника вместо кода, красный.
 #[test]
 fn cli_exit_code_survives_closed_stderr() {
-    for cmd in ["module", "file", "request", "x"] {
+    for cmd in ["module", "file", "request", "phobos-package", "x"] {
         let (gone, err) = std::io::pipe().unwrap();
         drop(gone);
         let st = Command::new(bin()).arg(cmd).stdin(Stdio::null()).stdout(Stdio::null()).stderr(err).status().unwrap();
@@ -224,6 +224,51 @@ fn cli_file_bad_requests_exit_2_without_secret_leaks() {
         assert!(out.stdout.is_empty());
         assert_single_line_stderr_without_secrets(&out, &["SECRET", "example.test"]);
     }
+}
+
+// fetch.md B28. Без `pin` тот же запрос доходит до сети. Мутация: снять `deny_unknown_fields` у одного из
+// трёх запросов → красный.
+#[test]
+fn cli_pin_is_unknown_outside_phobos_package() {
+    let dir = std::env::temp_dir().join(format!("awgm-fetch-pin-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let url = "https://127.0.0.1:1/p";
+    let codes: Vec<_> = [
+        ("file", serde_json::json!({"url": url, "out": dir.join("a"), "max": 1})),
+        ("request", serde_json::json!({"method": "GET", "url": url})),
+        ("module", serde_json::json!({"source": {"url": url}, "archive": dir.join("b"), "dir": dir.join("c"), "maxArchive": 1, "maxUnpacked": 1})),
+    ]
+    .into_iter()
+    .map(|(sub, mut req)| {
+        let plain = run_cli(&[sub], req.to_string().as_bytes()).status.code();
+        req["pin"] = "ab".repeat(32).into();
+        (plain, run_cli(&[sub], req.to_string().as_bytes()).status.code())
+    })
+    .collect();
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(codes, [(Some(i32::from(exit::DOWNLOAD)), Some(i32::from(exit::USAGE))); 3]);
+}
+
+// fetch.md B29, B38: настоящие DNS и адреса машины. Мутации: снять стража; адрес запроса в причине → красный.
+#[test]
+fn cli_phobos_refuses_internal_without_connecting() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let token = "0123456789abcdef".repeat(2);
+    for host in ["127.0.0.1", "localhost"] {
+        let req = serde_json::json!({"host": host, "port": port, "token": token});
+        let out = run_cli(&["phobos-package"], req.to_string().as_bytes());
+        assert_eq!(out.status.code(), Some(i32::from(awgm_proto::fetch::phobos::exit::INTERNAL)), "{host}");
+        assert!(out.stdout.is_empty());
+        assert_single_line_stderr_without_secrets(&out, &[&token, "/api/install"]);
+        assert!(String::from_utf8_lossy(&out.stderr).contains(host), "{host}");
+        assert_eq!(listener.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock, "{host}");
+    }
+    // В argv — только имя подкоманды; токен в отказе не повторяется.
+    let out = run_cli(&["phobos-package", &token], b"");
+    assert_eq!(out.status.code(), Some(i32::from(exit::USAGE)));
+    assert_single_line_stderr_without_secrets(&out, &[&token]);
 }
 
 /// Слушатель и запрос `sub` к нему; TLS узел не начинает, и процесс ждёт его.

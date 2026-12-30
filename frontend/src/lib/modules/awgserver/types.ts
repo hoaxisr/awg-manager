@@ -1,6 +1,12 @@
 // Формы ответов модуля awgserver (rust/crates/awgm-mod-awgserver/BEHAVIOR.md). Секретных полей нет (B7).
 
-export type ServerState = 'running' | 'stopped' | 'missing' | 'mismatch';
+export type ServerState = 'running' | 'stopped' | 'missing' | 'mismatch' | 'unknown';
+/** Отказ роутера или ядра: почему `unknown`, почему нет политик. */
+export interface Reason {
+	code: string;
+	message: string;
+	details?: Record<string, unknown>;
+}
 export type ServerMode = '2.0' | '3.1';
 export type ServerNat = 'full' | 'internet-only' | 'none';
 
@@ -38,12 +44,14 @@ export interface ServerView {
 	policy?: string;
 	link?: { ndms: string; kernel: string };
 	state: ServerState;
+	/** Только при `unknown`. */
+	reason?: Reason;
 	endpoint?: string;
-	foreignAcl: string[];
+	foreignAcl?: string[];
 	peers: PeerView[];
 }
 
-/** Строка списка `GET /servers`; состояния и «на связи» модуль пока не отдаёт. */
+/** Строка списка `GET /servers`. «На связи» модуль пока не отдаёт. */
 export interface ServerRow {
 	id: string;
 	name: string;
@@ -51,15 +59,28 @@ export interface ServerRow {
 	address: string;
 	prefix: number;
 	peers: number;
-	state?: ServerState;
+	state: ServerState;
+	reason?: Reason;
 	online?: number;
+	mode?: ServerMode;
+	endpoint?: string;
+}
+
+/** Живые данные пира из потока `awgserver.peers` (B29). */
+export type PeerLive = Pick<PeerView, 'id' | 'online' | 'handshake' | 'endpoint' | 'rx' | 'tx'>;
+
+export interface PeersEvent {
+	server: string;
+	peers: PeerLive[];
 }
 
 export interface ServerOptions {
-	subnet: string;
-	port: number;
+	/** Нет — свободных не осталось. */
+	subnet?: string;
+	port?: number;
 	segments: { id: string; name: string; subnet: string }[];
 	policies: { id: string; name: string }[];
+	policiesReason?: Reason;
 	endpointHost?: string;
 	modes: ServerMode[];
 }

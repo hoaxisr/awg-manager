@@ -11,6 +11,28 @@ pub fn peer_connect(key: &str, via: Option<&str>, comment: Option<&str>) -> Valu
     with_comment(json!({"key": key, "connect": connect}), comment)
 }
 
+/// Выключить пира: NDMS помнит его и не соединяет. Пира с отсутствующим ключом эта команда **создала бы** —
+/// перед ней проверяют, что он есть.
+pub fn peer_off(key: &str, comment: Option<&str>) -> Value {
+    with_comment(json!({"key": key, "connect": false}), comment)
+}
+
+/// Сети и keepalive пира. `ka: None` — поля нет: у нового пира снимать нечего.
+pub fn peer_nets(key: &str, allowed: &[(String, String)], ka: Option<&str>) -> Value {
+    let mut p = json!({"key": key, "allow-ips": nets(allowed)});
+    if ka.is_some() {
+        p["keepalive-interval"] = keepalive(ka);
+    }
+    p
+}
+
+/// Снять одну сеть пира: поле `allow-ips` инкрементальное, полный пир лишнюю не снимает
+/// (приёмка задачи 17). Форма — 2.x (`peerAllowIPPayload`, стенд 5.02.A.11); на
+/// 5.02.C.2 и для IPv6 (`адрес` + длина префикса) не снята — CARRY стенда.
+pub fn peer_allow_no(key: &str, (address, mask): &(String, String)) -> Value {
+    json!({"key": key, "allow-ips": [{"address": address, "mask": mask, "no": true}]})
+}
+
 pub fn peer_no(key: &str) -> Value {
     json!({"key": key, "no": true})
 }
@@ -66,7 +88,8 @@ pub fn nets(allowed: &[(String, String)]) -> Value {
     allowed.iter().map(|(a, m)| json!({"address": a, "mask": m})).collect()
 }
 
-fn with_comment(mut p: Value, comment: Option<&str>) -> Value {
+/// Частичная команда по пиру с именем (B18 модуля сервера): без `comment` роутер стирает сохранённый.
+pub fn with_comment(mut p: Value, comment: Option<&str>) -> Value {
     if let Some(c) = comment {
         p["comment"] = json!(c);
     }

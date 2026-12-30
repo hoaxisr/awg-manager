@@ -8,7 +8,9 @@ use http_body_util::Full;
 use hyper::body::Bytes;
 use hyper::header::{HOST, LOCATION, RANGE, USER_AGENT};
 use hyper_util::rt::TokioIo;
+use tokio::net::TcpStream;
 use tokio::time::{Instant, timeout_at};
+use tokio_rustls::client::TlsStream;
 
 use super::parse::{bare_host, valid_authority};
 use super::{BoundNet, RequestError, RunConfig, ValidatedRequest};
@@ -63,7 +65,7 @@ fn safe_cert_reason(err: &rustls::CertificateError) -> &'static str {
     }
 }
 
-fn map_net_err(e: NetError) -> RequestError {
+pub(crate) fn map_net_err(e: NetError) -> RequestError {
     RequestError::Network(e.to_string())
 }
 
@@ -73,11 +75,9 @@ async fn connect_tls(
     cfg: &RunConfig,
     bound: Option<&BoundNet>,
     deadline: Instant,
-) -> Result<tokio_rustls::client::TlsStream<tokio::net::TcpStream>, RequestError> {
+) -> Result<TlsStream<TcpStream>, RequestError> {
     let tls_cfg = fetch::build_tls_config(&cfg.roots)
         .map_err(|_| RequestError::Network("ошибка конфигурации tls".into()))?;
-    let server_name = rustls::pki_types::ServerName::try_from(host_bare.to_owned())
-        .map_err(|_| RequestError::Network("неверное имя узла".into()))?;
 
     #[cfg(test)]
     let test_override = cfg.test_dns_override.as_ref();
@@ -99,16 +99,40 @@ async fn connect_tls(
             .await
             .map_err(map_net_err)?
     } else {
-        timeout_at(deadline, tokio::net::TcpStream::connect((host_bare, port)))
+        timeout_at(deadline, TcpStream::connect((host_bare, port)))
             .await
             .map_err(|_| RequestError::Network("таймаут".into()))?
             .map_err(|e| RequestError::Network(format!("сеть: {}", e.kind())))?
     };
 
-    timeout_at(deadline, tokio_rustls::TlsConnector::from(Arc::new(tls_cfg)).connect(server_name, tcp))
+    handshake(tls_cfg, host_bare, tcp, deadline).await
+}
+
+/// TLS поверх готового соединения.
+pub(crate) async fn handshake(cfg: rustls::ClientConfig, host: &str, tcp: TcpStream, deadline: Instant) -> Result<TlsStream<TcpStream>, RequestError> {
+    let name = rustls::pki_types::ServerName::try_from(host.to_owned()).map_err(|_| RequestError::Network("неверное имя узла".into()))?;
+    timeout_at(deadline, tokio_rustls::TlsConnector::from(Arc::new(cfg)).connect(name, tcp))
         .await
         .map_err(|_| RequestError::Network("таймаут".into()))?
         .map_err(classify_tls_error)
+}
+
+/// Один запрос HTTP/1.1 по готовому TLS — до заголовков ответа.
+pub(crate) async fn send(tls: TlsStream<TcpStream>, req: hyper::Request<Full<Bytes>>, deadline: Instant) -> Result<hyper::Response<hyper::body::Incoming>, RequestError> {
+    let (mut sender, conn) = timeout_at(deadline, hyper::client::conn::http1::handshake(TokioIo::new(tls)))
+        .await
+        .map_err(|_| RequestError::Network("таймаут".into()))?
+        .map_err(|_| RequestError::Network("сбой http-соединения".into()))?;
+    tokio::spawn(conn);
+    timeout_at(deadline, sender.send_request(req))
+        .await
+        .map_err(|_| RequestError::Network("таймаут".into()))?
+        .map_err(|_| RequestError::Network("сбой http-запроса".into()))
+}
+
+/// RFC 9110 §7.2: порт в `Host`, если он не порт схемы по умолчанию.
+pub(crate) fn host_header(host: &str, port: u16) -> String {
+    if port == 443 { host.to_owned() } else { format!("{host}:{port}") }
 }
 
 /// Запрос с перенаправлениями до заголовков ответа. `range` — с какого байта продолжать: наш, а не
@@ -134,14 +158,9 @@ pub(crate) async fn open(
         let host_bare = bare_host(host_raw);
         let port = uri.port_u16().unwrap_or(443);
         let path = uri.path_and_query().map_or("/", |p| p.as_str());
-        let host_hdr = if port == 443 { host_raw.to_owned() } else { format!("{host_raw}:{port}") };
+        let host_hdr = host_header(host_raw, port);
 
         let tls = connect_tls(host_bare, port, cfg, req.bound.as_ref(), deadline).await?;
-        let (mut sender, conn) = timeout_at(deadline, hyper::client::conn::http1::handshake(TokioIo::new(tls)))
-            .await
-            .map_err(|_| RequestError::Network("таймаут".into()))?
-            .map_err(|_| RequestError::Network("сбой http-соединения".into()))?;
-        tokio::spawn(conn);
 
         let mut builder = hyper::Request::builder()
             .method(req.method.clone())
@@ -167,10 +186,7 @@ pub(crate) async fn open(
             .body(Full::new(Bytes::from(body_bytes)))
             .map_err(|_| RequestError::Usage("неверный http-запрос".into()))?;
 
-        let resp = timeout_at(deadline, sender.send_request(http_req))
-            .await
-            .map_err(|_| RequestError::Network("таймаут".into()))?
-            .map_err(|_| RequestError::Network("сбой http-запроса".into()))?;
+        let resp = send(tls, http_req, deadline).await?;
 
         let code = resp.status().as_u16();
         let is_redir = matches!(code, 301 | 302 | 303 | 307 | 308);

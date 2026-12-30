@@ -1,6 +1,7 @@
 //! Загрузка архива и его раскладка на носителе.
 
 use super::*;
+use awgm_proto::fetch::spawn::{Cut, Launch};
 
 /// Ход установки (B17) — только зрителям; у шага без меры `done` и `total` — 0. `name` — `None` до
 /// разбора стороннего архива.
@@ -19,7 +20,7 @@ pub(super) async fn download(ctx: &Ctx, name: Option<&ModuleName>, req: &fetch::
     let internal = |e: io::Error| OpError::new(Code::Internal, format!("{}: {e}", bin.display()));
     let body = serde_json::to_vec(req).map_err(|e| internal(e.into()))?;
     let mut cmd = Command::new(bin);
-    cmd.arg("module").process_group(0).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    cmd.arg("module");
     let core = std::process::id() as libc::pid_t;
     let orphaned = move || {
         // SAFETY: между `fork` и `exec` — только системные вызовы без указателей.
@@ -36,14 +37,10 @@ pub(super) async fn download(ctx: &Ctx, name: Option<&ModuleName>, req: &fetch::
     };
     // SAFETY: замыкание пригодно между `fork` и `exec` (см. выше).
     unsafe { cmd.pre_exec(orphaned) };
-    let mut child = cmd.spawn().map_err(internal)?;
-    let pipes = (child.id(), child.stdin.take(), child.stdout.take(), child.stderr.take());
-    let (Some(pid), Some(mut stdin), Some(stdout), Some(mut stderr)) = pipes else { unreachable!("трубы заданы, процесс не подобран") };
-    let feed = async move {
-        // Не дочитал запрос — скажет кодом выхода.
-        let _ = stdin.write_all(&body).await;
-    };
-    let steps = async {
+    // Своя группа: при снятии гибнут и потомки помощника.
+    let launch = Launch { cmd, input: body, bound: FETCH_BOUND, own_group: true, stderr_max: STDERR_LINE_MAX };
+    let mut why = Vec::new();
+    let steps = |stdout| async {
         let (mut lines, mut end) = (BufReader::new(stdout).lines(), None);
         while let Ok(Some(l)) = lines.next_line().await {
             match l.parse() {
@@ -56,30 +53,15 @@ pub(super) async fn download(ctx: &Ctx, name: Option<&ModuleName>, req: &fetch::
         }
         end
     };
-    let why = async {
-        let mut buf = Vec::new();
-        let _ = (&mut stderr).take(STDERR_LINE_MAX as u64).read_to_end(&mut buf).await;
-        // Остальное — мимо, но до конца: полная труба остановила бы процесс.
-        let _ = tokio::io::copy(&mut stderr, &mut tokio::io::sink()).await;
-        buf
+    let stopped = async {
+        let _ = stop.changed().await;
     };
-    // Трубы читаются вместе: помощник пишет в обе.
-    let work = async {
-        let ((), end, why) = tokio::join!(feed, steps, why);
-        (child.wait().await, end, why)
-    };
-    let cut = tokio::select! {
-        biased;
-        _ = stop.changed() => action_error("", ActionError::Closed).into(),
-        r = tokio::time::timeout(FETCH_BOUND, work) => match r {
-            Ok((status, end, why)) => return exit(status.map_err(internal)?, why).map(|()| end),
-            Err(_) => OpError::new(Code::DownloadFailed, format!("загрузка не закончилась за {} мин", FETCH_BOUND.as_secs() / 60)),
-        },
-    };
-    // Процесс ещё не подобран — номер его.
-    sup::kill(-(pid as i32), libc::SIGKILL);
-    let _ = child.wait().await;
-    Err(cut)
+    match launch.run(stopped, &mut why, steps).await {
+        Ok(done) => exit(done.status.map_err(internal)?, why).map(|()| done.stdout),
+        Err(Cut::Spawn(e)) => Err(internal(e)),
+        Err(Cut::Stopped) => Err(action_error("", ActionError::Closed).into()),
+        Err(Cut::Timeout) => Err(OpError::new(Code::DownloadFailed, format!("загрузка не закончилась за {} мин", FETCH_BOUND.as_secs() / 60))),
+    }
 }
 
 /// Код выхода помощника (B17); причина — его stderr.

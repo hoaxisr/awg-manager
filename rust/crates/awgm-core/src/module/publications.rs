@@ -20,6 +20,7 @@ use awgm_proto::events::CoreEvent;
 use awgm_proto::name::ModuleName;
 use awgm_proto::ports::Proto;
 use awgm_proto::publications::{Label, PathPrefix, PublicationReason, PublicationState, PublicationView, Route, Target};
+use awgm_proto::whole::{Lost, whole};
 use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
 use tokio::task::JoinHandle;
@@ -130,19 +131,19 @@ impl Publications {
     /// в состоянии (B8).
     pub async fn claim(&self, _g: &Granted<grant::Publications>, by: &ModuleName, name: Label, routes: Vec<Route>) -> Result<PublicationView, Refusal> {
         let (i, by) = (self.0.clone(), by.clone());
-        detached(async move { i.claim(by, name, routes).await }).await
+        whole(async move { i.claim(by, name, routes).await }).await
     }
 
     /// `DELETE /publications/{name}`; заявки нет — успех.
     pub async fn release(&self, _g: &Granted<grant::Publications>, by: &ModuleName, name: &Label) -> Result<(), Refusal> {
         let (i, by, name) = (self.0.clone(), by.clone(), name.clone());
-        detached(async move { refused_by(i.withdraw(&mut *i.st.lock().await, Some(&by), |n| *n == name).await) }).await
+        whole(async move { refused_by(i.withdraw(&mut *i.st.lock().await, Some(&by), |n| *n == name).await) }).await
     }
 
     /// Отозвать все заявки модуля: сброс. Модуль работает — ничего не делает: в сбросе ему откажут.
     pub async fn forget(&self, by: &ModuleName) -> Result<(), Refusal> {
         let (i, by) = (self.0.clone(), by.clone());
-        detached(async move {
+        whole(async move {
             let mut st = i.st.lock().await;
             if i.modules.pid(by.as_str()).is_some() { Ok(()) } else { refused_by(i.withdraw(&mut st, Some(&by), |_| true).await) }
         })
@@ -163,7 +164,7 @@ impl Publications {
             left
         })
         .await;
-        let left = r.unwrap_or_else(|e| vec![Unremoved { id: None, why: GuestError::Internal(e.to_string()) }]);
+        let left = r.unwrap_or_else(|_| vec![Unremoved { id: None, why: Lost.into() }]);
         if left.is_empty() { Ok(()) } else { Err(left) }
     }
 
@@ -180,7 +181,7 @@ impl Publications {
     /// «Снять» в панели: заявки всех владельцев имени, самой панели тоже. `false` — имени в реестре нет.
     pub async fn unpublish(&self, name: &Label) -> Result<bool, Refusal> {
         let (i, name) = (self.0.clone(), name.clone());
-        detached(async move { i.unpublish(name).await }).await
+        whole(async move { i.unpublish(name).await }).await
     }
 
     /// Заявки с владельцем; `Some` — только этого модуля.
@@ -235,11 +236,6 @@ impl Publications {
         let _ = tokio::spawn(async move { i.converge(&mut *i.st.lock().await).await }).await;
         self.overview().await
     }
-}
-
-/// В своей задаче: обрыв соединения не разрывает команду, запись о ней и таблицу входа.
-async fn detached<T: Send + 'static>(f: impl Future<Output = Result<T, Refusal>> + Send + 'static) -> Result<T, Refusal> {
-    tokio::spawn(f).await.unwrap_or_else(|e| Err(Refusal::Internal(e.to_string())))
 }
 
 fn refused_by(left: Vec<Unremoved>) -> Result<(), Refusal> {

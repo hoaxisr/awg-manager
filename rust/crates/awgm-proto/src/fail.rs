@@ -6,6 +6,7 @@ use serde_json::Value;
 
 use crate::core::CoreError;
 use crate::error::{Code, ErrorBody};
+use crate::whole::Lost;
 
 #[derive(Debug, Clone)]
 pub struct Fail(pub StatusCode, pub ErrorBody);
@@ -37,6 +38,12 @@ impl From<CoreError> for Fail {
             CoreError::Api { status, body } => Fail(StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY), body),
             other => Fail::common(Code::Unavailable, other.to_string()),
         }
+    }
+}
+
+impl From<Lost> for Fail {
+    fn from(lost: Lost) -> Fail {
+        Fail::common(Code::Internal, lost.to_string())
     }
 }
 

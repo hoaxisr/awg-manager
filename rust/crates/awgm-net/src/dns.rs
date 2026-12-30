@@ -2,11 +2,12 @@
 
 use std::collections::hash_map::RandomState;
 use std::hash::BuildHasher;
+use std::io;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::atomic::{AtomicU16, Ordering};
 use std::time::Duration;
 
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::time::{Instant, timeout};
 
 use crate::NetError;
@@ -184,30 +185,40 @@ async fn query_tcp(
     query: &[u8],
     deadline: Instant,
 ) -> Result<Vec<u8>, NetError> {
-    let len = u16::try_from(query.len()).map_err(|_| NetError::InvalidDomain)?;
     let mut stream = connect_tcp_addrs(&[server], iface, deadline).await?;
     let remaining = deadline.saturating_duration_since(Instant::now());
     if remaining.is_zero() {
         return Err(NetError::Timeout);
     }
     let reply = timeout(remaining, async {
-        stream.write_all(&len.to_be_bytes()).await?;
-        stream.write_all(query).await?;
-        stream.flush().await?;
-        let mut hdr = [0u8; 2];
-        stream.read_exact(&mut hdr).await?;
-        let resp_len = usize::from(u16::from_be_bytes(hdr));
-        if !(12..=DNS_MAX_TCP_PACKET).contains(&resp_len) {
-            return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "bad dns length"));
-        }
-        let mut buf = vec![0u8; resp_len];
-        stream.read_exact(&mut buf).await?;
-        Ok::<Vec<u8>, std::io::Error>(buf)
+        write_message(&mut stream, query).await?;
+        read_message(&mut stream, DNS_MAX_TCP_PACKET).await
     })
     .await
     .map_err(|_| NetError::Timeout)?
     .map_err(|_| NetError::DnsFailed)?;
     if is_reply_to(query, &reply) { Ok(reply) } else { Err(NetError::DnsFailed) }
+}
+
+/// Сообщение в поток: длина и байты (RFC 1035, 4.2.2) одной записью.
+pub async fn write_message(stream: &mut (impl AsyncWrite + Unpin), message: &[u8]) -> io::Result<()> {
+    let len = u16::try_from(message.len()).map_err(|_| io::ErrorKind::InvalidInput)?;
+    let mut framed = Vec::with_capacity(2 + message.len());
+    framed.extend_from_slice(&len.to_be_bytes());
+    framed.extend_from_slice(message);
+    stream.write_all(&framed).await?;
+    stream.flush().await
+}
+
+/// Сообщение из потока; длиннее `max` — отказ, до чтения самого сообщения.
+pub async fn read_message(stream: &mut (impl AsyncRead + Unpin), max: usize) -> io::Result<Vec<u8>> {
+    let len = usize::from(stream.read_u16().await?);
+    if len > max {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    let mut message = vec![0; len];
+    stream.read_exact(&mut message).await?;
+    Ok(message)
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -282,7 +293,7 @@ fn parse_response(packet: &[u8], answers: usize, expected_qtype: u16) -> Result<
     let mut pos = answers;
     let mut ips = Vec::new();
     for _ in 0..ancount {
-        let (Record { rtype, class, rdata }, next) = record(packet, pos)?;
+        let (Record { rtype, class, rdata, .. }, next) = record(packet, pos)?;
         pos = next;
 
         if class == QCLASS_IN && rtype == expected_qtype {
@@ -300,10 +311,11 @@ fn parse_response(packet: &[u8], answers: usize, expected_qtype: u16) -> Result<
     Ok(DnsReply::Answers(ips))
 }
 
-/// Запись ресурса без имени и TTL: они никому не нужны.
+/// Запись ресурса без имени: оно никому не нужно.
 pub struct Record<'a> {
     pub rtype: u16,
     pub class: u16,
+    pub ttl: u32,
     pub rdata: &'a [u8],
 }
 
@@ -315,7 +327,8 @@ pub fn record(packet: &[u8], pos: usize) -> Result<(Record<'_>, usize), NetError
     let rdata = packet.get(pos + 10..end).ok_or(NetError::DnsFailed)?;
     let rtype = u16::from_be_bytes([head[0], head[1]]);
     let class = u16::from_be_bytes([head[2], head[3]]);
-    Ok((Record { rtype, class, rdata }, end))
+    let ttl = u32::from_be_bytes([head[4], head[5], head[6], head[7]]);
+    Ok((Record { rtype, class, ttl, rdata }, end))
 }
 
 /// Конец имени, начатого в `pos`. Указатель сжатия завершает имя, переходить по нему незачем — потому и
@@ -390,18 +403,28 @@ mod tests {
         assert!(udp.try_recv_from(&mut [0u8; 512]).is_err(), "запрос отправлен повторно");
     }
 
+    // Мутации: другой порядок байтов длины; не сверять с пределом; `len >= max` → красный.
+    #[tokio::test]
+    async fn stream_message_is_length_and_bytes_up_to_the_limit() {
+        let mut out = Vec::new();
+        write_message(&mut out, &[7; 300]).await.unwrap();
+        assert_eq!((&out[..2], &out[2..]), (&[1, 44][..], &[7; 300][..]));
+        assert_eq!(read_message(&mut &out[..], 300).await.unwrap(), [7; 300]);
+        assert_eq!(read_message(&mut &out[..], 299).await.unwrap_err().kind(), io::ErrorKind::InvalidData);
+        assert_eq!(read_message(&mut &out[..301], 300).await.unwrap_err().kind(), io::ErrorKind::UnexpectedEof);
+        assert!(write_message(&mut out, &[0; 65536]).await.is_err());
+    }
+
     #[tokio::test]
     async fn tcp_reply_to_other_question_is_rejected() {
         let tcp_l = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = tcp_l.local_addr().unwrap();
         tokio::spawn(async move {
             let (mut s, _) = tcp_l.accept().await.unwrap();
-            let mut q = vec![0u8; usize::from(s.read_u16().await.unwrap())];
-            s.read_exact(&mut q).await.unwrap();
+            let q = read_message(&mut s, 512).await.unwrap();
             let mut r = build_dns_reply(&q, 0, false, &[IpAddr::V4(Ipv4Addr::LOCALHOST)]);
             r[13] = b'x';
-            s.write_u16(r.len() as u16).await.unwrap();
-            s.write_all(&r).await.unwrap();
+            write_message(&mut s, &r).await.unwrap();
         });
         let q = encode_query(7, "api.example.test", QTYPE_A).unwrap();
         let err = query_tcp(addr, None, &q, Instant::now() + Duration::from_secs(5)).await.unwrap_err();
@@ -427,15 +450,8 @@ mod tests {
         tokio::spawn(async move {
             for _ in 0..2 {
                 let (mut s, _) = tcp_l.accept().await.unwrap();
-                let mut hdr = [0u8; 2];
-                s.read_exact(&mut hdr).await.unwrap();
-                let len = usize::from(u16::from_be_bytes(hdr));
-                let mut q = vec![0u8; len];
-                s.read_exact(&mut q).await.unwrap();
-                let r = build_dns_reply(&q, 0, false, &ips_tcp);
-                let rlen = (r.len() as u16).to_be_bytes();
-                s.write_all(&rlen).await.unwrap();
-                s.write_all(&r).await.unwrap();
+                let q = read_message(&mut s, 512).await.unwrap();
+                write_message(&mut s, &build_dns_reply(&q, 0, false, &ips_tcp)).await.unwrap();
                 let _ = s.shutdown().await;
             }
         });

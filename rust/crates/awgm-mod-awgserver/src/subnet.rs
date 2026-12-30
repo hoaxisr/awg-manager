@@ -1,5 +1,4 @@
 //! Занятые сети, подсказки подсети, порта и адреса клиента (B9, B13, B17).
-#![cfg_attr(not(test), expect(dead_code, reason = "потребитель — М3"))]
 
 use std::net::{IpAddr, Ipv4Addr};
 

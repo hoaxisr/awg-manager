@@ -15,6 +15,7 @@ use awgm_proto::fail::Fail;
 use awgm_proto::log;
 use awgm_proto::ndms::FRESH;
 use awgm_proto::routes::{refusals, same_version};
+use awgm_proto::whole;
 use awgm_store::{StoreHandle, UpdateError};
 use axum::Router;
 use axum::body::Bytes;
@@ -117,12 +118,11 @@ async fn whole<T: Send + 'static>(
     let running = Arc::clone(&st.changes)
         .try_read_owned()
         .map_err(|_| manager::gone())?;
-    tokio::spawn(async move {
+    whole::whole(async move {
         let _running = running;
         change.await
     })
     .await
-    .map_err(|e| Fail::common(Code::Internal, e.to_string()))?
 }
 
 async fn engine(st: &St) -> Result<Result<EngineInfo, String>, Fail> {

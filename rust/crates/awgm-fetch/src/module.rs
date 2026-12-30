@@ -21,6 +21,8 @@ pub(crate) enum Fail {
     Hash(String),
     Archive(String),
     NoSpace(String),
+    /// Код и причина, которые есть только у `phobos-package`.
+    Phobos(u8, String),
     Other(String),
 }
 
@@ -33,6 +35,7 @@ impl Fail {
             Fail::Hash(_) => exit::HASH,
             Fail::Archive(_) => exit::ARCHIVE,
             Fail::NoSpace(_) => exit::NO_SPACE,
+            Fail::Phobos(code, _) => *code,
             Fail::Other(_) => 1,
         }
     }
@@ -40,7 +43,7 @@ impl Fail {
 
 impl fmt::Display for Fail {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let (Fail::Usage(m) | Fail::Download(m) | Fail::Cert(m) | Fail::Hash(m) | Fail::Archive(m) | Fail::NoSpace(m) | Fail::Other(m)) = self;
+        let (Fail::Usage(m) | Fail::Download(m) | Fail::Cert(m) | Fail::Hash(m) | Fail::Archive(m) | Fail::NoSpace(m) | Fail::Phobos(_, m) | Fail::Other(m)) = self;
         f.write_str(m)
     }
 }

@@ -1,5 +1,4 @@
 //! Параметры AWG нового сервера (B11). Случайность — параметром.
-#![cfg_attr(not(test), expect(dead_code, reason = "потребитель — М3"))]
 
 use std::io::{self, Read};
 

@@ -1,5 +1,4 @@
 //! Ключи сервера и клиентов (B10, B17). Случайность — параметром: на роутере `/dev/urandom`.
-#![cfg_attr(not(test), expect(dead_code, reason = "потребитель — М3"))]
 
 use std::io::{self, Read};
 
@@ -9,6 +8,18 @@ fn bytes(random: &mut impl Read) -> io::Result<[u8; 32]> {
     let mut b = [0; 32];
     random.read_exact(&mut b)?;
     Ok(b)
+}
+
+/// `<префикс>-` и 32 случайных бита: id, которого ещё нет (B2).
+pub fn id(prefix: &str, random: &mut impl Read, taken: impl Fn(&str) -> bool) -> io::Result<String> {
+    loop {
+        let mut bits = [0; 4];
+        random.read_exact(&mut bits)?;
+        let id = format!("{prefix}-{:08x}", u32::from_le_bytes(bits));
+        if !taken(&id) {
+            return Ok(id);
+        }
+    }
 }
 
 /// PSK и ключ защиты заголовков: 32 случайных байта в base64.
