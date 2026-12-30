@@ -5,7 +5,7 @@ use tokio::sync::mpsc::UnboundedReceiver;
 use super::*;
 use crate::api::IMPORT_PATH;
 use crate::instance::tests::AUTHOR;
-use crate::module::tests::{Stand, finish, pin};
+use crate::module::tests::{Stand, finish, pin, tunnel};
 
 /// Полный пример автора, §4.
 const LINK: &str = "phobos://W0ludGVyZmFjZV0KUHJpdmF0ZUtleSA9IE1Ccm5ab1RkeVQvTFI0WHBCN3RFbFN4eVZUUWRYRncwdHZWSk9NU0wvR0k9CkFkZHJlc3MgPSAxMC44LjAuNC8zMiwgZmRjYzphZDk0OmJhY2Y6NjFhNDo6Y2FmZTo0LzEyOApNVFUgPSAxNDIwCkROUyA9IDguOC44LjgsIDIwMDE6NDg2MDo0ODYwOjo4ODg4CgpbUGVlcl0KUHVibGljS2V5ID0gZy9HNHkyWGtUWTVtUExNWVlYWENhcnZ5eFVTSFV6TTF2cElZUkh3d0ZUND0KUHJlc2hhcmVkS2V5ID0gbDVURldNM3RJUjBEazg3dVBFblZrcXFsNExta2NQb2VXbU9LWktmeWVmWT0KQWxsb3dlZElQcyA9IDAuMC4wLjAvMCwgOjovMApQZXJzaXN0ZW50S2VlcGFsaXZlID0gMApFbmRwb2ludCA9IDEyNy4wLjAuMToxMzI1NQoKW2luc3RhbmNlXQpzb3VyY2UtaWYgPSAxMjcuMC4wLjEKc291cmNlLWxwb3J0ID0gMTMyNTUKdGFyZ2V0ID0gMTMwLjQ5LjE4NS4xMzY6NTE4MjQKa2V5ID0gWFIwTkVmOE1oR0FHY0NwYwptYXNraW5nID0gU1RVTgp2ZXJib3NlID0gSU5GTwppZGxlLXRpbWVvdXQgPSAzMDAKbWF4LWR1bW15ID0gNDU#Mobil-phone";
@@ -18,6 +18,7 @@ const ID: &str = "t-cccccc";
 async fn stand(name: &str) -> Stand {
     let h = Stand::new(name).await;
     h.rig.fake.rule("POST", "/tunnels", 201, json!({"id": ID}));
+    h.rig.fake.rule("GET", &format!("/tunnels/{ID}"), 200, tunnel(ID, false));
     h
 }
 
@@ -28,11 +29,6 @@ fn posts(h: &Stand) -> Vec<Value> {
 
 async fn import(h: &Stand, body: Value) -> (u16, Value) {
     h.rig.call("POST", IMPORT_PATH, &body.to_string()).await
-}
-
-/// Параметры туннеля в файле данных; `Null` — записи нет.
-fn saved(h: &Stand, id: &str) -> Value {
-    std::fs::read(h.rig.data()).ok().map_or(Value::Null, |b| serde_json::from_slice::<Value>(&b).unwrap()["tunnels"][id].clone())
 }
 
 fn published(h: &Stand) -> UnboundedReceiver<Recorded> {
@@ -62,7 +58,7 @@ async fn phobos_b26_author_link_makes_one_tunnel_and_keeps_the_params() {
         posts(&h),
         [json!({"name": "Mobil-phone", "backend": "nativewg", "defaultRoute": false, "wan": "auto", "enabled": true, "relayPort": 13255, "conf": conf("130.49.185.136:51824")})]
     );
-    assert_eq!(saved(&h, ID), json!({"key": "XR0NEf8MhGAGcCpc", "masking": "STUN", "idleTimeout": 300, "maxDummy": 45}));
+    assert_eq!(h.saved(ID), json!({"key": "XR0NEf8MhGAGcCpc", "masking": "STUN", "idleTimeout": 300, "maxDummy": 45}));
     finish(&mut done).await;
     finish(&mut listed).await;
     assert_eq!(h.rig.events().iter().filter(|e| e["reason"] == "import").map(|e| e["resource"].clone()).collect::<Vec<_>>(), [json!("phobos.state")]);
@@ -139,8 +135,8 @@ async fn phobos_b25_refusals_reach_neither_the_core_nor_the_data_file() {
         let answer = answer.to_string();
         assert!(SECRETS.iter().all(|s| !answer.contains(s)), "{answer}");
     }
-    assert_eq!(h.rig.requests().iter().filter(|r| r.contains("/tunnels")).count(), 0);
-    assert_eq!(saved(&h, ID), Value::Null);
+    assert_eq!(posts(&h), Vec::<Value>::new());
+    assert_eq!(h.saved(ID), Value::Null);
     assert!(!format!("{:?}", awgm_proto::log::take_lines()).contains("XR0NEf8MhGAGcCpc"));
     // Поле названо в `details`.
     let (_, answer) = import(&h, json!({"text": AUTHOR.replace("masking = STUN", "masking = TLS")})).await;
@@ -149,8 +145,8 @@ async fn phobos_b25_refusals_reach_neither_the_core_nor_the_data_file() {
 }
 
 fn relay(id: &str, port: u16) -> Value {
-    let mut t: Value = serde_json::from_str(include_str!("../../../awgm-proto/testdata/tunnel.json")).unwrap();
-    (t["id"], t["relayPort"]) = (json!(id), json!(port));
+    let mut t = tunnel(id, true);
+    t["relayPort"] = json!(port);
     t
 }
 
@@ -213,7 +209,7 @@ async fn phobos_b28_core_refusal_saves_nothing() {
     let m = h.started(pin()).await;
     let (status, answer) = import(&h, json!({"text": AUTHOR})).await;
     assert_eq!((status, answer["message"].as_str()), (400, Some("нет Address в [Interface]")), "{answer}");
-    assert_eq!(saved(&h, ID), Value::Null);
+    assert_eq!(h.saved(ID), Value::Null);
     // Заказ загрузки виден в состоянии сразу, раньше запуска загрузчика.
     assert_eq!(h.rig.call("GET", crate::api::STATE_PATH, "").await.1["engine"]["state"], "missing");
     assert_eq!(fetch.calls(), Vec::<Value>::new());

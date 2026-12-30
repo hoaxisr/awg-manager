@@ -63,11 +63,25 @@ pub struct Params {
     pub media_clock: Option<u16>,
 }
 
-#[derive(Clone, Copy, Serialize, Deserialize)]
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "UPPERCASE")]
 pub enum Masking {
     Stun,
     Media,
     Auto,
     None,
+}
+
+impl Masking {
+    pub const ALL: [Masking; 4] = [Masking::Stun, Masking::Media, Masking::Auto, Masking::None];
+
+    /// Как пишет движок — и в файле данных, и в его конфиге.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Masking::Stun => "STUN",
+            Masking::Media => "MEDIA",
+            Masking::Auto => "AUTO",
+            Masking::None => "NONE",
+        }
+    }
 }
