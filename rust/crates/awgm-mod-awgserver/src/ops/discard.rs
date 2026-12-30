@@ -2,11 +2,16 @@
 
 use awgm_proto::core::{Core, CoreError};
 use awgm_proto::error::Code;
+use awgm_proto::fail::Fail;
 use awgm_proto::log;
-use awgm_proto::ndms::{Egress, WriteReq};
+use awgm_proto::name::OwnId;
+use awgm_proto::ndms::{Egress, IfaceOut, WriteReq};
 
+use crate::data::Data;
 use crate::forms;
-use crate::owned::OwnedIface;
+use crate::ops::at;
+use crate::ops::peernets::{Broken, ours, unroute};
+use crate::owned::{OwnedIface, labeled, server_of};
 
 /// Отказ NDMS на команду о выходе, который с роутера исчез.
 pub const NO_EXIT: &str = "unknown interface";
@@ -20,6 +25,47 @@ pub async fn unbind(core: &Core, iface: &OwnedIface, bound: &Egress) -> Result<b
     }
     core.ndms_write(&WriteReq { cmds, tolerate: vec![NO_EXIT.into()] }).await?;
     Ok(true)
+}
+
+/// Интерфейсы сервера — по метке, а не по записи: номер в ней бывает с другого роутера (L7). Меток нет — команд о
+/// нём не будет; `Err` — роутер этого не подтвердил.
+pub async fn interfaces_of(core: &Core, data: &Data, list: &[IfaceOut], id: &OwnId) -> Result<Vec<OwnedIface>, Fail> {
+    let ours = labeled(list, id);
+    if ours.is_empty() {
+        is_gone(core, data, list, id).await?;
+    }
+    Ok(ours)
+}
+
+/// Меток сервера в списке нет. Молчащий роутер список не освежает: ядро отдаёт известный ему, без новых меток.
+/// Поэтому об интерфейсе из записи спрашиваем отдельно: `egress` отвечает только по свежему.
+async fn is_gone(core: &Core, data: &Data, list: &[IfaceOut], id: &OwnId) -> Result<(), Fail> {
+    let Some(owned) = data.owned.get(id) else { return Ok(()) };
+    let ndms = &owned.link.ndms;
+    // Номер давно у другого сервера модуля.
+    if list.iter().any(|i| i.id == *ndms && server_of(i).is_some()) {
+        return Ok(());
+    }
+    match core.ndms_egress(ndms).await {
+        Err(e) if has_code(&e, Code::NotFound) => Ok(()),
+        Err(e) if has_code(&e, Code::NotOwned) => {
+            log::warn(format_args!("{ndms}: метки сервера {id} нет, интерфейс не тронут — если это он, удалите его в веб-интерфейсе Keenetic"));
+            Ok(())
+        }
+        Err(e) => Err(at("egress", e)),
+        Ok(_) => Err(at("egress", Fail::common(Code::Unavailable, "список интерфейсов роутера устарел: повторите удаление"))),
+    }
+}
+
+/// Всё, что сервер поставил помимо интерфейса (B16а, L5): маршруты сетей за клиентами по метке → static NAT,
+/// `ip nat`, привязка политики. `true` — роутер менялся.
+pub async fn strip(core: &Core, iface: &OwnedIface) -> Result<bool, Broken> {
+    let bound = core.ndms_egress(iface.id()).await.map_err(|e| Broken::clean(at("egress", e)))?;
+    let unrouted = unroute(core, iface, ours).await?;
+    match unbind(core, iface, &bound).await {
+        Ok(unbound) => Ok(unbound || unrouted),
+        Err(e) => Err(Broken { unsure: reached(&e) || unrouted, fail: at("unbind", e) }),
+    }
 }
 
 /// Снять сервер без записи о нём; отказ — интерфейс мог остаться. Привязки, которые не снялись, его не держат:

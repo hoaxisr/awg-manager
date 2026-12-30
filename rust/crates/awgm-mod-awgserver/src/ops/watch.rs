@@ -161,7 +161,8 @@ async fn revise(st: &St, data: &Data, list: &[IfaceOut], server: &Server) -> boo
     };
     if let Err(fail) = done.await {
         let silent = trail.silent;
-        st.halted(id, trail, fail).await;
+        let fail = st.halted(id, trail, fail).await;
+        st.note(id, &fail);
         return !silent;
     }
     for (what, exits) in [("выход в интернет и через", shift.new), ("снят прежний выход через", shift.gone)] {
