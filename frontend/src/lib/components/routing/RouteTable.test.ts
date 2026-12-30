@@ -88,7 +88,8 @@ describe('route table', () => {
 		// Место вставки — строка во всю ширину таблицы.
 		const slot = document.querySelector<HTMLTableRowElement>('.awgm-dnd-slot')!;
 		expect([slot.tagName, slot.cells[0].colSpan, slot.previousElementSibling]).toEqual(['TR', 4, body()[1]]);
-		expect(document.querySelector('.awgm-dnd-chip')!.textContent).toBe('⋮⋮A');
+		const chip = document.querySelector('.awgm-dnd-chip')!;
+		expect([chip.textContent, chip.querySelectorAll('circle').length]).toEqual(['A', 6]);
 		pointer(window, 'pointercancel', 10, 60);
 		expect(document.querySelector('.awgm-dnd-slot')).toBeNull();
 

@@ -4,6 +4,7 @@
 	import { Button, RowMenu, RowMenuItem, Toggle } from '$lib/components/ui';
 	import { m } from '$lib/i18n';
 	import CardRow from '$lib/components/routing/CardRow.svelte';
+	import DragHandle from '$lib/components/routing/DragHandle.svelte';
 	import { withoutUrls } from './errors';
 	import { ownNote } from './groupRows';
 	import type { GroupEdit } from './groupsApi';
@@ -74,7 +75,7 @@
 </script>
 
 {#snippet handle()}
-	<span class="awgm-dnd-handle handle" title={m.route_drag()} aria-hidden="true">⋮⋮</span>
+	<DragHandle />
 {/snippet}
 
 <PageCard id="rules" title={m.m_firc_card_rules()} {problem} {fold}>
@@ -151,7 +152,7 @@
 
 <style>
 	/* Захват — на всю высоту строки, вместе с её отступами. */
-	.handle {
+	:global([data-card='rules'] .handle) {
 		align-self: stretch;
 		width: 14px;
 		margin-block: -9px;
