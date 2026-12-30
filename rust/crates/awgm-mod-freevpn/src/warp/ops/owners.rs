@@ -180,6 +180,7 @@ pub fn list_targets(
     mut targets: Vec<Target>,
     mut obfuscation_sources: Vec<ObfuscationSource>,
     used_ipv4: &[String],
+    used_ipv4_by: Vec<AddressHolder>,
     wan_routes: Vec<RouteRef>,
     default_wan_iface: &str,
 ) -> TargetsSnapshot {
@@ -248,6 +249,7 @@ pub fn list_targets(
         targets,
         obfuscation_sources,
         used_ipv4: used_set.into_iter().collect(),
+        used_ipv4_by,
         routes,
         default_route_tunnel_id,
     }

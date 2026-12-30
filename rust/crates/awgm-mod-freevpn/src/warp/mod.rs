@@ -12,6 +12,7 @@ use serde::ser::SerializeStruct;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use zeroize::Zeroize;
 
+use crate::address_holder::AddressHolder;
 use crate::error::FreeVpnError;
 use crate::fetch::{FetchError, FetchRoute};
 use crate::signature::GENERATED_PROFILES;
@@ -364,6 +365,8 @@ pub struct TargetsSnapshot {
     pub targets: Vec<Target>,
     pub obfuscation_sources: Vec<ObfuscationSource>,
     pub used_ipv4: Vec<String>,
+    /// Кем занят адрес, если это туннель панели или подключение роутера.
+    pub used_ipv4_by: Vec<AddressHolder>,
     pub routes: Vec<RouteRef>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub default_route_tunnel_id: Option<String>,

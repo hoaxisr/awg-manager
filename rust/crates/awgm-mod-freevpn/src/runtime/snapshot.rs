@@ -18,6 +18,7 @@ pub struct SnapshotDir {
     tunnels: Vec<TunnelRef>,
     sources: Vec<ObfuscationSource>,
     used_ipv4: Vec<String>,
+    holders: Vec<AddressHolder>,
     pub(crate) wan_routes: Vec<RouteRef>,
     default_wan: String,
     ndms_to_kernel: BTreeMap<String, String>,
@@ -227,6 +228,7 @@ impl SnapshotDir {
         }
 
         Self {
+            holders: address_holders(&raw, ndms_ifaces),
             raw,
             tunnels,
             sources,
@@ -354,6 +356,7 @@ impl SnapshotDir {
             targets,
             self.sources,
             &self.used_ipv4,
+            self.holders,
             self.wan_routes,
             &self.default_wan,
         )

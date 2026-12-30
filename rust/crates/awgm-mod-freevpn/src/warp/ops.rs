@@ -7,6 +7,7 @@ use std::fmt;
 use serde::Serialize;
 
 use crate::data::ModuleData;
+use crate::address_holder::AddressHolder;
 use crate::error::FreeVpnError;
 use crate::signature::{ensure_signature, is_generated_profile};
 use crate::warp_import::parse_account_import;
