@@ -21,6 +21,7 @@ import {
 	type ShoesState,
 } from './api';
 import { moduleDown } from './errors';
+import { freshFirst } from './freshFirst';
 import { draftOf, groupTunnels, memberOf, sameModel, type Draft } from './model';
 import { ProxiesStore } from './proxy/proxies.svelte';
 import { withProxies } from './targets';
@@ -110,7 +111,7 @@ export class ShoesPage {
 
 	loadState = latest(getState, (s) => this.#gotState(s), (e) => (this.stateError = e));
 	loadModel = latest(getModel, (model) => this.#gotModel(model), (e) => (this.modelError = e));
-	loadTunnels = latest(
+	loadTunnels = freshFirst(latest(
 		listTunnels,
 		(tunnels) => {
 			// Первый список — ещё не перемена.
@@ -127,7 +128,7 @@ export class ShoesPage {
 			this.#testDelays();
 		},
 		(e) => (this.tunnelsError = e),
-	);
+	));
 	#loadNodes = latest(
 		getNodes,
 		(nodes) => {
@@ -145,9 +146,9 @@ export class ShoesPage {
 		this.#live = true;
 		if (kept) ({ base: this.base, draft: this.draft } = kept);
 		kept = null;
-		const load = () => {
+		const load = (fresh = false) => {
 			this.#nodesFor = null;
-			void Promise.all([this.loadState(), this.loadModel(), this.loadTunnels()]);
+			void Promise.all([this.loadState(), this.loadModel(), this.loadTunnels(fresh)]);
 		};
 		const off = [
 			onResourceInvalidated('shoes.state', () => void this.loadState()),
@@ -156,10 +157,11 @@ export class ShoesPage {
 			onResourceInvalidated('shoes.model', () => void this.loadModel()),
 			onResourceInvalidated('tunnels', () => void this.loadTunnels()),
 			onResourceInvalidated('shoes.ifaces', () => void this.loadTunnels()),
-			onTabVisible(load),
+			onTabVisible(() => load()),
 			this.proxies.start(),
 		];
-		load();
+		// Страницу открыл человек.
+		load(true);
 		return () => {
 			this.#live = false;
 			this.#queue = [];
@@ -284,6 +286,8 @@ export class ShoesPage {
 	 * о ней скажут после «Готово».
 	 */
 	hold(on: boolean): void {
+		// Правило или окно открыл человек: в нём выбирают направление.
+		if (on && !this.#held) void this.loadTunnels(true);
 		this.#held = on;
 		if (!on && !this.dirty) this.cancel();
 	}

@@ -83,6 +83,12 @@ describe('прокси shoes на «Обзоре»', () => {
 		expect(last()!.rows[0]).toMatchObject({ on: false, via: undefined, ms: undefined });
 	});
 
+	// Мутация: «Обзор» просит свежий список подключений → красный.
+	it('does not ask the router for a fresh list', async () => {
+		await open();
+		expect(h.listTunnels.mock.calls).toEqual([[false]]);
+	});
+
 	// Мутации: карточка при выключенном движке или без прокси.
 	it('reports nothing without the engine or without proxies', async () => {
 		expect((await open(undefined, OFF)).last()).toBeNull();

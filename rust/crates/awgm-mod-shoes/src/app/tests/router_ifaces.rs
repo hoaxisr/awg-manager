@@ -261,3 +261,23 @@ async fn b53_b89_a_connection_is_tested_and_chosen() {
     assert_eq!(sent("PUT /proxies/auto").1, json!({"name": "via.iface:Wireguard0"}).to_string());
     assert_eq!(m.stop().await, exit::OK);
 }
+
+// R124: what the router changes silently is seen by a person who asks anew; the
+// events do not ask so. Mutations: `fresh` not passed to the core; passed always:
+// red.
+#[tokio::test]
+async fn b89_a_fresh_list_is_asked_of_the_core_only_for_a_person() {
+    let h = H::new().await;
+    router(&h, &[]);
+    let m = h.started().await;
+    let asked = || {
+        let all = h.fake.requests().into_iter();
+        let mut queries: Vec<String> = all.filter(|r| r.path == "/ndms/interfaces" && r.method == "GET").map(|r| r.query).collect();
+        queries.pop().expect("asked")
+    };
+    assert_eq!(h.get("ifaces").await.0, 200);
+    assert_eq!(asked(), "");
+    assert_eq!(h.get("ifaces?fresh=true").await.0, 200);
+    assert_eq!(asked(), "fresh=true");
+    assert_eq!(m.stop().await, exit::OK);
+}

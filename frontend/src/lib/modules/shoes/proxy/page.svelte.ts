@@ -4,6 +4,7 @@ import { onResourceInvalidated } from '$lib/stores/storeRegistry';
 import { latest } from '$lib/utils/latest';
 import { onTabVisible } from '$lib/utils/onTabVisible';
 import { getModel, getNodes, getState, listTunnels, type CoreTunnel, type Model, type Nodes, type ShoesState } from '../api';
+import { freshFirst } from '../freshFirst';
 import { refreshSource, removeProxy, removeSource, selectNode, setNode, testProxyDelay, updateProxy, type ProxyEdit } from './api';
 import { ProxiesStore } from './proxies.svelte';
 
@@ -37,7 +38,7 @@ export class ProxyPageStore {
 	loadState = latest(getState, (s) => this.#gotState(s), (e) => (this.stateError = e));
 	#loadNodes = latest(getNodes, (nodes) => (this.nodes = nodes), () => (this.nodes = null));
 	#loadModel = latest(getModel, (model) => (this.model = model), () => {});
-	#loadTunnels = latest(listTunnels, (tunnels) => (this.tunnels = tunnels), () => {});
+	#loadTunnels = freshFirst(latest(listTunnels, (tunnels) => (this.tunnels = tunnels), () => {}));
 
 	#gotState(s: ShoesState): void {
 		// Задержки и «сейчас» — от прежних настроек движка.
@@ -51,9 +52,9 @@ export class ProxyPageStore {
 		else this.nodes = null;
 	}
 
-	/** Первая загрузка и подписки; возвращает снятие. */
-	start(): () => void {
-		const load = () => void Promise.all([this.loadState(), this.#loadModel(), this.#loadTunnels()]);
+	/** Первая загрузка и подписки; возвращает снятие. `fresh` — открыта страница прокси: в ней выбирают выход. */
+	start(fresh = false): () => void {
+		const load = (fresh = false) => void Promise.all([this.loadState(), this.#loadModel(), this.#loadTunnels(fresh)]);
 		const off = [
 			this.proxies.start(),
 			onResourceInvalidated('shoes.state', () => void this.loadState()),
@@ -64,9 +65,9 @@ export class ProxyPageStore {
 			onResourceInvalidated('shoes.model', () => void this.#loadModel()),
 			onResourceInvalidated('tunnels', () => void this.#loadTunnels()),
 			onResourceInvalidated('shoes.ifaces', () => void this.#loadTunnels()),
-			onTabVisible(load),
+			onTabVisible(() => load()),
 		];
-		load();
+		load(fresh);
 		return () => off.forEach((stop) => stop());
 	}
 

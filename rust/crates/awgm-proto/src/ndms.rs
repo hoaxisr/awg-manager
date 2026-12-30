@@ -110,6 +110,9 @@ pub struct AclSet {
     pub permit: Vec<AclPair>,
 }
 
+/// Строка запроса `GET /ndms/interfaces?fresh=true` и ручек модулей над ней: список роутера читать заново.
+pub const FRESH: &str = "fresh=true";
+
 /// Элемент `GET /ndms/interfaces` — поля карты интерфейсов ядра (`ndms/ifaces.rs` `Iface`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

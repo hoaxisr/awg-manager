@@ -26,7 +26,7 @@ pub(super) async fn run_get_warp_pipeline(
     let effective_api_route =
         api::effective_warp_route(args.explicit_api_route.clone(), &data.config);
 
-    let snapshot = match st.snapshot_with_routes(&data).await {
+    let snapshot = match st.snapshot_with_routes(&data, false).await {
         Ok(s) => s,
         Err(e) => return StepOutcome::Failed(GetWarpStage::Account, e),
     };

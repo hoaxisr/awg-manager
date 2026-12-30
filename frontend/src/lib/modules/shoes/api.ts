@@ -164,11 +164,14 @@ export function select(group: string, member: Member): Promise<void> {
 	return api.post('/select', { group, ...member });
 }
 
-/** Во что можно направить: туннели ядра и подключения роутера, пригодные или уже выбранные (B90). */
-export async function listTunnels(): Promise<CoreTunnel[]> {
+/**
+ * Во что можно направить: туннели ядра и подключения роутера, пригодные или уже выбранные (B90).
+ * `fresh` — список роутера читается заново: интернет-признак и описание подключения он меняет молча.
+ */
+export async function listTunnels(fresh = false): Promise<CoreTunnel[]> {
 	const [tunnels, ifaces] = await Promise.all([
 		coreFetch<CoreTunnel[]>('/api/tunnels'),
-		api.get<Pick<CoreTunnel, 'id' | 'name' | 'state'>[]>('/ifaces'),
+		api.get<Pick<CoreTunnel, 'id' | 'name' | 'state'>[]>(fresh ? '/ifaces?fresh=true' : '/ifaces'),
 	]);
 	return [...tunnels, ...ifaces.map((x) => ({ ...x, id: memberKey({ iface: x.id }), enabled: true }))];
 }

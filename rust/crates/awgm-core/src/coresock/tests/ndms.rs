@@ -163,7 +163,7 @@ async fn coresock_ndms_internal_500() {
 #[tokio::test]
 async fn coresock_ndms_reads() {
     let c = cx().await;
-    let list = c.core("hello").ndms_interfaces().await.unwrap();
+    let list = c.core("hello").ndms_interfaces(false).await.unwrap();
     let wg = list.iter().find(|i| i.id == "Wireguard0").expect("Wireguard0 в карте");
     assert_eq!(wg.r#type, "Wireguard");
     c.f.get_rule("/rci/show/version", Reply::Raw(r#"{"release":"5.02"}"#));
@@ -179,10 +179,35 @@ async fn coresock_ifaces_report_global() {
     f.set_iface("Wireguard5", json!({"global": true, "address": "10.77.0.1", "mask": "255.255.255.0"}));
     f.set_iface("Wireguard6", json!({"global": false}));
     let c = cx_on(f, None, mods()).await;
-    let list = c.core("hello").ndms_interfaces().await.unwrap();
+    let list = c.core("hello").ndms_interfaces(false).await.unwrap();
     let global = |id: &str| list.iter().find(|i| i.id == id).unwrap().global;
     assert_eq!((global("Wireguard5"), global("Wireguard6")), (true, false));
     assert_eq!(list.iter().find(|i| i.id == "Wireguard5").unwrap().mask, "255.255.255.0");
+}
+
+// `global` и описание хуки не несут: без `fresh` — карта как есть, с ним — новый список, и карта дальше уже с ним
+// (R124). Мутации: `fresh` не читать; читать список и без него → красный.
+#[tokio::test]
+async fn coresock_ifaces_fresh_reads_the_router_anew() {
+    let f = FakeNdms::start(KN1810).await;
+    f.set_iface("Wireguard6", json!({"global": false, "description": "старое"}));
+    let c = cx_on(f, None, mods()).await;
+    let core = c.core("hello");
+    let seen = |fresh: bool| {
+        let core = core.clone();
+        async move {
+            let list = core.ndms_interfaces(fresh).await.unwrap();
+            let i = list.into_iter().find(|i| i.id == "Wireguard6").unwrap();
+            (i.global, i.description)
+        }
+    };
+    let old = (false, "старое".to_owned());
+    let new = (true, "новое".to_owned());
+    assert_eq!(seen(false).await, old);
+    c.f.set_iface("Wireguard6", json!({"global": true, "description": "новое"}));
+    assert_eq!(seen(false).await, old);
+    assert_eq!(seen(true).await, new);
+    assert_eq!(seen(false).await, new);
 }
 
 // Чей интерфейс: туннеля (по метке и по записи, когда метки ещё нет), модуля, FIRC, остальные — человека.
@@ -209,7 +234,7 @@ async fn coresock_ifaces_tell_ours_from_the_routers() {
         f.set_iface(id, json!({"type": kind, "description": description}));
     }
     let c = cx_on(f, Some(seed), mods()).await;
-    let list = c.core("hello").ndms_interfaces().await.unwrap();
+    let list = c.core("hello").ndms_interfaces(false).await.unwrap();
     for (id, _, _, own) in ifaces {
         assert_eq!(list.iter().find(|i| i.id == id).unwrap().own, own, "{id}");
     }

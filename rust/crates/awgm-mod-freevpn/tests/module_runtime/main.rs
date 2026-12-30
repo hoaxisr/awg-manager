@@ -54,6 +54,7 @@ mod retire_recovery;
 mod http_scanner;
 mod http_guards;
 mod targets;
+mod targets_fresh;
 mod live_core;
 mod get_warp_swap;
 mod get_warp_choice;

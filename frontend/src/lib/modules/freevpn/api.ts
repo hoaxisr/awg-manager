@@ -238,8 +238,8 @@ export function getState(): Promise<FreevpnState> {
 	return api.get('/state');
 }
 
-export function getTargets(): Promise<FreevpnTargets> {
-	return api.get('/targets');
+export function getTargets(fresh = false): Promise<FreevpnTargets> {
+	return api.get(fresh ? '/targets?fresh=true' : '/targets');
 }
 
 /** Без `excludeColos` действуют пропускаемые серверы из настроек; `[]` — не пропускать ни одного. */

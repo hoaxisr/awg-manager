@@ -19,7 +19,7 @@
 
 	let { store, title, back, description, children }: Props = $props();
 
-	onMount(() => untrack(() => store.start()));
+	onMount(() => untrack(() => store.start(true)));
 
 	/** Право на маршруты у модуля — движок включён; иначе он ни за что не отвечает. */
 	const on = $derived(store.state?.right.held);

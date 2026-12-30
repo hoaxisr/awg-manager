@@ -16,7 +16,7 @@ use crate::error::ErrorBody;
 use crate::exclusive::ExclusiveState;
 use crate::events::{Blocked, CoreEvent, Dep, Publish, Ready};
 use crate::name::ModuleName;
-use crate::ndms::{AclSet, CreateIface, CreatedIface, DescribeIface, Egress, IfaceOut, WriteReply, WriteReq};
+use crate::ndms::{AclSet, CreateIface, CreatedIface, DescribeIface, Egress, IfaceOut, WriteReply, WriteReq, FRESH};
 use crate::ports::{PortState, PortView, Proto};
 use crate::publications::{Label, PublicationPut, PublicationView, Route};
 use crate::sse::{Frames, Oversized};
@@ -121,8 +121,11 @@ impl Core {
         self.call(Method::PUT, &format!("/tunnels/{id}"), Some(body)).await.map(drop)
     }
 
-    pub async fn ndms_interfaces(&self) -> Result<Vec<IfaceOut>, CoreError> {
-        self.json(Method::GET, "/ndms/interfaces", None::<&()>).await
+    /// `fresh` — ядро читает список роутера заново: `global`, описание и уровень хуки не несут. Просить на
+    /// действие человека, не на событие: полный список дорог роутеру.
+    pub async fn ndms_interfaces(&self, fresh: bool) -> Result<Vec<IfaceOut>, CoreError> {
+        let path = if fresh { format!("/ndms/interfaces?{FRESH}") } else { "/ndms/interfaces".to_owned() };
+        self.json(Method::GET, &path, None::<&()>).await
     }
 
     /// `path` — путь RCI без ведущего `/`, например `show/rc/interface/Wireguard2`.
