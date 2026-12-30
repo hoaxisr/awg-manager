@@ -26,6 +26,18 @@ async fn stop_auto_replace(st: &St, err: &FreeVpnError) {
     st.publish("proton_need_key").await;
 }
 
+/// Автоподмена уступает смене ключа, как и `/apply`: иначе она дописала бы туннелю сервер прежней учётной
+/// записи. Пока жива метка, новая не начнётся.
+async fn stop_autoswap(st: &St) -> Result<UserTurn, FreeVpnError> {
+    let turn = st.scanner.yield_auto().await;
+    if st.scanner.is_auto_writing() {
+        return Err(FreeVpnError::ScannerBusy(
+            "автоподмена сейчас меняет сервер туннеля — повторите через несколько секунд".to_owned(),
+        ));
+    }
+    Ok(turn)
+}
+
 async fn stop_auto_if_needed(st: &St, by_user: bool, cancelled: bool, err: &FreeVpnError) {
     if !by_user && !cancelled && !st.fetch.is_stopped() {
         stop_auto_replace(st, err).await;
@@ -62,6 +74,11 @@ pub(super) async fn connect_or_rotate_inner(
     explicit_route: Route,
     by_user: bool,
 ) -> Result<PublicProtonAccount, ProtonRenewFailure> {
+    // Без пользователя смена ключа автоподмену не прерывает: перевод туннелей её дожидается.
+    let _turn = match by_user {
+        true => Some(stop_autoswap(st).await.map_err(ProtonRenewFailure::Renew)?),
+        false => None,
+    };
     let data = st.data();
     // Снимаем прежнюю запись Free ДО сохранения новой: серверы своих конфигов (`custom`)
     // никогда не переносятся в список Free.
@@ -214,6 +231,7 @@ pub(crate) async fn import_proton(
     req: ProtonImportRequest,
 ) -> Result<PublicProtonAccount, FreeVpnError> {
     let (priv_key, pub_key, servers) = parse_import_confs(&req)?;
+    let _turn = stop_autoswap(st).await?;
     let now = st.proton_rt.now_unix();
 
     let data = st.data();
@@ -247,6 +265,7 @@ pub(crate) async fn import_proton(
         Ok(())
     })
     .await?;
+    st.auto().book.servers_renewed();
     st.proton_rt.clear_no_auto();
     st.proton_rt.set_servers_refresh_pending(false);
     st.proton_rt.clear_unsaved_tokens();

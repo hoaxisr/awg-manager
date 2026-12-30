@@ -41,6 +41,12 @@ pub(super) async fn place_found(
         // Поставленная находка — в конец круга: с новым ключом до неё дойдут последней.
         let hit = candidates[0].clone();
         candidates.rotate_left(1);
+        // Список серверов ProtonVPN обновился, и этого в нём больше нет: очередь следующего.
+        if args.auto.as_ref().is_some_and(|task| task.run.proton)
+            && st.data().proton.is_some_and(|p| p.find_server(&hit.endpoint).is_none())
+        {
+            continue;
+        }
         // Подписка — до записи: событие, пришедшее раньше её ответа, не теряется.
         let mut changes = st.tunnel_changes();
         let target_id = written

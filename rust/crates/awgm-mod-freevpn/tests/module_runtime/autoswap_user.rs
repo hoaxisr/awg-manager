@@ -348,7 +348,7 @@ async fn register_preempts_auto() {
 const PROTON_ID: &str = "t-prtnaa";
 
 /// Модуль с работающим туннелем WARP и учётной записью ProtonVPN; `own_proton` — и с её туннелем.
-async fn auto_module_with_proton(name: &str, own_proton: bool) -> H {
+pub(super) async fn auto_module_with_proton(name: &str, own_proton: bool) -> H {
     let acct = sample_free_proton(91, 4_000_000_000, 3_900_000_000, 1_700_000_000);
     let mut tunnels = vec![own_warp_tunnel(OLD)];
     if own_proton {

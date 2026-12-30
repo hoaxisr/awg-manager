@@ -47,7 +47,7 @@ fn last_try_is_not_exhausted_until_judged() {
 #[test]
 fn a_new_reason_gives_the_tries_back() {
     let reasons: [fn(&mut Book); 3] =
-        [|b| b.limit(limited("другой")), Book::servers_renewed, |b| b.path_was_down(A)];
+        [|b| b.limit(limited("другой")), Book::servers_renewed, |b| b.renew(A)];
     for (n, reason) in reasons.into_iter().enumerate() {
         let mut b = exhausted(Ended::Empty, &["s1"]);
         b.limit(limited(KEY));
@@ -60,6 +60,37 @@ fn a_new_reason_gives_the_tries_back() {
     round(&mut warp, Ended::Empty, &["s1"]);
     let before = warp.clone();
     warp.servers_renewed();
-    warp.path_was_down(A);
+    warp.renew(A);
     assert_eq!(warp, before);
+}
+
+// B82: повод, пришедший не вовремя, не теряется. Операция ещё идёт — счёт начинается заново после неё, даже
+// если она кончила список; третий сервер ждёт итога — после него, и сам итог остаётся. Мутации: повод
+// пропускать во время операции / пока сервер ждёт итога; говорить о редком поиске → красный.
+#[test]
+fn a_reason_in_a_bad_moment_is_kept() {
+    let reasons: [fn(&mut Book); 2] = [|b| b.limit(limited("другой")), Book::servers_renewed];
+    for (n, reason) in reasons.into_iter().enumerate() {
+        let mut b = Book::default();
+        b.limit(limited(KEY));
+        b.failed(A, S);
+        assert!(b.start_next().is_some());
+        assert!(b.placing(A, S, "s1"));
+        reason(&mut b);
+        b.ended(A, Ended::Empty);
+        assert_eq!((b.is_exhausted(A), b.next_in(A)), (false, Some(1)), "{n}");
+        b.failed(A, "s1");
+        assert_eq!(b.start_next(), Some((A.to_owned(), Search::Fast, vec![])), "{n}");
+
+        let mut b = Book::default();
+        b.limit(limited(KEY));
+        for server in ["s1", "s2", "s3"] {
+            assert!(round(&mut b, Ended::Swapped, &[server]).is_some());
+        }
+        assert_eq!(b.next_in(A), None);
+        reason(&mut b);
+        assert_eq!((b.is_exhausted(A), b.next_in(A)), (false, Some(1)), "{n}");
+        assert_eq!(b.failed(A, "s3"), Some(Verdict::NotWorking), "{n}");
+        assert_eq!(b.start_next(), Some((A.to_owned(), Search::Fast, vec![])), "{n}");
+    }
 }

@@ -38,6 +38,7 @@ use crate::proton::{
     proton_used_servers, sort_proton_servers, stream_parse_free_servers,
 };
 use crate::runtime::{self, CoreWriteError, SnapshotDir, TunnelCreateSpec};
+use crate::scanner_exec::UserTurn;
 use crate::warp::{self, ApplyResult, BeforeWrite, TargetMode, TunnelRef};
 use crate::warp_http::random_secret_bytes;
 
@@ -55,6 +56,7 @@ mod worker;
 mod clock;
 use move_keys::proton_place_from;
 use address::check_address_free;
+use apply::active_account;
 use path::check_wan;
 use session::{load_and_save_servers, refresh_proton_inner, update_proton_for_key};
 use account::{ProtonRenewFailure, connect_or_rotate_inner};

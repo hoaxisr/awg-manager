@@ -80,35 +80,6 @@ pub(super) fn proton_tunnel_json(
     v
 }
 
-type SampleLogicalRow<'a> = (&'a str, &'a str, &'a str, u32, i32, i32, &'a str, &'a str, i32);
-
-pub(super) fn sample_logicals_json(servers: &[SampleLogicalRow<'_>]) -> String {
-    let list: Vec<Value> = servers
-        .iter()
-        .map(
-            |(name, country, city, load, tier, lstat, ip, pub_k, estat)| {
-                json!({
-                    "Name": name,
-                    "ExitCountry": country,
-                    "City": city,
-                    "Load": load,
-                    "Tier": tier,
-                    "Status": lstat,
-                    "Servers": [{
-                        "EntryIP": ip,
-                        "X25519PublicKey": pub_k,
-                        "Status": estat,
-                        "EntryPerProtocol": {
-                            "WireGuardUDP": { "IPv4": ip }
-                        }
-                    }]
-                })
-            },
-        )
-        .collect();
-    json!({"Code": 1000, "LogicalServers": list}).to_string()
-}
-
 pub(super) fn mock_pppoe0_wan(h: &H) {
     h.fake.rule(
         "GET",
