@@ -20,5 +20,6 @@
   ],
   "ui": {"routes": ["/engine/shoes"]},
   "diagnostics": true,
+  "release": true,
   "schema": 3
 }
