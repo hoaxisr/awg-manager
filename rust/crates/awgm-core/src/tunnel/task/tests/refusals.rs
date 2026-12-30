@@ -1,6 +1,7 @@
 //! Отказы до команд.
 
 use super::*;
+use super::reroute::live;
 
 // --- Отказы до команд ---
 
@@ -24,6 +25,63 @@ async fn tunnels_b24_address_on_up_iface_refused_on_down_warned() {
     assert_eq!(w.len(), 1, "{w:?}");
     assert_eq!(x.reason(), None);
     assert_eq!(x.ups(), [true]);
+}
+
+/// Правка: адрес `ip` и другой MTU.
+fn moved(x: &Fx, ip: &str) -> record::TunnelEdit {
+    let e = x.new_mtu();
+    let i = e.interface.map(|i| record::InterfaceEdit { addresses: vec![format!("{ip}/32")], ..i });
+    record::TunnelEdit { interface: i, ..e }
+}
+
+/// Поднятый kernel, чью правку не пускает адрес, занятый `Other0`.
+async fn address_refused() -> Fx {
+    let mut x = fx(Be::K, "running", Some("amneziawg"), |c| c.interface.addresses = vec!["10.0.0.2/32".into()]).await;
+    x.f.set_iface("OpkgTun3", json!({"state": "up", "address": "10.0.0.2"}));
+    x.f.set_iface("Other0", json!({"state": "up", "address": "10.0.0.9"}));
+    x.w.ndms.ifaces().mark_dirty();
+    x.wg.set("opkgtun3", vec![live("192.0.2.1:51820", true)]);
+    x.adopted().await;
+    x.edit(moved(&x, "10.0.0.9")).await;
+    x
+}
+
+// Адрес правки занят: работающий kernel не останавливается, правка ждёт с причиной. Следующая правка — на
+// свободный адрес или на свой же прежний, который роутер показывает у самого туннеля, — применена. Мутация:
+// адрес проверен после остановки / свой адрес — конфликт → красный.
+#[tokio::test(start_paused = true)]
+async fn tunnels_b24_kernel_works_while_edit_address_taken() {
+    for next in ["10.0.0.10", "10.0.0.2"] {
+        let x = address_refused().await;
+        assert_eq!((x.ups(), x.reason()), (vec![], Some(Reason::AddressConflict("Other0".into()))));
+        assert!(x.t().restart_pending());
+        x.edit(moved(&x, next)).await;
+        assert_eq!((x.ups(), x.reason(), x.t().restart_pending()), (vec![false, true], None, false), "{next}");
+    }
+}
+
+// Ядро перезапустилось, пока правка ждёт адреса, а WAN тем временем сменился: туннель работает на прежней
+// конфигурации, маршрут — через новый WAN, причина на месте. Мутация: событие не доходит до работающего →
+// красный.
+#[tokio::test(start_paused = true)]
+async fn tunnels_b24_path_followed_while_edit_address_taken() {
+    let mut x = address_refused().await;
+    x.isp2(false);
+    x.rebooted().await;
+    assert_eq!((x.ups(), x.reason()), (vec![], Some(Reason::AddressConflict("Other0".into()))));
+    assert_eq!(x.t().endpoint_route().unwrap().dev, "eth4", "{:?}", x.lines());
+}
+
+// Интерфейс выключен, а устройство живо: на занятом адресе он не поднимается.
+// Мутация: после остановки адрес не проверен → красный.
+#[tokio::test(start_paused = true)]
+async fn tunnels_b24_down_kernel_not_raised_on_taken_address() {
+    let x = address_refused().await;
+    x.conf("disabled");
+    x.w.ndms.ifaces().mark_dirty();
+    x.on(Event::Enable).await;
+    assert_eq!(x.reason(), Some(Reason::AddressConflict("Other0".into())));
+    assert!(!x.ups().contains(&true), "{:?}", x.posts());
 }
 
 #[tokio::test(start_paused = true)]

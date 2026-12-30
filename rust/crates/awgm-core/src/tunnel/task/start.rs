@@ -15,13 +15,10 @@ impl Task {
         cold: bool,
         parent_proven: bool,
     ) {
-        let tg = match self.target(t, map, parent_proven) {
+        let tg = match self.ready(t, map, parent_proven) {
             Ok(tg) => tg,
             Err(r) => return self.set_reason(Some(r)),
         };
-        if let Some(r) = self.address_taken(t, map) {
-            return self.set_reason(Some(r));
-        }
         let via = match via_of(&self.w.store.get(), t) {
             Ok(v) => v,
             Err(r) => return self.set_reason(Some(r)),
@@ -48,6 +45,12 @@ impl Task {
             Backend::NativeWg => native::start(&self.w, &self.id, via.as_deref(), &mut self.applied).await,
         };
         self.started(t, report, tg.wan_id).await;
+    }
+
+    /// Предпроверка старта: есть куда вести (`target`) и адрес свободен (B24).
+    pub(super) fn ready(&self, t: &Tunnel, map: &BTreeMap<String, Iface>, parent_proven: bool) -> Result<Target, Reason> {
+        let tg = self.target(t, map, parent_proven)?;
+        self.address_taken(t, map).map_or(Ok(tg), Err)
     }
 
     /// WAN (B27) или родитель туннеля; у kernel — и имя ядра WAN в момент действия (Q12).
@@ -123,7 +126,7 @@ impl Task {
 
     /// B24: адрес туннеля у поднятого интерфейса карты — отказ без команд; у опущенного —
     /// W, старт идёт.
-    pub(super) fn address_taken(&self, t: &Tunnel, map: &BTreeMap<String, Iface>) -> Option<Reason> {
+    fn address_taken(&self, t: &Tunnel, map: &BTreeMap<String, Iface>) -> Option<Reason> {
         let own = t.link().map(|l| l.ndms());
         let ips = t.interface().addresses.iter().filter_map(|a| a.split_once('/')?.0.parse::<IpAddr>().ok());
         for ip in ips {

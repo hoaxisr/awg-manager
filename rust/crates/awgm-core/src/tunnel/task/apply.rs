@@ -111,28 +111,26 @@ impl Task {
     }
 
     /// Стоп и холодный старт kernel; `ep` есть у работающего. Отказ старта — причина, как у любого старта; `Err` —
-    /// новому пути вести некуда (работающий остаётся на прежнем) или не прошла остановка.
+    /// работающему не готов новый путь или адрес (он остаётся на прежнем) или не прошла остановка.
     async fn kernel_restart(&mut self, t: &Tunnel, ep: Option<SocketAddr>, parent_proven: bool) -> Result<(), Reason> {
         if ep.is_some() {
             let map = self.w.ndms.ifaces().snapshot(Duration::MAX).await.map_err(|e| Reason::Ndms(e.to_string()))?;
-            self.target(t, &map, parent_proven)?;
+            self.ready(t, &map, parent_proven)?;
         }
         let r = self.stop(t).await;
         // Отвергнутый `down` не применился: интерфейс выключит уже не он.
         self.restarting |= r.sent.updown == Some(false);
         r.result?;
         let map = self.w.ndms.ifaces().snapshot(Duration::MAX).await.map_err(|e| Reason::Ndms(e.to_string()))?;
-        let tg = match self.target(t, &map, parent_proven) {
+        // Адрес работавшего уже проверен, а путь за время остановки мог пропасть.
+        let tg = if ep.is_some() { self.target(t, &map, parent_proven) } else { self.ready(t, &map, parent_proven) };
+        let tg = match tg {
             Ok(tg) => tg,
             Err(r) => {
                 self.set_reason(Some(r));
                 return Ok(());
             }
         };
-        if let Some(r) = self.address_taken(t, &map) {
-            self.set_reason(Some(r));
-            return Ok(());
-        }
         let ep = ep.map(|ep| (t.peer().endpoint.as_str(), ep));
         let report = kernel::start(&self.w, &self.id, tg.wan(), tg.parent.as_deref(), ep, StartMode::Cold).await;
         self.started(t, report, tg.wan_id).await;
@@ -206,7 +204,7 @@ impl Task {
             self.set_reason(Some(r));
         }
         // Работает на прежнем: его маршрут событие касается как обычно.
-        if dns && let Ok(map) = self.w.ndms.ifaces().snapshot(Duration::MAX).await {
+        if (dns || matches!(self.refusal, Some(Reason::AddressConflict(_)))) && let Ok(map) = self.w.ndms.ifaces().snapshot(Duration::MAX).await {
             self.running(ev, t, &map).await;
             if !self.routed
                 && (no_route || self.off_route(t, &map))
