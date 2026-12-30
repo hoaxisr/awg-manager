@@ -4,6 +4,8 @@
 use std::collections::BTreeMap;
 use std::net::Ipv4Addr;
 
+use awgm_proto::error::Code;
+use awgm_proto::fail::Fail;
 use awgm_proto::name::OwnId;
 use awgm_proto::tunnel::{AwgParams, TunnelLink};
 use serde::{Deserialize, Serialize};
@@ -19,6 +21,13 @@ pub struct Data {
     pub servers: Vec<Server>,
     /// По id сервера: что модуль завёл на роутере (L7: владение этим не доказывается).
     pub owned: BTreeMap<OwnId, Owned>,
+}
+
+impl Data {
+    /// Запись по id; `Err` — отказ 404.
+    pub fn server(&self, id: &OwnId) -> Result<&Server, Fail> {
+        self.servers.iter().find(|s| s.id == *id).ok_or_else(|| Fail::common(Code::NotFound, format!("сервера {id} нет")))
+    }
 }
 
 impl Default for Data {

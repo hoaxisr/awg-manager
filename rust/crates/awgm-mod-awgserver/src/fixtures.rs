@@ -4,7 +4,7 @@ use awgm_proto::ndms::IfaceOut;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
-use crate::data::Server;
+use crate::data::{Data, Server};
 
 /// Значения-метки секретов: в ответах и текстах отказов их быть не должно (B7).
 pub fn server() -> Value {
@@ -18,6 +18,30 @@ pub fn server() -> Value {
                    "presharedKey": "PEER-PSK", "address": "10.8.0.2", "enabled": true, "dns": [],
                    "allowedIps": ["0.0.0.0/0"], "remoteSubnets": []}]
     })
+}
+
+/// Второй сервер: свои id, имя, подсеть и порт.
+pub fn second() -> Value {
+    let mut s = server();
+    for (field, value) in [("id", json!("s-00000002")), ("name", json!("Офис")), ("address", json!("10.9.0.1")), ("port", json!(51821))] {
+        s[field] = value;
+    }
+    s
+}
+
+/// Запись `owned`: номера у NDMS и у Linux разные.
+pub fn owned(ndms: &str, kernel: &str) -> Value {
+    json!({"link": {"ndms": ndms, "kernel": kernel}, "staticNat": []})
+}
+
+/// Файл с одним сервером на `Wireguard2`.
+pub fn data() -> Data {
+    parse(json!({"schema": 1, "servers": [server()], "owned": {"s-0a1b2c3d": owned("Wireguard2", "nwg3")}}))
+}
+
+/// Интерфейс сервера: описание с меткой модуля.
+pub fn ours(id: &str, name: &str, server: &str, address: &str) -> IfaceOut {
+    iface(id, "Wireguard", &format!("{name} [awgm:awgserver/{server}]"), address, "255.255.255.0")
 }
 
 /// У типов записи нет `Debug`, у `Result` с ними — тоже: разбор с отказом словами.

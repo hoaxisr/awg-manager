@@ -1,7 +1,6 @@
 //! Занятые сети всего роутера с подписью владельца (B9, B38): подсети своих серверов, сети их
 //! клиентов, адреса интерфейсов, маршруты из `show/ip/route` и статические из настроек `ip/route`.
 //! Одних `show/ip/route` мало: там нет опущенных интерфейсов и части поднятых (KN-1810, 5.2.2).
-#![cfg_attr(not(test), expect(dead_code, reason = "потребитель — М3"))]
 
 use awgm_proto::core::CoreError;
 use awgm_proto::error::Code;
@@ -17,6 +16,7 @@ use crate::subnet::{Occupied, own_servers};
 
 /// Что правится: своё занятым не считается.
 #[derive(Clone, Copy)]
+#[cfg_attr(not(test), expect(dead_code, reason = "потребители — М5 и М9б"))]
 pub enum Editing<'a> {
     /// Нового сервера.
     Create,
@@ -96,15 +96,19 @@ pub fn occupied(
     Ok(out)
 }
 
+/// Имя интерфейса для человека: описание без метки владельца, без описания — id.
+pub fn iface_name(i: &IfaceOut) -> &str {
+    i.description.split(LABEL_OPEN).next().map(str::trim).filter(|d| !d.is_empty()).unwrap_or(&i.id)
+}
+
 /// Подсеть самого интерфейса называется по нему, остальное — маршрутом.
 fn label(net: Net, id: &str, ifaces: &[IfaceOut]) -> String {
     let iface = ifaces.iter().find(|i| i.id == id);
     let address = iface.and_then(|i| Net::parse(&i.address));
     match iface.filter(|_| address.is_some_and(|a| net.contains(&a))) {
         Some(i) => {
-            let name = i.description.split(LABEL_OPEN).next().map(str::trim).filter(|d| !d.is_empty()).unwrap_or(id);
             let kind = if i.r#type == "Bridge" { "домашняя сеть" } else { "интерфейс" };
-            format!("{kind} {name}")
+            format!("{kind} {}", iface_name(i))
         }
         None if id.is_empty() => "статический маршрут".to_owned(),
         None => format!("маршрут через {id}"),

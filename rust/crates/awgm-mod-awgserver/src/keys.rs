@@ -1,5 +1,4 @@
 //! Ключи сервера и клиентов (B10, B17). Случайность — параметром: на роутере `/dev/urandom`.
-#![cfg_attr(not(test), expect(dead_code, reason = "потребитель — М3"))]
 
 use std::io::{self, Read};
 
