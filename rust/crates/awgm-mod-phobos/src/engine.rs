@@ -54,7 +54,9 @@ pub struct Engine {
     dir: PathBuf,
     /// Общий срок загрузки (B10).
     bound: Duration,
-    fetch: Option<PathBuf>,
+    pub fetch: Option<PathBuf>,
+    /// Один `awgm-fetch` на модуль (B11): движок и пакет установки по очереди.
+    pub fetching: Arc<tokio::sync::Mutex<()>>,
     status: Arc<Mutex<Status>>,
     wanted: Arc<Notify>,
 }
@@ -66,7 +68,7 @@ pub struct Busy;
 impl Engine {
     pub fn new(core: Core, store: StoreHandle<Data>, pin: Pin, dir: PathBuf, bound: Duration, fetch: Option<PathBuf>) -> Engine {
         let status = Status { state: State::Missing, reason: None, busy: false, on_clock: false, clock: 0 };
-        Engine { core, store, pin, dir, bound, fetch, status: Arc::new(Mutex::new(status)), wanted: Arc::default() }
+        Engine { core, store, pin, dir, bound, fetch, fetching: Arc::default(), status: Arc::new(Mutex::new(status)), wanted: Arc::default() }
     }
 
     pub fn version(&self) -> &'static str {
@@ -135,7 +137,10 @@ impl Engine {
             self.wanted.notified().await;
             let clock = self.lock().clock;
             invalidate::invalidate(&self.core, RESOURCE, "downloading").await;
-            let got = self.fetch_file().await;
+            let got = {
+                let _one = self.fetching.lock().await;
+                self.fetch_file().await
+            };
             let (state, refused) = self.settle().await;
             {
                 let mut s = self.lock();

@@ -34,7 +34,7 @@ fn with(key: &str, value: &str) -> String {
 }
 
 fn params(text: &str) -> Value {
-    serde_json::to_value(parse(text).ok().expect("разбирается").params).unwrap()
+    serde_json::to_value(parse(text).ok().unwrap().params).unwrap()
 }
 
 /// `details.field` отказа и его код; `None` — текст принят.

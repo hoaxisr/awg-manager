@@ -7,6 +7,7 @@ use std::convert::Infallible;
 use awgm_proto::core::{Core, CoreError};
 use awgm_proto::error::Code;
 use awgm_proto::fail::Fail;
+use awgm_proto::fetch::phobos::PhobosPackage;
 use awgm_proto::tunnel::TunnelId;
 use serde_json::json;
 
@@ -30,8 +31,18 @@ pub fn read(text: &str, page_name: Option<&str>) -> Result<(Parsed, String), Fai
         }
         None => (instance::parse(text)?, None),
     };
-    let name = page_name.and_then(link::clean).or(from_link).unwrap_or_else(|| link::DEFAULT_NAME.to_owned());
-    Ok((parsed, name))
+    Ok((parsed, chosen(page_name, from_link)))
+}
+
+/// Два текста пакета склеиваются и идут тем же путём, что `.conf` (B33); имя — из имени каталога пакета.
+pub fn read_package(package: &PhobosPackage, page_name: Option<&str>) -> Result<(Parsed, String), Fail> {
+    let parsed = instance::parse(&format!("{}\n{}", package.client, package.instance))?;
+    Ok((parsed, chosen(page_name, link::clean(&package.name))))
+}
+
+/// Имя со страницы важнее присланного (B15).
+fn chosen(page_name: Option<&str>, other: Option<String>) -> String {
+    page_name.and_then(link::clean).or(other).unwrap_or_else(|| link::DEFAULT_NAME.to_owned())
 }
 
 /// Создать туннель. Начатое доводится до конца и без клиента: иначе туннель остался бы без параметров.

@@ -12,14 +12,16 @@ use axum::http::StatusCode;
 use serde::{Deserialize, Serialize};
 
 use crate::engine::Engine;
-use crate::import;
+use crate::{import, install_link, package};
 
 /// Секреты внутри: ни `Debug`, ни эха в отказе.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Request {
     text: Option<String>,
+    install_link: Option<String>,
     name: Option<String>,
+    pin: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -31,9 +33,14 @@ pub struct Created {
 pub async fn post(State(engine): State<Engine>, raw: Result<Bytes, BytesRejection>) -> Result<(StatusCode, Json<Created>), Fail> {
     let request: Request = body::secret(raw)?;
     let page = request.name.as_deref();
-    let (parsed, name) = match request.text {
-        Some(text) => import::read(&text, page)?,
-        None => return Err(Fail::common(Code::InvalidBody, "нужно text")),
+    let (parsed, name) = match (request.text, request.install_link, request.pin) {
+        (Some(text), None, None) => import::read(&text, page)?,
+        (None, Some(link), pin) => {
+            let link = install_link::parse(&link)?;
+            let package = package::fetch(&engine, link, pin).await?;
+            import::read_package(&package, page)?
+        }
+        _ => return Err(Fail::common(Code::InvalidBody, "нужно ровно одно из text и installLink; pin — только с installLink")),
     };
     let (id, ignored) = import::create(engine, parsed, name).await?;
     Ok((StatusCode::CREATED, Json(Created { id, ignored })))
