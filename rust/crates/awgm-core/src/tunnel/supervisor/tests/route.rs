@@ -40,7 +40,8 @@ async fn blocked() -> Sx {
 const C: &str = "t-cccccc";
 
 // Держатель остановлен, удалён, оставлен пользователю или уехал к другому серверу — ждавший поднялся сам.
-// Мутация: об уходе маршрута не сообщать / сообщать только при остановке → красный.
+// Мутация: об уходе маршрута не сообщать / сообщать только при остановке / оставленный
+// пользователю молчит → красный.
 #[tokio::test(start_paused = true)]
 async fn tunnels_b18_freed_route_raises_waiting_tunnel() {
     for how in ["стоп", "удаление", "чужая запись", "переезд"] {
@@ -50,10 +51,14 @@ async fn tunnels_b18_freed_route_raises_waiting_tunnel() {
             "стоп" => x.t().set_enabled(&id(C), false).await.unwrap(),
             "удаление" => x.t().delete(&id(C)).await.unwrap(),
             "чужая запись" => {
-                x.iface("OpkgTun5", "моя", "running");
+                x.iface("OpkgTun5", "моя", "disabled");
+                // Устройство amneziawg доказало бы, что запись наша.
+                std::fs::remove_dir_all(x.w.sysfs.join("opkgtun5")).unwrap();
                 x.dev("opkgtun5", "tun");
                 x.w.ndms.ifaces().mark_dirty();
+                crate::log::take_lines();
                 x.t().delete(&id(C)).await.unwrap();
+                assert_eq!(logged("W ", "оставлена пользователю").len(), 1);
             }
             _ => x.server(C, "192.0.2.50:51820").await,
         }
