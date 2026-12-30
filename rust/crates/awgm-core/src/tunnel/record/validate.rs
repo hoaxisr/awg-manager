@@ -94,7 +94,7 @@ pub(super) fn check_parent(r: &Records, id: &TunnelId, t: &Tunnel) -> Result<(),
 /// Идёт ли `t` через `id`, сам или через родителей. Цепочка длиннее числа записей (`left`) — сама замкнута
 /// (файл правили руками): тоже да.
 fn reaches(r: &Records, t: &Tunnel, id: &TunnelId, left: usize) -> bool {
-    left == 0 || r.iter().filter(|(q, p)| goes_via(t, q, p)).any(|(q, p)| q == id || reaches(r, p, id, left - 1))
+    left == 0 || r.iter().filter(|(q, _)| goes_via(t, q)).any(|(q, p)| q == id || reaches(r, p, id, left - 1))
 }
 
 /// Модуль (`by`) ведёт туннель только через свой туннель: родитель, созданный пользователем

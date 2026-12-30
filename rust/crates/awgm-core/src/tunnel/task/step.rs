@@ -99,7 +99,7 @@ impl Task {
         // События поднятого (задача 14); хук — только страж endpoint nativewg вне своего окна.
         let watch = match ev {
             Event::Wan(WanChange::Down(_)) => kernel,
-            Event::Wan(_) | Event::ParentUp => true,
+            Event::Wan(_) | Event::ParentUp(_) => true,
             Event::Hook(h) => !kernel && !self.busy() && t.link().is_some_and(|l| l.ndms() == h.id),
             _ => false,
         };
@@ -140,7 +140,7 @@ impl Task {
         let up = admin_up(t, iface, &dev);
         // Родитель лежал под работающим и поднялся: заново нужен только путь, на прежнем адресе и без DNS. Адреса
         // в памяти нет — старт ядра застал родителя лежащим: ребёнка принимает `start`.
-        let rejoined = matches!(ev, Event::ParentUp) && !self.routed && self.mem.borrow().endpoint.is_some();
+        let rejoined = matches!(ev, Event::ParentUp(_)) && !self.routed && self.mem.borrow().endpoint.is_some();
         // Поднят и запись применена заново — приём (`syncconf`; причину снимет факт старта,
         // ревью I3); повтор причины — старт (ревью T6); иначе — события поднятого.
         if up && reapplied {
@@ -156,7 +156,7 @@ impl Task {
             crate::log::info(format_args!("туннель {}: намерение «включён», интерфейс выключен — поднимаю", self.id));
         }
         let cold = matches!(ev, Event::Enable | Event::Edited(_) | Event::KmodLoaded) || reapplied;
-        self.start(t, &map, dev, up, cold, matches!(ev, Event::ParentUp)).await;
+        self.start(t, &map, dev, up, cold, ev.proves(t)).await;
     }
 
     /// Повод повторить ждущую правку — её собственный отказ, а не показанная причина: ту могла поставить

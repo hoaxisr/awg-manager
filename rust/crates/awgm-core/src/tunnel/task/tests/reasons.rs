@@ -103,7 +103,7 @@ fn sample_events() -> Vec<(&'static str, Event)> {
         ("WanUp", Event::Wan(WanChange::Up("PPPoE0".into()))),
         ("WanDown", Event::Wan(WanChange::Down("PPPoE0".into()))),
         ("WanAddr", Event::Wan(WanChange::Addr("PPPoE0".into()))),
-        ("ParentUp", Event::ParentUp),
+        ("ParentUp", parent_up()),
         ("KmodLoaded", Event::KmodLoaded),
         ("Suspend", Event::Suspend(oneshot::channel().0)),
         ("Settle", Event::Settle(1)),
@@ -211,7 +211,7 @@ async fn tunnels_t6_reason_on_up_tunnel_retried_by_table() {
     let o = other.clone();
     x.owned(move |d, _| {
         record::create(d, o.clone(), sample("other"), None, 1)?;
-        let r = EndpointRoute { ip: "192.0.2.1".parse().unwrap(), dev: "eth9".into(), wan: None, guard: false };
+        let r = EndpointRoute { ip: "192.0.2.1".parse().unwrap(), dev: "eth9".into(), wan: None, guard: false, parent: None };
         record::set_endpoint_route(d, &o, Some(r))
     })
     .await;

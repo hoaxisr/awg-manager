@@ -36,7 +36,11 @@ impl Task {
             Backend::NativeWg if up => {
                 let ep = match route::resolve_endpoint(&*self.w.dns, &t.peer().endpoint).await {
                     Ok(ep) => ep,
-                    Err(e) => return self.set_reason(Some(Reason::Dns(e))),
+                    // Родитель поднялся, а DNS молчит: пир работал и вернётся на прежнем адресе.
+                    Err(e) => match self.known_endpoint(t).await.filter(|_| parent_proven) {
+                        Some(ep) => ep,
+                        None => return self.set_reason(Some(Reason::Dns(e))),
+                    },
                 };
                 let r = native::retarget(&self.w, &self.id, ep, via.as_deref()).await;
                 Report { result: r.result.map(|()| Started::Up(Some(ep))), sent: r.sent }

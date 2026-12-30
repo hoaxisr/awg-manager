@@ -4,36 +4,42 @@
 use super::*;
 
 impl Task {
-    /// Родитель поднялся: `ParentUp` ждавшему его. Ребёнка могли включить раньше этого хука, но позже подъёма —
-    /// тогда `ParentUp` от задачи родителя он уже пропустил. Не ждавшему — ничего. Прежний родитель, упавший под
-    /// ждущей правкой, — `rejoin`.
-    pub(super) async fn parent_raised(&mut self, p: TunnelId, t: &Tunnel) {
-        let fell = self.fallen.contains(&p);
-        if *t.wan() != WanRef::Tunnel(p.clone()) {
-            if fell {
-                self.rejoin(&p, t, false).await;
-            }
+    /// Родитель поднялся: сообщила его задача (`proven`) или хук — решает то, что пришло первым, второе уже ни
+    /// при чём. Ничего не шлётся, если он не падал, а ребёнок его не ждал; задача родителя — повод и своей
+    /// причине ребёнка. Прежнему родителю ждущей правки — `rejoin`.
+    pub(super) async fn parent_up(&mut self, p: TunnelId, t: &Tunnel, proven: bool) {
+        let own = *t.wan() == WanRef::Tunnel(p.clone());
+        let down = Some(Reason::ParentDown);
+        let reason = self.mem.borrow().reason.clone();
+        let refused = self.refusal == down && t.restart_pending();
+        let waits = own && (reason == down || refused || (proven && reason.is_some()));
+        if !waits && !self.fallen.contains(&p) {
+            return;
+        }
+        if !own {
+            return self.rejoin(&p, t, proven).await;
+        }
+        // У kernel поднятой записи мало: нужно и устройство. Нет карты — причину поставит шаг.
+        if !proven && self.w.ndms.ifaces().snapshot(Duration::MAX).await.is_ok_and(|m| self.parent_dev(&p, &m, false).is_none()) {
             return;
         }
         self.fallen.remove(&p);
-        let down = Some(Reason::ParentDown);
-        let waits = self.mem.borrow().reason == down || self.refusal == down;
-        if !waits {
-            return;
-        }
-        // У kernel поднятой записи мало: `ParentUp` доказывает и устройство. Нет карты — причину поставит шаг.
-        let map = self.w.ndms.ifaces().snapshot(Duration::MAX).await;
-        if map.map_or(true, |m| self.parent_dev(&p, &m, false).is_some()) {
-            self.step(&Event::ParentUp, t).await;
-        }
+        self.step(&Event::ParentUp(p), t).await;
+    }
+
+    /// Старт ядра: хука о падении лежащего родителя уже не будет.
+    pub(super) async fn boot_fallen(&mut self, t: &Tunnel) {
+        let Ok(map) = self.w.ndms.ifaces().snapshot(Duration::MAX).await else { return };
+        let snap = self.w.store.get();
+        let lies = |p: &TunnelId| record::goes_via(t, p) && self.parent_dev(p, &map, false).is_none();
+        let fallen: Vec<TunnelId> = snap.tunnels.iter().map(|(p, _)| p).filter(|p| lies(p)).cloned().collect();
+        self.fallen.extend(fallen);
     }
 
     /// Путь поднятого — снова через прежнего родителя `p`: правка ждёт нового, а роутер ведёт туннель через
     /// `p`. Правка и её причина не трогаются, отказ — в журнал. Что на роутере, неизвестно (`stale`) — ничего.
     pub(super) async fn rejoin(&mut self, p: &TunnelId, t: &Tunnel, proven: bool) {
-        let snap = self.w.store.get();
-        let through = snap.tunnels.get(p).is_some_and(|pt| record::goes_via(t, p, pt));
-        if !through || t.stale() || self.conf_up(t).await != Some(true) {
+        if !record::goes_via(t, p) || t.stale() || self.conf_up(t).await != Some(true) {
             return;
         }
         let Ok(map) = self.w.ndms.ifaces().snapshot(Duration::MAX).await else { return };
@@ -43,7 +49,7 @@ impl Task {
         let r = match self.endpoint(t).await {
             Err(e) => Err(Reason::Dns(e)),
             Ok(ep) if t.backend() == Backend::Kernel => kernel::retarget(&self.w, &self.id, ep, None, Some(&dev)).await.result,
-            Ok(ep) => match via_of(&snap, t) {
+            Ok(ep) => match via_of(&self.w.store.get(), t) {
                 Ok(via) => {
                     let r = native::retarget(&self.w, &self.id, ep, via.as_deref()).await;
                     self.stepped(r.sent, t);
@@ -78,9 +84,9 @@ impl Task {
     }
 
     /// Правка уводит поднятый туннель к лежащему родителю: как и у kernel, до его подъёма
-    /// (`Event::ParentUp` доказывает его сам) туннель работает прежним путём.
+    /// (повод бывает и его доказательством) туннель работает прежним путём.
     pub(super) async fn parent_first(&self, ev: &Event, from: &Tunnel, t: &Tunnel) -> bool {
-        if t.wan() == from.wan() || matches!(ev, Event::ParentUp) || self.conf_up(t).await != Some(true) {
+        if t.wan() == from.wan() || ev.proves(t) || self.conf_up(t).await != Some(true) {
             return false;
         }
         self.w.ndms.ifaces().snapshot(Duration::MAX).await.is_ok_and(|map| self.orphan(t, &map))

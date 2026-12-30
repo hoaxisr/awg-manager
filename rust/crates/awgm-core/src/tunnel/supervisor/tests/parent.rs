@@ -183,3 +183,41 @@ async fn tunnels_b18_old_parent_restart_rejoins_waiting_child() {
         }
     }
 }
+
+// «Старт» упавшего родителя, а его хук раньше конца шага: путь ставит первый из поводов, второй уже ничего.
+// «Перезапустить»: до хуков роутер ещё не исполнил команд — путь ставится после подъёма, и один раз. Мутация:
+// задача родителя — повод и без падения / падение не забыто → красный.
+#[tokio::test(start_paused = true)]
+async fn tunnels_b18_parent_start_and_restart_place_path_once() {
+    for be in [Backend::Kernel, Backend::NativeWg] {
+        let mut x = family(be).await;
+        x.both_up(be).await;
+        x.turn(B, false).await;
+        x.conf(be, PARENT, false).await;
+        x.reset();
+        x.f.rule("\"up\":true", Reply::Delay(Duration::from_secs(1), Box::new(Reply::Ok)));
+        x.t().set_enabled(&id(B), true).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let (ndms, kernel) = names(be, PARENT);
+        x.iface(&ndms, &format!("tun [awgm:{B}]"), "running");
+        x.dev(&kernel, "amneziawg");
+        x.hook(layer(&ndms, &kernel, "conf", "running")).await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(x.t().x.mem(&id(B)).busy, "{be:?}: хук раньше конца шага");
+        x.sync().await;
+        x.sync().await;
+        assert_eq!((x.routed(be), x.reason()), (1, None), "{be:?}");
+
+        x.f.clear_rules();
+        x.reset();
+        assert!(x.t().restart(&id(B)).unwrap());
+        x.sync().await;
+        x.sync().await;
+        assert_eq!(x.ups(), [false, true], "{be:?}");
+        assert_eq!(x.routed(be), 0, "{be:?}: хуков ещё нет");
+        x.conf(be, PARENT, false).await;
+        assert_eq!(x.reason(), Some(Reason::ParentDown), "{be:?}");
+        x.conf(be, PARENT, true).await;
+        assert_eq!((x.routed(be), x.reason()), (1, None), "{be:?}");
+    }
+}

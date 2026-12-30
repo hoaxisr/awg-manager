@@ -18,7 +18,7 @@ use super::kernel;
 use super::observe::{Mem, Observed, admin_up, observe_on};
 use super::probe::{Outcome, ProbeSpec};
 use super::reason::Reason;
-use super::record::{self, Backend, RecordError, Tunnel, TunnelCreate, TunnelEdit, TunnelId, WanRef};
+use super::record::{self, Backend, RecordError, Tunnel, TunnelCreate, TunnelEdit, TunnelId};
 use super::task::{self, Event, Notice, TaskHandle};
 use super::wan::{WanChange, WanModel, Wans};
 use super::world::World;
@@ -195,7 +195,7 @@ mod tests {
     use crate::testutil::{FakeNdms, Reply, TmpDir, hookcap};
     use crate::tunnel::link::{self, Link};
     use crate::tunnel::observe::State;
-    use crate::tunnel::record::{EndpointRoute, InterfaceEdit, sample};
+    use crate::tunnel::record::{EndpointRoute, InterfaceEdit, WanRef, sample};
     use crate::tunnel::route::FakeResolve;
     use crate::tunnel::task::OWN_WINDOW;
     use serde_json::{Value, json};

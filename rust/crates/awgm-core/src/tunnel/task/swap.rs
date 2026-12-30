@@ -67,7 +67,8 @@ impl Task {
                 let now = t.config();
                 self.save("ожидание правки не снято", move |d, id| record::set_working(d, id, Some(now))).await;
                 if self.refusal.take().is_some() {
-                    self.set_reason(None);
+                    let lies = matches!(t.wan(), WanRef::Tunnel(p) if self.fallen.contains(p));
+                    self.set_reason(lies.then_some(Reason::ParentDown));
                 }
                 self.routed = true;
                 return Some(true);

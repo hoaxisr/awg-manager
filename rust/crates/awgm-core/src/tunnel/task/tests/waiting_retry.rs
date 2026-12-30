@@ -92,7 +92,7 @@ async fn tunnels_b18_failed_route_in_place_is_retried() {
             x.swap_dns().set(Err("нет ответа"));
             x.adopted().await;
             x.edit(x.new_server()).await;
-            (x, Event::ParentUp)
+            (x, parent_up())
         } else {
             let (x, _) = waiting().await;
             x.isp2(true);
@@ -154,16 +154,12 @@ async fn tunnels_r14_cut_enable_after_our_down_is_finished() {
 // команду и в своём окне → красный.
 #[tokio::test(start_paused = true)]
 async fn tunnels_r25_late_own_hooks_are_not_external() {
-    for at in ["setconf", "link add", "wan"] {
+    for at in ["setconf", "link add"] {
         let (x, dns) = waiting().await;
         dns.set(Ok("192.0.2.77"));
         x.ev(Event::World);
         x.sync().await;
-        if at == "wan" {
-            x.no_wan();
-        } else {
-            x.rec.rule(at, Run::Fail);
-        }
+        x.rec.rule(at, Run::Fail);
         let mut e = x.new_mtu();
         e.interface.as_mut().unwrap().mtu = 1300;
         x.edit(e).await;

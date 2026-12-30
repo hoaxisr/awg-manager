@@ -110,9 +110,13 @@ impl Task {
         Err(Reason::Dns(e))
     }
 
-    /// Стоп и холодный старт kernel. Отказ старта — причина, как у любого старта; `Err` — не
-    /// прошла остановка.
+    /// Стоп и холодный старт kernel; `ep` есть у работающего. Отказ старта — причина, как у любого старта; `Err` —
+    /// новому пути вести некуда (работающий остаётся на прежнем) или не прошла остановка.
     async fn kernel_restart(&mut self, t: &Tunnel, ep: Option<SocketAddr>, parent_proven: bool) -> Result<(), Reason> {
+        if ep.is_some() {
+            let map = self.w.ndms.ifaces().snapshot(Duration::MAX).await.map_err(|e| Reason::Ndms(e.to_string()))?;
+            self.target(t, &map, parent_proven)?;
+        }
         let r = self.stop(t).await;
         // Отвергнутый `down` не применился: интерфейс выключит уже не он.
         self.restarting |= r.sent.updown == Some(false);
@@ -141,7 +145,7 @@ impl Task {
     /// обычный шаг.
     async fn kernel_catch_up(&mut self, ev: &Event, t: &Tunnel) -> Result<bool, Reason> {
         let Some(l) = t.link() else { return Ok(false) };
-        let proven = matches!(ev, Event::ParentUp);
+        let proven = ev.proves(t);
         let asked = matches!(ev, Event::Enable | Event::Boot | Event::Edited(_) | Event::KmodLoaded);
         let up = match self.kernel_own(t, l).await {
             Ok((_, up)) => up,

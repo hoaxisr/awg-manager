@@ -84,6 +84,9 @@ pub struct EndpointRoute {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wan: Option<String>,
     pub guard: bool,
+    /// Чьё устройство `dev` — ставит `set_endpoint_route`: родитель бывает пересоздан под другим именем.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<TunnelId>,
 }
 
 /// Поставленное нами в системе — пишут только сеттеры `tunnel/`.
@@ -326,7 +329,7 @@ pub enum RecordError {
     Exists(TunnelId),
     #[error("туннеля {0} нет")]
     NotFound(TunnelId),
-    #[error("туннель {id} — родитель для {children:?}: сначала удалить их")]
+    #[error("туннель {id} — родитель для {children:?}: сначала удалите их или уведите к другому; если правка уже ждёт нового родителя — дождитесь её или выключите туннель")]
     HasChildren { id: TunnelId, children: Vec<TunnelId> },
     #[error("родительского туннеля {0} нет")]
     UnknownParent(TunnelId),

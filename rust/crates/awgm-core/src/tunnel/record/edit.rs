@@ -178,17 +178,17 @@ pub fn enable_external(d: &mut CoreData, id: &TunnelId, rev: u64) -> Result<(), 
 
 /// Идёт ли `t` через `p` — по записи или, пока правка ждёт нового пути, на деле: у nativewg прежний путь
 /// держит `working`, у kernel — маршрут до сервера. Выключенный через прежний не идёт.
-pub(in crate::tunnel) fn goes_via(t: &Tunnel, id: &TunnelId, p: &Tunnel) -> bool {
+pub(in crate::tunnel) fn goes_via(t: &Tunnel, id: &TunnelId) -> bool {
     let via = WanRef::Tunnel(id.clone());
     let bound = t.owned.working.as_ref().is_some_and(|w| w.wan.as_ref() == Some(&via));
-    let routed = p.link().is_some_and(|l| t.endpoint_route().is_some_and(|r| r.dev == l.kernel()));
+    let routed = t.endpoint_route().is_some_and(|r| r.parent.as_ref() == Some(id));
     t.wan == via || (t.enabled && (bound || routed))
 }
 
 /// Единственный отказ удаления — дети (ADR-0010).
 pub fn remove(d: &mut CoreData, id: &TunnelId) -> Result<(), RecordError> {
-    let p = record(&d.tunnels, id)?;
-    let children: Vec<TunnelId> = d.tunnels.iter().filter(|(_, t)| goes_via(t, id, p)).map(|(c, _)| c.clone()).collect();
+    record(&d.tunnels, id)?;
+    let children: Vec<TunnelId> = d.tunnels.iter().filter(|(_, t)| goes_via(t, id)).map(|(c, _)| c.clone()).collect();
     if !children.is_empty() {
         return Err(RecordError::HasChildren { id: id.clone(), children });
     }
@@ -226,6 +226,8 @@ pub(in crate::tunnel) fn set_endpoint_route(
     id: &TunnelId,
     r: Option<EndpointRoute>,
 ) -> Result<(), RecordError> {
+    let whose = |dev: &str| d.tunnels.iter().find(|(_, t)| t.link().is_some_and(|l| l.kernel() == dev)).map(|(i, _)| i.clone());
+    let r = r.map(|r| EndpointRoute { parent: whose(&r.dev), ..r });
     record_mut(d, id)?.owned.endpoint_route = r;
     Ok(())
 }

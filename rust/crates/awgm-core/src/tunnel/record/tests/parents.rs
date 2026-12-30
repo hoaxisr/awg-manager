@@ -96,9 +96,19 @@ fn tunnels_b25_old_parent_kept_while_edit_waits() {
     for be in [Backend::Kernel, Backend::NativeWg] {
         let mut d = waiting(be);
         for p in [OLD, NEXT] {
-            let held = Err(RecordError::HasChildren { id: id(p), children: vec![id(KID)] });
-            assert_eq!(remove(&mut d, &id(p)), held, "{be:?}");
+            let held = RecordError::HasChildren { id: id(p), children: vec![id(KID)] };
+            let text = held.to_string();
+            assert_eq!(remove(&mut d, &id(p)), Err(held), "{be:?}");
+            assert!(text.contains("уже ждёт нового родителя") && text.contains("выключите"), "{text}");
         }
+        // Прежнего пересоздали под другим именем, а его прежнее занял посторонний: родитель — тот же.
+        let mut moved = d.clone();
+        let l = |n: u8| Some(Link::from_system(be, format!("OpkgTun{n}"), format!("opkgtun{n}")));
+        set_link(&mut moved, &id(OLD), l(8)).unwrap();
+        create(&mut moved, id("t-eeeeee"), TunnelCreate { backend: be, ..new("stranger") }, None, 1).unwrap();
+        set_link(&mut moved, &id("t-eeeeee"), l(3)).unwrap();
+        assert!(remove(&mut moved, &id(OLD)).is_err(), "{be:?}");
+        remove(&mut moved, &id("t-eeeeee")).unwrap();
         let mut off = d.clone();
         set_enabled(&mut off, &id(KID), false).unwrap();
         remove(&mut off, &id(OLD)).unwrap();

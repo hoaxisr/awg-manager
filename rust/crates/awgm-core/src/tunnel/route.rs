@@ -119,7 +119,7 @@ pub async fn set(
     }
     replace.extend(["dev".to_owned(), wan_dev.to_owned()]);
     run.run(&ip_cmd(ip, replace)).await?;
-    Ok(EndpointRoute { ip, dev: wan_dev.to_owned(), wan: Some(wan_id.to_owned()), guard: false })
+    Ok(EndpointRoute { ip, dev: wan_dev.to_owned(), wan: Some(wan_id.to_owned()), guard: false, parent: None })
 }
 
 /// Маршрут до endpoint в интерфейс родителя (B18) и страховочный `unreachable`: лёг
@@ -137,7 +137,7 @@ pub async fn set_via_parent(
     check_shared(ip, parent_dev, others)?;
     run.run(&ip_cmd(ip, args(&["route", "replace", &host(ip), "dev", parent_dev]))).await?;
     run.run(&ip_cmd(ip, args(&["route", "replace", "unreachable", &host(ip), "metric", GUARD_METRIC]))).await?;
-    Ok(EndpointRoute { ip, dev: parent_dev.to_owned(), wan: None, guard: true })
+    Ok(EndpointRoute { ip, dev: parent_dev.to_owned(), wan: None, guard: true, parent: None })
 }
 
 /// Снимает свою строку (B17). Тот же адрес держит другой туннель — строка общая и
@@ -257,7 +257,7 @@ mod tests {
                 "/opt/sbin/ip route replace 203.0.113.5/32 via 10.0.0.1 dev ppp0",
             ]
         );
-        assert_eq!(r, EndpointRoute { ip: ip("203.0.113.5"), dev: "ppp0".into(), wan: Some("PPPoE0".into()), guard: false });
+        assert_eq!(r, EndpointRoute { ip: ip("203.0.113.5"), dev: "ppp0".into(), wan: Some("PPPoE0".into()), guard: false, parent: None });
 
         // Точка-точка: без `via`. IPv6: `-6` и `/128`. Без источника — без `from`.
         let rec = Recorder::default();
@@ -308,7 +308,7 @@ mod tests {
     }
 
     fn wan_route(s: &str) -> EndpointRoute {
-        EndpointRoute { ip: ip(s), dev: "ppp0".into(), wan: Some("PPPoE0".into()), guard: false }
+        EndpointRoute { ip: ip(s), dev: "ppp0".into(), wan: Some("PPPoE0".into()), guard: false, parent: None }
     }
 
     /// Отказ с заданным stderr — Recorder знает только stderr «recorder».
@@ -369,7 +369,7 @@ mod tests {
     async fn tunnels_b18_parent_route_with_unreachable_guard() {
         let rec = Recorder::default();
         let r = set_via_parent(&rec, ip("203.0.113.5"), "opkgtun1", &[]).await.unwrap();
-        assert_eq!(r, EndpointRoute { ip: ip("203.0.113.5"), dev: "opkgtun1".into(), wan: None, guard: true });
+        assert_eq!(r, EndpointRoute { ip: ip("203.0.113.5"), dev: "opkgtun1".into(), wan: None, guard: true, parent: None });
         assert_eq!(
             rec.lines(),
             [

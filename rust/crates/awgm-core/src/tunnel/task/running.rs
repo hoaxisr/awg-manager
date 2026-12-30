@@ -48,7 +48,7 @@ impl Task {
                 }
             }
             // B18, F806: маршрут ребёнка (у nativewg — привязка пира) — в поднявшегося родителя.
-            Event::ParentUp if !self.routed && matches!(t.wan(), WanRef::Tunnel(_)) => match self.endpoint(t).await {
+            Event::ParentUp(_) if !self.routed && ev.proves(t) => match self.endpoint(t).await {
                 Ok(ep) => self.retarget(t, map, ep, true).await,
                 Err(e) => crate::log::warn(format_args!("туннель {}: адрес endpoint: {e}", self.id)),
             },

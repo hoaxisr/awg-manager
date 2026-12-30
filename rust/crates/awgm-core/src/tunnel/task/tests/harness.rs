@@ -4,6 +4,17 @@ use super::*;
 
 pub(super) use crate::tunnel::tests::kit::*;
 pub(super) const PARENT: &str = "t-bbbbbb";
+
+/// Задача родителя подняла его.
+pub(super) fn parent_up() -> Event {
+    Event::ParentUp(PARENT.parse().unwrap())
+}
+
+/// Хук `conf` родителя.
+pub(super) fn parent_hook(up: bool) -> Event {
+    Event::Parent(PARENT.parse().unwrap(), up)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Be {
     K,
@@ -97,6 +108,13 @@ pub(super) async fn fx(be: Be, conf: &str, dev: Option<&str>, edit: impl FnOnce(
 stored!(Fx);
 
 impl Fx {
+    /// Родитель упал, и задача подняла его снова: хук подъёма ещё в пути.
+    pub(super) async fn parent_restarted(&self) {
+        self.ev(parent_hook(false));
+        self.ev(parent_up());
+        self.sync().await;
+    }
+
     pub(super) fn go(&mut self) {
         let (tx, rx) = mpsc::unbounded_channel();
         self.h = Some(spawn(self.id.clone(), self.w.clone(), self.wan.clone(), tx));

@@ -55,7 +55,7 @@ async fn tunnels_b18_child_starts_after_parent_up_without_handshake() {
     x.ev(Event::Enable);
     x.sync().await;
     assert_eq!((x.reason(), x.sent()), (Some(Reason::ParentDown), (0, 0)));
-    x.ev(Event::ParentUp);
+    x.ev(parent_up());
     x.sync().await;
     assert_child_started(&x);
     // Родитель поднят (`admin_up`), рукопожатия нет, повод — `Enable`.

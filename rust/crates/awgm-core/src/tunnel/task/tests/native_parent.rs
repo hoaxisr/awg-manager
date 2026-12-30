@@ -55,7 +55,7 @@ async fn tunnels_b18_native_child_starts_after_parent_up() {
         x.assert_awaits();
         x.on(Event::Wan(WanChange::Up("PPPoE0".into()))).await;
         x.assert_awaits();
-        x.on(Event::ParentUp).await;
+        x.on(parent_up()).await;
         assert_eq!((x.reason(), x.ups(), x.mem().active_wan), (None, vec![true], None), "{wan}");
         assert!(x.batch_text().contains(VIA), "{}", x.batch_text());
         assert!(x.notice_up(), "дети этого туннеля ждут его");
@@ -69,9 +69,9 @@ async fn tunnels_b18_native_child_starts_after_parent_up() {
 async fn tunnels_b18_native_running_rebinds_on_parent_up() {
     let mut x = kid("running", "running").await;
     x.adopted().await;
-    x.on(Event::ParentUp).await;
+    x.parent_restarted().await;
     x.parent_link(Some(7)).await;
-    x.on(Event::ParentUp).await;
+    x.parent_restarted().await;
     let peer = |f: Value| {
         let mut p = json!({"key": KEY});
         p.as_object_mut().unwrap().extend(f.as_object().unwrap().clone());
@@ -84,7 +84,7 @@ async fn tunnels_b18_native_running_rebinds_on_parent_up() {
     let mut x = fx(Be::N, "running", None, |_| {}).await;
     x.wg.set("nwg2", vec![live(OLD, true)]);
     x.adopted().await;
-    x.on(Event::ParentUp).await;
+    x.on(parent_up()).await;
     assert_eq!(x.sent(), (0, 0));
 }
 
@@ -95,7 +95,7 @@ async fn tunnels_b18_native_boot_shows_parent_down() {
     let mut x = kid("disabled", "running").await;
     x.rebooted().await;
     x.assert_awaits();
-    x.on(Event::ParentUp).await;
+    x.on(parent_up()).await;
     assert_eq!((x.reason(), x.ups()), (None, vec![]));
     assert!(x.batch_text().contains(VIA), "{}", x.batch_text());
     let mut x = kid("running", "running").await;
@@ -116,7 +116,7 @@ async fn tunnels_b18_native_edit_waits_for_parent() {
     assert!(x.t().restart_pending() && !x.t().stale());
     assert_eq!(x.mem().active_wan.as_deref(), Some("PPPoE0"));
     // Карта подъёма родителя ещё не видит: его доказывает сам повод.
-    x.on(Event::ParentUp).await;
+    x.on(parent_up()).await;
     assert_eq!((x.reason(), x.t().restart_pending(), x.mem().active_wan, x.posts().len()), (None, false, None, 2));
     assert!(x.batch_text().contains(VIA), "{}", x.batch_text());
     let mut now: Router = old;
@@ -154,20 +154,30 @@ async fn tunnels_b18_native_never_bypasses_missing_parent() {
     assert!(text.contains(&format!(r#""key":"{KEY}","no":true"#)) && text.contains(VIA), "{text}");
 }
 
-// Память пуста: привязка — на адресе из устройства, без DNS; `0.0.0.0` там — не адрес, тогда резолв.
-// Мутация: адрес ищется как у kernel → красный.
+// Старт ядра под лежащим родителем, память пуста. Поднялся — привязка на адресе из DNS, а молчит он — на том, что
+// в устройстве; `0.0.0.0` там — не адрес. Мутация: без адреса из устройства / адрес ищется как у kernel → красный.
 #[tokio::test(start_paused = true)]
 async fn tunnels_b18_native_rebinds_at_device_address() {
-    for (at, calls) in [("192.0.2.5:51820", 0), ("0.0.0.0:51820", 1)] {
+    for (at, dns, want) in [
+        ("192.0.2.5:51820", true, Some("192.0.2.9:51820")),
+        ("192.0.2.5:51820", false, Some("192.0.2.5:51820")),
+        ("0.0.0.0:51820", false, None),
+    ] {
         let mut x = fx(Be::N, "running", None, |c| c.peer.endpoint = format!("{HOST}:51820")).await;
-        x.dns(&[(HOST, Ok(vec!["192.0.2.5".parse().unwrap()]))]);
+        let answer = [(HOST, Ok(vec!["192.0.2.9".parse().unwrap()]))];
+        x.dns(if dns { &answer } else { &[] });
         x.wg.set("nwg2", vec![live(at, true)]);
-        x.under(&parent(), "running").await;
-        x.go();
-        x.on(Event::ParentUp).await;
+        x.under(&parent(), "disabled").await;
+        x.rebooted().await;
+        x.assert_awaits();
+        x.on(parent_up()).await;
+        let Some(want) = want else {
+            assert!(matches!(x.reason(), Some(Reason::Dns(_))), "{:?}", x.reason());
+            continue;
+        };
+        assert_eq!(x.reason(), None, "{at} {dns}");
         let text = x.batch_text();
-        assert!(text.contains("192.0.2.5:51820") && text.contains(VIA), "{text}");
-        assert_eq!(x.dns_calls(), calls, "{at}");
+        assert!(text.contains(want) && text.contains(VIA), "{text}");
     }
 }
 

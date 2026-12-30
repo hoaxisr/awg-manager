@@ -156,8 +156,8 @@ impl Task {
             }
             Event::Created => {}
             Event::Settle(g) => self.settle(g, t).await,
-            Event::OldParentUp(p) => self.rejoin(&p, t, true).await,
-            Event::Parent(p, true) => self.parent_raised(p, t).await,
+            Event::ParentUp(p) => self.parent_up(p, t, true).await,
+            Event::Parent(p, true) => self.parent_up(p, t, false).await,
             Event::Parent(p, false) => self.parent_fell(p, t).await,
             Event::Hook(h) if h.kind == HookKind::IfDestroyed && t.link().is_some_and(|l| l.ndms() == h.id) => {
                 self.destroyed(t, &h.id).await;
@@ -165,6 +165,9 @@ impl Task {
             ev => {
                 if let Event::Hook(h) = &ev {
                     self.conf_hook(h, t);
+                }
+                if matches!(ev, Event::Boot) {
+                    self.boot_fallen(t).await;
                 }
                 self.step(&ev, t).await;
             }

@@ -8,25 +8,6 @@ fn parent() -> TunnelId {
     PARENT.parse().unwrap()
 }
 
-impl Fx {
-    /// Посторонний туннель kernel на `OpkgTun5` с `conf`.
-    async fn other(&self, conf: &str) -> TunnelId {
-        self.iface("OpkgTun5", "other [awgm:t-cccccc]", conf);
-        self.dev("opkgtun5", "amneziawg");
-        self.w.ndms.ifaces().mark_dirty();
-        let other: TunnelId = "t-cccccc".parse().unwrap();
-        let (o, l) = (other.clone(), Link::from_system(Backend::Kernel, "OpkgTun5".into(), "opkgtun5".into()));
-        self.owned(move |d, _| enrol(d, &o, sample("other"), Some(l))).await;
-        other
-    }
-
-    /// Вид устройства родителя.
-    fn parent_dev(&self, kind: &str) {
-        std::fs::remove_dir_all(self.w.sysfs.join("opkgtun4")).unwrap();
-        self.dev("opkgtun4", kind);
-    }
-}
-
 /// Работающий kernel под поднятым родителем.
 async fn running() -> Fx {
     let mut x = child_with(&parent(), "running", "running", Some("amneziawg")).await;
@@ -181,18 +162,17 @@ async fn tunnels_b18_rejoin_keeps_waiting_edit() {
     assert_eq!((x.posts().len(), x.reason()), (1, Some(Reason::ParentDown)));
 
     // Карта подъёма ещё не видит: его доказала задача родителя.
-    let up = || Event::OldParentUp(parent());
     x.iface("Wireguard4", "par [awgm:t-bbbbbb]", "disabled");
     x.w.ndms.ifaces().mark_dirty();
-    x.on(up()).await;
+    x.parent_restarted().await;
     assert_eq!(x.posts().len(), 2);
     x.f.clear();
     x.owned(|d, id| record::set_stale(d, id, true)).await;
-    x.on(up()).await;
+    x.parent_restarted().await;
     x.owned(|d, id| record::set_stale(d, id, false)).await;
     x.conf("disabled");
     x.w.ndms.ifaces().mark_dirty();
-    x.on(up()).await;
+    x.parent_restarted().await;
     x.conf("running");
     x.w.ndms.ifaces().mark_dirty();
     x.owned(|d, id| {
@@ -200,7 +180,7 @@ async fn tunnels_b18_rejoin_keeps_waiting_edit() {
         record::set_working(d, id, Some(now))
     })
     .await;
-    x.on(up()).await;
+    x.parent_restarted().await;
     assert_eq!(x.posts(), Vec::<Value>::new());
 }
 
@@ -211,9 +191,10 @@ async fn tunnels_b18_rejoin_keeps_waiting_edit() {
 async fn tunnels_b18_rejoin_only_through_acting_raised_parent() {
     let mut x = running().await;
     let other = x.other("disabled").await;
-    x.on(Event::OldParentUp(other.clone())).await;
+    x.on(Event::Parent(other.clone(), false)).await;
+    x.on(Event::ParentUp(other.clone())).await;
     assert_eq!(x.sent(), (0, 0));
-    let hook = |up| Event::Parent(parent(), up);
+    let hook = parent_hook;
     x.on(hook(false)).await;
     x.on(hook(true)).await;
     x.edit(via(&other)).await;

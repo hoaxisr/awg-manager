@@ -171,7 +171,7 @@ async fn conflict(x: &Fx, on: bool) {
         if d.tunnels.get(&other).is_none() {
             record::create(d, other.clone(), sample("other"), None, 1)?;
         }
-        let r = on.then(|| EndpointRoute { ip: "192.0.2.1".parse().unwrap(), dev: "eth9".into(), wan: None, guard: false });
+        let r = on.then(|| EndpointRoute { ip: "192.0.2.1".parse().unwrap(), dev: "eth9".into(), wan: None, guard: false, parent: None });
         record::set_endpoint_route(d, &other, r)
     })
     .await;
@@ -209,7 +209,7 @@ async fn tunnels_i4_retarget_clears_only_path_reasons() {
     x.sync().await;
     assert!(matches!(x.reason(), Some(Reason::Kernel(_))), "{:?}", x.reason());
     conflict(&x, false).await;
-    x.ev(Event::ParentUp);
+    x.ev(parent_up());
     x.sync().await;
     assert_eq!(x.reason(), None, "{:?}", x.lines());
     // Отказ записи (правка имени отвергнута) перенацеливание не снимает.
@@ -217,7 +217,7 @@ async fn tunnels_i4_retarget_clears_only_path_reasons() {
     x.edit(x.rename()).await;
     assert!(matches!(x.reason(), Some(Reason::Rejected(_))), "{:?}", x.reason());
     let lines = x.lines().len();
-    x.ev(Event::ParentUp);
+    x.ev(parent_up());
     x.sync().await;
     assert!(has(&x.lines()[lines..], "set opkgtun3 peer"), "{:?}", x.lines());
     assert!(matches!(x.reason(), Some(Reason::Rejected(_))), "{:?}", x.reason());

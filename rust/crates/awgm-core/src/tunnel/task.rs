@@ -72,9 +72,8 @@ pub(in crate::tunnel) enum Event {
     /// Хук любого интерфейса; шлётся только задачам с причиной `Dns`/`Ndms`.
     World,
     Wan(WanChange),
-    ParentUp,
-    /// Поднялся родитель, через которого туннель ещё идёт, пока правка ждёт нового.
-    OldParentUp(TunnelId),
+    /// Задача родителя его подняла; хук об этом мог ещё не прийти.
+    ParentUp(TunnelId),
     /// Хук `conf` родителя, записанного или действующего: поднят он или нет.
     Parent(TunnelId, bool),
     KmodLoaded,
@@ -90,6 +89,13 @@ pub(in crate::tunnel) enum Event {
     /// Тестовая точка синхронизации: ответ — все события до неё разобраны.
     #[cfg(test)]
     Probe(oneshot::Sender<()>),
+}
+
+impl Event {
+    /// Подъём родителя, записанного у `t`, доказан поводом: карта могла его ещё не видеть.
+    fn proves(&self, t: &Tunnel) -> bool {
+        matches!((self, t.wan()), (Event::ParentUp(p), WanRef::Tunnel(w)) if p == w)
+    }
 }
 
 /// Уведомление супервизору.
@@ -266,7 +272,7 @@ struct Task {
     unseen: Option<u64>,
     /// nativewg: запись, применённая последней (правкой, возвратом, целиком или импортом), — от неё считается следующая правка.
     applied: Option<Tunnel>,
-    /// Родители, упавшие и ещё не поднявшиеся, по хукам.
+    /// Родители, упавшие по хуку или лежавшие на старте ядра: поднимутся — путь через них ставится заново.
     fallen: BTreeSet<TunnelId>,
 }
 
@@ -309,6 +315,7 @@ mod tests {
     mod bare_peer;
     mod native_parent;
     mod parent_hook;
+    mod parent_order;
     mod reapply;
     mod swap;
     mod swap_restart;
