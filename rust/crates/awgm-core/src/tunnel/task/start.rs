@@ -34,10 +34,17 @@ impl Task {
                     Ok(ep) => ep,
                     Err(r) => return self.set_reason(Some(r)),
                 };
-                let r = native::retarget(&self.w, &self.id, ep, via.as_deref()).await;
+                if t.relay_port().is_some() && !self.reroute(t, map).await {
+                    return;
+                }
+                let r = if self.spares_peer(t, map) {
+                    Report { result: Ok(()), sent: Sent::default() }
+                } else {
+                    native::retarget(&self.w, &self.id, ep, via.as_deref()).await
+                };
                 Report { result: r.result.map(|()| Started::Up(Some(ep))), sent: r.sent }
             }
-            Backend::NativeWg => native::start(&self.w, &self.id, via.as_deref(), &mut self.applied).await,
+            Backend::NativeWg => native::start(&self.w, &self.id, via.as_deref(), tg.wan(), &mut self.applied).await,
         };
         if matches!(report.result, Ok(Started::Up(_))) {
             self.bound = via;
@@ -51,14 +58,14 @@ impl Task {
         self.address_taken(t, map).map_or(Ok(tg), Err)
     }
 
-    /// WAN (B27) или родитель туннеля; у kernel — и имя ядра WAN в момент действия (Q12).
+    /// WAN (B27) или родитель туннеля; где маршрут до сервера ставим мы — и имя ядра WAN в момент действия (Q12).
     pub(super) fn target(&self, t: &Tunnel, map: &BTreeMap<String, Iface>) -> Result<Target, Reason> {
         let picked = self.wan.lock().unwrap_or_else(PoisonError::into_inner).pick(t.wan());
         match picked {
             Ok(id) => {
                 let dev = match t.backend() {
-                    Backend::NativeWg => None,
-                    Backend::Kernel => {
+                    Backend::NativeWg if t.relay_port().is_none() => None,
+                    _ => {
                         let iface = map.get(&id);
                         let name = iface.and_then(|i| self.w.ndms.ifaces().kernel_name(i)).ok_or(Reason::WanDown)?;
                         Some((name, iface.and_then(|i| i.address.parse::<IpAddr>().ok())))

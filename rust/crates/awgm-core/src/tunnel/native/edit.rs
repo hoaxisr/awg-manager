@@ -2,6 +2,7 @@
 
 use awgm_proto::asc;
 use super::*;
+use super::record::AwgPeer;
 
 /// Которая это отправка правки.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -23,7 +24,14 @@ pub(super) async fn edit_steps(
 ) -> Result<Option<SocketAddr>, Reason> {
     let w = op.w;
     let (i, oi) = (t.interface(), old.interface());
-    let peer_changed = t.peer() != old.peer();
+    let moved = server_changed(t, old);
+    // Сервер за реле NDMS не видит (B47).
+    let peer_changed = moved || AwgPeer { endpoint: old.peer().endpoint.clone(), ..t.peer().clone() } != *old.peer();
+    // Но без адреса правка не встаёт и здесь (R092): прежний сервер остаётся, пока новый не узнан.
+    let unrouted = old.relay_port().is_none() || t.peer().endpoint != old.peer().endpoint;
+    if pass != Pass::Back && t.relay_port().is_some() && unrouted {
+        relay::server_ip(w, t).await?;
+    }
     if t.name() == old.name() && i == oi && !peer_changed && t.wan() == old.wan() {
         return Ok(None);
     }
@@ -36,7 +44,6 @@ pub(super) async fn edit_steps(
     // WAN он известен: DNS правку не держит (R2). Лежащей записи смена WAN — одна привязка: сеанса у неё нет,
     // а включить её могут и в веб-морде, без нашего старта (B18).
     let running = own.iface().conf == "running";
-    let moved = server_changed(t, old);
     let renewed = moved || (running && t.wan() != old.wan());
     let rebound = !renewed && t.wan() != old.wan();
     let via = if renewed || rebound { via_of(&w.store.get(), t)? } else { None };
@@ -225,8 +232,7 @@ impl Dns {
 /// причине: данные приходят к серверу другим путём, на узел WARP без нашего сеанса (стенд: тоже
 /// 16 с). Перенацеливание (`retarget`: WAN переключил сам NDMS, DDNS) сеанс сохраняет.
 fn server_changed(t: &Tunnel, old: &Tunnel) -> bool {
-    let (p, op) = (t.peer(), old.peer());
-    p.public_key != op.public_key || p.endpoint != op.endpoint
+    t.peer().public_key != old.peer().public_key || t.peer_endpoint() != old.peer_endpoint()
 }
 
 /// Пир целиком: новый (`peer::renew`) или правка прежнего.

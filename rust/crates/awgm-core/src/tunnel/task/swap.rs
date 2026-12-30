@@ -73,6 +73,7 @@ impl Task {
                 if self.refusal.take().is_some() {
                     self.set_reason(None);
                 }
+                self.relay_edited(t).await;
                 return Some(true);
             }
             Err(Reason::RemovedExternally) => return None,
@@ -114,7 +115,7 @@ impl Task {
     /// ключом могла уже поставить ему адрес нового сервера.
     async fn old_endpoint(&self, from: &Tunnel, t: &Tunnel) -> Option<SocketAddr> {
         let (p, now) = (from.peer(), t.peer());
-        if t.stale() && p.public_key == now.public_key && p.endpoint != now.endpoint {
+        if t.stale() && p.public_key == now.public_key && from.peer_endpoint() != t.peer_endpoint() {
             return self.remembered_endpoint(from);
         }
         self.known_endpoint(from).await

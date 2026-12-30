@@ -98,7 +98,8 @@ impl Task {
             };
         // События поднятого (задача 14); хук — только страж endpoint nativewg вне своего окна.
         let watch = match ev {
-            Event::Wan(WanChange::Down(_)) | Event::ParentUp(_) => kernel,
+            Event::Wan(WanChange::Down(_)) => kernel || t.relay_port().is_some(),
+            Event::ParentUp(_) => kernel,
             Event::Wan(_) => true,
             Event::Hook(h) => !kernel && !self.busy() && t.link().is_some_and(|l| l.ndms() == h.id),
             _ => false,
