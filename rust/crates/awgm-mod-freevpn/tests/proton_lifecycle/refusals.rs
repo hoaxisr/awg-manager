@@ -6,7 +6,7 @@ use awgm_proto::fetch::{CERT_WRONG_HOST, TLS_BROKEN, exit as fetch_exit};
 use super::*;
 
 // B84: отказ называет Proton, а подмену DNS — отдельным кодом с советом. Мутации: вернуть общие коды;
-// не искать `TLS_BROKEN` или `CERT_WRONG_HOST` → красный.
+// не искать `TLS_BROKEN` или `CERT_WRONG_HOST`; через туннель советовать то же → красный.
 #[tokio::test]
 async fn proton_refusals_name_proton() {
     let refused = FakeReply::refused;
@@ -24,7 +24,14 @@ async fn proton_refusals_name_proton() {
         assert_eq!((s, v["code"].as_str()), (status, Some(code)), "{case}: {v}");
         let text = v["message"].as_str().unwrap();
         assert!(text.contains("Proton") && !text.contains("Cloudflare"), "{case}: {text}");
-        assert_eq!(text.contains("войдите через туннель"), code == "freevpn.proton_spoofed", "{case}: {text}");
+        let spoofed = code == "freevpn.proton_spoofed";
+        assert_eq!(text.contains("войдите через туннель"), spoofed, "{case}: {text}");
+        let route = json!({"ifname": "nwg3", "dns": ["1.1.1.1"]});
+        let (s, v) = h.post("/api/m/freevpn/proton/connect", &route).await;
+        assert_eq!((s, v["code"].as_str()), (status, Some(code)), "{case}: {v}");
+        let text = v["message"].as_str().unwrap();
+        assert!(!text.contains("войдите через туннель"), "{case}: {text}");
+        assert_eq!(text.contains("и через выбранный туннель, выберите другой"), spoofed, "{case}: {text}");
         assert_eq!(m.stop().await, exit::OK);
     }
 }
