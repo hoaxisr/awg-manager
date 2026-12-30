@@ -2,16 +2,100 @@
 
 > [Russian](README.md)
 
-> A web interface for managing AmneziaWG VPN tunnels on Keenetic routers.
-Experimental support for Sing-box has been added (vless tcp, hysteria, trojan, etc.)
+> A web panel for AmneziaWG and WireGuard tunnels on Keenetic routers with Entware.
 
-> **Disclaimer:** AWG Manager is an independent open-source project, not affiliated with [Amnezia.org](https://amnezia.org) or [SagerNet](https://github.com/SagerNet/sing-box) (Sing-box), and is not an official product of either. The program is in a state of perpetual BETA.
+> **Disclaimer:** AWG Manager is an independent open-source project, not affiliated with [Amnezia.org](https://amnezia.org), Keenetic or [SagerNet](https://github.com/SagerNet/sing-box) (Sing-box), and is not an official product of any of them. The program is in a state of perpetual BETA.
 
-![awgm-showcase](https://raw.githubusercontent.com/hoaxisr/awg-manager/develop/scripts/dev/awgm-showcase.webp)
+There are two versions now:
+
+- **3.0 is a beta.** Rewritten in Rust: a small core and components you install if you want them. A new panel in the style of the router's web interface.
+- **2.22.x is the stable version.** It still gets fixes. [How to install it](#stable-version-222x).
 
 ---
 
-## Features
+## 3.0 is not an upgrade of 2.x
+
+It is a different package: `awgm`, not `awg-manager`. The two cannot be installed together, and no settings are carried over from 2.x: you set everything up again.
+
+> **Do you run your own WireGuard/AmneziaWG server on the router, created in AWG Manager? Do not switch yet.** The first beta has no server; it comes in beta 2. Removing 2.x erases the server and the client keys: your clients lose their connection, and later every one of them needs a new file.
+
+Removing `awg-manager` erases what it created: tunnels, the WireGuard/AmneziaWG server with its clients, DNS routes, device routes, access policies, sing-box proxies.
+
+## What 3.0 has
+
+- AmneziaWG and WireGuard tunnels: import of `.conf` files and `vpn://` links, connection check, traffic graph, speed test.
+- Tunnels created in Keenetic itself.
+- “Overview”, “Traffic monitor”, “Internet access”, “Log”, “Diagnostics”.
+- Optional components: “Routing (FIRC)” or “Routing (shoes)” with proxies from subscriptions and links, “Free VPN” (Cloudflare WARP), “Terminal”.
+
+What is still missing and what does not work yet is listed in [CHANGELOG.md](CHANGELOG.md) (in Russian).
+
+## Requirements
+
+- A Keenetic router with KeeneticOS **5.0 or newer** and Entware. 4.x is not supported.
+- Architecture `mipsel-3.4`, `mips-3.4` or `aarch64-3.10`. The beta has not been tested on mips and aarch64.
+- The **WireGuard VPN** firmware component.
+- Tunnels of the kernel module kind are not available on every model and firmware.
+
+## Installing the beta
+
+1. If 2.x is installed, download the `.conf` of every tunnel (and of the server clients, if you have a server): removal erases them. Save your domain and address lists, subscription links and a settings backup.
+2. Connect to the router over SSH from your home network. The panel terminal will not do.
+3. Remove 2.x:
+
+```sh
+opkg remove awgmautolist   # if installed
+opkg remove awg-manager    # if installed
+```
+
+4. Install the beta:
+
+```sh
+opkg update
+wget -qO- http://repo.hoaxisr.ru/beta/install.sh | sh
+```
+
+5. Open `http://<router address>:2222` (usually `http://192.168.1.1:2222`). `/opt/etc/init.d/S99awgm status` also shows the panel address.
+6. Sign in: “Router” takes the router administrator's login and password, “Entware” takes an Entware account. If the Entware password is still the default one, change it first with `passwd`.
+7. “Tunnels” → “Add tunnel”. Components are under “Updates and components”, button “Change the set of components”.
+
+By default the panel is open only on the home network.
+
+## Updating and removing 3.0
+
+Update the beta (not possible from the panel yet):
+
+```sh
+opkg update
+opkg upgrade awgm
+```
+
+Remove:
+
+```sh
+opkg remove awgm
+```
+
+Settings stay in `/opt/etc/awgm`, and the panel picks them up if you install it again. To erase everything:
+
+```sh
+rm -rf /opt/etc/awgm
+rm -f /opt/etc/opkg/awgm.conf
+```
+
+## Third-party components
+
+You can build your own feature as a separate component and keep it in your own repository. It installs from an `https://` link to an archive or from a `.tar.zst` file. AWG Manager does not check such components, and they run with full rights on the router. See [rust/MODULES.md](rust/MODULES.md) and [CONTRIBUTING.md](CONTRIBUTING.md) (in Russian).
+
+---
+
+## Stable version 2.22.x
+
+This is what 2.22.x looks like:
+
+![awgm-showcase](https://raw.githubusercontent.com/hoaxisr/awg-manager/develop/scripts/dev/awgm-showcase.webp)
+
+### Features
 
 - Manage AmneziaWG/Sing-box tunnels from a browser
 - Add, remove, and monitor peers
@@ -22,15 +106,13 @@ Experimental support for Sing-box has been added (vless tcp, hysteria, trojan, e
 - Real-time connection status view
 - Works on Keenetic routers with Entware (OPKG)
 
----
-
-## Requirements
+### Requirements
 
 - A Keenetic router with Entware support and the WireGuard component installed
 
----
+### Installation
 
-## Installation (stable version)
+If 3.0 is installed, remove it first: `opkg remove awgm`.
 
 curl is not required — the installation uses the built-in busybox wget (useful on devices with little internal storage):
 
@@ -47,9 +129,7 @@ curl -sL https://raw.githubusercontent.com/hoaxisr/awg-manager/develop/scripts/i
 
 After installation, the web interface is available at the router's address, usually on port 2222.
 
----
-
-## Uninstallation
+### Uninstallation
 
 ```sh
 opkg remove --force-removal-of-dependent-packages awg-manager
@@ -60,9 +140,7 @@ The `--force-removal-of-dependent-packages` flag also removes packages that depe
 
 `awg-manager.pre-restore-*` are copies of the data directory left behind by restoring from a backup in versions before 2.19.10.
 
----
-
-## MCP server (access for AI agents)
+### MCP server (access for AI agents, 2.22.x only)
 
 awg-manager can expose its functions to AI agents (Claude Code, Cursor, Claude Desktop) over the MCP protocol.
 
@@ -82,10 +160,10 @@ Before issuing a key, keep in mind:
 
 ## About the project
 
-AWG Manager was created as an independent tool for managing AmneziaWG/Sing-box tunnels directly on the router, without the CLI.
+AWG Manager was created as an independent tool for managing AmneziaWG/WireGuard tunnels directly on the router, without the CLI.
 
 The project is **not affiliated with Amnezia.org**, and is not developed or supported by the Amnezia team. AmneziaWG is used as a transport protocol.
-The project is **not affiliated with SagerNet**, and is not developed or supported by the SagerNet team. Sing-box is used as a transport protocol.
+The project is **not affiliated with SagerNet**, and is not developed or supported by the SagerNet team. Sing-box is used as a transport protocol in 2.22.x; 3.0 does not have it.
 
 ---
 
@@ -121,4 +199,4 @@ Another way to manage an AmneziaWG server - https://github.com/pumbaX/awg-multi-
 
 Docker image of an AmneziaWG server - https://github.com/AYastrebov/docker-amneziawg
 
-Project documentation - https://awgm.hoaxisr.ru/install/
+Project documentation (covers 2.22.x only for now, in Russian) - https://awgm.hoaxisr.ru/install/
