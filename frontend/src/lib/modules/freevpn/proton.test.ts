@@ -137,6 +137,12 @@ describe('keyNotice', () => {
 		);
 	});
 
+	it('a move that waits for the server list asks for a tunnel too; one on its way does not', () => {
+		const move = (codes = {}) => notice({ oldKeys: true }, { protonErrorCause: 'freevpn.proton_spoofed', ...codes })?.detour;
+		expect(move({ protonMoveErrorCode: 'freevpn.proton_servers_empty' })).toBe(true);
+		expect(move()).toBe(false);
+	});
+
 	it('without a session there is nothing to refresh with', () => {
 		expect(notice({ servers: [] })?.fix).toBe('refresh');
 		expect(notice({ servers: [], hasSession: false })?.fix).toBeNull();
