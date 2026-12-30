@@ -47,6 +47,9 @@ pub struct Manifest {
     /// Модуль отвечает на `DIAGNOSTICS_PATH`: его раздел входит в отчёт диагностики.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub diagnostics: bool,
+    /// Модуль понимает `bin release`: ядро зовёт его после конца без перезапуска (§4).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub release: bool,
     pub schema: u32,
 }
 

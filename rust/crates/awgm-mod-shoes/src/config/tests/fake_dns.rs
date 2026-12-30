@@ -22,7 +22,7 @@ fn b16_fake_dns_covers_only_diverted_names() {
         "- rule_source_group: awgm-fake\n  rules:\n    - {domain: [\"awgm-fake.invalid\"]}\n\n"
     ));
     assert!(yaml.contains(
-        "    fake_ip:\n      ipv4_range: \"198.18.0.0/15\"\n      state_file: \"/run/x/fake-ip.json\"\n      max_entries: 65536\n      missing_family: nodata\n      https_records: suppress\n      only_rule_source_group: awgm-fake\n"
+        "  fake_ip:\n    ipv4_range: \"198.18.0.0/15\"\n    state_file: \"/run/x/fake-ip.json\"\n    max_entries: 65536\n    missing_family: nodata\n    https_records: suppress\n    only_rule_source_group: awgm-fake\n"
     ));
 
     config.rules[0].target = Target::Block;
@@ -58,7 +58,7 @@ fn b16_fake_dns_entries_fit_the_pool() {
     ] {
         let yaml = with(range).expect("renders");
         assert!(
-            yaml.contains(&format!("      max_entries: {entries}\n")),
+            yaml.contains(&format!("    max_entries: {entries}\n")),
             "{yaml}"
         );
     }
