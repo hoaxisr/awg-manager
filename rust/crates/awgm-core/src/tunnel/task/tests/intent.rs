@@ -203,7 +203,7 @@ async fn tunnels_external_down_clears_reason_no_commands() {
     let other: TunnelId = PARENT.parse().unwrap();
     x.owned(move |d, _| {
         record::create(d, other.clone(), sample("other"), None, 1)?;
-        let r = EndpointRoute { ip: "192.0.2.1".parse().unwrap(), dev: "eth9".into(), wan: None, guard: false };
+        let r = EndpointRoute { ip: "192.0.2.1".parse().unwrap(), dev: "eth9".into(), wan: None, guard: false, parent: None };
         record::set_endpoint_route(d, &other, Some(r))
     })
     .await;

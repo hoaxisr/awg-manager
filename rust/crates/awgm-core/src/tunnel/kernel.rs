@@ -28,11 +28,14 @@ use crate::sys::netdev::{self, DevKind};
 
 mod create;
 mod bring_up;
+mod path;
 mod teardown;
 
 pub(super) use bring_up::drop_dns;
 pub use teardown::forget_link;
 pub(super) use teardown::{drop_iface, has_v6, leave, remove_labelled, remove_stray, v4};
+pub(super) use path::free as path_free;
+
 use create::start_steps;
 use teardown::remove_steps;
 use teardown::renew_port_steps;
@@ -61,6 +64,13 @@ pub struct WanDev<'a> {
     pub src: Option<IpAddr>,
 }
 
+/// Родитель (B18): чей интерфейс — помнится в маршруте, устройство бывает пересоздано под другим именем.
+#[derive(Debug, Clone, Copy)]
+pub struct ParentDev<'a> {
+    pub id: &'a TunnelId,
+    pub dev: &'a str,
+}
+
 /// Старт (B8). Запись туннеля читается здесь же (`w.store.get()`). Ни `WAN`, ни родителя —
 /// отказ `WanDown` до любой команды. `ep` — уже разрешённый адрес с именем, чей он:
 /// имя в записи успели сменить — резолв здесь, как и без него.
@@ -72,12 +82,12 @@ pub async fn start(
     w: &World,
     id: &TunnelId,
     wan: Option<WanDev<'_>>,
-    parent_dev: Option<&str>,
+    parent: Option<ParentDev<'_>>,
     ep: Option<(&str, SocketAddr)>,
     mode: StartMode,
 ) -> Report<Started> {
     let mut op = Op::new(w, id);
-    let r = start_steps(&mut op, wan, parent_dev, ep, mode).await;
+    let r = start_steps(&mut op, wan, parent, ep, mode).await;
     op.report(r)
 }
 
@@ -103,10 +113,10 @@ pub async fn retarget(
     id: &TunnelId,
     endpoint: SocketAddr,
     wan: Option<WanDev<'_>>,
-    parent_dev: Option<&str>,
+    parent: Option<ParentDev<'_>>,
 ) -> Report<()> {
     let mut op = Op::new(w, id);
-    let r = retarget_steps(&mut op, endpoint, wan, parent_dev).await;
+    let r = retarget_steps(&mut op, endpoint, wan, parent).await;
     op.report(r)
 }
 
@@ -207,10 +217,6 @@ pub(super) fn kernel(e: ExecError) -> Reason {
     Reason::Kernel(e.to_string())
 }
 
-fn no_route(e: RouteError) -> Reason {
-    Reason::Kernel(format!("нет маршрута до endpoint: {e}"))
-}
-
 pub(super) fn tunnel<'d>(d: &'d CoreData, id: &TunnelId) -> Result<&'d Tunnel, Reason> {
     d.tunnels.get(id).ok_or_else(|| Reason::Kernel(RecordError::NotFound(id.clone()).to_string()))
 }
@@ -239,6 +245,7 @@ mod tests {
     mod bring_up;
     mod remove;
     mod resume;
+    mod parent;
     mod flight;
 
     use harness::*;

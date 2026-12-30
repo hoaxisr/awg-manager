@@ -4,7 +4,7 @@
 //! его таймер — проба `Settle`, она команд не шлёт. Второй и последний — период проверки
 //! туннеля (pingcheck B5): пробу ведёт отдельная задача, счёт — здесь.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::net::{IpAddr, SocketAddr};
 use std::ops::ControlFlow;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -19,7 +19,7 @@ use tokio::time::Instant;
 use super::check::Checker;
 use super::check_words::tell;
 use super::checks::{LogEntry, shown};
-use super::kernel::{self, StartMode, Started, WanDev};
+use super::kernel::{self, ParentDev, StartMode, Started, WanDev};
 use super::link;
 use super::native;
 use super::observe::{Mem, admin_up};
@@ -53,6 +53,10 @@ mod external;
 mod retry;
 mod reapply;
 mod swap;
+mod parent;
+mod orphan;
+
+use orphan::listed;
 
 /// Своё окно: после шага, пославшего хоть одну команду, хуки и `World` повтором не служат —
 /// собственные команды не запускают повтор самих себя (Review Focus 10).
@@ -71,7 +75,12 @@ pub(in crate::tunnel) enum Event {
     /// Хук любого интерфейса; шлётся только задачам с причиной `Dns`/`Ndms`.
     World,
     Wan(WanChange),
-    ParentUp,
+    /// Задача родителя его подняла; хук об этом мог ещё не прийти.
+    ParentUp(TunnelId),
+    /// Хук `conf` родителя, записанного или действующего: поднят он или нет. Только kernel.
+    Parent(TunnelId, bool),
+    /// Запись родителя снесли мимо нас. Только nativewg.
+    ParentLost(TunnelId),
     KmodLoaded,
     /// Остановить, намерение не менять.
     Suspend(oneshot::Sender<Result<(), Reason>>),
@@ -79,6 +88,8 @@ pub(in crate::tunnel) enum Event {
     Settle(u64),
     /// Внеочередная проба туннеля (pingcheck B20).
     CheckNow,
+    /// Другой туннель снял свой маршрут до сервера: адрес, может быть, свободен.
+    RouteFreed,
     /// Стоп и старт включённого; намерение прежнее.
     Restart,
     Delete(oneshot::Sender<Result<(), Reason>>),
@@ -89,7 +100,10 @@ pub(in crate::tunnel) enum Event {
 
 /// Уведомление супервизору.
 pub(in crate::tunnel) enum Notice {
+    /// Туннель поднят: он сам или, в конце своего окна, сверка со списком.
     Up(TunnelId),
+    /// Туннель снял свой маршрут до сервера.
+    RouteFreed(TunnelId),
     /// Наблюдаемое туннеля могло смениться (П2): память задачи изменилась, задача начала
     /// работу из простоя или очередь опустела после разбора — `tunnel.changed`.
     Changed(TunnelId),
@@ -209,6 +223,8 @@ pub(in crate::tunnel) fn spawn(
         routed: false,
         unseen: None,
         applied: None,
+        fallen: BTreeSet::new(),
+        bound: None,
     };
     let abort = tokio::spawn(task.run(rx)).abort_handle();
     TaskHandle { events, load, mem, abort }
@@ -255,11 +271,16 @@ struct Task {
     restarting: bool,
     /// Этот шаг маршрут уже переставлял, удачно или нет: попытка — одна на повод.
     routed: bool,
+    /// К какому интерфейсу NDMS привязан пир nativewg, удачной последней привязкой; старт ядра верит роутеру.
+    /// `None` — неизвестно либо привязку стёр снос. Остановка не меняет: погашенного включат и в веб-морде.
+    bound: Option<String>,
     /// Старт ядра застал запись поднятой, а пира в устройстве не видно: его смотрит хук (`bare`), пока
     /// намерение — этой ревизии.
     unseen: Option<u64>,
     /// nativewg: запись, применённая последней (правкой, возвратом, целиком или импортом), — от неё считается следующая правка.
     applied: Option<Tunnel>,
+    /// Родители, упавшие по хуку или лежавшие на старте ядра: поднимутся — путь через них ставится заново.
+    fallen: BTreeSet<TunnelId>,
 }
 
 /// Поколение пробы и её итог.
@@ -286,7 +307,7 @@ impl Drop for Prober {
 struct Target {
     wan_id: Option<String>,
     dev: Option<(String, Option<IpAddr>)>,
-    parent: Option<String>,
+    parent: Option<(TunnelId, String)>,
 }
 
 impl Target {
@@ -294,11 +315,23 @@ impl Target {
         let (id, (dev, src)) = (self.wan_id.as_deref()?, self.dev.as_ref()?);
         Some(WanDev { id, dev, src: *src })
     }
+
+    fn parent(&self) -> Option<ParentDev<'_>> {
+        self.parent.as_ref().map(|(id, dev)| ParentDev { id, dev })
+    }
 }
 
 #[cfg(test)]
 mod tests {
     mod bare_peer;
+    mod native_parent;
+    mod orphan;
+    mod rebound;
+    mod bound;
+    mod parent_hook;
+    mod lying;
+    mod parent_map;
+    mod parent_order;
     mod reapply;
     mod swap;
     mod swap_restart;
@@ -337,6 +370,5 @@ mod tests {
     use crate::tunnel::route::FakeResolve;
     use crate::tunnel::window::CONF_SETTLE;
     use serde_json::{Value, json};
-    use std::collections::BTreeSet;
     use std::sync::atomic::AtomicUsize;
 }

@@ -14,13 +14,17 @@ impl Reason {
             // `KmodLoaded` — отказ `Suspend` без ответа NDMS: перезагрузки модуля не было,
             // а остановка могла пройти наполовину; поднять обратно (финальное ревью).
             Reason::Ndms(_) | Reason::NdmsSilent => {
-                outside || matches!(ev, E::Wan(_) | E::Boot | E::Enable | E::Disable | E::Edited(_) | E::KmodLoaded)
+                outside || matches!(ev, E::Wan(_) | E::ParentUp(_) | E::Boot | E::Enable | E::Disable | E::Edited(_) | E::KmodLoaded)
             }
             // Р28: отказ на те же данные детерминирован, по хукам не повторяется.
             Reason::Rejected(_) => matches!(ev, E::Enable | E::Disable | E::Edited(_)),
             Reason::WanDown => matches!(ev, E::Wan(WanChange::Up(_)) | E::Boot | E::Edited(_)),
-            Reason::ParentDown => matches!(ev, E::ParentUp | E::Edited(_)),
-            Reason::Kernel(_) => matches!(ev, E::Wan(_) | E::Enable | E::Disable | E::Edited(_)),
+            Reason::ParentDown => matches!(ev, E::ParentUp(_) | E::Edited(_)),
+            // `World`: метку родителю вернули — список перечитан, хука об описании нет.
+            Reason::ParentGone => matches!(ev, E::World | E::ParentUp(_) | E::Enable | E::Edited(_)),
+            // `ParentUp`: путь в родителя не встал — ребёнок kernel не поднят (B18). `RouteFreed`: маршрут до
+            // сервера держал другой туннель.
+            Reason::Kernel(_) => matches!(ev, E::Wan(_) | E::ParentUp(_) | E::RouteFreed | E::Enable | E::Disable | E::Edited(_)),
             Reason::AddressConflict(_) | Reason::Foreign(_) | Reason::RemovedExternally | Reason::Unsupported(_) => {
                 matches!(ev, E::Enable | E::Edited(_))
             }

@@ -85,7 +85,12 @@ impl Task {
             }
             let Some(t) = self.w.store.get().tunnels.get(&self.id).cloned() else { return };
             let counted = counted(&ev);
+            let risen = Self::rises(&ev, &t);
             let flow = self.handle(ev, &t).await;
+            if counted && flow.is_continue() {
+                self.keep_parent(risen).await;
+            }
+            self.route_freed(&t);
             let drained = counted && self.load.leave();
             if flow.is_break() {
                 return;
@@ -141,6 +146,11 @@ impl Task {
             // Выключили раньше, чем дошла очередь: поднятый не нами не роняем (Р5).
             Event::Restart if !t.enabled() => {}
             Event::Restart => {
+                // Подняться не с чем — работающего не гасим.
+                if let Err(r) = self.restartable(t).await {
+                    self.set_reason(Some(r));
+                    return ControlFlow::Continue(());
+                }
                 let r = self.stop(t).await;
                 self.restarting |= r.sent.updown == Some(false);
                 self.step_failed(r.result.err(), r.sent);
@@ -156,6 +166,9 @@ impl Task {
             }
             Event::Created => {}
             Event::Settle(g) => self.settle(g, t).await,
+            Event::ParentUp(p) | Event::Parent(p, true) if t.backend() == Backend::Kernel => drop(self.parent_up(p, t).await),
+            Event::Parent(p, false) => self.parent_fell(p, t).await,
+            Event::ParentLost(p) => self.parent_lost(&p, t).await,
             Event::Hook(h) if h.kind == HookKind::IfDestroyed && t.link().is_some_and(|l| l.ndms() == h.id) => {
                 self.destroyed(t, &h.id).await;
             }
@@ -163,7 +176,31 @@ impl Task {
                 if let Event::Hook(h) = &ev {
                     self.conf_hook(h, t);
                 }
-                self.step(&ev, t).await;
+                if matches!(ev, Event::Boot) {
+                    match t.backend() {
+                        Backend::Kernel => self.boot_fallen(t).await,
+                        Backend::NativeWg => self.trust_binding(t),
+                    }
+                }
+                // NDMS промолчал — шаг по старой карте сменил бы `Ndms` причиной без повтора по хукам; привязка не
+                // встала — «Включить» не пробует её второй раз. Правку не пропускаем.
+                if self.asks_parent(&ev)
+                    && self.orphaned(t).await
+                    && (matches!(ev, Event::Boot | Event::World | Event::Hook(_)) || !(self.mem.borrow().reason == Some(Reason::ParentGone) || matches!(ev, Event::Edited(_))))
+                {
+                    return ControlFlow::Continue(());
+                }
+                // Попытка на хук — одна.
+                if self.reread(&ev).await && matches!(ev, Event::World | Event::Hook(_)) {
+                    return ControlFlow::Continue(());
+                }
+                // Подъём мог поставить и ждущую правку.
+                let Some(t) = self.w.store.get().tunnels.get(&self.id).cloned() else { return ControlFlow::Break(()) };
+                self.step(&ev, &t).await;
+                // Ушёл от упавшего родителя — тот ему больше не путь.
+                if let Some(t) = self.w.store.get().tunnels.get(&self.id) {
+                    self.fallen.retain(|p| record::goes_via(t, p));
+                }
             }
         }
         ControlFlow::Continue(())

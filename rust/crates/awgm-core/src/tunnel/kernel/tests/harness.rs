@@ -139,7 +139,7 @@ pub(super) fn tun_with(f: impl FnOnce(&mut TunnelCreate)) -> TunnelCreate {
 }
 
 pub(super) fn route(ip: &str) -> EndpointRoute {
-    EndpointRoute { ip: ip.parse().unwrap(), dev: "eth3".into(), wan: Some("GigabitEthernet1".into()), guard: false }
+    EndpointRoute { ip: ip.parse().unwrap(), dev: "eth3".into(), wan: Some("GigabitEthernet1".into()), guard: false, parent: None }
 }
 
 /// Холодный старт с созданием `OpkgTun0`.

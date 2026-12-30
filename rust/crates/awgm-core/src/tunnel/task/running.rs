@@ -17,7 +17,7 @@ impl Task {
         match ev {
             // B6, B23: приём работающего — `syncconf`, адреса, сверка маршрута; POST нет.
             // nativewg: запись и есть конфигурация — принимать нечего.
-            Event::Boot if kernel && !t.restart_pending() => self.start(t, map, DevKind::Amneziawg, true, false, false).await,
+            Event::Boot if kernel && !t.restart_pending() => self.start(t, map, DevKind::Amneziawg, true, false).await,
             // DDNS мог смениться, пока ядро не работало: один перерезолв (финальное ревью).
             // Активный WAN nativewg ядру после рестарта неизвестен — текущий выбор, иначе
             // failback (I4) не с чем сравнить (ре-ревью). Сюда же — kernel, чья правка ждёт
@@ -47,8 +47,8 @@ impl Task {
                 }
             }
             // B18, F806: маршрут ребёнка — в поднявшегося родителя.
-            Event::ParentUp if kernel && matches!(t.wan(), WanRef::Tunnel(_)) => match self.endpoint(t).await {
-                Ok(ep) => self.retarget(t, map, ep, true).await,
+            Event::ParentUp(_) if kernel && !self.routed => match self.endpoint(t).await {
+                Ok(ep) => self.retarget(t, map, ep).await,
                 Err(e) => crate::log::warn(format_args!("туннель {}: адрес endpoint: {e}", self.id)),
             },
             Event::Hook(_) if !kernel => self.v6_guard(t).await,
@@ -65,7 +65,7 @@ impl Task {
                     return;
                 }
                 match self.endpoint(t).await {
-                    Ok(ep) => self.retarget(t, map, ep, false).await,
+                    Ok(ep) => self.retarget(t, map, ep).await,
                     Err(e) => crate::log::warn(format_args!("туннель {}: адрес endpoint: {e}", self.id)),
                 }
             }
@@ -122,8 +122,11 @@ impl Task {
                 }
             }
         };
+        if peer::v6_via_tunnel(t, ep) {
+            return crate::log::warn(format_args!("туннель {}: у сервера остался один IPv6, адрес прежний: {}", self.id, record::V6_VIA_TUNNEL));
+        }
         if known != Some(ep.ip()) || kernel || failback {
-            self.retarget(t, map, ep, false).await;
+            self.retarget(t, map, ep).await;
         }
     }
 
@@ -186,26 +189,23 @@ impl Task {
     }
 
     /// Новый адрес и/или путь до endpoint без перезапуска.
-    pub(super) async fn retarget(&mut self, t: &Tunnel, map: &BTreeMap<String, Iface>, ep: SocketAddr, parent_proven: bool) {
+    pub(super) async fn retarget(&mut self, t: &Tunnel, map: &BTreeMap<String, Iface>, ep: SocketAddr) {
         self.routed = true;
-        let (r, wan_id) = match t.backend() {
+        let (r, wan_id, via) = match t.backend() {
             Backend::Kernel => {
-                let tg = match self.target(t, map, parent_proven) {
+                let tg = match self.target(t, map) {
                     Ok(tg) => tg,
                     Err(r) => {
                         self.set_reason(Some(r));
                         return;
                     }
                 };
-                (kernel::retarget(&self.w, &self.id, ep, tg.wan(), tg.parent.as_deref()).await, tg.wan_id)
+                (kernel::retarget(&self.w, &self.id, ep, tg.wan(), tg.parent()).await, tg.wan_id, None)
             }
-            // WAN выбирает прошивка (`connect`); в память — выбор модели, как у старта
-            // (`started`): иначе failback (I4) повторялся бы на каждый `Wan(Up)`.
-            Backend::NativeWg => {
-                let picked = self.wan.lock().unwrap_or_else(PoisonError::into_inner).pick(t.wan()).ok();
-                let wan_id = picked.or_else(|| self.mem.borrow().active_wan.clone());
-                (native::retarget(&self.w, &self.id, ep, via_of(t)).await, wan_id)
-            }
+            Backend::NativeWg => match self.native_path(t, map) {
+                Ok((via, wan_id)) => (native::retarget(&self.w, &self.id, ep, via.as_deref()).await, wan_id, via),
+                Err(r) => return self.set_reason(Some(r)),
+            },
         };
         // kernel: ушли только `awg set` и `ip route`, хуков NDMS они не дают — своё окно лишь
         // глушило бы повтор DNS.
@@ -214,11 +214,12 @@ impl Task {
         }
         match r.result {
             Ok(()) => {
+                self.bound = via;
                 // Снимаются только причины пути (ревью I4): отказ записи ретаргет не чинит.
                 // Правка всё ещё ждёт — её причина возвращается.
                 let path = matches!(
                     self.mem.borrow().reason,
-                    Some(Reason::Kernel(_) | Reason::WanDown | Reason::ParentDown | Reason::Dns(_))
+                    Some(Reason::Kernel(_) | Reason::WanDown | Reason::ParentDown | Reason::ParentGone | Reason::Dns(_))
                 );
                 if path {
                     // По хранилищу: `t` может быть прежней записью (`running`).
@@ -258,8 +259,8 @@ impl Task {
     pub(super) fn off_route(&self, t: &Tunnel, map: &BTreeMap<String, Iface>) -> bool {
         let snap = self.w.store.get();
         let route = snap.tunnels.get(&self.id).and_then(Tunnel::endpoint_route);
-        match (route, self.target(t, map, false)) {
-            (route, Ok(tg)) => route.is_none_or(|r| r.wan != tg.wan_id || tg.parent.is_some_and(|p| p != r.dev)),
+        match (route, self.target(t, map)) {
+            (route, Ok(tg)) => route.is_none_or(|r| r.wan != tg.wan_id || tg.parent.as_ref().is_some_and(|(_, dev)| *dev != r.dev)),
             _ => false,
         }
     }

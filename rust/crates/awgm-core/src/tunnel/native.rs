@@ -3,6 +3,7 @@
 //! Команды — через `Op` kernel-бэкенда: отчёт знает, что ушло (`Sent`).
 
 use awgm_proto::asc;
+use std::collections::BTreeMap;
 use std::net::{IpAddr, SocketAddr};
 
 use serde_json::Value;
@@ -40,7 +41,7 @@ pub async fn ensure_record(w: &World, id: &TunnelId, applied: &mut Option<Tunnel
     op.report(r)
 }
 
-/// Старт. `via` — id WAN при явной привязке; `None` — через любой (`connect: true`). `applied` — как у
+/// Старт. `via` — id WAN или записи родителя (`via_of`); `None` — через любой (`connect: true`). `applied` — как у
 /// `ensure_record`: у лежащей записи старт пира с прежним ключом не снимает, и помнить новую нельзя —
 /// его снимет правка.
 pub async fn start(w: &World, id: &TunnelId, via: Option<&str>, applied: &mut Option<Tunnel>) -> Report<Started> {
@@ -51,7 +52,15 @@ pub async fn start(w: &World, id: &TunnelId, via: Option<&str>, applied: &mut Op
 
 pub async fn stop(w: &World, id: &TunnelId) -> Report<()> {
     let mut op = Op::new(w, id);
-    let r = stop_steps(&mut op).await;
+    let r = stop_steps(&mut op, None).await;
+    op.report(r)
+}
+
+/// То же по только что прочитанному свежему списку: `down` — первым же запросом. И не поднятой в нём: наш `up` мог
+/// ещё не дойти.
+pub async fn stop_now(w: &World, id: &TunnelId, listed: &BTreeMap<String, Iface>) -> Report<()> {
+    let mut op = Op::new(w, id);
+    let r = stop_steps(&mut op, Some(listed)).await;
     op.report(r)
 }
 
@@ -181,6 +190,9 @@ async fn ensure_steps(op: &mut Op<'_>, ep: Option<SocketAddr>, resume: bool, app
         // туннель без обфускации (Q6).
         return Err(Reason::Unsupported("nativewg — с прошивки 5.02.A.11".into()));
     }
+    // Привязывать не к чему (у родителя ещё нет записи) — не заводим и своей: включённая в веб-морде, она пошла
+    // бы мимо него. Заведёт старт.
+    let via = via_of(&snap, t)?;
     let ep = match ep {
         Some(ep) => Some(ep),
         None => route::resolve_endpoint(&*w.dns, &t.peer().endpoint).await.ok(),
@@ -204,7 +216,7 @@ async fn ensure_steps(op: &mut Op<'_>, ep: Option<SocketAddr>, resume: bool, app
     // П4 (решение владельца 21.12): списка после подтверждённого создания нет. Цена: запись,
     // снесённую не нами в эти миллисекунды, батч настроек не отличит (rci B8 — обращение к
     // отсутствующей могло создать её заново); отказ батча — снос созданного.
-    if let Err(e) = settle(op, t, &created).await {
+    if let Err(e) = settle(op, t, &created, via.as_deref()).await {
         discard(op, &name).await;
         return Err(e);
     }
@@ -226,8 +238,9 @@ async fn ensure_steps(op: &mut Op<'_>, ep: Option<SocketAddr>, resume: bool, app
 /// Настройки, которых нет в `.conf`, по подтверждённому имени. `down` — страховка: импорт
 /// оставляет запись выключенной (стенд 5.02.C.2), `up:false` выключенной не вредит.
 /// keepalive — из записи: импорт ставит 15 и без `PersistentKeepalive` (стенд 5.02.C.2,
-/// приёмка задачи 17), а старт его не шлёт.
-async fn settle(op: &mut Op<'_>, t: &Tunnel, created: &Created) -> Result<(), Reason> {
+/// приёмка задачи 17), а старт его не шлёт. Привязка (`via`) — сразу: включить могут и в веб-морде, без
+/// нашего старта (B18).
+async fn settle(op: &mut Op<'_>, t: &Tunnel, created: &Created, via: Option<&str>) -> Result<(), Reason> {
     let own = own::created(created, "Wireguard");
     let p = t.peer();
     let cmds = [
@@ -235,6 +248,7 @@ async fn settle(op: &mut Op<'_>, t: &Tunnel, created: &Created) -> Result<(), Re
         own.ip_global(),
         own.mtu_mss(t.interface().mtu),
         own.peer(own::peer_keepalive(&p.public_key, p.persistent_keepalive.as_deref())),
+        own.peer(own::peer_connect(&p.public_key, via, None)),
         own.down(),
     ];
     op.batch(&cmds, Some((cmds.len() - 1, false))).await?;
@@ -274,7 +288,7 @@ async fn start_steps(op: &mut Op<'_>, via: Option<&str>, applied: &mut Option<Tu
     let snap = w.store.get();
     let t = tunnel(&snap, op.id)?;
     // Адрес — до любой команды: отказ `Dns` не создаёт запись.
-    let ep = route::resolve_endpoint(&*w.dns, &t.peer().endpoint).await.map_err(Reason::Dns)?;
+    let ep = peer::server(w, t).await?;
     // Намерение снято, пока ждали резолв, — не создавать запись под отменённый старт.
     if record::enabled_proof(&w.store.get(), op.id).is_none() {
         return Ok(Started::Withdrawn);
@@ -345,22 +359,26 @@ fn addresses(own: &OwnedIface, t: &Tunnel) -> Vec<Value> {
     v4.into_iter().chain(v6).collect()
 }
 
-async fn stop_steps(op: &mut Op<'_>) -> Result<(), Reason> {
+async fn stop_steps(op: &mut Op<'_>, listed: Option<&BTreeMap<String, Iface>>) -> Result<(), Reason> {
     let snap = op.w.store.get();
     // Записи нет — серверы имён ушли вместе с ней; набор — забыть.
     let Some(l) = tunnel(&snap, op.id)?.link() else { return drop_dns(op, None).await };
-    match claim(op, l).await? {
-        Some(own) => teardown(op, &own, true).await,
+    let own = match listed {
+        Some(map) => map.get(l.ndms()).cloned().map(|i| prove(op, i, l)).transpose()?,
+        None => claim(op, l).await?,
+    };
+    match own {
+        Some(own) => teardown(op, &own, listed.is_some(), true).await,
         // Записи нет — её серверы имён ушли вместе с ней.
         None => drop_dns(op, None).await,
     }
 }
 
-/// `down` — только у поднятой (в том числе не нами, ревью N6); отказ возвращается (F1020).
+/// Поднятой (в том числе не нами, ревью N6) — `down`, параметр `down` — и не поднятой; отказ возвращается (F1020).
 /// Серверы имён — по признаку «поставлено нами», а не по тому, слали ли `down` (ревью N10).
 /// `last` — после `teardown` шаг ничего не шлёт (остановка, не снос).
-async fn teardown(op: &mut Op<'_>, own: &OwnedIface, last: bool) -> Result<(), Reason> {
-    if own.iface().conf == "running" {
+async fn teardown(op: &mut Op<'_>, own: &OwnedIface, down: bool, last: bool) -> Result<(), Reason> {
+    if down || own.iface().conf == "running" {
         // `down` — последняя команда, если снимать нечего (`Sent::lost`, ревью I1).
         let last = last && tunnel(&op.w.store.get(), op.id)?.dns_set().is_empty();
         if let Err(e) = op.updown(&own.down(), false).await {
@@ -385,7 +403,7 @@ async fn remove_steps(op: &mut Op<'_>) -> Result<(), Reason> {
     };
     // После последней проверки, способной отказать без команд (B10).
     let hold = w.ndms.saver().hold_for_removal().await;
-    teardown(op, &own, false).await?;
+    teardown(op, &own, false, false).await?;
     drop_iface(op, &own, hold).await?;
     op.save(|d, id| record::set_link(d, id, None)).await
 }

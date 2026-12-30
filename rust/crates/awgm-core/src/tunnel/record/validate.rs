@@ -4,6 +4,10 @@ use super::*;
 use awgm_proto::keys::{base64, is_key, key_bytes, public_key as public};
 use super::edit::record;
 
+/// Почему и что делать: адрес в записи отвергается при сохранении, имя без IPv4 — при старте и правке.
+pub(in crate::tunnel) const V6_VIA_TUNNEL: &str = "сервер с IPv6 через другой туннель: роутер не хранит IPv6-адрес сервера, и после \
+    перерыва у родительского туннеля связь не вернулась бы. Укажите сервер с IPv4 или уберите «через туннель»";
+
 /// Проверки значений записи — общие для `create` и `edit`.
 pub(super) fn check(t: &Tunnel) -> Result<(), RecordError> {
     // Только имя поля: по ошибке в нём бывает ключ, а отказ уходит вызывающему.
@@ -45,14 +49,13 @@ pub(super) fn check(t: &Tunnel) -> Result<(), RecordError> {
     {
         return bad("wan: id интерфейса пустой или с пробелами");
     }
-    // NativeWG через другой туннель не ходит (Р26).
-    if t.backend == Backend::NativeWg && matches!(t.wan, WanRef::Tunnel(_)) {
-        return bad("nativewg через туннель");
-    }
     // Маршрут по умолчанию через nativewg бэкенд не ставит и не снимает (R4): флаг молча
     // ничего бы не делал.
     if t.backend == Backend::NativeWg && t.default_route {
         return bad("маршрут по умолчанию у nativewg не поддерживается");
+    }
+    if t.backend == Backend::NativeWg && matches!(t.wan, WanRef::Tunnel(_)) && t.peer.endpoint.starts_with('[') {
+        return bad(V6_VIA_TUNNEL);
     }
     let c = &t.check;
     if !CHECK_INTERVAL.contains(&c.interval_sec) {
@@ -80,25 +83,25 @@ pub(super) fn check(t: &Tunnel) -> Result<(), RecordError> {
     Ok(())
 }
 
-/// Родитель существует, не сам туннель, цепочка родителей не возвращается к `id` (Q12).
-pub(super) fn check_parent(r: &Records, id: &TunnelId, wan: &WanRef) -> Result<(), RecordError> {
-    let WanRef::Tunnel(p) = wan else { return Ok(()) };
+/// Родитель `t` существует, не сам туннель, цепочка родителей — записанных и действующих — не
+/// возвращается к `id` (Q12). У nativewg
+/// родитель — только nativewg (Р26): `connect via OpkgTunN` на роутере не проверен.
+pub(super) fn check_parent(r: &Records, id: &TunnelId, t: &Tunnel) -> Result<(), RecordError> {
+    let WanRef::Tunnel(p) = &t.wan else { return Ok(()) };
     if p == id {
         return Err(RecordError::Cycle(id.clone()));
     }
-    let mut cur = record(r, p).map_err(|_| RecordError::UnknownParent(p.clone()))?;
-    // Цепочка длиннее числа записей — сама замкнута (файл правили руками): тоже цикл.
-    for _ in 0..r.len() {
-        match &cur.wan {
-            WanRef::Tunnel(next) if next == id => return Err(RecordError::Cycle(id.clone())),
-            WanRef::Tunnel(next) => match r.0.get(next) {
-                Some(t) => cur = t,
-                None => return Ok(()),
-            },
-            _ => return Ok(()),
-        }
+    let parent = record(r, p).map_err(|_| RecordError::UnknownParent(p.clone()))?;
+    if t.backend == Backend::NativeWg && parent.backend != Backend::NativeWg {
+        return Err(RecordError::Invalid("wan: туннель nativewg может идти только через туннель nativewg, через kernel — нет".into()));
     }
-    Err(RecordError::Cycle(id.clone()))
+    if reaches(r, parent, id, r.len()) { Err(RecordError::Cycle(id.clone())) } else { Ok(()) }
+}
+
+/// Идёт ли `t` через `id`, сам или через родителей. Цепочка длиннее числа записей (`left`) — сама замкнута
+/// (файл правили руками): тоже да.
+fn reaches(r: &Records, t: &Tunnel, id: &TunnelId, left: usize) -> bool {
+    left == 0 || r.iter().filter(|(q, _)| goes_via(t, q)).any(|(q, p)| q == id || reaches(r, p, id, left - 1))
 }
 
 /// Модуль (`by`) ведёт туннель только через свой туннель: родитель, созданный пользователем

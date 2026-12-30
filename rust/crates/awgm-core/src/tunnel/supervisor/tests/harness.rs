@@ -136,6 +136,19 @@ impl Sx {
         self.w.store.get().tunnels.get(&id.parse().unwrap()).cloned()
     }
 
+    /// Правка адреса сервера.
+    pub(super) async fn server(&self, i: &str, endpoint: &str) {
+        let p = self.rec_of(i).unwrap().peer().clone();
+        let peer = record::PeerEdit {
+            endpoint: endpoint.into(),
+            public_key: p.public_key,
+            preshared_key: None,
+            allowed_ips: p.allowed_ips,
+            persistent_keepalive: p.persistent_keepalive,
+        };
+        self.t().edit(&id(i), record::TunnelEdit { peer: Some(peer), ..Default::default() }).await.unwrap();
+    }
+
     pub(super) async fn state(&self, id: &str) -> State {
         self.t().view(&id.parse().unwrap()).await.unwrap().observed.state
     }
