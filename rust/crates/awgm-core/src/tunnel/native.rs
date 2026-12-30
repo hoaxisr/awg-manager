@@ -295,7 +295,7 @@ async fn start_steps(op: &mut Op<'_>, via: Option<&str>, wan: Option<WanDev<'_>>
     let t = tunnel(&snap, op.id)?;
     // Адрес — до любой команды: отказ `Dns` не создаёт запись.
     let ep = peer::server(w, t).await?;
-    let relayed = if t.relay_port().is_some() { Some(relay::server_ip(w, t).await?) } else { None };
+    let relayed = if t.relay_port().is_some() { Some(relay::server_ip(w, t, t.endpoint_route().map(|r| r.ip)).await?) } else { None };
     // Намерение снято, пока ждали резолв, — не создавать запись под отменённый старт.
     if record::enabled_proof(&w.store.get(), op.id).is_none() {
         return Ok(Started::Withdrawn);

@@ -22,15 +22,21 @@ async fn relay(conf: &str, edit: impl FnOnce(&mut TunnelCreate)) -> (Fx, Arc<Swa
     dns.set(Ok("192.0.2.1"));
     if conf == "running" {
         x.wg.set("nwg2", vec![super::reroute::live(LOCAL, true)]);
+        x.listed_link(true);
     }
     (x, dns)
 }
 
-/// То же, поднятый и принятый: маршрут стоит через `PPPoE0`.
+/// То же, поднятый, принятый и на связи: маршрут стоит через `PPPoE0`, обещанный стартом ядра повтор пиру уже был
+/// (`tunnels_b35_boot_returns_lost_peer`), своё окно прошло.
 async fn adopted(edit: impl FnOnce(&mut TunnelCreate)) -> (Fx, Arc<SwapDns>) {
     let (mut x, dns) = relay("running", edit).await;
     x.adopted().await;
     assert_eq!(x.server().await, at("192.0.2.1:4500", "PPPoE0"));
+    x.link(false).await;
+    x.link(true).await;
+    x.after_window().await;
+    x.count_from_here();
     (x, dns)
 }
 
@@ -58,12 +64,17 @@ impl Fx {
         o.endpoint.map(|e| e.to_string()).zip(o.active_wan)
     }
 
-    /// Связь появилась или пропала: в списке роутера и хуком слоя `link`.
-    async fn link(&self, up: bool) {
+    fn listed_link(&self, up: bool) {
         let mut v = crate::tunnel::tests::kit::iface_of(LABEL, "running");
         v["conf-layer"] = json!("running");
         v["link"] = json!(if up { "up" } else { "down" });
         self.f.set_iface(self.be.ndms(), v);
+        self.w.ndms.ifaces().mark_dirty();
+    }
+
+    /// Связь появилась или пропала: в списке роутера и хуком слоя `link`.
+    async fn link(&self, up: bool) {
+        self.listed_link(up);
         let level = if up { "running" } else { "pending" };
         self.hooks(vec![(Duration::ZERO, Hook { level: level.into(), ..self.own_hook() })], false).await;
     }
@@ -128,6 +139,87 @@ async fn tunnels_b35_failover_moves_route_and_nudges_lost_peer() {
     }
 }
 
+// Старт ядра: что было с WAN без него, неизвестно. Пиру без связи — повтор сразу, на связи — когда её не станет.
+// Мутация: `Boot` пира не касается / трогать и на связи / потом не заметить → красный.
+#[tokio::test(start_paused = true)]
+async fn tunnels_b35_boot_returns_lost_peer() {
+    for linked in [false, true] {
+        let (mut x, _) = relay("running", |_| {}).await;
+        x.listed_link(linked);
+        x.rebooted().await;
+        assert_eq!(x.server().await, at("192.0.2.1:4500", "PPPoE0"));
+        assert_eq!(x.posts(), if linked { vec![] } else { nudged() }, "{linked}");
+        x.link(false).await;
+        assert_eq!(x.posts(), nudged(), "{linked}");
+    }
+}
+
+// Связь пропала внутри своего окна: второго хука не будет — повтор сразу, и только один. Мутация: в окне хук не
+// смотреть → красный.
+#[tokio::test(start_paused = true)]
+async fn tunnels_b35_link_lost_in_own_window_is_nudged() {
+    let (x, _) = adopted(|_| {}).await;
+    x.edit(x.rename()).await;
+    assert_ne!(x.posts(), Vec::<Value>::new());
+    x.f.clear();
+    x.isp2(false);
+    x.on(Event::Wan(pppoe_down())).await;
+    assert_eq!(x.posts(), Vec::<Value>::new());
+    for _ in 0..3 {
+        x.link(false).await;
+        assert_eq!(x.posts(), nudged());
+    }
+}
+
+// Поднялся посторонний WAN — пиру ничего, и потом тоже; событие своего WAN или смена выхода — повтор. Мутация: повторять
+// на подъём любого / своего WAN не замечать / смены выхода не замечать / `Addr` не обещает повтора → красный.
+#[tokio::test(start_paused = true)]
+async fn tunnels_b35_only_own_wan_touches_peer() {
+    for linked in [false, true] {
+        let (x, _) = adopted(|_| {}).await;
+        x.link(linked).await;
+        x.on(Event::Wan(WanChange::Up("ISP9".into()))).await;
+        assert_eq!(x.server().await, at("192.0.2.1:4500", "PPPoE0"));
+        x.link(false).await;
+        assert_eq!(x.posts(), Vec::<Value>::new(), "чужой WAN {linked}");
+        x.link(linked).await;
+        x.on(Event::Wan(WanChange::Addr("PPPoE0".into()))).await;
+        assert_eq!(x.posts(), if linked { vec![] } else { nudged() }, "свой WAN {linked}");
+        x.link(false).await;
+        assert_eq!(x.posts(), nudged(), "свой WAN {linked}");
+        x.after_window().await;
+        x.f.clear();
+        // Предпочтительным стал `ISP2`, а событие — о другом: о смене выхода говорит сам выход.
+        x.isp2(true);
+        x.on(Event::Wan(WanChange::Addr("ISP9".into()))).await;
+        assert_eq!((x.server().await, x.posts()), (at("192.0.2.1:4500", "ISP2"), nudged()), "выход {linked}");
+    }
+}
+
+// Упал WAN — DNS не ждём: адрес известен. Маршрут до него держит другой — и тогда, хотя своей строки уже нет. Мутация:
+// разрешать имя на `Down` / на освободившийся маршрут / адрес снятой строки забыт → красный.
+#[tokio::test(start_paused = true)]
+async fn tunnels_b35_failover_goes_without_dns() {
+    for held in [false, true] {
+        let (mut x, dns) = relay("running", |_| {}).await;
+        x.add_parent(&PARENT.parse().unwrap(), "disabled").await;
+        x.adopted().await;
+        dns.set(Err("нет ответа"));
+        let calls = || dns.calls.load(std::sync::atomic::Ordering::SeqCst);
+        let before = calls();
+        x.isp2(false);
+        x.hold_route("192.0.2.1", held).await;
+        x.on(Event::Wan(pppoe_down())).await;
+        if held {
+            assert!(matches!(x.reason(), Some(Reason::Kernel(_))), "{:?}", x.reason());
+            assert_eq!(x.server().await, None);
+            x.hold_route("192.0.2.1", false).await;
+            x.on(Event::RouteFreed).await;
+        }
+        assert_eq!((x.reason(), x.server().await, calls()), (None, at("192.0.2.1:4500", "ISP2"), before), "{held}");
+    }
+}
+
 // Другого WAN нет, или привязка явная, — причина, команд нет; поднялся — маршрут заново, пиру без связи —
 // повтор. Мутация: явную привязку вести через другой WAN / повтор пиру на связи → красный.
 #[tokio::test(start_paused = true)]
@@ -169,6 +261,35 @@ async fn tunnels_b37_new_address_moves_route_only() {
     assert_eq!(x.posts(), Vec::<Value>::new());
     let e = tap.recv().await.unwrap();
     assert!(matches!(&*e, BusEvent::Core(CoreEvent::TunnelChanged { id }) if *id == x.id), "{e:?}");
+}
+
+// Имя с несколькими адресами: порядок в ответах меняется, маршрут — нет. Мутация: прежний адрес не удерживать → красный.
+#[tokio::test(start_paused = true)]
+async fn tunnels_b37_address_order_moves_nothing() {
+    let (x, dns) = adopted(|_| {}).await;
+    dns.set_all(&["192.0.2.9", "192.0.2.1"]);
+    for _ in 0..3 {
+        x.on(Event::Wan(WanChange::Addr("PPPoE0".into()))).await;
+        assert_eq!(x.server().await, at("192.0.2.1:4500", "PPPoE0"));
+    }
+    assert!(!has(&x.lines(), "route del") && !has(&x.lines(), "192.0.2.9"), "{:?}", x.lines());
+}
+
+// Повтор пиру отвергла связь с NDMS: что из него дошло, неизвестно — следующая попытка его шлёт и пиру на связи.
+// Мутация: щадить пира при любой причине → красный.
+#[tokio::test(start_paused = true)]
+async fn tunnels_b35_cut_nudge_is_sent_again() {
+    let (x, _) = adopted(|_| {}).await;
+    x.link(false).await;
+    x.f.rule(LOCAL, Reply::Transport);
+    x.on(Event::Wan(WanChange::Addr("PPPoE0".into()))).await;
+    assert!(matches!(x.reason(), Some(Reason::Ndms(_))), "{:?}", x.reason());
+    x.link(true).await;
+    x.after_window().await;
+    x.f.clear_rules();
+    x.f.clear();
+    x.on(Event::World).await;
+    assert_eq!((x.reason(), x.posts()), (None, nudged()));
 }
 
 // Ядро перезапущено, DNS молчит: адрес и WAN — из записанного маршрута, хотя в устройстве 127.0.0.1. Мутация: адрес из
@@ -286,4 +407,75 @@ async fn tunnels_b34_cut_stop_releases_route_later() {
     x.after_window().await;
     x.on(Event::World).await;
     assert_eq!((x.reason(), x.t().endpoint_route().is_none()), (None, true), "{:?}", x.lines());
+}
+
+// Правка ведёт к занятому маршруту — сменой сервера, добавлением реле или сменой WAN: в роутер ничего, маршрут и пир
+// прежние, правка ждёт; маршрут освободился — применена, без DNS. Мутация: применять без проверки / проверять и
+// лежащего / после отказа разрешать имя заново → красный.
+#[tokio::test(start_paused = true)]
+async fn tunnels_b47_taken_route_refuses_edit() {
+    for case in ["сервер", "реле", "WAN"] {
+        let (mut x, dns) = relay("running", |c| c.relay_port = c.relay_port.filter(|_| case != "реле")).await;
+        x.add_parent(&PARENT.parse().unwrap(), "disabled").await;
+        x.adopted().await;
+        if case == "WAN" {
+            x.isp2(true);
+        }
+        let was = x.t().endpoint_route().cloned();
+        let (ip, e, want) = match case {
+            "сервер" => ("192.0.2.9", peer_edit(&x.t(), |p| p.endpoint = "new.example:4600".into()), at("192.0.2.9:4600", "PPPoE0")),
+            "реле" => ("192.0.2.1", port_edit(), at("192.0.2.1:4500", "PPPoE0")),
+            _ => ("192.0.2.1", record::TunnelEdit { wan: Some(WanRef::Iface("ISP2".into())), ..Default::default() }, at("192.0.2.1:4500", "ISP2")),
+        };
+        dns.set(Ok(ip));
+        x.hold_route(ip, true).await;
+        x.edit(e).await;
+        assert_eq!((x.posts(), x.lines(), x.t().endpoint_route().cloned()), (vec![], vec![], was), "{case}");
+        let waits = (x.t().restart_pending(), x.reason());
+        assert!(matches!(waits, (true, Some(Reason::Kernel(_)))), "{case}: {waits:?}");
+        dns.set(Err("нет ответа"));
+        x.hold_route(ip, false).await;
+        x.on(Event::RouteFreed).await;
+        assert_eq!((x.reason(), x.t().restart_pending(), x.server().await), (None, false, want), "{case}");
+    }
+}
+
+// Сервер сменили при лежащем WAN: правка применена, путь ждёт. WAN вернулся, а DNS молчит — маршрут к новому, а не к
+// прежнему. Мутация: адрес, до которого маршрут не встал, забыт / помнится и после → красный.
+#[tokio::test(start_paused = true)]
+async fn tunnels_b47_server_edited_without_wan() {
+    let (x, dns) = adopted(|_| {}).await;
+    x.no_wan();
+    x.on(Event::Wan(pppoe_down())).await;
+    dns.set(Ok("192.0.2.9"));
+    x.edit(peer_edit(&x.t(), |p| p.endpoint = "new.example:4600".into())).await;
+    assert_eq!((x.reason(), x.t().restart_pending()), (Some(Reason::WanDown), false));
+    dns.set(Err("нет ответа"));
+    x.pppoe_back();
+    x.on(Event::Wan(WanChange::Up("PPPoE0".into()))).await;
+    assert_eq!((x.reason(), x.server().await), (None, at("192.0.2.9:4600", "PPPoE0")));
+    // Дальше прежний адрес — у маршрута, а не этот.
+    for answer in [Ok("192.0.2.50"), Err("нет ответа")] {
+        dns.set(answer);
+        x.on(Event::Wan(WanChange::Addr("PPPoE0".into()))).await;
+        assert_eq!(x.server().await, at("192.0.2.50:4600", "PPPoE0"), "{answer:?}");
+    }
+}
+
+// Правка лежащего — включённого, которому не подняться, и выключенного, но поднятого не нами: маршрут ставит старт, а не
+// она, и занятость ей не помеха. Мутация: ставить без проверки «поднят» / «включён» / проверять занятость → красный.
+#[tokio::test(start_paused = true)]
+async fn tunnels_b47_edit_of_lying_one_sets_no_route() {
+    for (enabled, held) in [(true, true), (true, false), (false, true), (false, false)] {
+        let (mut x, dns) = relay(if enabled { "disabled" } else { "running" }, |_| {}).await;
+        x.add_parent(&PARENT.parse().unwrap(), "disabled").await;
+        x.intent(enabled).await;
+        x.f.set_iface("Wireguard9", json!({"address": "10.0.0.2", "state": "up"}));
+        x.w.ndms.ifaces().mark_dirty();
+        dns.set(Ok("192.0.2.9"));
+        x.hold_route("192.0.2.9", held).await;
+        x.go();
+        x.edit(peer_edit(&x.t(), |p| p.endpoint = "new.example:4600".into())).await;
+        assert_eq!((x.t().on_router().is_some(), x.t().endpoint_route(), x.lines()), (false, None, vec![]), "{enabled} {held}: {:?}", x.reason());
+    }
 }

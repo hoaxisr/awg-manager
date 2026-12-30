@@ -4,7 +4,7 @@ use super::*;
 
 impl Task {
     /// Маршрут до `ip` по пути `tg` никто другой не держит. У nativewg без реле маршрута нет.
-    fn path_free(&self, t: &Tunnel, tg: &Target, ip: IpAddr) -> Result<(), Reason> {
+    pub(super) fn path_free(&self, t: &Tunnel, tg: &Target, ip: IpAddr) -> Result<(), Reason> {
         match t.backend() {
             Backend::NativeWg if t.relay_port().is_none() => Ok(()),
             _ => kernel::path_free(&self.w, &self.id, ip, tg.wan(), tg.parent()),
@@ -17,7 +17,7 @@ impl Task {
         let map = self.w.ndms.ifaces().snapshot(Duration::MAX).await.map_err(|e| Reason::Ndms(e.to_string()))?;
         let tg = self.ready(t, &map)?;
         let ip = match t.relay_port() {
-            Some(_) => native::server_ip(&self.w, t).await,
+            Some(_) => native::server_ip(&self.w, t, self.known_server(t)).await,
             None => peer::server(&self.w, t).await.map(|ep| ep.ip()),
         };
         match ip {

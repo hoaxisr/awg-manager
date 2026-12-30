@@ -20,7 +20,7 @@ impl Task {
         match ev {
             // B6, B23: приём работающего — `syncconf`, адреса, сверка маршрута; POST нет.
             // nativewg: запись и есть конфигурация — принимать нечего.
-            Event::Boot if kernel && !t.restart_pending() => self.start(t, map, DevKind::Amneziawg, true, false).await,
+            Event::Boot if kernel && !t.restart_pending() => self.start(t, map, DevKind::Amneziawg, true, false, false).await,
             // DDNS мог смениться, пока ядро не работало: один перерезолв (финальное ревью).
             // Активный WAN nativewg ядру после рестарта неизвестен — текущий выбор, иначе
             // failback (I4) не с чем сравнить (ре-ревью). Сюда же — kernel, чья правка ждёт
@@ -82,7 +82,7 @@ impl Task {
     /// живом связь не рвёт (строка заменяется, а не снимается) и на флеш не пишет.
     pub(super) async fn reresolve(&mut self, t: &Tunnel, map: &BTreeMap<String, Iface>) {
         if t.relay_port().is_some() {
-            self.reroute(t, map).await;
+            self.reroute(t, map, None).await;
             return;
         }
         let kernel = t.backend() == Backend::Kernel;

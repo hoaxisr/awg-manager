@@ -227,6 +227,7 @@ pub(in crate::tunnel) fn spawn(
         fallen: BTreeSet::new(),
         bound: None,
         nudge: false,
+        resolved: None,
     };
     let abort = tokio::spawn(task.run(rx)).abort_handle();
     TaskHandle { events, load, mem, abort }
@@ -278,6 +279,8 @@ struct Task {
     bound: Option<String>,
     /// Туннель через реле: выход сменился, а пир был на связи — пропадёт она, повторить ему адрес и привязку (B35).
     nudge: bool,
+    /// Имя сервера за реле и его адрес, до которого маршрут не встал: в записи его нет, а DNS может лежать.
+    resolved: Option<(String, IpAddr)>,
     /// Старт ядра застал запись поднятой, а пира в устройстве не видно: его смотрит хук (`bare`), пока
     /// намерение — этой ревизии.
     unseen: Option<u64>,

@@ -5,7 +5,7 @@ use super::*;
 impl Task {
     /// Старт; `up` — интерфейс уже поднят (повтор причины у работающего, ревью T6): kernel —
     /// `start(Adopt)` без POST, nativewg — `retarget`. `cold` — повод требует холодного
-    /// старта kernel (`Enable`, правка, модуль).
+    /// старта kernel (`Enable`, правка, модуль). `moving` — маршрут до сервера за реле переносится без DNS.
     pub(super) async fn start(
         &mut self,
         t: &Tunnel,
@@ -13,6 +13,7 @@ impl Task {
         dev: DevKind,
         up: bool,
         cold: bool,
+        moving: bool,
     ) {
         let tg = match self.ready(t, map) {
             Ok(tg) => tg,
@@ -34,7 +35,8 @@ impl Task {
                     Ok(ep) => ep,
                     Err(r) => return self.set_reason(Some(r)),
                 };
-                if t.relay_port().is_some() && !self.reroute(t, map).await {
+                let ip = self.known_server(t).filter(|_| moving);
+                if t.relay_port().is_some() && !self.reroute(t, map, ip).await {
                     return;
                 }
                 let r = if self.spares_peer(t, map) {

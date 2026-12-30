@@ -27,11 +27,6 @@ pub(super) async fn edit_steps(
     let moved = server_changed(t, old);
     // Сервер за реле NDMS не видит (B47).
     let peer_changed = moved || AwgPeer { endpoint: old.peer().endpoint.clone(), ..t.peer().clone() } != *old.peer();
-    // Но без адреса правка не встаёт и здесь (R092): прежний сервер остаётся, пока новый не узнан.
-    let unrouted = old.relay_port().is_none() || t.peer().endpoint != old.peer().endpoint;
-    if pass != Pass::Back && t.relay_port().is_some() && unrouted {
-        relay::server_ip(w, t).await?;
-    }
     if t.name() == old.name() && i == oi && !peer_changed && t.wan() == old.wan() {
         return Ok(None);
     }
