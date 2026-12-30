@@ -28,6 +28,7 @@ use crate::sys::netdev::{self, DevKind};
 
 mod create;
 mod bring_up;
+mod path;
 mod teardown;
 
 pub(super) use bring_up::drop_dns;
@@ -212,10 +213,6 @@ pub(super) fn failed<T>(r: &Result<T, WriteError>) -> Option<Vec<usize>> {
 
 pub(super) fn kernel(e: ExecError) -> Reason {
     Reason::Kernel(e.to_string())
-}
-
-fn no_route(e: RouteError) -> Reason {
-    Reason::Kernel(format!("нет маршрута до endpoint: {e}"))
 }
 
 pub(super) fn tunnel<'d>(d: &'d CoreData, id: &TunnelId) -> Result<&'d Tunnel, Reason> {

@@ -2,6 +2,7 @@
 
 use super::*;
 use super::create::discard;
+use super::path::{into_parent, through_wan};
 use super::teardown::v4;
 
 /// Шаги 3–9. `Ok(false)` — намерение сменилось до `up` (ревью C2). `global` — батч шага 4
@@ -90,8 +91,8 @@ pub(super) async fn bring_up(
     replace_addresses(op, t, k).await?;
     // Через родителя (B18) путь — раньше подъёма: без него сервер ушёл бы по маршруту по умолчанию, мимо
     // родителя, а рукопожатие поднятое устройство шлёт и само. Не встал — туннель не поднимается.
-    if parent.is_some() {
-        place_route(op, ep.ip(), None, parent, k).await?;
+    if let Some(p) = parent {
+        into_parent(op, ep.ip(), p, async { Ok(()) }).await?;
     }
     op.ip(&["link", "set", "up", "dev", k]).await?;
     // 9. Намерение — заново прямо перед `up` (ревью C2): «Стоп» во время старта.
@@ -118,7 +119,7 @@ async fn replace_addresses(op: &Op<'_>, t: &Tunnel, k: &str) -> Result<(), Reaso
     Ok(())
 }
 
-/// Приём работающего: только `syncconf`, адреса и маршрут (ревью N3).
+/// Приём работающего: только `syncconf`, адреса и маршрут (ревью N3); через родителя маршрут — первым.
 pub(super) async fn adopt_running(
     op: &Op<'_>,
     t: &Tunnel,
@@ -127,43 +128,14 @@ pub(super) async fn adopt_running(
     wan: Option<WanDev<'_>>,
     parent: Option<ParentDev<'_>>,
 ) -> Result<(), Reason> {
-    syncconf(op, t, k, "syncconf", ep).await?;
+    let sync = syncconf(op, t, k, "syncconf", ep);
+    if let Some(p) = parent {
+        into_parent(op, ep.ip(), p, sync).await?;
+        return replace_addresses(op, t, k).await;
+    }
+    sync.await?;
     replace_addresses(op, t, k).await?;
-    place_route(op, ep.ip(), wan, parent, k).await
-}
-
-/// Маршрут до endpoint (B16, B18) в `owned`. Прежний свой в другое место снимается до
-/// нового; от родителя к родителю на том же адресе — нет: строку заменит `replace`, страховка та же, а
-/// снятые они открыли бы путь мимо родителя. Тот же по записи всё равно ставится (`replace`): устройство WAN или родителя
-/// могло пересоздаться и унести строку с собой (PPPoE, финальное ревью C1), а запись
-/// `owned` об этом не знает.
-pub(super) async fn place_route(op: &Op<'_>, ip: IpAddr, wan: Option<WanDev<'_>>, parent: Option<ParentDev<'_>>, k: &str) -> Result<(), Reason> {
-    let snap = op.w.store.get();
-    let others: Vec<&EndpointRoute> =
-        snap.tunnels.iter().filter(|(i, _)| *i != op.id).filter_map(|(_, t)| t.endpoint_route()).collect();
-    let (dev, wan_id) = match (parent, wan) {
-        (Some(p), _) => (p.dev, None),
-        (None, Some(w)) => (w.dev, Some(w.id)),
-        (None, None) => return Err(Reason::WanDown),
-    };
-    if let Some(old) = tunnel(&snap, op.id)?.endpoint_route()
-        && !(old.ip == ip && (old.dev == dev && old.wan.as_deref() == wan_id || old.guard && parent.is_some()))
-    {
-        route::unset(op, old, &others).await.map_err(|e| Reason::Kernel(e.to_string()))?;
-        op.save(|d, id| record::set_endpoint_route(d, id, None)).await?;
-    }
-    let r = match (parent, wan) {
-        (Some(p), _) => route::set_via_parent(op, ip, p.id, p.dev, &others).await,
-        (None, Some(w)) => route::set(op, ip, w.id, w.dev, w.src, k, &others).await,
-        (None, None) => unreachable!("разобрано выше"),
-    }
-    .map_err(no_route)?;
-    op.save(move |d, id| record::set_endpoint_route(d, id, Some(r))).await?;
-    // После записи: не встанет — строку в родителя снимет её хозяин.
-    if parent.is_some() {
-        route::guard(op, ip).await.map_err(no_route)?;
-    }
-    Ok(())
+    through_wan(op, ep.ip(), wan, k).await
 }
 
 /// Откат шагов 3–9. `down` не шлём: запись поднимает только шаг 9, а его оборванный `up`

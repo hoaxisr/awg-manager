@@ -173,7 +173,7 @@ async fn tunnels_q4_no_wan_left_keeps_interface_up() {
 }
 
 // Финальное ревью C1: PPPoE переподнялся (устройство `ppp0` пересоздано — строка
-// маршрута до endpoint ушла с ним), адрес endpoint тот же. Мутации: `place_route` с
+// маршрута до endpoint ушла с ним), адрес endpoint тот же. Мутации: `through_wan` с
 // «тот же — команд нет» / перерезолв kernel только на новом IP → красный.
 #[tokio::test(start_paused = true)]
 async fn tunnels_c1_kernel_wan_recreated_route_replaced() {

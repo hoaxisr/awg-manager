@@ -3,8 +3,7 @@
 use super::*;
 use super::teardown::del_leftover;
 use super::teardown::has_v6;
-use super::teardown::release_route;
-use super::bring_up::place_route;
+use super::path::{release_route, through_wan};
 use super::bring_up::rollback;
 use super::bring_up::bring_up;
 use super::bring_up::adopt_running;
@@ -70,7 +69,7 @@ pub(super) async fn start_steps(
     // 10. Без маршрута до endpoint маршрута по умолчанию нет (Р16): интерфейс остаётся поднят. Через родителя
     // маршрут уже стоит (`bring_up`).
     if parent.is_none() {
-        place_route(op, ep.ip(), wan, None, dev).await?;
+        through_wan(op, ep.ip(), wan, dev).await?;
     }
     // 11.
     if t.default_route() {

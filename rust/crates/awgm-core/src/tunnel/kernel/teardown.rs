@@ -1,7 +1,7 @@
 //! Остановка, снос и перенацеливание.
 
 use super::*;
-use super::bring_up::place_route;
+use super::path::{into_parent, release_route, through_wan};
 use super::create::held;
 use super::bring_up::drop_dns;
 use super::bring_up::swap;
@@ -28,15 +28,6 @@ async fn take_down(op: &mut Op<'_>, k: &str, own: Option<&OwnedIface>) -> Result
 async fn release(op: &Op<'_>, own: Option<&OwnedIface>) -> Result<(), Reason> {
     release_route(op).await?;
     drop_dns(op, own).await
-}
-
-pub(super) async fn release_route(op: &Op<'_>) -> Result<(), Reason> {
-    let snap = op.w.store.get();
-    let Some(r) = tunnel(&snap, op.id)?.endpoint_route() else { return Ok(()) };
-    let others: Vec<&EndpointRoute> =
-        snap.tunnels.iter().filter(|(i, _)| *i != op.id).filter_map(|(_, t)| t.endpoint_route()).collect();
-    route::unset(op, r, &others).await.map_err(|e| Reason::Kernel(e.to_string()))?;
-    op.save(|d, id| record::set_endpoint_route(d, id, None)).await
 }
 
 /// Р24: запись NDMS `ndms` — уже не наша и остаётся пользователю; своё вне её — маршрут до endpoint —
@@ -202,8 +193,14 @@ pub(super) async fn retarget_steps(
         args: ["set", k, "peer", key, "endpoint", &endpoint.to_string()].map(str::to_owned).to_vec(),
         stdin: None,
     };
-    op.run(&cmd).await.map_err(kernel)?;
-    place_route(op, endpoint.ip(), wan, parent, k).await
+    let send = async { op.run(&cmd).await.map(drop).map_err(kernel) };
+    match parent {
+        Some(p) => into_parent(op, endpoint.ip(), p, send).await,
+        None => {
+            send.await?;
+            through_wan(op, endpoint.ip(), wan, k).await
+        }
+    }
 }
 
 /// `a.b.c.d/p` → адрес и маска.
