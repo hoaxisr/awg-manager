@@ -1,7 +1,6 @@
 //! What shoes told: a reload settled, or the process ended.
 
 use super::*;
-use crate::dnsproxy::serve::Shoes;
 
 impl Manager {
     /// Stops shoes for good. The DNS rules go first, so that no query comes to a

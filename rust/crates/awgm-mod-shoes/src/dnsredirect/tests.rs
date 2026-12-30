@@ -3,13 +3,14 @@ use std::net::Ipv4Addr;
 use std::process::Command;
 
 use awgm_devkit::{TmpDir, within};
+use awgm_proto::log;
 use awgm_proto::ndms::IfaceOut;
 use awgm_proto::testkit::iface;
 use tokio::runtime::Handle;
 
 use super::plan::*;
 use super::script::{FILE, HOOK, file, script};
-use super::stand_in::{Calls, iptables, netfilter};
+use super::stand_in::{Calls, LEFT, iptables, netfilter};
 use super::{Redirect, Trouble};
 use crate::dnsproxy::serve::Shoes;
 
@@ -198,7 +199,7 @@ fn b96_the_hook_runs_refused_lines_once_more() {
         reset(&dir, &shell);
         assert_eq!(dir.table(), whole(9));
         // What is refused for good does not keep it busy.
-        std::fs::remove_file(dir.join("nat")).expect("removed");
+        dir.leave(&[]);
         dir.refuse("-A");
         reset(&dir, &shell);
         assert_eq!(dir.table(), [format!("-N {CHAIN}")]);
@@ -248,7 +249,7 @@ async fn b94_sockets_live_as_long_as_the_rules_that_lead_to_them() {
     redirect.set(&[two].into()).await;
     redirect.close();
     tokio::task::yield_now().await;
-    assert!(redirect.is_dirty() && redirect.addresses().is_empty());
+    assert!(redirect.may_stand() && redirect.addresses().is_empty());
     let Some(Trouble::Failed(why)) = redirect.trouble() else { panic!("no trouble") };
     assert!(why.starts_with("iptables -A AWGM_SHOES_DNS -p udp -d 127.0.0.2 "), "{why}");
     assert!(why.contains("; the DNS rules stay on the router: iptables -X "), "{why}");
@@ -299,17 +300,18 @@ async fn b98_trouble_beside_standing_rules_ends() {
 }
 
 // B94, B96: the hook reads the file whenever it likes, so the file is there before
-// the first line of the chain and gone before the first of the removal. Mutations:
-// either after the table: red.
+// the first line of the chain and gone before the first of the removal. The hook
+// itself is there before the rules: a reset right after them has nothing else to set
+// them again. Mutations: either of the three after the table: red.
 #[tokio::test]
 async fn b96_the_file_goes_ahead_of_the_table() {
     let dir = TmpDir::new("redirect");
     let mut redirect = redirect(&dir);
-    dir.file("during-N", "[ -f \"$D/dns-redirect\" ] && echo set >> \"$D/seen\"");
+    dir.file("during-N", "[ -f \"$D/dns-redirect\" ] && ls \"$D/netfilter.d\" >> \"$D/seen\"");
     redirect.set(&only(ONE)).await;
     dir.file("during-S", "[ -f \"$D/dns-redirect\" ] || echo gone >> \"$D/seen\"");
     redirect.clear().await.expect("removed");
-    assert_eq!(std::fs::read_to_string(dir.join("seen")).expect("seen"), "set\ngone\n");
+    assert_eq!(std::fs::read_to_string(dir.join("seen")).expect("seen"), format!("{HOOK}\ngone\n"));
 }
 
 // B94, B96: what the hook or the firmware does in the middle of the lines, once, is
@@ -336,34 +338,50 @@ async fn b94_only_the_run_that_is_starting_can_be_late() {
     let mut redirect = redirect(&dir);
     redirect.tell(Shoes::Ready);
     redirect.set(&only(ONE)).await;
-    redirect.late(1).await;
+    redirect.unserved(Shoes::Starting(1)).await;
     redirect.tell(Shoes::Starting(2));
-    redirect.late(1).await;
+    redirect.unserved(Shoes::Starting(1)).await;
     assert_eq!((redirect.addresses(), redirect.trouble()), (vec![ONE], None));
-    redirect.late(2).await;
+    redirect.unserved(Shoes::Starting(2)).await;
     assert_eq!((dir.table(), redirect.trouble()), (vec![], Some(&Trouble::SlowStart)));
 }
 
 // B98: without `iptables` the rules this process has set are still there; of an
-// earlier run nothing is known. Mutation: taken for removed: red.
+// earlier run nothing is known, which is said once and is no trouble; they are looked for
+// when it comes. Mutations: taken for removed, either of the two; said every time: red.
 #[tokio::test]
 async fn b98_rules_do_not_go_with_iptables() {
     let dir = TmpDir::new("redirect");
     let mut redirect = redirect(&dir);
     let away = || std::fs::rename(dir.join("iptables"), dir.join("away")).expect("moved");
+    dir.leave(&LEFT);
     away();
-    redirect.clear().await.expect("nothing known");
+    log::take_lines();
+    for _ in 0..2 {
+        redirect.clear().await.expect("nothing known");
+        redirect.retry().await;
+    }
+    redirect.set(&only(ONE)).await;
+    assert_eq!((redirect.may_stand(), redirect.trouble()), (false, Some(&Trouble::NoIptables)));
+    let said = log::take_lines();
+    assert!(said.len() == 1 && said[0].starts_with("W there is no iptables: "), "{said:?}");
     iptables(&dir);
+    redirect.retry().await;
+    assert_eq!(dir.table(), ["-A PREROUTING -j _NDM_DNAT"]);
+    dir.calls();
+    redirect.retry().await;
+    assert_eq!(dir.calls(), Vec::<String>::new());
+    dir.leave(&[]);
     redirect.set(&only(ONE)).await;
     away();
     let why = redirect.clear().await.expect_err("they are there");
     assert!(why.starts_with("the DNS rules stay on the router: iptables -S: "), "{why}");
     redirect.set(&only(ONE)).await;
     assert_eq!(redirect.trouble(), Some(&Trouble::Failed(why)));
-    assert!(redirect.is_dirty());
+    assert!(redirect.may_stand());
     iptables(&dir);
     redirect.retry().await;
-    assert_eq!((redirect.is_dirty(), redirect.trouble(), dir.table()), (false, None, vec![]));
+    assert_eq!((redirect.may_stand(), redirect.trouble(), dir.table()), (false, None, vec![]));
 }
 
 // B92: what `iptables` does not answer in time is a failure, and not the end of
@@ -378,4 +396,19 @@ async fn b98_a_silent_iptables_is_given_up() {
     let start = tokio::time::Instant::now();
     assert_eq!(crate::release(netfilter(&dir)).await, 1);
     assert_eq!(start.elapsed().as_secs(), 50);
+}
+
+// B95: neither is the whole set tried after a change that had no answer: the manager
+// waits 5 s for the change and 5 for the removal. Mutation: tried: 15 s, red.
+#[tokio::test]
+async fn b95_a_silent_iptables_is_not_asked_for_the_whole_set() {
+    let dir = TmpDir::new("redirect");
+    let mut redirect = redirect(&dir);
+    redirect.set(&only(ONE)).await;
+    dir.script("iptables", "exec sleep 600");
+    tokio::time::pause();
+    let start = tokio::time::Instant::now();
+    redirect.set(&only(Ipv4Addr::new(127, 0, 0, 2))).await;
+    assert_eq!(start.elapsed().as_secs(), 10);
+    assert!(redirect.may_stand());
 }

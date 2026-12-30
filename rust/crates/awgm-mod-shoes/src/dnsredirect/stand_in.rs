@@ -32,7 +32,8 @@ pub(crate) trait Calls {
 
     /// Puts these rules into the table, whoever left them.
     fn leave(&self, rules: &[&str]) {
-        fs::write(self.dir().join("nat"), rules.join("\n") + "\n").expect("written");
+        let table: String = rules.iter().map(|rule| format!("{rule}\n")).collect();
+        fs::write(self.dir().join("nat"), table).expect("written");
     }
 
     /// Refuses the lines with this text from now on; an empty one refuses none.

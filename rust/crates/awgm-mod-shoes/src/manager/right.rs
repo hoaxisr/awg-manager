@@ -131,7 +131,7 @@ impl Manager {
         self.disable_incomplete = false;
         self.last_error = None;
         self.ntp_due = true;
-        self.dns.look_again();
+        self.dns.enabled();
         self.converge();
         Ok(())
     }

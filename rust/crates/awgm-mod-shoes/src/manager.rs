@@ -32,6 +32,7 @@ use crate::data::{
 };
 use crate::engine::{Engine, EngineInfo};
 use crate::exits::Exits;
+use crate::dnsproxy::serve::Shoes;
 use crate::dnsredirect::Netfilter;
 use crate::firc::Firc;
 use crate::lists::{self, Lists};
@@ -104,8 +105,8 @@ pub enum Msg {
     Routes,
     Settled(u64),
     Exited(u64),
-    /// A DNS query has waited in vain for this run of shoes to be ready.
-    DnsLate(u64),
+    /// A DNS query had no answer, for this is what shoes was.
+    DnsUnserved(Shoes),
     /// Answered with whether no DNS rule may be left.
     Shutdown(oneshot::Sender<bool>),
 }
@@ -424,10 +425,10 @@ impl Manager {
                 }
                 Msg::Settled(run) => self.settled(run),
                 Msg::Exited(run) => self.exited(run),
-                Msg::DnsLate(run) => self.dns_late(run),
+                Msg::DnsUnserved(word) => self.dns_unserved(word),
                 Msg::Shutdown(done) => {
                     self.stop_engine();
-                    let _ = done.send(!self.dns.redirect.is_dirty());
+                    let _ = done.send(!self.dns.redirect.may_stand());
                     return;
                 }
             }

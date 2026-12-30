@@ -46,11 +46,16 @@ pub enum Failure {
 }
 
 impl Failure {
-    fn text(self) -> String {
+    pub fn text(self) -> String {
         match self {
             Self::Refused(text) | Self::Silent(text) | Self::Other(text) => text,
         }
     }
+}
+
+/// Said of an earlier run, whose rules nobody can look for.
+pub fn nothing_known() {
+    log::warn("there is no iptables: DNS rules, if any were left, stay until the router starts anew");
 }
 
 /// Once more when it fails: the firmware resets the table and the hook runs its
@@ -120,7 +125,7 @@ impl Netfilter {
     /// [`Self::clear`] for `release` and `uninstall`: nobody comes after them.
     pub async fn clear_at_last(&self) -> Result<(), String> {
         if self.is_missing() {
-            log::warn("there is no iptables: DNS rules, if any were left, stay until the router starts anew");
+            nothing_known();
             return Ok(());
         }
         let last = Self { patience: LAST, ..self.clone() };

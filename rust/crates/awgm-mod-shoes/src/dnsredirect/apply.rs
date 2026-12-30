@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use awgm_proto::{hookfile, log};
 use tokio::runtime::Handle;
 
-use super::netfilter::Netfilter;
+use super::netfilter::{Failure, Netfilter, nothing_known};
 use super::plan::{Ports, changes, setup};
 use super::script::{FILE, file};
 use crate::dnsproxy::serve::{Old, Proxy, Shoes};
@@ -37,6 +37,8 @@ pub struct Redirect {
     dirty: bool,
     /// This process has put it there, or tried to.
     laid: bool,
+    /// It was said that without `iptables` nobody knows what an earlier run left.
+    said: bool,
     /// The rules are to go and were refused; with what is wrong once they are gone.
     leaving: Option<Option<Trouble>>,
     /// What the rules of before lead to, until they are known to be gone.
@@ -45,10 +47,16 @@ pub struct Redirect {
 }
 
 impl Redirect {
-    /// `on_late` is that of [`Proxy::new`], and what it hears is for [`Self::late`].
-    pub fn new(rt: Handle, run_dir: PathBuf, netfilter: Netfilter, on_late: impl Fn(u64) + Send + Sync + 'static) -> Self {
+    /// `on_unserved` is that of [`Proxy::new`], and what it hears is for
+    /// [`Self::unserved`].
+    pub fn new(
+        rt: Handle,
+        run_dir: PathBuf,
+        netfilter: Netfilter,
+        on_unserved: impl Fn(Shoes) + Send + Sync + 'static,
+    ) -> Self {
         Self {
-            proxy: Proxy::new(rt, run_dir.clone(), on_late),
+            proxy: Proxy::new(rt, run_dir.clone(), on_unserved),
             netfilter,
             run_dir,
             told: Shoes::Starting(0),
@@ -56,6 +64,7 @@ impl Redirect {
             // Of an earlier run, which nobody serves.
             dirty: true,
             laid: false,
+            said: false,
             leaving: None,
             old: Vec::new(),
             trouble: None,
@@ -75,9 +84,10 @@ impl Redirect {
         self.trouble.as_ref()
     }
 
-    /// Something of ours can be in the table.
-    pub fn is_dirty(&self) -> bool {
-        self.dirty
+    /// Rules are known to be in the table, or were refused to go. What an earlier
+    /// run left cannot be known without `iptables`.
+    pub fn may_stand(&self) -> bool {
+        self.laid || self.leaving.is_some()
     }
 
     /// Whether this is news. The waiting queries are told no more than that.
@@ -111,7 +121,7 @@ impl Redirect {
             return;
         }
         if self.netfilter.is_missing() {
-            if self.leaving.is_none() {
+            if self.leaving.is_none() || !self.laid {
                 self.trouble = Some(Trouble::NoIptables);
             }
             return;
@@ -120,6 +130,10 @@ impl Redirect {
             Ok(listening) => listening,
             Err(e) => return self.fail(format!("no socket for DNS: {e}")),
         };
+        // Ahead of the rules: a reset right after them finds it there, and without
+        // the file it does nothing. It is looked at with rules that stay too, and so
+        // ends whatever was wrong.
+        let hooked = self.netfilter.hook(&self.run_dir);
         if self.stands.as_ref() != Some(&ports) {
             self.old.push(old);
             if let Err(e) = self.write(&ports).await {
@@ -131,9 +145,8 @@ impl Redirect {
             self.leaving = None;
             self.old.clear();
         }
-        // Without the hook the rules stand until the firmware resets the table. It
-        // is looked at with rules that stay too, and so ends whatever was wrong.
-        match self.netfilter.hook(&self.run_dir) {
+        // Without the hook the rules stand until the firmware resets the table.
+        match hooked {
             Ok(()) => self.trouble = None,
             Err(e) => self.fail(e),
         }
@@ -149,10 +162,12 @@ impl Redirect {
             .map_err(|e| format!("{}: {e}", path.display()))?;
         self.dirty = true;
         self.laid = true;
-        if let Some(was) = &self.stands
-            && self.netfilter.apply(&changes(was, ports)).await.is_ok()
-        {
-            return Ok(());
+        if let Some(was) = &self.stands {
+            match self.netfilter.apply(&changes(was, ports)).await {
+                Ok(()) => return Ok(()),
+                Err(e @ Failure::Silent(_)) => return Err(e.text()),
+                Err(_) => {}
+            }
         }
         // The chain is not there, or not any more: the firmware has just reset it.
         self.netfilter.set_up(&setup(ports)).await
@@ -164,21 +179,30 @@ impl Redirect {
         self.leave(None).await
     }
 
-    /// Goes on with a removal that was refused.
+    /// Goes on with a removal that was refused, or that had no `iptables`.
     pub async fn retry(&mut self) {
-        if let Some(why) = self.leaving.clone()
-            && self.leave(why).await.is_ok()
-            && self.told == Shoes::Stopped
-        {
+        let why = match &self.leaving {
+            Some(why) => why.clone(),
+            None if self.dirty && !self.laid && !self.netfilter.is_missing() => self.trouble.clone(),
+            None => return,
+        };
+        if self.leave(why).await.is_ok() && self.told == Shoes::Stopped {
             self.close();
         }
     }
 
-    /// A query has waited for this run in vain: the router answers until shoes is
-    /// ready. Said of another run, or of one that is ready by now, it is nothing.
-    pub async fn late(&mut self, run: u64) {
-        if self.told == Shoes::Starting(run) {
+    /// A query had no answer at this word. While shoes starts, the router answers
+    /// until it is ready; said of another run, or of one that is ready by now, it is
+    /// nothing. Rules that were to go are tried again; when they stay, the next query
+    /// without an answer is told of too: no other event may come.
+    pub async fn unserved(&mut self, word: Shoes) {
+        if self.leaving.is_some() {
+            self.retry().await;
+        } else if word == self.told && matches!(word, Shoes::Starting(_)) {
             let _ = self.leave(Some(Trouble::SlowStart)).await;
+        }
+        if self.leaving.is_some() {
+            self.proxy.tell(self.told);
         }
     }
 
@@ -188,9 +212,13 @@ impl Redirect {
             let path = self.run_dir.join(FILE);
             // The file first: the hook sets again what it finds there.
             let forgotten = hookfile::remove(&path).map_err(|e| format!("{}: {e}", path.display()));
-            // What an earlier run left needs `iptables` to be known of. What this one
-            // set is there without it as well.
-            let cleared = if self.laid || !self.netfilter.is_missing() { self.netfilter.clear().await } else { Ok(()) };
+            // What an earlier run left needs `iptables` to be known of, and is looked for
+            // when there is one. What this one set is there without it as well.
+            let unknown = !self.laid && self.netfilter.is_missing();
+            if unknown && !std::mem::replace(&mut self.said, true) {
+                nothing_known();
+            }
+            let cleared = if unknown { Ok(()) } else { self.netfilter.clear().await };
             self.stands = None;
             if let Err(e) = cleared.and(forgotten) {
                 let stay = format!("the DNS rules stay on the router: {e}");
@@ -201,7 +229,7 @@ impl Redirect {
                 self.leaving = Some(why);
                 return Err(stay);
             }
-            self.dirty = false;
+            self.dirty = unknown;
             self.laid = false;
             self.old.clear();
         }
@@ -215,7 +243,7 @@ impl Redirect {
 
     /// Closes the sockets, unless rules may lead there.
     pub fn close(&mut self) {
-        if !self.dirty {
+        if !self.may_stand() {
             let _ = self.proxy.listen(&BTreeSet::new());
         }
     }

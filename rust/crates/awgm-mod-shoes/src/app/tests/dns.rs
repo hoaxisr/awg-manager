@@ -24,11 +24,17 @@ impl Calls for H {
     }
 }
 
-/// The router has the interface of the module and bridges with these addresses.
-fn bridges(h: &H, addresses: &[&str]) {
+/// The interface of the module and bridges with these addresses.
+fn listed(addresses: &[&str]) -> Value {
     let bridge = |(n, address): (usize, &&str)| awgm_proto::testkit::iface(&format!("Bridge{n}"), "Bridge", "", address, "");
     let mut all = json!(addresses.iter().enumerate().map(bridge).collect::<Vec<_>>());
     all.as_array_mut().expect("a list").push(iface("AWG Manager shoes [awgm:shoes/tun]"));
+    all
+}
+
+/// The router has these.
+fn bridges(h: &H, addresses: &[&str]) {
+    let all = listed(addresses);
     h.fake.rule("GET", "/ndms/interfaces", 200, all.clone());
     let fake = h.fake.clone();
     h.fake.on("POST", "/ndms/interfaces", move |_| fake.rule("GET", "/ndms/interfaces", 200, all.clone()));
@@ -421,17 +427,24 @@ async fn b94_a_disable_that_leaves_rules_leaves_shoes() {
     assert_eq!(m.stop().await, exit::OK);
 }
 
-// B94, B98: rules that stay when shoes is stopped for good are said to stay, and the
-// next event takes them off. Mutations: not tried again; the sockets left open: red.
-#[tokio::test]
-async fn b94_a_removal_that_failed_is_tried_at_the_next_event() {
+/// A shoes stopped for good whose rules were refused to go, and the port they lead to.
+async fn stopped_with_rules() -> (H, Running, u16) {
     let (mut h, m) = led().await;
     let port = port(&h, A);
     std::fs::write(h.path("fail"), "").expect("written");
     h.refuse("-X");
     crash(&mut h).await;
-    let state = h.state_where(|s| s["dnsRedirect"]["reason"] == "failed").await;
-    let said = state["dnsRedirect"]["message"].as_str().expect("a text");
+    h.state_where(|s| s["dnsRedirect"]["reason"] == "failed").await;
+    (h, m, port)
+}
+
+// B94, B98: rules that stay when shoes is stopped for good are said to stay, and the
+// next event takes them off. Mutations: not tried again; the sockets left open: red.
+#[tokio::test]
+async fn b94_a_removal_that_failed_is_tried_at_the_next_event() {
+    let (h, m, port) = stopped_with_rules().await;
+    let state = redirect(&h).await;
+    let said = state["message"].as_str().expect("a text");
     assert!(said.starts_with("the DNS rules stay on the router: iptables -X "), "{said}");
     assert!(UdpSocket::bind((A, port)).is_err(), "rules lead there");
     h.refuse("");
@@ -439,6 +452,64 @@ async fn b94_a_removal_that_failed_is_tried_at_the_next_event() {
     assert_eq!(h.table(), Vec::<String>::new());
     assert_eq!(redirect(&h).await, off("not_running"));
     closed(port).await;
+    assert_eq!(m.stop().await, exit::OK);
+}
+
+// B94: with shoes stopped for good and rules that stay, no other event may come: a
+// query that has no answer is one, and the next one too when they stay again.
+// Mutations: no word of it to the manager; one query only: red.
+#[tokio::test]
+async fn b94_a_query_without_an_answer_tries_the_removal_again() {
+    let (h, m, port) = stopped_with_rules().await;
+    let client = tokio::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.expect("a socket");
+    client.connect((A, port)).await.expect("connected");
+    std::fs::remove_file(h.path("refused")).expect("removed");
+    within("a try that is refused", async {
+        client.send(&query(1)).await.expect("sent");
+        // Two passes, of which the last line is refused.
+        let refused = || std::fs::read_to_string(h.path("refused")).unwrap_or_default();
+        while refused().lines().count() < 2 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+    h.refuse("");
+    within("a try that is not", async {
+        while !h.table().is_empty() {
+            // Refused once the socket is closed.
+            let _ = client.send(&query(2)).await;
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await;
+    h.events(1).await;
+    assert_eq!(redirect(&h).await, off("not_running"));
+    assert_eq!(m.stop().await, exit::OK);
+}
+
+// B92: what the core knows of a bridge can be old, for no event says that it has
+// become a way to the internet: the user who enables has the router asked, an event
+// does not. Mutations: never asked anew; at every event: red.
+#[tokio::test]
+async fn b92_an_enable_asks_the_router_itself() {
+    let (mut h, m) = led().await;
+    assert_eq!(h.post("disable", json!({})).await.0, 204);
+    bridges(&h, &[A, B]);
+    let mut now = listed(&[A, B]);
+    now[0]["global"] = json!(true);
+    let (fake, asked) = (h.fake.clone(), Arc::new(Mutex::new(0)));
+    let count = Arc::clone(&asked);
+    h.fake.on("GET", "/ndms/interfaces", move |r| {
+        if r.query == awgm_proto::ndms::FRESH {
+            *count.lock().expect("no panic") += 1;
+            fake.rule("GET", "/ndms/interfaces", 200, now.clone());
+        }
+    });
+    assert_eq!(h.post("enable", json!({})).await.0, 204);
+    h.serving().await;
+    assert_eq!(redirect(&h).await, on(&[B]));
+    changed(&h).await;
+    assert_eq!((redirect(&h).await, *asked.lock().expect("no panic")), (on(&[B]), 1));
     assert_eq!(m.stop().await, exit::OK);
 }
 

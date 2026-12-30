@@ -2,7 +2,6 @@
 //! B94, B95), and what the state says of it (B98).
 
 use super::*;
-use crate::dnsproxy::serve::Shoes;
 use crate::dnsredirect::{Netfilter, Redirect, Trouble, plan};
 use crate::snapshot::DnsRedirect;
 
@@ -13,18 +12,26 @@ pub(super) struct Dns {
     /// There is a reason to look at the addresses: shoes is ready anew, an
     /// interface changed, or the user enables.
     due: bool,
+    /// Because the user enables: `global` of a bridge is told by no event.
+    anew: bool,
     /// The core did not give them: the next reason to converge looks again.
     unread: bool,
 }
 
 impl Dns {
     pub(super) fn new(rt: Handle, run_dir: PathBuf, netfilter: Netfilter, tx: Sender<Msg>) -> Dns {
-        let on_late = move |run| drop(tx.send(Msg::DnsLate(run)));
-        Dns { redirect: Redirect::new(rt, run_dir, netfilter, on_late), held: false, due: false, unread: false }
+        let on_unserved = move |word| drop(tx.send(Msg::DnsUnserved(word)));
+        let redirect = Redirect::new(rt, run_dir, netfilter, on_unserved);
+        Dns { redirect, held: false, due: false, anew: false, unread: false }
     }
 
     pub(super) fn look_again(&mut self) {
         self.due = true;
+    }
+
+    pub(super) fn enabled(&mut self) {
+        self.due = true;
+        self.anew = true;
     }
 
     pub(super) fn converged(&mut self) {
@@ -46,13 +53,13 @@ impl Manager {
     /// Rules that were to go and were refused are tried again at every message, but
     /// for those that do it themselves (B94).
     pub(super) fn retry_dns(&mut self, msg: &Msg) {
-        if !matches!(msg, Msg::Disable(_) | Msg::Shutdown(_)) {
+        if !matches!(msg, Msg::Disable(_) | Msg::Shutdown(_) | Msg::DnsUnserved(_)) {
             self.rt.clone().block_on(self.dns.redirect.retry());
         }
     }
 
-    pub(super) fn dns_late(&mut self, run: u64) {
-        self.rt.clone().block_on(self.dns.redirect.late(run));
+    pub(super) fn dns_unserved(&mut self, word: Shoes) {
+        self.rt.clone().block_on(self.dns.redirect.unserved(word));
     }
 
     /// What shoes is after a message: not running or without Fake DNS there are
@@ -77,8 +84,9 @@ impl Manager {
         if self.disable_incomplete || !std::mem::take(&mut self.dns.due) {
             return;
         }
-        match self.block(self.core.ndms_interfaces(false)) {
+        match self.block(self.core.ndms_interfaces(self.dns.anew)) {
             Ok(ifaces) => {
+                self.dns.anew = false;
                 let addresses = plan::addresses(&ifaces);
                 self.rt.clone().block_on(self.dns.redirect.set(&addresses));
             }

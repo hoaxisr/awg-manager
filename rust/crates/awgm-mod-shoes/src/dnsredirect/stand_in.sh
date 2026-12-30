@@ -1,5 +1,5 @@
 # `iptables` with one table: `nat` has its rules as -S shows them, `calls` every call. A line that `nat-refuse`
-# matches is refused. A rule that leads to a port nobody listens on is noted as `deaf`.
+# matches is refused, and noted in `refused`. A rule that leads to a port nobody listens on is noted as `deaf`.
 D=$(dirname "$0")
 T="$D/nat"
 no() { echo "iptables: $1" >&2; exit 1; }
@@ -12,7 +12,7 @@ bound() { grep -qi "^ *[0-9]*: [0-9A-F]*:$PORT [0-9A-F:]* $2 " "/proc/net/$1"; }
 shift 3
 echo "$*" >> "$D/calls"
 touch "$T"
-[ -f "$D/nat-refuse" ] && echo "$*" | grep -q -e "$(cat "$D/nat-refuse")" && no "refused by the test"
+[ -f "$D/nat-refuse" ] && echo "$*" | grep -q -e "$(cat "$D/nat-refuse")" && echo "$*" >> "$D/refused" && no "refused by the test"
 # What happens right before the next -I, -F and so on, once.
 [ -f "$D/during$1" ] && mv "$D/during$1" "$D/happened" && . "$D/happened"
 op=$1

@@ -70,18 +70,18 @@ struct Rig {
     proxy: Proxy,
     judge: Side,
     fake: Side,
-    /// The runs that were too long in starting.
-    late: std::sync::mpsc::Receiver<u64>,
+    /// The words for which a query had no answer.
+    unserved: std::sync::mpsc::Receiver<Shoes>,
 }
 
 impl Rig {
     /// shoes is ready.
     fn new() -> Rig {
         let dir = TmpDir::new("dnsproxy");
-        let (tx, late) = std::sync::mpsc::channel();
-        let proxy = Proxy::new(Handle::current(), dir.to_path_buf(), move |run| tx.send(run).expect("the rig"));
+        let (tx, unserved) = std::sync::mpsc::channel();
+        let proxy = Proxy::new(Handle::current(), dir.to_path_buf(), move |word| tx.send(word).expect("the rig"));
         proxy.tell(Shoes::Ready);
-        Rig { late, judge: Side::open(&dir, JUDGE), fake: Side::open(&dir, FAKE), proxy, dir }
+        Rig { unserved, judge: Side::open(&dir, JUDGE), fake: Side::open(&dir, FAKE), proxy, dir }
     }
 
     /// From a thread outside of the runtime, as the manager is.
@@ -318,13 +318,13 @@ async fn b94_ready_said_again_wakes_the_waiting_too() {
     assert_eq!(soon(answer).await.expect("an answer"), good);
 }
 
-// Mutations: every query tells of the late run; one that waited for a ready shoes
-// tells: red.
+// Mutations: every query tells of the run that is late; one that waited for a ready
+// shoes tells: red.
 #[tokio::test(start_paused = true)]
 async fn b94_a_shoes_that_does_not_come_back_is_servfail_when_the_time_is_out() {
     let mut rig = Rig::new();
     let query = query(A);
-    for (word, late) in [(Shoes::Starting(7), vec![7]), (Shoes::Ready, vec![]), (Shoes::Starting(8), vec![8])] {
+    for (word, told) in [(Shoes::Starting(7), true), (Shoes::Ready, false), (Shoes::Starting(8), true)] {
         // Ready, it was told, but nobody listens.
         std::fs::remove_file(rig.dir.join(JUDGE)).expect("the socket");
         rig.proxy.tell(word);
@@ -333,13 +333,14 @@ async fn b94_a_shoes_that_does_not_come_back_is_servfail_when_the_time_is_out() 
             assert_eq!(soon(answer).await.expect("an answer"), servfail(&query));
         }
         assert_took(start, Duration::from_secs(6));
-        assert_eq!(rig.late.try_iter().collect::<Vec<_>>(), late);
+        assert_eq!(rig.unserved.try_iter().collect::<Vec<_>>(), if told { vec![word] } else { vec![] });
         let said = log::take_lines();
         assert!(said.len() == 1 && said[0].starts_with("W ") && !said[0].contains("example"), "{said:?}");
         rig.judge = Side::open(&rig.dir, JUDGE);
     }
 }
 
+// Mutation: every query tells: red.
 #[tokio::test(start_paused = true)]
 async fn b94_nobody_waits_for_a_shoes_stopped_for_good() {
     let mut rig = Rig::new();
@@ -354,6 +355,11 @@ async fn b94_nobody_waits_for_a_shoes_stopped_for_good() {
     }
     assert_eq!(start.elapsed(), Duration::ZERO);
     assert!(rig.judge.is_quiet());
+    // Told once, and once more when the word is said again.
+    assert_eq!(rig.unserved.try_iter().collect::<Vec<_>>(), [Shoes::Stopped]);
+    rig.proxy.tell(Shoes::Stopped);
+    soon(rig.ask(&query)).await.expect("an answer");
+    assert_eq!(rig.unserved.try_iter().collect::<Vec<_>>(), [Shoes::Stopped]);
 }
 
 #[tokio::test(start_paused = true)]
