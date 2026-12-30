@@ -108,6 +108,10 @@ fn b93_judging_pools_are_refused() {
         place(|c| c.dns.servers = strings(&["udp://9.9.9.9", "udp://[100::1]"])),
         expect("dnsServers", "udp://[100::1]")
     );
+    assert_eq!(
+        place(|c| c.dns.servers = strings(&["https://240.0.0.9/me?t=1"])),
+        expect("dnsServers", "https://240.0.0.9")
+    );
 }
 
 // B93: a socket path that shoes would not bind is refused: `shoes check`

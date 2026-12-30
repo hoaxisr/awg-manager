@@ -77,6 +77,8 @@ pub(super) struct Episode {
     own_key: bool,
     /// Свободного ключа нет, а ключом туннеля искать больше нельзя: поисков не будет.
     halted: bool,
+    /// Был повод начать счёт заново ([`Book::renew`]): следующая серия провалов — первая.
+    pub(super) renewed: bool,
     pub(super) trial: KeyTrial,
 }
 
@@ -215,6 +217,7 @@ impl Book {
         if verdict.is_some() {
             ep.bad_swaps += 1;
         }
+        ep.start_over();
         ep.skipped = (ep.skipped + 1).min(SPARSE_EVERY);
         let due = if limited { !ep.is_spent() } else { !ep.sparse(ep.bad_swaps) || ep.skipped == SPARSE_EVERY };
         if due {
@@ -330,7 +333,7 @@ impl Book {
             return None;
         }
         let ep = self.episodes.get(id).filter(|ep| !ep.halted)?;
-        if ep.sparse(ep.bad_swaps + u32::from(ep.awaiting)) {
+        if !ep.renewed && ep.sparse(ep.bad_swaps + u32::from(ep.awaiting)) {
             Some((SPARSE_EVERY - ep.skipped).max(1))
         } else {
             Some(1)

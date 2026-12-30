@@ -20,7 +20,6 @@ pub enum Editing<'a> {
     /// Нового сервера.
     Create,
     /// Подсеть сервера: сети его клиентов по-прежнему заняты.
-    #[cfg_attr(not(test), expect(dead_code, reason = "потребитель — М5"))]
     Server(&'a OwnId),
     /// Сети клиента; `None` — клиент ещё не заведён.
     Peer(&'a OwnId, Option<&'a str>),

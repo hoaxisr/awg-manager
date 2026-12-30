@@ -12,6 +12,7 @@ use serde::ser::SerializeStruct;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use zeroize::Zeroize;
 
+use crate::address_holder::AddressHolder;
 use crate::error::FreeVpnError;
 use crate::fetch::{FetchError, FetchRoute};
 use crate::signature::GENERATED_PROFILES;
@@ -234,6 +235,9 @@ pub struct Filters {
 pub struct FreeVpnConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub warp_api_route: Option<FetchRoute>,
+    /// Путь запросов к Proton; свой, чтобы вход через туннель не менял путь регистрации WARP.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proton_api_route: Option<FetchRoute>,
     /// Явное имя интерфейса ядра (`link.kernel`) для сканера; пусто — маршрут по умолчанию.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub scan_interface: String,
@@ -252,6 +256,7 @@ impl Default for FreeVpnConfig {
     fn default() -> Self {
         Self {
             warp_api_route: None,
+            proton_api_route: None,
             scan_interface: String::new(),
             exclude_colos: default_exclude_colos(),
             awg: AwgParams::default(),
@@ -265,6 +270,8 @@ impl Default for FreeVpnConfig {
 pub struct ConfigPatch {
     #[serde(default, deserialize_with = "awgm_proto::body::present")]
     pub warp_api_route: Option<Option<FetchRoute>>,
+    #[serde(default, deserialize_with = "awgm_proto::body::present")]
+    pub proton_api_route: Option<Option<FetchRoute>>,
     #[serde(default)]
     pub scan_interface: Option<String>,
     #[serde(default)]
@@ -358,6 +365,8 @@ pub struct TargetsSnapshot {
     pub targets: Vec<Target>,
     pub obfuscation_sources: Vec<ObfuscationSource>,
     pub used_ipv4: Vec<String>,
+    /// Кем занят адрес, если это туннель панели или подключение роутера.
+    pub used_ipv4_by: Vec<AddressHolder>,
     pub routes: Vec<RouteRef>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub default_route_tunnel_id: Option<String>,

@@ -17,6 +17,7 @@ use super::probe::{DEFAULT_URL, effective_url};
 use crate::data::CoreData;
 
 mod edit;
+mod relay;
 mod validate;
 
 pub use edit::{EnabledProof, create, disable_external, edit, enable_external, enabled_proof, remove, set_enabled};
@@ -124,6 +125,8 @@ pub(in crate::tunnel) struct Working {
     /// Только nativewg: у kernel привязка меняется без перезапуска.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     wan: Option<WanRef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    relay_port: Option<u16>,
 }
 
 impl Owned {
@@ -139,6 +142,7 @@ pub struct Probe {
     peer: AwgPeer,
     interface: AwgInterface,
     wan: WanRef,
+    relay_port: Option<u16>,
     check: CheckSettings,
 }
 
@@ -152,6 +156,9 @@ pub struct Tunnel {
     wan: WanRef,
     interface: AwgInterface,
     peer: AwgPeer,
+    /// Порт локального реле (B30); ставит только модуль.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    relay_port: Option<u16>,
     /// Настройки проверки; умолчание в файл не пишется.
     #[serde(default, skip_serializing_if = "is_default_check")]
     check: CheckSettings,
@@ -203,7 +210,8 @@ impl Tunnel {
     }
     /// Всё, от чего зависит проба этой записи.
     pub fn probe(&self) -> Probe {
-        Probe { peer: self.peer.clone(), interface: self.interface.clone(), wan: self.wan.clone(), check: self.check.clone() }
+        let relay_port = self.relay_port;
+        Probe { peer: self.peer.clone(), interface: self.interface.clone(), wan: self.wan.clone(), relay_port, check: self.check.clone() }
     }
     pub fn created_by(&self) -> Option<&ModuleName> {
         self.created_by.as_ref()
@@ -237,7 +245,7 @@ impl Tunnel {
     }
     pub(in crate::tunnel) fn config(&self) -> Working {
         let wan = (self.backend == Backend::NativeWg).then(|| self.wan.clone());
-        Working { interface: self.interface.clone(), peer: self.peer.clone(), wan }
+        Working { interface: self.interface.clone(), peer: self.peer.clone(), wan, relay_port: self.relay_port }
     }
     /// nativewg, чья правка ещё не применена или отвергнута: запись, какой её держит роутер. Есть и у
     /// выключенного.
@@ -247,8 +255,8 @@ impl Tunnel {
     /// Эта запись с конфигурацией `w`.
     pub(in crate::tunnel) fn with(&self, w: &Working) -> Tunnel {
         let mut t = self.clone();
-        let Working { interface, peer, wan } = w.clone();
-        (t.interface, t.peer, t.owned.working) = (interface, peer, None);
+        let Working { interface, peer, wan, relay_port } = w.clone();
+        (t.interface, t.peer, t.relay_port, t.owned.working) = (interface, peer, relay_port, None);
         t.wan = wan.unwrap_or(t.wan);
         t
     }
@@ -284,6 +292,7 @@ pub struct TunnelCreate {
     pub wan: WanRef,
     pub interface: AwgInterface,
     pub peer: AwgPeer,
+    pub relay_port: Option<u16>,
     /// Поверх умолчаний.
     pub check: Option<CheckEdit>,
 }
@@ -297,6 +306,8 @@ pub struct TunnelEdit {
     pub wan: Option<WanRef>,
     pub interface: Option<InterfaceEdit>,
     pub peer: Option<PeerEdit>,
+    /// Снять нельзя: `None` — прежний (B40).
+    pub relay_port: Option<u16>,
     /// Правится по полям: окно настроек и модуль ведут разные поля и друг друга не затирают.
     pub check: Option<CheckEdit>,
 }
@@ -339,6 +350,10 @@ pub enum RecordError {
     Invalid(String),
     #[error("туннель {0} создан не этим модулем")]
     NotOwned(TunnelId),
+    #[error("relayPort {0} занят другим туннелем")]
+    RelayTaken(u16),
+    #[error("туннель {0} работает через реле: настройки сервера — у компонента")]
+    Relayed(TunnelId),
 }
 
 /// Годная заготовка туннеля для тестов соседних модулей `tunnel/`.
@@ -365,6 +380,7 @@ pub(in crate::tunnel) fn sample(name: &str) -> TunnelCreate {
             allowed_ips: vec!["0.0.0.0/0".into()],
             persistent_keepalive: None,
         },
+        relay_port: None,
         check: None,
     }
 }
@@ -376,6 +392,7 @@ mod tests {
     mod edit;
     mod values;
     mod parents;
+    mod relay;
     mod check_edit;
 
     use harness::*;

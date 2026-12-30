@@ -5,14 +5,12 @@ use awgm_mod_freevpn::proton::ProtonServer;
 use super::*;
 use crate::common::b64_key;
 
-const PARENT: &str = "t-parent";
-
-fn server(n: u8) -> String {
+pub(super) fn server(n: u8) -> String {
     format!("203.0.113.{n}0:51820")
 }
 
 /// Модуль с туннелем ProtonVPN (`SWAP_ID`) на первом из пяти серверов учётной записи. Движка поиска нет.
-async fn proton_module(name: &str, answers: impl Fn(&str) -> bool + Send + Sync + 'static) -> H {
+pub(super) async fn proton_module(name: &str, answers: impl Fn(&str) -> bool + Send + Sync + 'static) -> H {
     let mut acct = sample_free_proton(91, 4_000_000_000, 3_900_000_000, 1_700_000_000);
     acct.servers = (1..=5u8)
         .map(|n| ProtonServer {
@@ -37,13 +35,13 @@ async fn proton_module(name: &str, answers: impl Fn(&str) -> bool + Send + Sync 
     h
 }
 
-fn puts(servers: &[u8]) -> Vec<(String, String)> {
+pub(super) fn puts(servers: &[u8]) -> Vec<(String, String)> {
     let servers: Vec<String> = servers.iter().map(|n| server(*n)).collect();
     pairs("PUT", &servers.iter().map(String::as_str).collect::<Vec<_>>())
 }
 
 /// `n` серий провалов подряд, на которые модуль ничего не пишет.
-async fn stays_down(h: &H, events: &mut mpsc::UnboundedReceiver<Recorded>, n: usize) {
+pub(super) async fn stays_down(h: &H, events: &mut mpsc::UnboundedReceiver<Recorded>, n: usize) {
     searches(events);
     let mut reads = h.hits("GET", "/tunnels");
     for _ in 0..n {
@@ -104,6 +102,59 @@ async fn proton_stops_after_three_servers() {
     assert_eq!(m.stop().await, exit::OK);
 }
 
+// B82: предел держится и тогда, когда поставленный сервер не заработал не сам: ядро не применило ни одной
+// правки (`applied: false`) либо не встал маршрут до сервера. После `PUT` проверка на паузе и там и там, но
+// дорога цела. Не применённый сервер сменяет прежний, вставший остаётся — и его сменяет следующий. Мутации:
+// любую паузу считать стоявшей дорогой → `2, 1, 2, 1…`; после отказа ядра не менять → один `PUT`; красный.
+#[tokio::test]
+async fn proton_limit_holds_when_the_core_fails() {
+    for (applied, written) in [(false, &[2, 1, 3, 1, 4, 1][..]), (true, &[2, 3, 4])] {
+        let mut h = proton_module(&format!("fv-pauto-core-{applied}"), |_| true).await;
+        h.waits.apply = WAIT_SHORT;
+        *h.core_mode.lock().unwrap() = CoreMode::Fails { applied };
+        let (m, mut events) = started_down(&h).await;
+        for _ in 0..2 {
+            auto_end(&h, &mut events).await;
+            goes_down(&h, SWAP_ID);
+        }
+        auto_end(&h, &mut events).await;
+        core_set(&h, SWAP_ID, |t| set_check(t, "down", Some("no_link")));
+        stays_down(&h, &mut events, 4).await;
+        assert_eq!(written_endpoints(&h), puts(written), "{applied}");
+        let row = auto_row(&h, SWAP_ID).await;
+        assert_eq!((&row["exhausted"], row.get("nextIn")), (&json!(true), None), "{applied}: {row}");
+        assert_eq!(m.stop().await, exit::OK);
+    }
+}
+
+// B82: дорога стояла — попытки снова есть: ядро назвало причину паузы (`no_link`) либо не работает родитель. Пауза
+// без пробы у туннеля с живым родителем — ядро применяет правку, и поводом она не бывает. Мутации: причины
+// паузы не спрашивать / не смотреть на родителя → красный.
+#[tokio::test]
+async fn proton_tries_come_back_after_the_path() {
+    for case in ["wan", "parent"] {
+        let h = proton_module(&format!("fv-pauto-back-{case}"), |_| false).await;
+        with_parent(&h);
+        core_set(&h, SWAP_ID, |t| t["wan"] = json!({"tunnel": PARENT}));
+        let (m, mut events) = started_down(&h).await;
+        auto_end(&h, &mut events).await;
+        core_set(&h, SWAP_ID, |t| set_check(t, "down", Some("no_link")));
+        stays_down(&h, &mut events, 1).await;
+        let mut reads = h.hits("GET", "/tunnels");
+        core_set(&h, SWAP_ID, |t| set_unprobed(t, "paused"));
+        changed(&h, SWAP_ID);
+        settled(&h, &mut reads, 1).await;
+        assert_eq!(auto_row(&h, SWAP_ID).await["exhausted"], true, "{case}");
+        match case {
+            "wan" => core_set(&h, SWAP_ID, |t| set_check(t, "paused", Some("no_link"))),
+            _ => core_set(&h, PARENT, |t| t["state"] = json!("error")),
+        }
+        changed(&h, SWAP_ID);
+        phase_without_exhausted(&h, &mut events).await;
+        assert_eq!(m.stop().await, exit::OK);
+    }
+}
+
 async fn phase_without_exhausted(h: &H, events: &mut mpsc::UnboundedReceiver<Recorded>) {
     while auto_row(h, SWAP_ID).await.get("exhausted").is_some() {
         recv_timeout(events, "попытки снова есть").await;
@@ -120,7 +171,7 @@ async fn proton_keeps_server_when_the_path_is_down() {
     type Edit = fn(&H, &dyn Fn(&H, fn(&mut Value)));
     let cases: [(&str, bool, Edit); 10] = [
         ("alive", true, |_, _| {}),
-        ("unprobed", true, |h, p| p(h, |t| drop(t["check"].as_object_mut().unwrap().remove("last")))),
+        ("unprobed", true, |h, p| p(h, |t| set_unprobed(t, "ok"))),
         ("gone", false, |h, _| core_set(h, SWAP_ID, |t| t["wan"] = json!({"tunnel": "t-missin"}))),
         ("error", false, |h, p| p(h, |t| t["state"] = json!("error"))),
         ("off", false, |h, p| p(h, |t| t["enabled"] = json!(false))),
@@ -130,6 +181,7 @@ async fn proton_keeps_server_when_the_path_is_down() {
             core_set(h, SWAP_ID, |t| {
                 t["state"] = json!("error");
                 t["reason"] = json!("родительский туннель не поднят");
+                set_unprobed(t, "paused");
             });
         }),
         ("wan", false, |h, _| core_set(h, SWAP_ID, |t| set_check(t, "paused", Some("no_link")))),
@@ -137,10 +189,7 @@ async fn proton_keeps_server_when_the_path_is_down() {
     ];
     for (name, swapped, edit) in cases {
         let h = proton_module(&format!("fv-pauto-path-{name}"), |_| true).await;
-        {
-            let mut list = h.tunnels.lock().unwrap();
-            list.as_array_mut().unwrap().push(tunnel_json(PARENT, "Родитель", OLD, None));
-        }
+        with_parent(&h);
         core_set(&h, SWAP_ID, |t| {
             t["wan"] = json!({"tunnel": PARENT});
             set_check(t, "down", Some("no_link"));
@@ -167,7 +216,7 @@ async fn proton_keeps_server_when_the_path_is_down() {
 async fn proton_stops_when_the_parent_falls_midway() {
     let mut h = proton_module("fv-pauto-midway", |_| false).await;
     h.waits.connect = WAIT_FOREVER;
-    h.tunnels.lock().unwrap().as_array_mut().unwrap().push(tunnel_json(PARENT, "Родитель", OLD, None));
+    with_parent(&h);
     core_set(&h, SWAP_ID, |t| t["wan"] = json!({"tunnel": PARENT}));
     let (m, mut events) = started_down(&h).await;
     first_hit_placed(&h, &mut events).await;

@@ -33,3 +33,38 @@ async fn proton_create_names_who_holds_the_address() {
         assert_eq!(m.stop().await, exit::OK);
     }
 }
+
+// B43: занятый адрес назван и на странице: туннель панели — id туннеля, подключение роутера — id в NDMS;
+// интерфейс самого туннеля вторым не считается. Мутации: не отдавать туннели или роутер; не узнавать свой
+// интерфейс → красный.
+#[tokio::test]
+async fn targets_name_who_holds_the_address() {
+    let h = H::with_clock("fv-p-addr-targets", 1_700_000_000).await;
+    let mut tunnel = parent_tunnel("t-takeen", "Старый Proton", "nativewg", false);
+    tunnel["interface"]["addresses"] = json!(["10.2.0.2/32", "fd00::2/128"]);
+    let iface = |id: &str, description: &str, address: &str| {
+        json!({"id": id, "type": "Wireguard", "description": description, "kernel": "nwg0",
+            "state": "up", "conf": "running", "linkUp": true, "address": address})
+    };
+    let ifaces = json!([
+        iface("Wireguard3", "Старый Proton", "10.2.0.2"),
+        iface("Wireguard2", "Дача", "172.16.0.9"),
+        iface("Wireguard4", "", "10.9.0.1"),
+        iface("Wireguard5", "Без адреса", ""),
+    ]);
+    h.iface_ipv4.lock().unwrap().extend(["10.2.0.2", "172.16.0.9", "10.9.0.1", "127.0.0.1"].map(str::to_owned));
+    h.fake.rule("GET", "/ndms/interfaces", 200, ifaces);
+    let m = started_with(&h, json!([tunnel])).await;
+    let (s, v) = h.get("/api/m/freevpn/targets").await;
+    assert_eq!(s, 200, "{v}");
+    assert_eq!(v["usedIpv4"], json!(["10.2.0.2", "10.9.0.1", "127.0.0.1", "172.16.0.9"]));
+    assert_eq!(
+        v["usedIpv4By"],
+        json!([
+            {"address": "10.2.0.2", "name": "Старый Proton", "tunnelId": "t-takeen"},
+            {"address": "172.16.0.9", "name": "Дача", "interface": "Wireguard2"},
+            {"address": "10.9.0.1", "name": "Wireguard4", "interface": "Wireguard4"},
+        ])
+    );
+    assert_eq!(m.stop().await, exit::OK);
+}

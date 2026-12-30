@@ -10,7 +10,7 @@ check)
   if [ -f "$D/fail" ] && [ $(wc -l <"$D/starts") -lt 10 ]; then cat "$D/fail"; exit 1; fi
   trap 'echo >> "$D/hups"; [ -f "$D/unsaved" ] && cat "$D/unsaved"; if [ -f "$D/reject" ]; then cat "$D/reject"; else echo "Servers ready"; fi' HUP
   trap 'cat "$D/say"' USR1
-  trap '[ -z "$S" ] || kill $S; exit 0' TERM
+  trap '[ -z "$S" ] || kill $S; echo TERM >> "$D/calls"; exit 0' TERM
   if [ -f "$D/slow" ]; then : > "$D/slowed"; fi
   while [ -f "$D/slow" ]; do sleep 0.02; done
   echo 'Servers ready'; printf 1 >"/dev/fd/$3"

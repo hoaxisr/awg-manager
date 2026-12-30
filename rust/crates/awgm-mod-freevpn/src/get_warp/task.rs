@@ -73,6 +73,7 @@ impl AutoTask {
         self.before = Some(Before {
             place: data.place_of(&id, &tunnel.peer.endpoint).cloned(),
             mask: data.masks.get(&id).cloned(),
+            proton: self.run.proton,
             tunnel,
         });
     }
@@ -83,6 +84,8 @@ pub(crate) struct Before {
     pub tunnel: Tunnel,
     pub place: Option<Place>,
     pub mask: Option<String>,
+    /// Туннель ProtonVPN: сервер принимает только ключ своей учётной записи.
+    pub proton: bool,
 }
 
 pub(crate) struct GetWarpTaskArgs {

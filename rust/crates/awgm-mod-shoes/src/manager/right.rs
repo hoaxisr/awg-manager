@@ -13,7 +13,7 @@ impl Manager {
                 self.last_error = self
                     .last_error
                     .take()
-                    .filter(|e| e.code.starts_with("shoes.firc") || e.code == "shoes.not_ready");
+                    .filter(|e| e.code.starts_with("shoes.firc") || matches!(e.code, "shoes.not_ready" | "shoes.no_iptables"));
             }
             Err(e) => self.problem("shoes.teardown_failed", e),
         }
@@ -31,6 +31,11 @@ impl Manager {
             self.problem("shoes.not_ready", why);
             let fail = Fail::module(409, "shoes.not_ready", "shoes is not ready to run");
             return answer(vec![done], Err(fail));
+        }
+        if self.dns.redirect.is_missing_iptables() {
+            let why = "there is no iptables: DNS of the router cannot be led to shoes";
+            self.problem("shoes.no_iptables", why);
+            return answer(vec![done], Err(Fail::module(409, "shoes.no_iptables", why)));
         }
         if let Some(waiters) = &mut self.releasing {
             waiters.push(done);
@@ -126,6 +131,7 @@ impl Manager {
         self.disable_incomplete = false;
         self.last_error = None;
         self.ntp_due = true;
+        self.dns.enabled();
         self.converge();
         Ok(())
     }
@@ -138,6 +144,11 @@ impl Manager {
             answer(std::mem::take(waiters), Err(fail))();
         }
         self.disable_incomplete = true;
+        // Rules that stay would lead every device to a shoes that is gone.
+        if let Err(e) = self.clear_dns() {
+            self.problem("shoes.teardown_failed", &e);
+            return Err(Fail::module(502, "shoes.teardown_failed", e));
+        }
         self.stop_engine();
         self.failed = None;
         if let Err(e) = self.teardown() {
@@ -149,6 +160,7 @@ impl Manager {
             self.problem("shoes.right_not_freed", &e);
             return Err(e.into());
         }
+        self.dns.held = false;
         self.disable_incomplete = false;
         self.remove_time_servers();
         Ok(())

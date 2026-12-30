@@ -81,6 +81,14 @@ afterEach(() => {
 });
 
 describe('страница маршрутизации FIRC', () => {
+	it('tells that the policy filter does not act while the service runs', async () => {
+		await open();
+		expect(screen.getByText(m.common_policy_filter_off())).toBeInTheDocument();
+		cleanup();
+		await open(fircStatus({ running: false }));
+		expect(screen.queryByText(m.common_policy_filter_off())).toBeNull();
+	});
+
 	it('shows the version without the package release and switches routing off', async () => {
 		await open();
 		expect(screen.getByText('FIRC 0.11.0')).toBeInTheDocument();

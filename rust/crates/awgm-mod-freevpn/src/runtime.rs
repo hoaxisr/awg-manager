@@ -18,6 +18,7 @@ use serde::Serialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
+use crate::address_holder::{AddressHolder, address_holders};
 use crate::data::ModuleData;
 use crate::error::FreeVpnError;
 use crate::get_warp::GetWarpStatus;

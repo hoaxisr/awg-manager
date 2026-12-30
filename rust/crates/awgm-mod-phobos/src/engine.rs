@@ -19,7 +19,9 @@ use sha2::{Digest, Sha256};
 use tokio::sync::{Notify, mpsc};
 
 use crate::data::{Data, OwnedEngine};
+use crate::module::Cfg;
 use crate::pins::Pin;
+use crate::runner::Runner;
 
 pub const RESOURCE: &str = "phobos.state";
 const STREAM: &str = "phobos.download";
@@ -48,13 +50,17 @@ struct Status {
 
 #[derive(Clone)]
 pub struct Engine {
-    core: Core,
-    store: StoreHandle<Data>,
+    pub core: Core,
+    pub store: StoreHandle<Data>,
     pin: Pin,
     dir: PathBuf,
     /// Общий срок загрузки (B10).
     bound: Duration,
-    fetch: Option<PathBuf>,
+    pub fetch: Option<PathBuf>,
+    /// Один `awgm-fetch` на модуль (B11): движок и пакет установки по очереди.
+    pub fetching: Arc<tokio::sync::Mutex<()>>,
+    /// Ему — файл, на котором запускать.
+    pub runner: Runner,
     status: Arc<Mutex<Status>>,
     wanted: Arc<Notify>,
 }
@@ -64,9 +70,10 @@ pub struct Engine {
 pub struct Busy;
 
 impl Engine {
-    pub fn new(core: Core, store: StoreHandle<Data>, pin: Pin, dir: PathBuf, bound: Duration, fetch: Option<PathBuf>) -> Engine {
+    pub fn new(core: Core, store: StoreHandle<Data>, runner: Runner, cfg: Cfg, fetch: Option<PathBuf>) -> Engine {
+        let Cfg { dir, pin, bound } = cfg;
         let status = Status { state: State::Missing, reason: None, busy: false, on_clock: false, clock: 0 };
-        Engine { core, store, pin, dir, bound, fetch, status: Arc::new(Mutex::new(status)), wanted: Arc::default() }
+        Engine { core, store, pin, dir, bound, fetch, fetching: Arc::default(), runner, status: Arc::new(Mutex::new(status)), wanted: Arc::default() }
     }
 
     pub fn version(&self) -> &'static str {
@@ -135,7 +142,10 @@ impl Engine {
             self.wanted.notified().await;
             let clock = self.lock().clock;
             invalidate::invalidate(&self.core, RESOURCE, "downloading").await;
-            let got = self.fetch_file().await;
+            let got = {
+                let _one = self.fetching.lock().await;
+                self.fetch_file().await
+            };
             let (state, refused) = self.settle().await;
             {
                 let mut s = self.lock();
@@ -187,40 +197,49 @@ impl Engine {
         loaded.map_err(refusal)
     }
 
-    /// Что на носителе; сверенный файл закреплённой версии берётся в работу (B8).
+    /// Что на носителе; сверенный файл закреплённой версии берётся в работу (B8), и процессы узнают свой файл.
     async fn settle(&self) -> (State, Option<String>) {
         let path = self.path();
         let found = digest(&path);
+        let mut reason = None;
         if matches!(&found, Ok(Some(sum)) if sum == self.pin.sha256) {
-            return match self.adopt(path).await {
-                Ok(()) => (State::Ready, None),
+            match self.adopt(&path).await {
+                Ok(()) => return (State::Ready, None),
                 Err(why) => {
                     log::warn(&why);
-                    // Прежний остаётся, если он есть (B8).
-                    let state = if self.store.get().owned.engine.is_some() { State::Outdated } else { State::Missing };
-                    (state, Some(why))
+                    reason = Some(why);
                 }
-            };
-        }
-        // Прежняя версия, на которой можно работать, пока новой нет (B7).
-        if let Some(old) = self.store.get().owned.engine.clone().filter(|o| o.sha256 != self.pin.sha256) {
-            match digest(&old.path) {
-                Ok(Some(sum)) if sum == old.sha256 => return (State::Outdated, None),
-                Ok(None) => {}
-                _ => return (State::Damaged, None),
             }
         }
+        // Прежняя версия, на которой можно работать, пока новой нет (B7) или её не взять в работу (B8).
+        if let Some(old) = self.store.get().owned.engine.clone().filter(|o| o.sha256 != self.pin.sha256) {
+            match digest(&old.path) {
+                Ok(Some(sum)) if sum == old.sha256 => {
+                    self.runner.engine(Some(old.path)).await;
+                    return (State::Outdated, reason);
+                }
+                Ok(None) => {}
+                _ => {
+                    self.runner.engine(None).await;
+                    return (State::Damaged, reason);
+                }
+            }
+        }
+        self.runner.engine(None).await;
         match found {
+            _ if reason.is_some() => (State::Missing, reason),
             Ok(None) => (State::Missing, None),
             Ok(Some(_)) => (State::Damaged, None),
             Err(e) => (State::Damaged, Some(format!("файл движка не читается: {e}"))),
         }
     }
 
-    /// Права, запись в `owned`, потом уборка всего прочего в каталоге движка: прежних файлов и их `.part`.
-    async fn adopt(&self, path: PathBuf) -> Result<(), String> {
-        fs::set_permissions(&path, Permissions::from_mode(0o755)).map_err(|e| format!("права файла движка: {e}"))?;
-        let engine = OwnedEngine { version: self.pin.version.to_owned(), sha256: self.pin.sha256.to_owned(), path: path.clone() };
+    /// Права, запись в `owned`, перезапуск процессов на новом файле, и только потом уборка всего прочего в
+    /// каталоге движка: прежних файлов и их `.part` (B8).
+    async fn adopt(&self, path: &Path) -> Result<(), String> {
+        fs::set_permissions(path, Permissions::from_mode(0o755)).map_err(|e| format!("права файла движка: {e}"))?;
+        let engine =
+            OwnedEngine { version: self.pin.version.to_owned(), sha256: self.pin.sha256.to_owned(), path: path.to_owned() };
         self.store
             .update(move |d| {
                 d.owned.engine = Some(engine);
@@ -228,9 +247,8 @@ impl Engine {
             })
             .await
             .map_err(|e| format!("файл данных: {e}"))?;
-        // ponytail: заменённый под работающими процессами файл им не мешает; их перезапуск на новом —
-        // задача процессов.
-        let others = fs::read_dir(&self.dir).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| *p != path);
+        self.runner.engine(Some(path.to_owned())).await;
+        let others = fs::read_dir(&self.dir).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p != path);
         for old in others {
             if let Err(e) = fs::remove_file(&old) {
                 log::warn(format_args!("прежний файл {}: {e}", old.display()));

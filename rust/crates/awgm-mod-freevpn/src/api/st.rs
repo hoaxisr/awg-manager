@@ -22,7 +22,7 @@ use crate::scanner::{FindJunkStatus, ScanStatus};
 use crate::scanner_exec::ScannerRuntime;
 use crate::warp::{TargetMode, WarpAccount};
 use crate::warp_http;
-use super::{Route, effective_warp_route};
+use super::{Route, effective_route};
 
 #[derive(Clone)]
 pub struct St {
@@ -256,7 +256,7 @@ impl St {
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
                     .insert(id.clone());
-                let route = effective_warp_route(explicit_route, &d.config);
+                let route = effective_route(explicit_route, &d.config.warp_api_route);
                 Ok(Some((
                     RetireInFlightGuard {
                         retiring_ids: retiring,

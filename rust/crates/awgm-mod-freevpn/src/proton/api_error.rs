@@ -12,6 +12,8 @@ pub struct ProtonApiError {
     pub message: String,
     pub session_dead: bool,
     pub cancelled: bool,
+    /// Запрос шёл через туннель, выбранный для Proton.
+    pub through_tunnel: bool,
 }
 
 impl ProtonApiError {
@@ -22,6 +24,7 @@ impl ProtonApiError {
             message: message.into(),
             session_dead: false,
             cancelled: false,
+            through_tunnel: false,
         }
     }
 
@@ -47,6 +50,7 @@ impl ProtonApiError {
             message,
             session_dead: false,
             cancelled,
+            through_tunnel: false,
         }
     }
 
@@ -57,6 +61,7 @@ impl ProtonApiError {
             message,
             session_dead: true,
             cancelled: false,
+            through_tunnel: false,
         }
     }
 
@@ -79,9 +84,11 @@ impl ProtonApiError {
             let why = sanitize_api_message(&self.message);
             // Провайдер под этим именем отдаёт свой адрес: чужой сертификат либо обрыв на входе.
             if [CERT_WRONG_HOST, TLS_BROKEN].iter().any(|s| why.contains(s)) {
-                return FreeVpnError::ProtonSpoofed(format!(
-                    "провайдер, похоже, не пускает к Proton: {why} — войдите через туннель, выбрав его для запросов к Proton"
-                ));
+                return FreeVpnError::ProtonSpoofed(if self.through_tunnel {
+                    format!("Proton недоступен и через выбранный туннель, выберите другой: {why}")
+                } else {
+                    format!("провайдер, похоже, не пускает к Proton: {why} — войдите через туннель, выбрав его для запросов к Proton")
+                });
             }
             return FreeVpnError::ProtonUpstream(format!("запрос к Proton не удался: {why}"));
         }

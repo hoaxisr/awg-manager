@@ -4,7 +4,7 @@
 	import type { Snippet } from 'svelte';
 	import { ChevronDown, ChevronRight } from 'lucide-svelte';
 	import { m } from '$lib/i18n';
-	import { Toggle, RowMenu } from '$lib/components/ui';
+	import { Toggle, RowMenu, IconButton } from '$lib/components/ui';
 	import TunnelName from './TunnelName.svelte';
 	import TunnelCells from './TunnelCells.svelte';
 	import type { TunnelColumn, TunnelRowView } from './types';
@@ -61,6 +61,12 @@
 	</td>
 	<TunnelCells {row} {columns} />
 	<td class="col-menu">
+		{#if row.quick}
+			{@const quick = row.quick}
+			<IconButton ariaLabel={quick.disabled ? `${quick.label}: ${quick.disabled}` : quick.label} title={quick.disabled ?? quick.label} disabled={!!quick.disabled} onclick={quick.onclick}>
+				<quick.icon size={16} />
+			</IconButton>
+		{/if}
 		{#if rowMenu}
 			<RowMenu ariaLabel={m.tunnels_row_menu()}>
 				{#snippet menu(close)}
@@ -178,6 +184,10 @@
 
 		:global(tbody) tr .col-menu {
 			grid-area: menu;
+			/* Две кнопки — столбиком: рядом они отнимают место у трафика. */
+			display: flex;
+			flex-direction: column;
+			align-items: center;
 		}
 	}
 </style>

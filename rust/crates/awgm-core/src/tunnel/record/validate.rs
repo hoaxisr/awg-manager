@@ -2,6 +2,7 @@
 
 use super::*;
 use awgm_proto::keys::{base64, is_key, key_bytes, public_key as public};
+use awgm_proto::net::is_hostname;
 use super::edit::record;
 
 /// Почему и что делать: адрес в записи отвергается при сохранении, имя без IPv4 — при старте и правке.
@@ -80,7 +81,7 @@ pub(super) fn check(t: &Tunnel) -> Result<(), RecordError> {
     if !c.exclude_colos.iter().all(|k| is_colo(k)) {
         return bad("check.excludeColos: код города [A-Z0-9]{1,7}");
     }
-    Ok(())
+    relay::check(t)
 }
 
 /// Родитель `t` существует, не сам туннель, цепочка родителей — записанных и действующих — не
@@ -133,19 +134,6 @@ pub(in crate::tunnel) fn is_keepalive(s: &str) -> bool {
         None => secs(s).is_some(),
         Some((a, b)) => matches!((secs(a), secs(b)), (Some(a), Some(b)) if a <= b),
     }
-}
-
-/// Имя хоста LDH: метки 1…63 из `[A-Za-z0-9-]`, не с `-` по краям, всё ≤ 253; последняя
-/// метка не из одних цифр (RFC 3696 §2: такое — испорченный IPv4, а не имя).
-fn is_hostname(s: &str) -> bool {
-    s.len() <= 253
-        && !s.rsplit('.').next().is_some_and(|l| l.bytes().all(|c| c.is_ascii_digit()))
-        && s.split('.').all(|l| {
-            (1..=63).contains(&l.len())
-                && !l.starts_with('-')
-                && !l.ends_with('-')
-                && l.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')
-        })
 }
 
 /// `адрес/префикс`.

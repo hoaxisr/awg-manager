@@ -60,7 +60,8 @@ async fn send_proton_raw(
         .await
         .map_err(|e| {
             let cancelled = matches!(e, FetchError::Cancelled);
-            ProtonApiError::transport(e.message().to_owned(), cancelled)
+            let through_tunnel = call.route.is_some();
+            ProtonApiError { through_tunnel, ..ProtonApiError::transport(e.message().to_owned(), cancelled) }
         })?;
     Ok((status, reply))
 }

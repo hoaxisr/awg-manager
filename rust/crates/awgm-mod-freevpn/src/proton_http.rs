@@ -25,10 +25,10 @@ use tokio::sync::{mpsc, watch};
 use tokio::time::Instant;
 use zeroize::Zeroize;
 
-use crate::api::{Route, St, effective_warp_route, ensure_not_getting_warp};
+use crate::api::{Route, St, effective_route, ensure_not_getting_warp};
 use crate::data::{ModuleData, Place};
 use crate::error::FreeVpnError;
-use crate::fetch::{FetchClient, FetchError, FetchRequest};
+use crate::fetch::{FetchClient, FetchError, FetchRequest, FetchRoute};
 use crate::proton::{
     PROTON_CERT_DURATION, PROTON_TUNNEL_IPV4, ParsedLogicals, ProtonAccount, ProtonApiError,
     ProtonApplyRequest, ProtonImportRequest, ProtonSecrets, ProtonServer, ProtonSource,
@@ -38,6 +38,7 @@ use crate::proton::{
     proton_used_servers, sort_proton_servers, stream_parse_free_servers,
 };
 use crate::runtime::{self, CoreWriteError, SnapshotDir, TunnelCreateSpec};
+use crate::scanner_exec::UserTurn;
 use crate::warp::{self, ApplyResult, BeforeWrite, TargetMode, TunnelRef};
 use crate::warp_http::random_secret_bytes;
 
@@ -55,12 +56,13 @@ mod worker;
 mod clock;
 use move_keys::proton_place_from;
 use address::check_address_free;
+use apply::active_account;
 use path::check_wan;
 use session::{load_and_save_servers, refresh_proton_inner, update_proton_for_key};
 use account::{ProtonRenewFailure, connect_or_rotate_inner};
 use worker::{renew_why, route_key_from_config, watched_proton_endpoints};
 use client::{fetch_free_servers, fetch_guest_session, refresh_access_token, register_certificate};
-pub(crate) use state::{ProtonRuntime, UnsavedProtonTokens, apply_tokens_overlay};
+pub(crate) use state::{ProtonRuntime, RenewError, UnsavedProtonTokens, apply_tokens_overlay};
 pub(crate) use session::refresh_proton;
 pub(crate) use account::{connect_or_rotate, delete_proton, import_proton};
 pub(crate) use move_keys::move_proton_tunnels;

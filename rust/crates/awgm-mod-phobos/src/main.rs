@@ -1,10 +1,20 @@
 //! Компонент «PhobosWG» (BEHAVIOR.md): туннели WireGuard через обфускатор Ground-Zerro/Phobos.
 
 mod api;
+mod conf;
 mod data;
 mod engine;
+mod import;
+mod install_link;
+mod instance;
+mod link;
 mod module;
+mod package;
+mod params;
 mod pins;
+mod refusal;
+mod runner;
+mod state;
 mod uninstall;
 
 use std::path::Path;

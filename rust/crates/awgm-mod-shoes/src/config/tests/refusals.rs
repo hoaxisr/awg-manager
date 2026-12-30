@@ -49,19 +49,30 @@ fn b19_invalid_parts_are_refused() {
             }
         );
     }
-    for server in [
-        "https://[2001:db8::53]/dns-query",
-        "tls://[2001:db8::53]:853",
-        "h3://[2001:db8::53]/dns-query",
+    for (server, shown) in [
+        ("https://[2001:db8::53]/dns-query", "https://[2001:db8::53]"),
+        ("tls://[2001:db8::53]:853", "tls://[2001:db8::53]:853"),
+        ("h3://[2001:db8::53]/dns-query", "h3://[2001:db8::53]"),
     ] {
         let mut config = minimal();
         config.dns.servers = strings(&["https://1.1.1.1/dns-query", server]);
         assert_eq!(
             error(&config),
             ConfigError::EncryptedDnsByIpv6 {
-                value: server.to_owned()
+                value: shown.to_owned()
             }
         );
+    }
+    // The path of a DoH server can be personal: a refusal names the server alone.
+    for (server, shown) in [
+        ("https://u:p@[2001:db8::53]/dns-query/me?t=1", "https://[2001:db8::53]"),
+        ("https://u:p@dns.example/me key", "https://dns.example"),
+        ("dns.example/me", "dns.example"),
+    ] {
+        let mut config = minimal();
+        config.dns.servers = strings(&[server]);
+        let refused = error(&config).to_string();
+        assert!(refused.contains(&format!("{shown:?}")), "{refused}");
     }
     let mut config = minimal();
     config.dns.servers = strings(&[

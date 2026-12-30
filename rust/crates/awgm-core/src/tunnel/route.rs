@@ -186,7 +186,7 @@ pub fn check_shared(ip: IpAddr, dev: &str, parent: Option<&TunnelId>, others: &[
 
 /// F227/F230: маршрут на такой адрес ломает роутер или не имеет смысла. Набор — как Go
 /// `netutil.SkipHostRoute`: loopback, link-local unicast и multicast, unspecified.
-fn check_target(ip: IpAddr) -> Result<(), RouteError> {
+pub(super) fn check_target(ip: IpAddr) -> Result<(), RouteError> {
     let bad = ip.is_loopback()
         || ip.is_unspecified()
         || match ip {

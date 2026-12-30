@@ -102,7 +102,7 @@ pub fn parse_import_confs(
     let mut seen = BTreeSet::new();
     for (i, raw) in req.confs.iter().enumerate() {
         let (pk, srv) = parse_proton_conf(raw)
-            .map_err(|e| FreeVpnError::InvalidInput(format!("конфиг {}: {e}", i + 1)))?;
+            .map_err(|e| FreeVpnError::BadConf { conf: i + 1, message: e.to_string() })?;
         if i == 0 {
             pub_key = public_key_of(&pk)?;
             priv_key = pk;

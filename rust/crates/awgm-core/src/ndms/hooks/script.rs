@@ -1,9 +1,10 @@
 //! Хук-скрипт `50-awgm-core.sh`: текст и установка в каталоги хуков NDMS.
 
-use std::io::{self, Write};
+use std::io;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
-use std::path::{Path, PathBuf};
+use std::path::Path;
+
+use awgm_proto::hookfile;
 
 use super::SCRIPT_NAME;
 
@@ -34,51 +35,12 @@ pub fn install(ndm_dir: &Path, spool_file: &Path) -> io::Result<()> {
     let mut first = None;
     for d in HOOK_DIRS {
         let path = ndm_dir.join(d).join(SCRIPT_NAME);
-        if let Err(e) = install_one(&path, body.as_bytes()) {
+        if let Err(e) = hookfile::install(&path, body.as_bytes(), |e| crate::log::warn(format_args!("хуки ndm: {e}"))) {
             crate::log::error(format_args!("хуки ndm: установка {}: {e}", path.display()));
             first.get_or_insert(io::Error::new(e.kind(), format!("{}: {e}", path.display())));
         }
     }
     first.map_or(Ok(()), Err)
-}
-
-fn install_one(path: &Path, body: &[u8]) -> io::Result<()> {
-    let dir = path.parent().unwrap_or(Path::new("."));
-    std::fs::DirBuilder::new().recursive(true).mode(0o755).create(dir)?;
-    let exec = std::fs::Permissions::from_mode(0o755);
-    match std::fs::read(path) {
-        // Права трогаются, только если сбиты: chmod пишет ctime в инод на флеше на каждом старте.
-        Ok(cur) if cur == body => {
-            if std::fs::metadata(path)?.permissions().mode() & 0o7777 == 0o755 {
-                return Ok(());
-            }
-            return std::fs::set_permissions(path, exec);
-        }
-        Ok(_) => {}
-        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-        Err(e) => return Err(e),
-    }
-    let mut part = path.as_os_str().to_owned();
-    part.push(".part");
-    let part = PathBuf::from(part);
-    let r = (|| {
-        let _ = std::fs::remove_file(&part);
-        let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o755).open(&part)?;
-        f.write_all(body)?;
-        // mode при open режется umask — права ставятся явно.
-        f.set_permissions(exec)?;
-        f.sync_all()?;
-        std::fs::rename(&part, path)
-    })();
-    if r.is_err() {
-        let _ = std::fs::remove_file(&part);
-        return r;
-    }
-    // Сбой fsync каталога после rename не отменяет установку (Р4): скрипт уже на месте.
-    if let Err(e) = std::fs::File::open(dir).and_then(|d| d.sync_all()) {
-        crate::log::warn(format_args!("хуки ndm: fsync каталога {}: {e}", dir.display()));
-    }
-    Ok(())
 }
 
 /// Снимает `50-awgm-core.sh` из всех каталогов хуков (удаление пакета); нет файла — успех. Все
@@ -87,9 +49,7 @@ pub fn remove(ndm_dir: &Path) -> io::Result<()> {
     let mut first = None;
     for d in HOOK_DIRS {
         let path = ndm_dir.join(d).join(SCRIPT_NAME);
-        if let Err(e) = std::fs::remove_file(&path)
-            && e.kind() != io::ErrorKind::NotFound
-        {
+        if let Err(e) = hookfile::remove(&path) {
             first.get_or_insert(io::Error::new(e.kind(), format!("{}: {e}", path.display())));
         }
     }

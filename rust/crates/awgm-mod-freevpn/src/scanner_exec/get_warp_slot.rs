@@ -95,6 +95,12 @@ impl ScannerRuntime {
         turn
     }
 
+    /// Пишет ли ещё ядро то, что начала автоподмена: саму операцию отменяют раньше ([`Self::yield_auto`]).
+    pub(crate) fn is_auto_writing(&self) -> bool {
+        let g = self.lock_inner();
+        g.in_flight_creates > 0 && g.get_warp.status().auto
+    }
+
     async fn launch_get_warp(
         &self,
         st: St,

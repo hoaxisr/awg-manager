@@ -46,7 +46,9 @@ impl From<TunnelError> for ApiError {
         let code = match &e {
             TunnelError::Record(RecordError::NotFound(_)) => Code::NotFound,
             TunnelError::Record(RecordError::NotOwned(_)) => Code::NotOwned,
-            TunnelError::Record(RecordError::Exists(_) | RecordError::HasChildren { .. }) => Code::Conflict,
+            TunnelError::Record(RecordError::Exists(_) | RecordError::HasChildren { .. } | RecordError::RelayTaken(_) | RecordError::Relayed(_)) => {
+                Code::Conflict
+            }
             TunnelError::Record(RecordError::UnknownParent(_) | RecordError::Cycle(_) | RecordError::Invalid(_)) => Code::InvalidBody,
             TunnelError::Store(_) => Code::Internal,
             TunnelError::Failed(_) | TunnelError::Closed => Code::Unavailable,

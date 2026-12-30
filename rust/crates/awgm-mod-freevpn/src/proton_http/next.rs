@@ -5,12 +5,7 @@ use super::*;
 /// Учётная запись, на ключе которой стоит туннель. Ключ автоподмена не меняет, поэтому с истёкшим или
 /// прежним ей делать нечего.
 fn account_of<'a>(d: &'a ModuleData, tun: &TunnelRef, now: i64) -> Result<&'a ProtonAccount, FreeVpnError> {
-    let acct = d.proton.as_ref().ok_or_else(|| FreeVpnError::NoAccount("ProtonVPN не подключён".to_owned()))?;
-    if acct.is_expired(now) {
-        return Err(FreeVpnError::ProtonKeyExpired(
-            "срок ключа ProtonVPN истёк — нажмите «Сменить ключ»".to_owned(),
-        ));
-    }
+    let acct = active_account(d, now, "срок ключа ProtonVPN истёк — нажмите «Сменить ключ»")?;
     if tun.local_public_key.trim() != acct.public_key.trim() {
         return Err(FreeVpnError::Conflict(format!(
             "туннель «{}» ещё не переведён на новый ключ ProtonVPN",
@@ -36,7 +31,8 @@ pub(crate) fn next_servers(
     Ok(next)
 }
 
-/// Сервер `endpoint` из списка учётной записи — своему туннелю ProtonVPN.
+/// Сервер `endpoint` из списка учётной записи — своему туннелю ProtonVPN. Пропал из списка между выбором и
+/// записью — отказ не о серверах: в списке есть другие.
 pub(crate) fn server_for_auto(
     d: &ModuleData,
     tun: &TunnelRef,
@@ -44,5 +40,5 @@ pub(crate) fn server_for_auto(
 ) -> Result<ProtonServer, FreeVpnError> {
     check_owned_proton_target(tun, tun.mode, &tun.id, d)?;
     let srv = d.proton.as_ref().and_then(|p| p.find_server(endpoint));
-    srv.cloned().ok_or_else(|| FreeVpnError::NoWorkingAttempt(format!("сервера {endpoint} больше нет в списке ProtonVPN")))
+    srv.cloned().ok_or_else(|| FreeVpnError::Conflict(format!("сервера {endpoint} больше нет в списке ProtonVPN")))
 }

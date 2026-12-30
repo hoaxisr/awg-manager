@@ -272,6 +272,7 @@ pub(crate) async fn warp_swap_unified(
 /// Маскировка возвращается, только если нынешняя (отпечаток `mask`) — от операции, а не от человека.
 /// `moved` — прежний сервер работал; иначе он нужен, только пока правка так и не применена.
 /// `endpoint` этого не говорит: сервер уже новый, но маршрут к нему не встал — а в `endpoint` ещё прежний.
+/// Туннелю ProtonVPN сменили ключ — прежний сервер ему уже не нужен: тот от другой учётной записи.
 pub(crate) async fn return_server(
     st: &St,
     before: &Before,
@@ -279,9 +280,12 @@ pub(crate) async fn return_server(
     mask: &str,
     moved: bool,
 ) -> Result<(), FreeVpnError> {
+    // До чтения: перевод на новый ключ между чтением и записью иначе не заметить.
+    let _core_write = before.proton.then(|| st.proton_rt.begin_core_write()).transpose()?;
     let snapshot = st.snapshot(&st.data()).await?;
     let now = snapshot.own_auto().find(|t| t.id == before.tunnel.id);
-    let needed = |t: &Tunnel| moved || t.stale;
+    let same_key = |t: &Tunnel| !before.proton || t.public_key == before.tunnel.public_key;
+    let needed = |t: &Tunnel| (moved || t.stale) && same_key(t);
     let Some(now) = now.filter(|t| t.enabled && t.peer.endpoint == from && needed(t)) else {
         return Ok(());
     };

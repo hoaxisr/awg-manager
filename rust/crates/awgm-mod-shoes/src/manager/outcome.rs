@@ -3,7 +3,16 @@
 use super::*;
 
 impl Manager {
+    /// Stops shoes for good. The DNS rules go first, so that no query comes to a
+    /// shoes that is gone (B94).
     pub(super) fn stop_engine(&mut self) {
+        let _ = self.clear_dns();
+        self.dns.redirect.tell(Shoes::Stopped);
+        self.halt_engine();
+        self.dns.redirect.close();
+    }
+
+    pub(super) fn halt_engine(&mut self) {
         if let Some(supervisor) = &mut self.supervisor
             && let Err(e) = supervisor.stop()
         {

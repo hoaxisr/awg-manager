@@ -113,7 +113,7 @@ async fn proton_item15_expired_key_retry_filters_no_timer_retry_and_need_key_sto
         assert_eq!(m.stop().await, exit::OK);
     }
 
-    // Часть 2 (п. 4): при выбранном `config.warpApiRoute` WAN и чужие туннели не будят повтор —
+    // Часть 2 (п. 4): при выбранном `config.protonApiRoute` WAN и чужие туннели не будят повтор —
     // будит только интерфейс выбранного маршрута.
     {
         let mut h = H::with_clock("fv-p-item4-route", 1_700_600_100).await;
@@ -126,7 +126,7 @@ async fn proton_item15_expired_key_retry_filters_no_timer_retry_and_need_key_sto
             )),
             ..ModuleData::default()
         };
-        data.config.warp_api_route = Some(FetchRoute {
+        data.config.proton_api_route = Some(FetchRoute {
             ifname: "opkgtun0".to_owned(),
             dns: vec!["1.1.1.1".to_owned()],
         });
@@ -153,7 +153,7 @@ async fn proton_item15_expired_key_retry_filters_no_timer_retry_and_need_key_sto
         let (online, fs, mut ev_rx, m, _) = start_with_api_down(&mut h, "route down", 20).await;
         assert_eq!(fs.calls().len(), 1);
 
-        // При заданном `warpApiRoute = opkgtun0` события WAN `PPPoE0` и чужого `OpkgTun7` игнорируются.
+        // При заданном `protonApiRoute = opkgtun0` события WAN `PPPoE0` и чужого `OpkgTun7` игнорируются.
         online.store(1, Ordering::SeqCst);
         h.iface_changed("PPPoE0");
         h.iface_changed("OpkgTun7");

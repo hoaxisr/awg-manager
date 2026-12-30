@@ -13,7 +13,8 @@ tokio = { version = "1", default-features = false, features = ["rt", "net", "syn
 serde = { version = "1", default-features = false, features = ["std", "derive"] }
 serde_json = { version = "1", default-features = false, features = ["std"] }
 sha2 = "0.11"
-awgm-proto = { path = "../awgm-proto", features = ["start", "client"] }
+base64 = "0.22"
+awgm-proto = { path = "../awgm-proto", features = ["start", "client", "child"] }
 awgm-store = { path = "../awgm-store" }
 
 [dev-dependencies]

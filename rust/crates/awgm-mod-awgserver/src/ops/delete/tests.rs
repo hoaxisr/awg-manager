@@ -10,6 +10,7 @@ use tokio::io::AsyncWriteExt;
 use super::*;
 use crate::api::SERVERS_PATH;
 use crate::fixtures::{data, iface, ours, owned, second};
+use crate::ops::discard::reached;
 use crate::testrig::Keenetic;
 
 const FIRST: &str = "/api/m/awgserver/servers/s-0a1b2c3d";
@@ -178,12 +179,12 @@ async fn delete_b5_refusal_keeps_the_record() {
             h.stand().egress = json!({"nat": false, "static": []});
         }
         let m = h.started().await;
-        let before = std::fs::read(h.rig.data()).unwrap();
+        let before = h.file();
         h.stand().refuse = vec![(part, refused)];
         let (status, answer) = h.rig.call("DELETE", FIRST, "").await;
         assert_eq!((status, answer["details"]["step"].as_str()), (refused, Some(step)), "{answer}");
         assert!(answer["details"]["cmds"].as_str().unwrap().contains(part), "{answer}");
-        assert_eq!(std::fs::read(h.rig.data()).unwrap(), before);
+        assert_eq!(h.file(), before);
         h.stand().refuse.clear();
         let (_, rows) = h.rig.call("GET", SERVERS_PATH, "").await;
         assert_eq!(json!([rows[0]["state"], rows[1]["state"]]), json!([state, "running"]), "{step} {refused}");
@@ -217,7 +218,7 @@ fn delete_b5_a_broken_connection_may_have_reached_the_router() {
     assert!(reached(&CoreError::Transport("обрыв".into())));
 }
 
-// B25: отметка уходит вместе с сервером. Мутация: без `remove` → красный.
+// B25: отметка — и в файле — уходит вместе с сервером. Мутация: без любого из `remove` → красный.
 #[tokio::test]
 async fn delete_b25_forgets_the_mark() {
     let h = Keenetic::new("mark", vec![ours("Wireguard2", "Дом", "s-0a1b2c3d", "10.8.0.1")]).await;
@@ -227,10 +228,10 @@ async fn delete_b25_forgets_the_mark() {
     let id: OwnId = "s-0a1b2c3d".parse().unwrap();
     h.stand().refuse = vec![("DELETE", 502)];
     assert!(delete(st.clone(), id.clone()).await.is_err());
-    assert!(st.is_mismatched(&id));
+    assert!(st.is_mismatched(&id) && st.store.get().mismatched.contains_key(&id));
     h.stand().refuse.clear();
     assert!(delete(st.clone(), id.clone()).await.is_ok());
-    assert!(!st.is_mismatched(&id));
+    assert!(!st.is_mismatched(&id) && st.store.get().mismatched.is_empty());
 }
 
 // B41: маршруты сетей за клиентами снимаются раньше привязок и интерфейса; не сняты — сервер остаётся. Маршрут

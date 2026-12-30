@@ -11,6 +11,10 @@ pub enum FreeVpnError {
     #[error("{0}")]
     InvalidInput(String),
 
+    /// Не разобран файл импорта; номер (с 1) уходит в `details` ответа.
+    #[error("конфиг {conf}: {message}")]
+    BadConf { conf: usize, message: String },
+
     #[error("{0}")]
     IncompatibleProtocol(String),
 
@@ -126,7 +130,7 @@ impl FreeVpnError {
     /// Доменный код ошибки формата `freevpn.<snake_case>`.
     pub fn code(&self) -> &'static str {
         match self {
-            Self::InvalidInput(_) => "freevpn.invalid_input",
+            Self::InvalidInput(_) | Self::BadConf { .. } => "freevpn.invalid_input",
             Self::IncompatibleProtocol(_) => "freevpn.incompatible_protocol",
             Self::InvalidLicense(_) => "freevpn.invalid_license",
             Self::NotOwned(_) => "freevpn.not_owned",
@@ -164,6 +168,7 @@ impl FreeVpnError {
     pub fn http_status(&self) -> u16 {
         match self {
             Self::InvalidInput(_)
+            | Self::BadConf { .. }
             | Self::IncompatibleProtocol(_)
             | Self::InvalidLicense(_)
             | Self::RouterRefused(_) => 400,

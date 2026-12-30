@@ -99,6 +99,8 @@ export interface ShoesState {
 	/** Есть и у выключенной маршрутизации. */
 	clientDns: string;
 	unavailableTunnels: string[];
+	/** Отвечает ли Shoes на DNS самого роутера (B98); прежние версии модуля поля не дают. `reason` — см. `RedirectState`. */
+	dnsRedirect?: { active: boolean; reason?: string; message?: string };
 	/** `ruleList.url` — без имени, пароля и параметров запроса. */
 	lastError: { code: string; message: string; ruleList: { tag: string; url: string; via: string | null } | null } | null;
 	pendingRoutes: number;

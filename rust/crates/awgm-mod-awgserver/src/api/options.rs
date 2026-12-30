@@ -1,18 +1,20 @@
 //! Подсказки формы нового сервера (B13): чтение роутера в момент запроса, без кэша.
 
+use std::net::Ipv4Addr;
+
 use awgm_proto::error::ErrorBody;
 use awgm_proto::fail::Fail;
 use awgm_proto::ndms::IfaceOut;
-use awgm_proto::net::Net;
 use axum::extract::State;
 use axum::response::Json;
 use serde::Serialize;
-use serde_json::Value;
 
+use crate::{acl, policy};
 use crate::data::Mode;
-use crate::endpoint::{resolve, wan};
+use crate::endpoint::{lan, resolve, wan};
 use crate::occupied::{Editing, iface_name, occupied};
 use crate::ops::St;
+use crate::policy::Policy;
 use crate::subnet::{free_port, free_subnet};
 
 #[derive(Serialize)]
@@ -30,6 +32,9 @@ pub struct Options {
     policies_reason: Option<ErrorBody>,
     #[serde(skip_serializing_if = "Option::is_none")]
     endpoint_host: Option<String>,
+    /// LAN-адрес роутера: его получает клиент без своего DNS (B20); нет — не определён.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    router_dns: Option<Ipv4Addr>,
     /// Оба всегда: по версии прошивки модуль не судит, неподдержанный режим отвергнет сверка (B12).
     modes: [Mode; 2],
 }
@@ -41,18 +46,12 @@ struct Segment {
     subnet: String,
 }
 
-#[derive(Serialize)]
-struct Policy {
-    id: String,
-    name: String,
-}
-
 pub async fn get(State(st): State<St>) -> Result<Json<Options>, Fail> {
     let (core, data) = (&st.core, st.store.get());
     let list = core.ndms_interfaces(true).await?;
     let routes = core.ndms_rci("show/ip/route").await?;
     let (policies, policies_reason) = match core.ndms_rci("show/ip/policy").await {
-        Ok(answer) => (policies(&answer), None),
+        Ok(answer) => (policy::all(&answer), None),
         Err(e) => (Vec::new(), Some(Fail::from(e).1)),
     };
     // KeenDNS может и не быть; без него адрес берётся с WAN.
@@ -66,21 +65,13 @@ pub async fn get(State(st): State<St>) -> Result<Json<Options>, Fail> {
         policies,
         policies_reason,
         endpoint_host,
+        router_dns: lan(&list),
         modes: [Mode::V2, Mode::V31],
     }))
 }
 
-/// Домашний сегмент — мост с подсетью.
 fn segment(i: &IfaceOut) -> Option<Segment> {
-    let subnet = Net::with_mask(&i.address, &i.mask).filter(|_| i.r#type == "Bridge")?;
-    Some(Segment { id: i.id.clone(), name: iface_name(i).to_owned(), subnet: subnet.to_string() })
-}
-
-/// `show/ip/policy` — объект по id политики; политик нет — пусто.
-fn policies(answer: &Value) -> Vec<Policy> {
-    let name = |p: &Value| p["description"].as_str().map(str::trim).filter(|d| !d.is_empty()).map(str::to_owned);
-    let all = answer.as_object().into_iter().flatten();
-    all.map(|(id, p)| Policy { id: id.clone(), name: name(p).unwrap_or_else(|| id.clone()) }).collect()
+    Some(Segment { id: i.id.clone(), name: iface_name(i).to_owned(), subnet: acl::segment(i)?.to_string() })
 }
 
 #[cfg(test)]

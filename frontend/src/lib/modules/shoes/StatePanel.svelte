@@ -1,15 +1,14 @@
 <script lang="ts">
 	// Выключатель, состояние маршрутизации и всё, что о ней стоит знать до правил.
 	import { m } from '$lib/i18n';
-	import { Copy } from 'lucide-svelte';
-	import { Button, IconButton } from '$lib/components/ui';
-	import { copyNotify } from '$lib/utils/copyNotify';
+	import { Button } from '$lib/components/ui';
 	import { ApiError } from '$lib/api/core';
 	import EngineBar from '$lib/components/routing/EngineBar.svelte';
 	import Notice from '$lib/components/routing/Notice.svelte';
 	import type { ShoesState } from './api';
 	import { errorText, holderName, lastErrorView, routesErrorText } from './errors';
 	import type { Draft } from './model';
+	import RedirectState from './RedirectState.svelte';
 	import { mode, warnings } from './view';
 
 	interface Props {
@@ -31,10 +30,6 @@
 	}
 
 	let { state: s, draft, noRules = false, titleOf, tunnelName, busy, error, ontoggle, onrecheck, onopenlist }: Props = $props();
-
-	const id = $props.id();
-	/** Показано, где в роутере указать DNS. */
-	let where = $state(false);
 
 	/** Столько адресов называем сами, остальные — числом. */
 	const SHOWN = 10;
@@ -68,9 +63,8 @@
 		if (refusal && refusal.code === code) return null;
 		return lastErrorView(s, titleOf, tunnelName);
 	});
-	// Движок не отвечает — и DNS по этому адресу не отвечает: советовать его нельзя, а прописанный пора убрать.
-	// Не запустился — его сейчас чинят и запустят снова: убирать рано. Занято другим движком — молчим: по тому же
-	// адресу может отвечать он.
+	// Адрес DNS прописывать незачем, но кто прописал его руками (B52), должен знать, когда он молчит. Не запустился —
+	// его сейчас чинят: убирать рано. Занято другим движком — по тому же адресу может отвечать он.
 	const answers = $derived(view === 'on' || view === 'starting');
 	const failure = $derived(view === 'failed' && !last && !refusal ? { text: m.m_shoes_state_not_started(), details: '' } : last);
 
@@ -105,19 +99,9 @@
 	{busy}
 	{locked}
 	{ontoggle}
->
-	{#if answers}
-		<div class="dns">
-			<span>{m.m_shoes_dns_for_router()} <b>{s.clientDns}</b></span>
-			<IconButton size="md" ariaLabel={m.m_shoes_dns_copy()} title={m.m_shoes_dns_copy()} onclick={() => copyNotify(s.clientDns)}>
-				<Copy aria-hidden="true" />
-			</IconButton>
-			<Button variant="link" ariaExpanded={where} ariaControls={id} onclick={() => (where = !where)}>{m.m_shoes_dns_where()}</Button>
-		</div>
-	{/if}
-</EngineBar>
-{#if answers}
-	<div {id} hidden={!where}><Notice>{m.m_shoes_dns_text()}</Notice></div>
+/>
+{#if s.dnsRedirect}
+	<RedirectState redirect={s.dnsRedirect} />
 {/if}
 
 {#if view === 'busy'}
@@ -196,23 +180,6 @@
 {/if}
 
 <style>
-	.dns {
-		display: flex;
-		align-items: center;
-		flex-wrap: wrap;
-		gap: 0 6px;
-		font-size: 14px;
-		color: var(--color-text-secondary);
-	}
-
-	.dns b {
-		color: var(--color-text-primary);
-	}
-
-	b {
-		font-weight: 500;
-	}
-
 	.line {
 		margin: 10px 0 0;
 	}

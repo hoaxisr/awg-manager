@@ -49,6 +49,9 @@ struct ApplyApiRequest {
     /// Через что пойдёт новый туннель ProtonVPN; нет — выбирает ядро.
     #[serde(default)]
     wan: Option<WanRef>,
+    /// `false` — новый туннель ProtonVPN сразу с выключенной автоподменой.
+    #[serde(default)]
+    autoswap: Option<bool>,
 }
 
 fn default_mode() -> TargetMode {
@@ -79,11 +82,14 @@ pub(super) async fn apply_post(
             FreeVpnError::InvalidInput("action должен быть create или swap".to_owned()).into(),
         );
     }
-    if body.wan.is_some() && !(body.provider == ProviderKind::Proton && action == "create") {
-        return Err(FreeVpnError::InvalidInput(
-            "wan задаётся только при создании туннеля ProtonVPN".to_owned(),
-        )
-        .into());
+    let creates_proton = body.provider == ProviderKind::Proton && action == "create";
+    for (field, given) in [("wan", body.wan.is_some()), ("autoswap", body.autoswap.is_some())] {
+        if given && !creates_proton {
+            return Err(FreeVpnError::InvalidInput(format!(
+                "{field} задаётся только при создании туннеля ProtonVPN"
+            ))
+            .into());
+        }
     }
     warp::valid_endpoint(body.endpoint.trim())?;
     let protocol = if action == "create" || !body.protocol.trim().is_empty() {
@@ -108,11 +114,11 @@ pub(super) async fn apply_post(
             protocol,
             awg: body.awg,
             wan: body.wan.unwrap_or(WanRef::Auto),
+            autoswap: body.autoswap.unwrap_or(true),
         };
-        let is_create = action == "create";
         let result = spawn_proton_op(st, move |st| async move {
             let _turn = st.scanner.yield_auto().await;
-            if is_create {
+            if creates_proton {
                 proton_http::proton_create(&st, preq).await
             } else {
                 proton_http::proton_swap(&st, preq).await

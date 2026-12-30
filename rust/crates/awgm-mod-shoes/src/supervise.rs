@@ -4,14 +4,13 @@ use std::io;
 use std::process::ExitStatus;
 use std::sync::Arc;
 
+use awgm_proto::child::ProcessError;
 use awgm_proto::spawn::SpawnError;
 use sha2::{Digest, Sha256};
 
 use crate::config::{Apply, ConfigError, EngineConfig, apply_kind, render};
 use crate::controller::{Client, ControllerError, ReloadError, ReloadStatus};
-use crate::process::{
-    CheckError, ConfigFile, Host, LaunchSpec, ShoesProcess, ShutdownError, SignalError, WaitError,
-};
+use crate::process::{CheckError, ConfigFile, Host, LaunchSpec, ShoesProcess};
 
 /// How [`Supervisor::apply`] brought shoes to the wanted configuration.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -36,11 +35,11 @@ pub enum ApplyError {
     /// The shoes binary refused the file. The running shoes was not touched.
     Check(CheckError),
     /// The previous process could not be stopped; nothing new was started.
-    Stop(ShutdownError),
+    Stop(ProcessError),
     /// shoes is stopped: the new process did not start.
     Spawn(SpawnError),
     /// The file is in place but shoes was not told; applying again retries.
-    Signal(SignalError),
+    Signal(ProcessError),
 }
 
 impl fmt::Display for ApplyError {
@@ -138,7 +137,7 @@ pub enum Exited {
 #[derive(Debug)]
 pub enum ExitError {
     /// shoes is stopped.
-    Wait(WaitError),
+    Wait(ProcessError),
     /// shoes is stopped.
     Spawn(SpawnError),
     /// shoes exited with `status` and runs again, but the last accepted
@@ -384,7 +383,7 @@ impl<H: Host> Supervisor<H> {
     }
 
     /// Stops shoes and waits for it; `None` when it was not running.
-    pub fn stop(&mut self) -> Result<Option<ExitStatus>, ShutdownError> {
+    pub fn stop(&mut self) -> Result<Option<ExitStatus>, ProcessError> {
         self.running
             .take()
             .map(|running| running.process.shutdown())

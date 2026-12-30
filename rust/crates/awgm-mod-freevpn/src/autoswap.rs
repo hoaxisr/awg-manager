@@ -112,7 +112,7 @@ pub(crate) fn wanted(d: &ModuleData, s: &SnapshotDir, t: &Tunnel, placed: bool) 
         && last.is_none_or(|l| !(l.ok || has_link(l.cause) && s.is_proton(&t.id)));
     t.enabled
         && !d.autoswap_off.contains(&t.id.to_string())
-        && limit::path_ok(s, t, placed)
+        && limit::path_ok(s, t)
         && (placed || down)
 }
 
@@ -191,8 +191,9 @@ async fn look(st: &St, sig: &Signal) -> Option<SnapshotDir> {
                 auto.book.forget(&id);
                 auto.last.remove(&id);
             }
-            if state == CheckState::Paused && idle {
-                auto.book.path_was_down(&id);
+            // Провалы, пока дорога стояла, о сервере ничего не говорят.
+            if limit::path_down(&snapshot, t) {
+                auto.book.renew(&id);
             }
             let awaits = data.awaits_verdict_of(&id, server);
             let off = !t.enabled || data.autoswap_off.contains(&id) || state == CheckState::Off;

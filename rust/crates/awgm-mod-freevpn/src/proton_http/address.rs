@@ -1,6 +1,7 @@
 //! Свободен ли адрес, с которым Proton ждёт туннель.
 
 use super::*;
+use crate::address_holder::{AddressHolder, address_holders};
 
 /// Адрес у туннелей ProtonVPN один на всех, и второй такой же роутер не поднимет: чем он занят, говорится
 /// до создания. Туннель ядра назван именем, остальные подключения — как в интерфейсе роутера.
@@ -8,13 +9,10 @@ pub(super) async fn check_address_free(st: &St, snapshot: &SnapshotDir) -> Resul
     if warp::check_address_available(PROTON_TUNNEL_IPV4, snapshot.used_ipv4()).is_ok() {
         return Ok(());
     }
-    let ours = |a: &str| a.split('/').next() == Some(PROTON_TUNNEL_IPV4);
-    let mut names: Vec<String> = snapshot
-        .raw_tunnels()
-        .iter()
-        .filter(|t| t.interface.addresses.iter().any(|a| ours(a)))
-        .map(|t| t.name.clone())
-        .collect();
+    let named = |holders: Vec<AddressHolder>| -> Vec<String> {
+        holders.iter().filter(|h| h.address == PROTON_TUNNEL_IPV4).map(AddressHolder::label).collect()
+    };
+    let mut names = named(address_holders(snapshot.raw_tunnels(), &[]));
     if names.is_empty() {
         let list = tokio::select! {
             biased;
@@ -23,12 +21,7 @@ pub(super) async fn check_address_free(st: &St, snapshot: &SnapshotDir) -> Resul
         };
         // Имени не узнать — отказ остаётся, только без него.
         let list = list.inspect_err(|e| log::warn(format_args!("список интерфейсов NDMS недоступен: {e}")));
-        names.extend(list.unwrap_or_default().into_iter().filter(|i| ours(i.address.trim())).map(|i| {
-            match i.description.trim() {
-                "" => i.id,
-                name => format!("{name} ({})", i.id),
-            }
-        }));
+        names = named(address_holders(snapshot.raw_tunnels(), &list.unwrap_or_default()));
     }
     let holder = if names.is_empty() { "подключением роутера".to_owned() } else { format!("«{}»", names.join("», «")) };
     Err(FreeVpnError::AddressInUse {

@@ -7,6 +7,8 @@ use std::io;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
+use awgm_proto::child::{for_each_line, redacted};
+
 use super::*;
 
 /// Lines of a rejected check kept for the user.
@@ -107,7 +109,7 @@ impl LaunchSpec {
             if diagnostic.len() == DIAGNOSTIC_LINES {
                 diagnostic.pop_front();
             }
-            diagnostic.push_back(redacted(line, secret));
+            diagnostic.push_back(redacted(line, secret.expose()));
         });
         let status = child.wait().map_err(CheckError::Io)?;
         read.map_err(CheckError::Io)?;
