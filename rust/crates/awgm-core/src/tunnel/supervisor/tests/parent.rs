@@ -2,7 +2,7 @@
 
 use super::*;
 
-const PARENT: u8 = 4;
+pub(super) const PARENT: u8 = 4;
 /// Новый родитель, к которому уводит правка.
 const NEXT: u8 = 5;
 const C: &str = "t-cccccc";
@@ -31,6 +31,15 @@ async fn family(be: Backend) -> Sx {
     x
 }
 
+/// Оба включены, хука родителя ещё нет: ребёнок его ждёт.
+pub(super) async fn waiting(be: Backend) -> Sx {
+    let x = family(be).await;
+    x.turn(B, true).await;
+    x.turn(A, true).await;
+    assert_eq!((x.reason(), x.routed(be)), (Some(Reason::ParentDown), 0), "{be:?}");
+    x
+}
+
 impl Sx {
     async fn turn(&self, i: &str, on: bool) {
         self.t().set_enabled(&id(i), on).await.unwrap();
@@ -40,7 +49,7 @@ impl Sx {
     }
 
     /// NDMS исполнил `up`/`down` записи `n`: список, у kernel — устройство, и хук.
-    async fn conf(&self, be: Backend, n: u8, up: bool) {
+    pub(super) async fn conf(&self, be: Backend, n: u8, up: bool) {
         let (ndms, kernel) = names(be, n);
         let level = if up { "running" } else { "disabled" };
         self.iface(&ndms, &format!("tun [awgm:{}]", match n { PARENT => B, NEXT => C, _ => A }), level);
@@ -52,12 +61,12 @@ impl Sx {
         self.sync().await;
     }
 
-    fn reason(&self) -> Option<Reason> {
+    pub(super) fn reason(&self) -> Option<Reason> {
         self.t().x.mem(&id(A)).reason
     }
 
     /// Путь ребёнка — в родителя: сколько раз его ставили с прошлого `reset`.
-    fn routed(&self, be: Backend) -> usize {
+    pub(super) fn routed(&self, be: Backend) -> usize {
         self.routed_to(be, PARENT)
     }
 
@@ -87,10 +96,7 @@ impl Sx {
 #[tokio::test(start_paused = true)]
 async fn tunnels_b18_parent_hook_wakes_waiting_child() {
     for be in [Backend::Kernel, Backend::NativeWg] {
-        let mut x = family(be).await;
-        x.turn(B, true).await;
-        x.turn(A, true).await;
-        assert_eq!((x.reason(), x.routed(be)), (Some(Reason::ParentDown), 0), "{be:?}");
+        let mut x = waiting(be).await;
         x.conf(be, PARENT, true).await;
         assert_eq!((x.reason(), x.routed(be)), (None, 1), "{be:?}");
         x.conf(be, 3, true).await;

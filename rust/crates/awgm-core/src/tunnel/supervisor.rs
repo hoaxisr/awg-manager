@@ -178,6 +178,7 @@ mod tests {
     mod boot;
     mod hooks;
     mod parent;
+    mod lost_hook;
     mod kmod;
     mod view;
     mod events;

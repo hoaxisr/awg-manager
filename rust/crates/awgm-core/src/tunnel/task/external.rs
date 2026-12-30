@@ -71,7 +71,7 @@ impl Task {
         } else if self.window.unconfirmed().is_some() {
             self.w.ndms.ifaces().confirm(&ndms).await
         } else {
-            return;
+            return self.say_up(t);
         };
         let probe = match read {
             Ok(Some(i)) => Some(i.conf == "running"),
@@ -86,7 +86,10 @@ impl Task {
         self.show_unconfirmed();
         match settled {
             Settled::Stale | Settled::Unknown | Settled::Own | Settled::Seen => {}
-            Settled::Agreed => self.applied(enabled),
+            Settled::Agreed => {
+                self.applied(enabled);
+                self.say_up(t);
+            }
             // Намерение прежнее (ревью C2); повтор — по таблице причин.
             Settled::NotApplied => {
                 let what = if enabled { "интерфейс не поднялся" } else { "интерфейс не остановился" };

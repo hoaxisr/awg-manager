@@ -26,6 +26,14 @@ impl Task {
         }
     }
 
+    /// Туннель поднят, как видит его задача в конце окна: хук об этом мог потеряться либо прийти раньше, чем
+    /// устройство приняло маршрут ребёнка (B18). Кому подъём не нужен, ничего не шлёт.
+    pub(super) fn say_up(&self, t: &Tunnel) {
+        if t.enabled() {
+            let _ = self.notify.send(Notice::Up(self.id.clone()));
+        }
+    }
+
     /// Неподтверждённая наша команда — в память для наблюдения (приёмка задачи 17).
     pub(super) fn show_unconfirmed(&mut self) {
         let (u, raising) = (self.window.unconfirmed(), self.window.raising());
