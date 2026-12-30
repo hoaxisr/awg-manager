@@ -33,6 +33,7 @@
     "@types/eslint": "^9.6.1",
     "@types/node": "^25.5.0",
     "@types/pako": "^2.0.4",
+    "@types/qrcode": "^1.5.6",
     "eslint": "^9.39.4",
     "eslint-plugin-svelte": "^3.20.0",
     "jscpd": "5.4.4",
@@ -54,6 +55,7 @@
     "@xterm/addon-search": "^0.16.0",
     "@xterm/xterm": "^6.0.0",
     "lucide-svelte": "^1.0.1",
-    "pako": "^2.1.0"
+    "pako": "^2.1.0",
+    "qrcode": "^1.5.4"
   }
 }

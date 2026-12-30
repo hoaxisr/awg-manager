@@ -32,7 +32,7 @@ async fn options_b13_for_the_second_server() {
     let want = json!({
         "subnet": "10.30.0.0/24", "port": 51821, "segments": [{"id": "Bridge0", "name": "Home", "subnet": "192.168.0.0/24"}],
         "policies": [{"id": "Policy0", "name": "Test"}, {"id": "Policy7", "name": "Policy7"}],
-        "endpointHost": "93.184.216.34", "modes": ["2.0", "3.1"]
+        "endpointHost": "93.184.216.34", "routerDns": "192.168.0.1", "modes": ["2.0", "3.1"]
     });
     assert_eq!(h.rig.call("GET", OPTIONS, "").await, (200, want));
     assert_eq!(h.rig.fake.requests()[before].query, "fresh=true");

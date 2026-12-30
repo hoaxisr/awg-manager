@@ -16,7 +16,8 @@
 	import CheckLog from '$lib/components/tunnels/edit/CheckLog.svelte';
 	import TunnelTraffic from '$lib/components/tunnels/edit/TunnelTraffic.svelte';
 	import TunnelStatusPanel from '$lib/components/tunnels/edit/TunnelStatusPanel.svelte';
-	import { editBody, errorTab, formErrors, formOf, isDirty, mergeForm, type CardTab, type TunnelForm } from '$lib/components/tunnels/edit/model';
+	import { editBody, errorTab, formErrors, formOf, type CardTab, type TunnelForm } from '$lib/components/tunnels/edit/model';
+	import { isDirty, mergeForm } from '$lib/utils/formDraft';
 	import { backendLabel, supportsAwg3 } from '$lib/utils/backendAvailability';
 	import { notifyFailure } from '$lib/utils/failure';
 	import { m } from '$lib/i18n';
