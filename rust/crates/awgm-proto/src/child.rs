@@ -43,9 +43,23 @@ impl fmt::Display for Line<'_> {
     }
 }
 
-/// Строка с `***` вместо секрета; пустой секрет — секрета нет.
+/// Строка с `***` вместо секрета; пустой секрет — секрета нет. У обрезанной строки (`lines`) вырезается и
+/// начало секрета, на котором её обрезали.
 pub fn redacted(line: &str, secret: &str) -> String {
-    if secret.is_empty() { line.to_owned() } else { line.replace(secret, "***") }
+    if secret.is_empty() {
+        return line.to_owned();
+    }
+    let clean = line.replace(secret, "***");
+    if line.len() < lines::MAX_LINE {
+        return clean;
+    }
+    // Символ на границе мог быть разрезан.
+    let clean = clean.trim_end_matches(char::REPLACEMENT_CHARACTER);
+    let begun = secret.char_indices().map(|(at, _)| &secret[..at]).rev().find(|begun| clean.ends_with(begun));
+    match begun {
+        Some(begun) if !begun.is_empty() => format!("{}***", &clean[..clean.len() - begun.len()]),
+        _ => clean.to_owned(),
+    }
 }
 
 /// Файл с секретом для исполнителя: 0600, что бы ни лежало на его месте. Без fsync: он на tmpfs и

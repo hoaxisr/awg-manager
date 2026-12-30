@@ -67,6 +67,17 @@ fn child_that_ignores_sigterm_is_killed() {
     assert_eq!(said.try_iter().collect::<Vec<_>>(), []);
 }
 
+// Мутации: обрезанную строку не дочищать; чистить и короткую; забыть о разрезанном символе; резать по первому
+// совпавшему началу, а не по длинному → красный.
+#[test]
+fn child_line_cut_inside_the_secret_shows_none_of_it() {
+    let pad = "x".repeat(lines::MAX_LINE - 4);
+    assert_eq!(redacted(&format!("{pad}abab"), "ababc"), format!("{pad}***"));
+    assert_eq!(redacted(&format!("{pad}ab\u{fffd}"), "abя"), format!("{pad}***"));
+    assert_eq!(redacted(&format!("{pad}конец"), "abc"), format!("{pad}конец"));
+    assert_eq!(redacted("короткая ab", "abc"), "короткая ab");
+}
+
 // Мутация: `Drop` ничего не делает → конца не приходит: красный (по сроку).
 #[test]
 fn child_dropped_by_its_owner_is_stopped() {

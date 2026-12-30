@@ -1,7 +1,7 @@
 use std::io::{self, Read};
 
 /// Longest line passed on; the rest of a longer line is dropped.
-const MAX_LINE: usize = 1024;
+pub(super) const MAX_LINE: usize = 1024;
 
 /// Reads `reader` to its end and calls `line` for every line of text.
 ///
