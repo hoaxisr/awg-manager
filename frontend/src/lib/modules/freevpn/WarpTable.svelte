@@ -10,7 +10,7 @@
 	import { outage } from './outage';
 	import { cityName } from './places';
 	import { contactText, unchecked, type WarpRow } from './view';
-	import WarpReason from './WarpReason.svelte';
+	import Reason from './Reason.svelte';
 
 	interface Props {
 		rows: WarpRow[];
@@ -65,7 +65,7 @@
 				</td>
 				<td>
 					<span class="state"><StatusDot variant={DOT[row.status.tone]} />{[row.status.text[locale], latency].filter(Boolean).join(', ')}</span>
-					{#if row.status.code === 'error'}<div class="why"><WarpReason reason={row.reason} /></div>{/if}
+					{#if row.status.code === 'error'}<div class="why"><Reason reason={row.reason} /></div>{/if}
 					{#if row.status.code === 'paused'}<div class="why">{m.m_freevpn_paused()}</div>{/if}
 					{#if trouble}<div class="why">{trouble.title}</div>{/if}
 				</td>

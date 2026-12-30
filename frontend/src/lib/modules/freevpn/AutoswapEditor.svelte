@@ -7,7 +7,7 @@
 	import type { AutoswapRow, CheckPatch, TunnelCheck } from './api';
 	import { formatEvery } from '$lib/utils/format';
 	import { cityName } from './places';
-	import WarpNotice from './WarpNotice.svelte';
+	import StateNotice from './StateNotice.svelte';
 
 	interface Props {
 		auto: AutoswapRow;
@@ -59,7 +59,7 @@
 	<p>{m.m_freevpn_if_down_desc()} {m.m_freevpn_if_down_new_key()}</p>
 	<FormToggle size="sm" label={m.m_freevpn_if_down_toggle()} bind:checked={enabled} disabled={saving} />
 	{#if !initial.checked}
-		<WarpNotice tone="warn" text={enabled ? m.m_freevpn_if_down_check_on() : ''}>{m.m_freevpn_if_down_check_off()}</WarpNotice>
+		<StateNotice tone="warn" text={enabled ? m.m_freevpn_if_down_check_on() : ''}>{m.m_freevpn_if_down_check_off()}</StateNotice>
 	{/if}
 	<div>
 		<h3 class="editor-group-title">{m.m_freevpn_if_down_when()}</h3>

@@ -2,7 +2,7 @@
 <script lang="ts">
 	import { m } from '$lib/i18n';
 	import { Button } from '$lib/components/ui';
-	import WarpBox from './WarpBox.svelte';
+	import StateBox from './StateBox.svelte';
 	import type { StepId, steps as buildSteps } from './view';
 
 	interface Props {
@@ -26,14 +26,14 @@
 </script>
 
 <p class="kv-desc">{title}</p>
-<WarpBox>
+<StateBox>
 	<ol class="steps">
 		{#each steps as step (step.id)}
 			<li class={step.state} aria-current={step.state === 'now' ? 'step' : undefined}>{TEXT[step.id]()}</li>
 		{/each}
 	</ol>
 	<Button size="md" loading={stopping} onclick={() => onstop(runId)}>{m.m_freevpn_stop()}</Button>
-</WarpBox>
+</StateBox>
 
 <style>
 	.steps {

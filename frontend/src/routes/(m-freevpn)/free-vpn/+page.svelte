@@ -10,7 +10,7 @@
 		SearchSettings,
 		SwapHistory,
 		WarpAdvanced,
-		WarpDetail,
+		VpnDetail,
 		WarpEmpty,
 		WarpFailure,
 		WarpProgress,
@@ -236,7 +236,7 @@
 					/>
 				{/if}
 				{#if detail}
-					<WarpDetail
+					<VpnDetail
 						row={detail}
 						checks={st.checks[detail.id] ?? []}
 						locale={locale.current}
@@ -263,7 +263,7 @@
 							}}
 							onadd={view === 'one' ? () => launch(newWarp()) : undefined}
 						/>
-					</WarpDetail>
+					</VpnDetail>
 				{:else if view === 'many'}
 					<WarpTable
 						{rows}
@@ -340,7 +340,7 @@
 		margin-bottom: 24px;
 	}
 	/* Блок хода или отказа — над подключениями, а не вместо них. */
-	.warp :global(.warp-box) {
+	.warp :global(.state-box) {
 		margin-bottom: 20px;
 	}
 	/* Порог общий с .kv-table: на телефоне кнопка раздела — во всю ширину. */

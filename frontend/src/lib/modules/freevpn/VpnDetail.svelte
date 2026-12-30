@@ -15,8 +15,8 @@
 	import { outage, serverAge } from './outage';
 	import { placeLabel } from './places';
 	import { contactText, unchecked, type WarpRow } from './view';
-	import WarpNotice from './WarpNotice.svelte';
-	import WarpReason from './WarpReason.svelte';
+	import StateNotice from './StateNotice.svelte';
+	import Reason from './Reason.svelte';
 
 	interface Props {
 		row: WarpRow;
@@ -92,12 +92,12 @@
 </div>
 
 {#if row.status.code === 'error'}
-	<WarpNotice tone="error" alert><WarpReason reason={row.reason} /></WarpNotice>
+	<StateNotice tone="error" alert><Reason reason={row.reason} /></StateNotice>
 {:else if trouble && row.status.code === 'swapping'}
 	<!-- Автоматическую смену уже выключили — выключать нечего, поиск вот-вот остановится. -->
-	<WarpNotice tone="warn" text={trouble.text} action={row.auto?.enabled ? autoOff : undefined}>{trouble.title}</WarpNotice>
+	<StateNotice tone="warn" text={trouble.text} action={row.auto?.enabled ? autoOff : undefined}>{trouble.title}</StateNotice>
 {:else if trouble}
-	<WarpNotice tone="error" text={trouble.text} action={search}>{trouble.title}</WarpNotice>
+	<StateNotice tone="error" text={trouble.text} action={search}>{trouble.title}</StateNotice>
 {:else if row.status.code === 'paused'}
 	<p class="paused">{m.m_freevpn_paused()}</p>
 {/if}
