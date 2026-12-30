@@ -184,6 +184,10 @@
 
 		:global(tbody) tr .col-menu {
 			grid-area: menu;
+			/* Две кнопки — столбиком: рядом они отнимают место у трафика. */
+			display: flex;
+			flex-direction: column;
+			align-items: center;
 		}
 	}
 </style>
