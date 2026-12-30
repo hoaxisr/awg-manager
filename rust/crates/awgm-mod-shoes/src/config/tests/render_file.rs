@@ -34,7 +34,8 @@ fn b13_b18_minimal_file() {
 // B14-B17: the whole model in one file, byte for byte.
 #[test]
 fn b14_b17_full_file() {
-    let expected = r#"- global_settings:
+    let expected = concat!(
+        r#"- global_settings:
     dns_https_records: suppress
 
 - clash_api_path: "/run/x/clash.sock"
@@ -73,30 +74,40 @@ fn b14_b17_full_file() {
     - {name: "set", url: "https://lists.example/set.json", format: singbox_json, download: {client_chain: {protocol: {type: direct}}, bootstrap_url: system}}
     - {domain_suffix: ["example.com", "example.org"]}
 
-- device_name: "opkgtun0"
-  name: awgm.tun
-  external_configuration: true
-  mtu: 1500
-  udp_idle_timeout_secs: 300
-  sniff: true
-  dns_hijack: true
-  dns:
-    servers: ["udp://192.168.1.1"]
-    hosts:
-      "lan.example": ["192.168.1.1", "fd00::1"]
-      "*.lan.example": ["192.168.1.1", "fd00::1"]
-      "nas.example": ["192.168.1.10"]
-      "node*.example": ["192.168.1.11"]
-    fake_ip:
-      ipv4_range: "198.18.0.0/15"
-      ipv6_range: "fc00::/18"
-      state_file: "/run/x/fake-ip.json"
-      max_entries: 65536
-      missing_family: nodata
-      https_records: suppress
-      only_rule_source_group: awgm-fake
-  rules:
-    - conditions: {ip_cidr: ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "127.0.0.0/8", "169.254.0.0/16", "224.0.0.0/4", "0.0.0.0/32", "fc00::/7", "::1/128", "fe80::/10", "ff00::/8", "::/128"]}
+- dns_group: awgm-dns
+  dns_servers: ["udp://192.168.1.1"]
+  hosts:
+    "lan.example": ["192.168.1.1", "fd00::1"]
+    "*.lan.example": ["192.168.1.1", "fd00::1"]
+    "nas.example": ["192.168.1.10"]
+    "node*.example": ["192.168.1.11"]
+  fake_ip:
+    ipv4_range: "198.18.0.0/15"
+    ipv6_range: "fc00::/18"
+    state_file: "/run/x/fake-ip.json"
+    max_entries: 65536
+    missing_family: nodata
+    https_records: suppress
+    only_rule_source_group: awgm-fake
+
+- dns_group: awgm-judge
+  dns_servers: [{url: "udp://127.0.0.1:53", timeout_secs: 3}, {url: "tcp://127.0.0.1:53", timeout_secs: 2}]
+  hosts:
+    "lan.example": ["192.168.1.1", "fd00::1"]
+    "*.lan.example": ["192.168.1.1", "fd00::1"]
+    "nas.example": ["192.168.1.10"]
+    "node*.example": ["192.168.1.11"]
+  fake_ip:
+    ipv4_range: "240.0.0.0/8"
+    ipv6_range: "100::/64"
+    max_entries: 256
+    missing_family: nodata
+    https_records: suppress
+    only_rule_source_group: awgm-fake
+
+"#,
+        sockets_and_tun!(),
+        r#"    - conditions: {ip_cidr: ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "127.0.0.0/8", "169.254.0.0/16", "224.0.0.0/4", "0.0.0.0/32", "fc00::/7", "::1/128", "fe80::/10", "ff00::/8", "::/128"]}
       client_chain: {protocol: {type: direct}}
       no_resolve: true
     - conditions: {protocol: quic}
@@ -110,7 +121,8 @@ fn b14_b17_full_file() {
       client_chain: "via.t-work"
     - conditions: {any_destination: true}
       client_chain: {protocol: {type: direct}}
-"#;
+"#
+    );
     let mut config = full(Path::new("/run/x"));
     config.dns.suppress_https = true;
     config.groups = vec![group("spare", GroupKind::Fallback, &["t-work", "t-7f3k2q"])];

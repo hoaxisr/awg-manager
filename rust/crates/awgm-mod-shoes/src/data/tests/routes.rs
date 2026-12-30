@@ -265,3 +265,20 @@ fn b51_routes_are_the_pools_and_the_safe_addresses() {
         assert_eq!(routes(&changes), ["198.18.0.0/15", "fc00::/18"]);
     }
 }
+
+// B51, B93: the judging pool of the DNS proxy is nowhere in the model, so
+// nothing routes it.
+#[test]
+fn b51_the_judging_pools_get_no_route() {
+    let model = model(json!({
+        "fakeIp": {"enabled": true, "ipv4Range": "198.18.0.0/15", "ipv6Range": "fc00::/18"}
+    }));
+    let config = build(&model, &[]).expect("builds");
+    let yaml = crate::config::render(&config).expect("renders");
+    assert!(yaml.contains("240.0.0.0/8") && yaml.contains("100::/64"), "{yaml}");
+    let (routes, ..) = model.routes(&Lists::new());
+    assert_eq!(
+        routes.into_iter().collect::<Vec<_>>(),
+        ["198.18.0.0/15", "fc00::/18"]
+    );
+}

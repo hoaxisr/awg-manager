@@ -426,6 +426,8 @@ impl<H: Host> Supervisor<H> {
 
     fn start(&mut self, config: EngineConfig) -> Result<(), SpawnError> {
         self.last_run += 1;
+        // The earlier run, if any, has been waited for.
+        self.spec.config().drop_sockets();
         let process = ShoesProcess::spawn(
             &self.spec,
             config.controller.secret.clone(),
@@ -478,6 +480,7 @@ mod tests {
     mod crash;
     mod harness;
     mod reload;
+    mod sockets;
 
     use harness::*;
 }
