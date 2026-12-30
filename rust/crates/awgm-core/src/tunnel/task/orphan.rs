@@ -27,13 +27,14 @@ impl Task {
         self.bound.is_some() && self.bound.as_deref() == d.tunnels.get(p).and_then(Tunnel::link).map(link::Link::ndms)
     }
 
-    /// Старт ядра: привязка включённого — какой была, проверяется только запись родителя.
-    pub(super) fn trust_binding(&mut self, t: &Tunnel) {
-        if t.enabled()
-            && let Some((on, _)) = self.led(t)
-        {
-            self.bound = via_of(&self.w.store.get(), &on).ok().flatten();
-        }
+    /// Старт ядра: к чему привязан пир, говорят настройки роутера — прошлое ядро могло не дождаться ответа. Не
+    /// прочитаны — ни к чему: поднятый привяжется заново, повтор той же привязки связь не рвёт.
+    pub(super) async fn read_binding(&mut self, t: &Tunnel) {
+        let (Some((on, _)), Some(l)) = (self.led(t), t.link()) else { return };
+        self.bound = self.w.ndms.peer_via(l.ndms(), &on.peer().public_key).await.unwrap_or_else(|e| {
+            crate::log::warn(format_args!("туннель {}: привязка пира не прочитана: {e}", self.id));
+            None
+        });
     }
 
     /// Записи родителя, через которого туннель идёт, на роутере нет — поднятый гасится, первой же командой;

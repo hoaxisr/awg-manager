@@ -25,6 +25,7 @@ pub(super) async fn family(be: Backend) -> Sx {
         for n in [3, PARENT] {
             x.f.set_peer(&names(be, n).0, KEY, "192.0.2.1");
         }
+        x.f.bind_peers(&names(be, 3).0, &names(be, PARENT).0);
     }
     x.go();
     x.sync().await;

@@ -179,7 +179,7 @@ impl Task {
                 if matches!(ev, Event::Boot) {
                     match t.backend() {
                         Backend::Kernel => self.boot_fallen(t).await,
-                        Backend::NativeWg => self.trust_binding(t),
+                        Backend::NativeWg => self.read_binding(t).await,
                     }
                 }
                 // NDMS промолчал — шаг по старой карте сменил бы `Ndms` причиной без повтора по хукам; привязка не

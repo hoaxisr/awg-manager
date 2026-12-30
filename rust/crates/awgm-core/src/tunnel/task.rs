@@ -335,6 +335,7 @@ mod tests {
     mod orphan;
     mod rebound;
     mod bound;
+    mod binding;
     mod parent_hook;
     mod lying;
     mod parent_map;

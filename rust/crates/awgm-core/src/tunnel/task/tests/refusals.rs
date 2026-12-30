@@ -150,6 +150,9 @@ impl Fx {
             record::set_working(d, id, Some(now))
         })
         .await;
+        if self.be == Be::N {
+            self.f.bind_peers(self.be.ndms(), "Wireguard4");
+        }
     }
 
     pub(super) async fn add_parent(&self, parent: &TunnelId, conf: &str) {
