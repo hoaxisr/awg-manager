@@ -98,6 +98,7 @@ impl From<FreeVpnError> for Fail {
             FreeVpnError::AddressInUse { tunnels, .. } if !tunnels.is_empty() => {
                 fail.with_details(json!({"tunnels": tunnels}))
             }
+            FreeVpnError::BadConf { conf, .. } => fail.with_details(json!({"conf": conf})),
             _ => fail,
         }
     }

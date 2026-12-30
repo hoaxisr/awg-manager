@@ -9,7 +9,7 @@ async fn stop_auto_replace(st: &St, err: &FreeVpnError) {
         "ключ больше не действует, а новый зарегистрировать не удалось: {err} — нажмите «Сменить ключ»"
     );
     log::warn(format_args!("ProtonVPN: {msg}"));
-    st.proton_rt.set_no_auto(msg.clone());
+    st.proton_rt.set_no_auto(msg.clone(), err.code());
     if let Err(se) = st
         .update(move |d| {
             if let Some(a) = d.proton.as_mut() {

@@ -62,7 +62,7 @@ use session::{load_and_save_servers, refresh_proton_inner, update_proton_for_key
 use account::{ProtonRenewFailure, connect_or_rotate_inner};
 use worker::{renew_why, route_key_from_config, watched_proton_endpoints};
 use client::{fetch_free_servers, fetch_guest_session, refresh_access_token, register_certificate};
-pub(crate) use state::{ProtonRuntime, UnsavedProtonTokens, apply_tokens_overlay};
+pub(crate) use state::{ProtonRuntime, RenewError, UnsavedProtonTokens, apply_tokens_overlay};
 pub(crate) use session::refresh_proton;
 pub(crate) use account::{connect_or_rotate, delete_proton, import_proton};
 pub(crate) use move_keys::move_proton_tunnels;

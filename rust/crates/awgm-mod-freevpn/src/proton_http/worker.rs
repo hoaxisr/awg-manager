@@ -339,11 +339,9 @@ async fn proton_maintain_once(st: &St) {
                 Ok(pub_acct) => {
                     if pub_acct.expired {
                         log::warn(format_args!("ProtonVPN: {PROTON_CLOCK_HINT}"));
-                        st.proton_rt.set_renew_error(
-                            why_after,
-                            PROTON_ERR_CLOCK_SKEW,
-                            PROTON_CLOCK_HINT.to_owned(),
-                        );
+                        let text = PROTON_CLOCK_HINT.to_owned();
+                        let error = RenewError { code: PROTON_ERR_CLOCK_SKEW, text, cause: "" };
+                        st.proton_rt.set_renew_error(why_after, error);
                         st.publish("proton_clock_skew").await;
                     } else {
                         // Запоминаем пост-состояние и при успехе: если сервер вернул `RefreshTime <= now`,
@@ -360,20 +358,12 @@ async fn proton_maintain_once(st: &St) {
                             .as_ref()
                             .is_none_or(|a| a.need_key.is_empty())
                     {
-                        let (code, msg) = match failure {
-                            ProtonRenewFailure::Servers(err) => (
-                                PROTON_ERR_SERVERS_REFRESH_FAILED,
-                                format!(
-                                    "Ключ продлён, список серверов обновить не удалось: {err}"
-                                ),
-                            ),
-                            ProtonRenewFailure::Renew(err) => (
-                                PROTON_ERR_RENEW_FAILED,
-                                format!("Продление ключа не удалось: {err}"),
-                            ),
+                        let error = match failure {
+                            ProtonRenewFailure::Servers(err) => RenewError::servers(&err),
+                            ProtonRenewFailure::Renew(err) => RenewError::renew(&err),
                         };
-                        log::warn(format_args!("ProtonVPN: {msg}"));
-                        st.proton_rt.set_renew_error(why_after, code, msg);
+                        log::warn(format_args!("ProtonVPN: {}", error.text));
+                        st.proton_rt.set_renew_error(why_after, error);
                         st.publish("proton_renew_failed").await;
                     }
                 }

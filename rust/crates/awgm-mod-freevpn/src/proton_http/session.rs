@@ -252,13 +252,9 @@ pub(super) async fn refresh_proton_inner(
                 if cancelled || st.fetch.is_stopped() {
                     st.proton_rt.clear_renew_error(why_fail);
                 } else {
-                    let msg = format!("Ключ продлён, список серверов обновить не удалось: {dom}");
-                    log::warn(format_args!("ProtonVPN: {msg}"));
-                    st.proton_rt.set_renew_error(
-                        why_fail,
-                        PROTON_ERR_SERVERS_REFRESH_FAILED,
-                        msg,
-                    );
+                    let error = RenewError::servers(&dom);
+                    log::warn(format_args!("ProtonVPN: {}", error.text));
+                    st.proton_rt.set_renew_error(why_fail, error);
                 }
                 st.publish("proton_refreshed").await;
             }

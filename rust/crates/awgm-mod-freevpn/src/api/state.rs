@@ -10,7 +10,7 @@ use crate::autoswap::{Auto, LastAttempt};
 use crate::data::{HISTORY_MAX, ModuleData, SwapRecord};
 use crate::get_warp::GetWarpStatus;
 use crate::proton::PublicProtonAccount;
-use crate::proton_http::{PROTON_CLOCK_HINT, PROTON_ERR_CLOCK_SKEW, PROTON_ERR_NEED_KEY};
+use crate::proton_http::{PROTON_ERR_CLOCK_SKEW, PROTON_ERR_NEED_KEY, RenewError};
 use crate::scanner::{FindJunkStatus, ScanStatus, is_false};
 use crate::warp::{FreeVpnConfig, PublicWarpAccount, TargetMode, TargetsSnapshot, WarpAccount};
 use super::require_ready;
@@ -42,8 +42,11 @@ pub(super) struct StateOut {
     proton: Option<PublicProtonAccount>,
     #[serde(skip_serializing_if = "String::is_empty")]
     proton_error: String,
-    #[serde(skip_serializing_if = "String::is_empty")]
-    proton_error_code: String,
+    #[serde(skip_serializing_if = "str::is_empty")]
+    proton_error_code: &'static str,
+    /// Чем именно вызван отказ `protonErrorCode`: код, какой был бы у ручки `/proton/*`.
+    #[serde(skip_serializing_if = "str::is_empty")]
+    proton_error_cause: &'static str,
     #[serde(skip_serializing_if = "String::is_empty")]
     proton_move_error: String,
     #[serde(skip_serializing_if = "String::is_empty")]
@@ -103,29 +106,20 @@ pub(super) async fn state_get(State(st): State<St>) -> Result<Json<StateOut>, Fa
     require_ready(&st)?;
     let data = st.data();
     let now = st.proton_rt.now_unix();
-    let (
-        mut proton_error_code,
-        mut proton_error,
-        mut proton_move_error_code,
-        mut proton_move_error,
-    ) = st.proton_rt.errors();
+    let (mut renew_error, mut proton_move_error_code, mut proton_move_error) = st.proton_rt.errors();
     if let Some(p) = &data.proton {
         if !p.need_key.is_empty() {
-            proton_error = p.need_key.clone();
-            proton_error_code = PROTON_ERR_NEED_KEY.to_owned();
-        } else if (proton_error_code == PROTON_ERR_CLOCK_SKEW || proton_error == PROTON_CLOCK_HINT)
-            && !p.is_expired(now)
-        {
-            proton_error.clear();
-            proton_error_code.clear();
+            renew_error.text = p.need_key.clone();
+            renew_error.code = PROTON_ERR_NEED_KEY;
+        } else if renew_error.code == PROTON_ERR_CLOCK_SKEW && !p.is_expired(now) {
+            renew_error = RenewError::default();
         }
         if p.old_keys.is_empty() {
             proton_move_error.clear();
             proton_move_error_code.clear();
         }
     } else {
-        proton_error.clear();
-        proton_error_code.clear();
+        renew_error = RenewError::default();
         proton_move_error.clear();
         proton_move_error_code.clear();
     }
@@ -154,8 +148,9 @@ pub(super) async fn state_get(State(st): State<St>) -> Result<Json<StateOut>, Fa
         scanner_available: st.scanner.is_available(),
         ready: true,
         proton: data.proton.as_ref().map(|p| p.to_public(now)),
-        proton_error,
-        proton_error_code,
+        proton_error: renew_error.text,
+        proton_error_code: renew_error.code,
+        proton_error_cause: renew_error.cause,
         proton_move_error,
         proton_move_error_code,
         autoswap,
