@@ -20,6 +20,7 @@ use awgm_proto::events::{CoreEvent, ModuleState};
 use awgm_proto::name::{ModuleName, OwnId};
 use awgm_proto::ndms::{labeled, owner_of};
 use awgm_proto::ports::{PortReason, PortState, PortView, Proto};
+use awgm_proto::whole::{Lost, whole};
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 use tokio::sync::{Mutex, watch};
 use tokio::task::JoinHandle;
@@ -192,20 +193,20 @@ impl Ports {
     /// `PUT /ports/{proto}/{port}`. `Ok` — заявка сохранена, открыт ли порт — в состоянии.
     pub async fn claim(&self, _g: &Granted<grant::Ports>, name: &ModuleName, key: PortKey) -> Result<PortView, Refusal> {
         let (i, name) = (self.0.clone(), name.clone());
-        detached(async move { i.claim(name, key).await }).await
+        whole(async move { i.claim(name, key).await }).await
     }
 
     /// `DELETE /ports/{proto}/{port}`; заявки нет или она чужая — успех.
     pub async fn release(&self, _g: &Granted<grant::Ports>, name: &ModuleName, key: PortKey) -> Result<(), Refusal> {
         let (i, name) = (self.0.clone(), name.clone());
-        detached(async move { i.withdraw(&mut *i.st.lock().await, &name, |k| k == key).await }).await
+        whole(async move { i.withdraw(&mut *i.st.lock().await, &name, |k| k == key).await }).await
     }
 
     /// Снять все заявки модуля со строками: сброс. Модуль работает — ничего не делает: в сбросе ему
     /// откажут, а порты ему нужны.
     pub async fn forget(&self, name: &ModuleName) -> Result<(), Refusal> {
         let (i, name) = (self.0.clone(), name.clone());
-        detached(async move {
+        whole(async move {
             let mut st = i.st.lock().await;
             if i.modules.pid(name.as_str()).is_some() { Ok(()) } else { i.withdraw(&mut st, &name, |_| true).await }
         })
@@ -217,7 +218,7 @@ impl Ports {
     pub async fn purge(&self, of: Option<&ModuleName>) -> Result<(), Vec<Unremoved>> {
         let (i, of) = (self.0.clone(), of.cloned());
         let r = tokio::spawn(async move { i.purge(&mut *i.st.lock().await, of.as_ref()).await }).await;
-        r.unwrap_or_else(|e| Err(vec![Unremoved { id: None, why: GuestError::Internal(e.to_string()) }]))
+        r.unwrap_or_else(|_| Err(vec![Unremoved { id: None, why: Lost.into() }]))
     }
 
     /// Модуль удаляют мимо отказа роутера: оставшиеся заявки — закрыты. Модулю, поставленному под тем
@@ -237,7 +238,7 @@ impl Ports {
     /// вернёт `PUT` модуля. Модуля уже нет или он без права — уходит и заявка.
     pub async fn close(&self, key: PortKey) -> Result<(), Refusal> {
         let i = self.0.clone();
-        detached(async move { i.close(key).await }).await
+        whole(async move { i.close(key).await }).await
     }
 
     /// Заявки с владельцем; `Some` — только этого модуля. Роутер не ответил — состояние прежнее.
@@ -252,11 +253,6 @@ impl Ports {
         let claims = self.0.store.get();
         claims.ports.iter().filter(|(_, c)| own(c)).map(|(k, c)| (c.module.clone(), view(*k, st.get(k)))).collect()
     }
-}
-
-/// В своей задаче: обрыв соединения не разрывает строку и запись о ней.
-async fn detached<T: Send + 'static>(f: impl Future<Output = Result<T, Refusal>> + Send + 'static) -> Result<T, Refusal> {
-    tokio::spawn(f).await.unwrap_or_else(|e| Err(Refusal::Internal(e.to_string())))
 }
 
 pub(super) fn view(k: PortKey, now: Option<&Now>) -> PortView {

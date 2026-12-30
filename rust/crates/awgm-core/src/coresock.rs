@@ -21,6 +21,7 @@ use awgm_proto::name::ModuleName;
 use awgm_proto::ndms::{AclSet, CreateIface, CreatedIface, WriteReply, WriteReq};
 use awgm_proto::ports::{PortState, PortView};
 use awgm_proto::publications::{PublicationPut, PublicationView};
+use awgm_proto::whole::whole;
 use awgm_proto::{CORE_SOCK_FILE, HEADER_MODULE, check_sock_len};
 use axum::Router;
 use axum::extract::connect_info::{ConnectInfo, Connected};
@@ -195,15 +196,6 @@ pub(crate) fn guest_error(e: GuestError) -> ApiError {
         GuestError::Unknown(m) => ApiError::new(Code::NotFound, m),
         GuestError::Exists(id) => ApiError::new(Code::Conflict, format!("интерфейс с этим ownId уже есть: {id}"))
             .with_details(serde_json::json!({ "id": id })),
-    }
-}
-
-/// Запись NDMS в своей задаче (П13): обрыв соединения бросает только ожидание итога, не
-/// запись между POST и меткой.
-async fn detached<T: Send + 'static>(f: impl Future<Output = Result<T, GuestError>> + Send + 'static) -> Result<T, ApiError> {
-    match tokio::spawn(f).await {
-        Ok(r) => r.map_err(guest_error),
-        Err(e) => Err(ApiError::new(Code::Internal, format!("запись NDMS: {e}"))),
     }
 }
 
@@ -398,7 +390,7 @@ async fn rci_read(State(st): State<St>, c: Caller, g: Granted<NdmsRead>, UrlPath
 async fn ndms_write(State(st): State<St>, c: Caller, g: Granted<NdmsWrite>, Raw(b): Raw) -> Result<Json<WriteReply>, ApiError> {
     let r: WriteReq = body(&b)?;
     let n = st.s.ndms.clone();
-    let replies = detached(async move { n.write_guest(&g, &c.name, &r.cmds, &r.tolerate).await }).await?;
+    let replies = whole(async move { n.write_guest(&g, &c.name, &r.cmds, &r.tolerate).await }).await.map_err(guest_error)?;
     Ok(Json(WriteReply { replies }))
 }
 
@@ -422,27 +414,28 @@ async fn iface_create(State(st): State<St>, c: Caller, g: Granted<NdmsWrite>, Ra
     }
     let mark = Creating { set: st.creating.clone(), name: c.name.clone() };
     let (n, store) = (st.s.ndms.clone(), st.s.store.clone());
-    let created = detached(async move {
+    let created = whole(async move {
         let _mark = mark;
         // Хранилище читается при каждом вызове — под замком создания, а не снимком до него.
         let taken = move |id: &str| link::taken_by_tunnels(&store.get().tunnels, id);
         n.create_guest(&g, &c.name, r.class, &r.own_id, &r.description, &taken).await
     })
-    .await?;
+    .await
+    .map_err(guest_error)?;
     Ok((StatusCode::CREATED, Json(CreatedIface { id: created.id().to_owned(), kernel: created.kernel().to_owned() })).into_response())
 }
 
 async fn iface_remove(State(st): State<St>, c: Caller, g: Granted<NdmsWrite>, UrlPath(id): UrlPath<String>) -> Result<StatusCode, ApiError> {
     let n = st.s.ndms.clone();
     // `Gone` и `Absent` — оба 204: записи нет.
-    detached(async move { n.remove_guest(&g, &c.name, &id).await }).await?;
+    whole(async move { n.remove_guest(&g, &c.name, &id).await }).await.map_err(guest_error)?;
     Ok(StatusCode::NO_CONTENT)
 }
 
 async fn iface_acl(State(st): State<St>, c: Caller, g: Granted<NdmsWrite>, UrlPath(id): UrlPath<String>, Raw(b): Raw) -> Result<Json<AclSet>, ApiError> {
     let set: AclSet = body(&b)?;
     let n = st.s.ndms.clone();
-    Ok(Json(detached(async move { n.set_acl(&g, &c.name, &id, &set).await }).await?))
+    Ok(Json(whole(async move { n.set_acl(&g, &c.name, &id, &set).await }).await.map_err(guest_error)?))
 }
 
 #[cfg(test)]

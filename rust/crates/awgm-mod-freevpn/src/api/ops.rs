@@ -23,7 +23,7 @@ where
     let fut = f(st);
     whole(async move {
         let _guard = guard;
-        fut.await
+        fut.await.map_err(Fail::from)
     })
     .await
 }

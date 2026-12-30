@@ -15,6 +15,7 @@ use startup::*;
 
 use awgm_proto::name::{ModuleName, OwnId};
 use awgm_proto::ndms::{IfaceClass, described, owner_of};
+use awgm_proto::whole::Lost;
 use serde_json::Value;
 use std::collections::HashSet;
 use std::io;
@@ -161,6 +162,12 @@ pub enum GuestError {
     SharedList(String),
     /// 404 `not_found`: интерфейса нет в NDMS (список доступа на него не поставить).
     Unknown(String),
+}
+
+impl From<Lost> for GuestError {
+    fn from(lost: Lost) -> GuestError {
+        GuestError::Internal(lost.to_string())
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]

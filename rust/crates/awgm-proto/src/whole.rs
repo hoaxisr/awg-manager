@@ -1,24 +1,31 @@
 //! Правка в своей задаче: ушедший клиент бросает только ожидание ответа, а начатое доводится до конца.
 
+use std::fmt;
 use std::future::Future;
 
-use crate::error::Code;
-use crate::fail::Fail;
+/// Задача правки не дожила до итога: паника (её текст уже в stderr) или остановка рантайма.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Lost;
 
-pub async fn whole<T, E>(change: impl Future<Output = Result<T, E>> + Send + 'static) -> Result<T, Fail>
-where
-    T: Send + 'static,
-    E: Into<Fail> + Send + 'static,
-{
-    match tokio::spawn(change).await {
-        Ok(done) => done.map_err(Into::into),
-        Err(e) => Err(Fail::common(Code::Internal, e.to_string())),
+impl fmt::Display for Lost {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("внутренняя ошибка: правка оборвалась, её итог неизвестен")
     }
 }
 
-#[cfg(test)]
+pub async fn whole<T, E>(change: impl Future<Output = Result<T, E>> + Send + 'static) -> Result<T, E>
+where
+    T: Send + 'static,
+    E: From<Lost> + Send + 'static,
+{
+    tokio::spawn(change).await.unwrap_or_else(|_| Err(Lost.into()))
+}
+
+#[cfg(all(test, feature = "start"))]
 mod tests {
     use super::*;
+    use crate::error::Code;
+    use crate::fail::Fail;
     use std::sync::Arc;
     use tokio::sync::{Notify, oneshot};
 
@@ -41,11 +48,14 @@ mod tests {
         assert_eq!(finished.await, Ok(()));
     }
 
-    // Мутация: отказ правки заменён своим → красный.
+    // Итог правки — как есть; паника — постоянный текст, а не текст паники. Мутации: отказ заменён своим;
+    // `JoinError` в тексте → красный.
     #[tokio::test]
     async fn whole_passes_the_outcome_on() {
         assert_eq!(whole(async { Ok::<_, Fail>(7) }).await.unwrap(), 7);
         let refused = whole(async { Err::<(), _>(Fail::common(Code::Conflict, "занято")) }).await.unwrap_err();
         assert_eq!((refused.0.as_u16(), refused.1.message.as_str()), (409, "занято"));
+        let lost = whole::<(), Fail>(async { panic!("SECRET") }).await.unwrap_err();
+        assert_eq!((lost.0.as_u16(), lost.1.code.as_str(), lost.1.message), (500, "internal", Lost.to_string()));
     }
 }
