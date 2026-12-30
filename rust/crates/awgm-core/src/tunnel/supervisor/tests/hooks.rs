@@ -16,6 +16,11 @@ impl Sx {
     }
 }
 
+/// Пир nativewg в ядре с адресом `ep`.
+pub(super) fn stat(ep: &str) -> Vec<PeerStat> {
+    vec![PeerStat { public_key: [0; 32], endpoint: Some(ep.parse().unwrap()), last_handshake: None, rx: 0, tx: 0, allowed_ips: vec![("0.0.0.0".parse().unwrap(), 0)] }]
+}
+
 // Мутация: `Wan` на каждый хук (без модели) → перерезолв, красный.
 #[tokio::test(start_paused = true)]
 async fn tunnels_q2_wan_event_only_on_transition_and_only_for_wan() {
@@ -50,7 +55,6 @@ async fn tunnels_q2_repeated_ifipchanged_same_address_one_resolve() {
 #[tokio::test(start_paused = true)]
 async fn tunnels_q2_hooks_routed_by_link_only() {
     const V6: &str = "[2001:db8::1]:51820";
-    let stat = |ep: &str| vec![PeerStat { public_key: [0; 32], endpoint: Some(ep.parse().unwrap()), last_handshake: None, rx: 0, tx: 0, allowed_ips: vec![("0.0.0.0".parse().unwrap(), 0)] }];
     let mut x = sx().await;
     x.add(A, Backend::NativeWg, 2, "running", None, |c| c.peer.endpoint = V6.into()).await;
     // На `Boot` адрес в ядре верный (перерезолв молчит); затем его сбивает NDMS (B12).

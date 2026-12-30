@@ -31,7 +31,7 @@ pub(super) async fn run(x: Arc<Inner>, mut msgs: mpsc::UnboundedReceiver<Msg>, m
     // WAN, поднятый к старту, — не подъём (`Tunnels::wan_ups`), а поднятый, пока ждали список, —
     // подъём: до ожидания модель молча строится по карте как есть.
     if let Ok(map) = x.w.ndms.ifaces().current().await {
-        x.update_wan(&map);
+        x.update_wan(&map, &[]);
     }
     let mut lists = x.w.ndms.ifaces().lists();
     boot.try_start(&x).await;
@@ -98,7 +98,7 @@ impl Boot {
         self.started = true;
         self.router = Boot::foreign(x, &map);
         // Задачам это не события: они ещё ничего не приняли, `Boot` впереди.
-        x.count_ups(&x.update_wan(&map));
+        x.count_ups(&x.update_wan(&map, &[]));
         let gateway = x.gateway_up();
         let snap = x.w.store.get();
         for (id, t) in snap.tunnels.iter() {
@@ -162,7 +162,7 @@ impl Boot {
             if before != self.router || batch.iter().any(|h| self.router.contains(&h.id)) {
                 x.router_tunnels_changed();
             }
-            let changes = x.update_wan(&map);
+            let changes = x.update_wan(&map, &batch);
             x.count_ups(&changes);
             // Переход WAN внутри срока его перезапускает; поднятого не осталось — ждём `Up`.
             if !changes.is_empty() && !self.waiting.is_empty() {

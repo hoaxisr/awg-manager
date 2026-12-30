@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use awgm_proto::ndms::vpn_by_kernel_name;
 
 use super::record::{TunnelId, WanRef};
+use crate::ndms::hooks::{Hook, HookKind};
 use crate::ndms::ifaces::Iface;
 
 /// Поле `type` интерфейсов, которые не WAN при любом `security-level` (Р17): туннели
@@ -45,6 +46,10 @@ pub enum WanWait {
     ViaTunnel(TunnelId),
 }
 
+fn running(i: &Iface) -> bool {
+    i.state == "up" && i.ipv4 == "running"
+}
+
 /// Ключ — id NDMS (Q12).
 #[derive(Debug, Default)]
 pub struct WanModel {
@@ -52,6 +57,22 @@ pub struct WanModel {
 }
 
 impl WanModel {
+    /// Хук говорит о падении WAN, а карта `map` — уже о поднятом: он упал и поднялся до разбора. Упавшим он и
+    /// запоминается, и `update` по той же карте даст `Up`: маршрут ушёл с устройством, адрес пира прошивка сбила.
+    pub fn fell(&mut self, h: &Hook, map: &BTreeMap<String, Iface>) {
+        let fall = match h.kind {
+            HookKind::IfLayerChanged => matches!(h.layer.as_str(), "ctrl" | "ipv4") && h.level != "running",
+            HookKind::IfDestroyed => true,
+            _ => false,
+        };
+        if fall
+            && map.get(&h.id).is_some_and(running)
+            && let Some(w) = self.wans.get_mut(&h.id)
+        {
+            w.up = false;
+        }
+    }
+
     /// Пересобирает модель по карте; отдаёт только реальные переходы (B26). `own` — id NDMS
     /// наших туннелей. `kernel` — имя ядра записи (`Ifaces::kernel_name`); имени нет
     /// (резолвер не ответил, устройства нет) — запись не WAN, как в Go (interfaces.go:1005):
@@ -75,8 +96,7 @@ impl WanModel {
             }
             let prev = self.wans.get(&i.id).map(|w| w.address.as_str()).unwrap_or_default();
             let address = if i.address.is_empty() { prev } else { &i.address };
-            let up = i.state == "up" && i.ipv4 == "running";
-            next.insert(i.id.clone(), Wan { id: i.id.clone(), up, global: i.global, priority: i.priority, address: address.to_owned() });
+            next.insert(i.id.clone(), Wan { id: i.id.clone(), up: running(i), global: i.global, priority: i.priority, address: address.to_owned() });
         }
         let was_up = |id: &str| self.wans.get(id).is_some_and(|w| w.up);
         let mut changes = Vec::new();
