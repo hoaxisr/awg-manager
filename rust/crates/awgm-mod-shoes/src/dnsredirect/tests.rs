@@ -18,6 +18,7 @@ fn b92_the_addresses_are_those_of_the_bridges() {
         iface("PPPoE0", "PPPoE", "", "203.0.113.7", ""),
         iface("Bridge1", "Bridge", "", "10.1.30.1", ""),
         iface("Bridge2", "Bridge", "", "", ""),
+        iface("Bridge3", "Bridge", "", "0.0.0.0", ""),
     ];
     let expected: Vec<Ipv4Addr> = ["10.1.30.1", "192.168.1.1"].iter().map(|a| a.parse().expect("address")).collect();
     assert_eq!(addresses(&ifaces).into_iter().collect::<Vec<_>>(), expected);
