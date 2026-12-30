@@ -30,6 +30,16 @@ describe('AutoswapEditor', () => {
 		expect(onsave.mock.calls[1]).toEqual([{ enabled: false, check: { intervalSec: 60, failThreshold: 4 } }]);
 	});
 
+	it('ProtonVPN has its own rules', async () => {
+		const { container, rerender } = show();
+		expect(container.ownerDocument.body.textContent).toContain('Cloudflare');
+		await rerender({ vpn: 'ProtonVPN', check: check({ settings: { excludeColos: [] } }) });
+		const text = document.body.textContent;
+		expect(text).toContain('другой сервер ProtonVPN');
+		expect(text).toContain('не больше трёх серверов');
+		expect(text).not.toMatch(/WARP|Cloudflare/);
+	});
+
 	it('saving without changes just closes', async () => {
 		const { onsave, onclose } = show();
 		await press(m.common_save());
