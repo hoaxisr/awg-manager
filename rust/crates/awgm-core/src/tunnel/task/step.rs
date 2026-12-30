@@ -81,6 +81,10 @@ impl Task {
                         self.step_failed(res.err(), r.sent)
                     }
                 }
+                // Правка пути ждала поднятого; погашен — ставится сейчас, адрес сервера для неё не нужен.
+                if self.mem.borrow().reason.is_none() && t.on_router().is_some_and(|o| o.wan() != t.wan() && o.peer() == t.peer()) {
+                    self.swap(ev, t, true).await;
+                }
             } else if matches!(ev, Event::Boot) {
                 self.boot_external(t).await;
             }

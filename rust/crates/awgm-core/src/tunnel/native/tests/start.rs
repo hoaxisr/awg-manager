@@ -27,6 +27,40 @@ async fn tunnels_import_settings_set_keepalive_from_record() {
     assert!(batch.as_array().unwrap().contains(&peer_b(json!({"key": KEY, "keepalive-interval": {"interval": 25}}))), "{batch}");
 }
 
+// Созданный выключенным включат и в веб-морде, без нашего старта: привязка — сразу, по записи. Родителю, у
+// которого записи ещё нет, привязывать не к чему — в NDMS не заводится ничего. Мутация: без `connect` в батче
+// настроек / нет записи — «любой» → красный.
+#[tokio::test]
+async fn tunnels_b18_import_settings_bind_peer() {
+    let parent: TunnelId = "t-bbbbbb".parse().unwrap();
+    let add = |n: Option<&'static str>| {
+        let p = parent.clone();
+        move |d: &mut crate::data::CoreData, _: &TunnelId| {
+            record::create(d, p.clone(), TunnelCreate { backend: Backend::NativeWg, ..sample("par") }, None, 1)?;
+            record::set_link(d, &p, n.map(|n| Link::from_system(Backend::NativeWg, n.into(), "nwg4".into())))
+        }
+    };
+    let bound = |wan: WanRef| record::TunnelEdit { wan: Some(wan), ..Default::default() };
+    let through = [
+        (WanRef::Auto, json!(true)),
+        (WanRef::Iface("PPPoE0".into()), json!({"via": "PPPoE0"})),
+        (WanRef::Tunnel(parent.clone()), json!({"via": "Wireguard4"})),
+    ];
+    for (wan, connect) in through {
+        let x = fresh(tun_with(|_| {})).await;
+        x.owned(add(Some("Wireguard4"))).await;
+        x.owned(move |d, id| record::edit(d, id, bound(wan), None)).await;
+        assert_eq!(x.ensure().await.result, Ok(()), "{connect}");
+        let batch = x.posts()[1].clone();
+        assert!(batch.as_array().unwrap().contains(&peer_b(json!({"key": KEY, "connect": connect}))), "{batch}");
+    }
+    let x = fresh(tun_with(|_| {})).await;
+    x.owned(add(None)).await;
+    let p = parent.clone();
+    x.owned(move |d, id| record::edit(d, id, bound(WanRef::Tunnel(p)), None)).await;
+    assert_eq!((x.ensure().await.result, x.posts()), (Err(Reason::ParentDown), vec![]));
+}
+
 #[tokio::test]
 async fn tunnels_b11_settings_failure_removes_imported() {
     let x = fresh(tun_with(|_| {})).await;

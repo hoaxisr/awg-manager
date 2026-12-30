@@ -16,6 +16,11 @@ impl Task {
         Some(map.get(l.ndms()).is_some_and(|i| i.conf == "running"))
     }
 
+    /// То же, но хук нашего `down` ещё в пути: карта от него отстаёт.
+    pub(super) async fn raised(&self, t: &Tunnel) -> Option<bool> {
+        if self.window.unconfirmed_up() == Some(false) { Some(false) } else { self.conf_up(t).await }
+    }
+
     /// Хук слоя `conf` своего интерфейса — в автомат окна.
     pub(super) fn conf_hook(&mut self, h: &Hook, t: &Tunnel) {
         let own = t.link().is_some_and(|l| l.ndms() == h.id);

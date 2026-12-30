@@ -49,7 +49,8 @@ impl Task {
             Event::Edited(old) if t.on_router().is_some() || old.on_router().is_some() => {
                 (self.base(old, t), old.on_router().is_none() && self.refusal.is_none())
             }
-            _ if again && t.restart_pending() => (self.base(t, t), false),
+            // У выключенного — тоже: включат и в веб-морде. Но пока он не погашен, раньше правки — «Стоп».
+            _ if again && t.on_router().is_some() && (t.enabled() || self.raised(t).await == Some(false)) => (self.base(t, t), false),
             _ => return None,
         };
         // Одно на смену и возврат: между ними пир стоит без сетей.

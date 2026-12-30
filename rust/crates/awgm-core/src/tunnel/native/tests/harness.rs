@@ -186,6 +186,7 @@ pub(super) fn settings_b() -> Value {
         iface_b(json!({"ip": {"global": {"auto": true}}})),
         iface_b(json!({"ip": {"mtu": 1420, "tcp": {"adjust-mss": {"pmtu": true}}}})),
         peer_b(json!({"key": KEY, "keepalive-interval": {"no": true}})),
+        peer_b(json!({"key": KEY, "connect": true})),
         up_b(false),
     ])
 }

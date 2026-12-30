@@ -13,7 +13,7 @@ impl Task {
         let own = *t.wan() == WanRef::Tunnel(p.clone());
         let down = Some(Reason::ParentDown);
         let reason = self.mem.borrow().reason.clone();
-        let refused = self.refusal == down && t.restart_pending();
+        let refused = self.refusal == down && t.working_peer().is_some();
         let failed = reason.is_some() && reason != self.refusal;
         if !(own && (reason == down || refused || failed)) && !self.fallen.contains(&p) {
             return false;
@@ -24,6 +24,8 @@ impl Task {
                 self.fallen.insert(p);
                 if t.enabled() {
                     self.set_reason(Some(Reason::Ndms(e.to_string())));
+                } else {
+                    self.unbound(t, Reason::Ndms(e.to_string())).await;
                 }
                 return true;
             }
@@ -32,7 +34,10 @@ impl Task {
         let Some(dev) = self.parent_dev(&p, &map) else { return false };
         // Карта вернулась: причина — снова та, что была до молчания.
         if matches!(reason, Some(Reason::Ndms(_))) {
-            self.set_reason(self.refusal.clone().filter(|_| t.restart_pending()).or(down));
+            self.set_reason(self.refusal.clone().filter(|_| t.working_peer().is_some()).or(down));
+        }
+        if !t.enabled() {
+            self.rebind(&p, t).await;
         }
         if !own {
             self.rejoin(&p, &dev, t).await;
@@ -44,6 +49,30 @@ impl Task {
             self.fallen.insert(p);
         }
         true
+    }
+
+    /// Выключенный nativewg под поднявшимся `p`: запись родителя могла смениться, а включить ребёнка могут и без
+    /// нашего старта. Привязывается тот пир, что в записи есть, — правка может ждать.
+    async fn rebind(&mut self, p: &TunnelId, t: &Tunnel) {
+        let on = t.on_router();
+        let held = on.as_ref().unwrap_or(t);
+        if t.backend() != Backend::NativeWg || *held.wan() != WanRef::Tunnel(p.clone()) {
+            return;
+        }
+        let r = native::rebind(&self.w, &self.id, held).await;
+        self.stepped(r.sent, t);
+        match r.result {
+            Ok(()) => drop(self.fallen.remove(p)),
+            Err(e) => self.unbound(t, e).await,
+        }
+    }
+
+    /// Привязка лежащей записи не поставлена: её повторит полное применение, по таблице причин.
+    async fn unbound(&mut self, t: &Tunnel, e: Reason) {
+        if t.backend() == Backend::NativeWg {
+            self.set_stale(true).await;
+            self.set_reason(Some(e));
+        }
     }
 
     /// Показано молчание NDMS.
@@ -124,7 +153,7 @@ impl Task {
     /// Правка уводит поднятый туннель к лежащему родителю: как и у kernel, до его подъёма
     /// туннель работает прежним путём.
     pub(super) async fn parent_first(&self, from: &Tunnel, t: &Tunnel) -> bool {
-        if t.wan() == from.wan() || self.conf_up(t).await != Some(true) {
+        if t.wan() == from.wan() || self.raised(t).await != Some(true) {
             return false;
         }
         self.w.ndms.ifaces().snapshot(Duration::MAX).await.is_ok_and(|map| self.orphan(t, &map))

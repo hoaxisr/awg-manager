@@ -312,6 +312,7 @@ mod tests {
     mod bare_peer;
     mod native_parent;
     mod parent_hook;
+    mod lying;
     mod parent_map;
     mod parent_order;
     mod reapply;

@@ -104,6 +104,14 @@ pub async fn restore(w: &World, id: &TunnelId, new: &Tunnel, t: &Tunnel, known: 
     op.report(r)
 }
 
+/// Привязка пира лежащей записи `t` — какой её держит роутер — к нынешней записи родителя: прежнюю могли
+/// снести и завести под другим номером. Поднятую ведёт `retarget`.
+pub async fn rebind(w: &World, id: &TunnelId, t: &Tunnel) -> Report<()> {
+    let mut op = Op::new(w, id);
+    let r = edit::rebind_steps(&mut op, t).await;
+    op.report(r)
+}
+
 /// Новый адрес endpoint без перезапуска (failover, DDNS).
 pub async fn retarget(w: &World, id: &TunnelId, endpoint: SocketAddr, via: Option<&str>) -> Report<()> {
     let mut op = Op::new(w, id);
@@ -181,6 +189,9 @@ async fn ensure_steps(op: &mut Op<'_>, ep: Option<SocketAddr>, resume: bool, app
         // туннель без обфускации (Q6).
         return Err(Reason::Unsupported("nativewg — с прошивки 5.02.A.11".into()));
     }
+    // Привязывать не к чему (у родителя ещё нет записи) — не заводим и своей: включённая в веб-морде, она пошла
+    // бы мимо него. Заведёт старт.
+    let via = via_of(&snap, t)?;
     let ep = match ep {
         Some(ep) => Some(ep),
         None => route::resolve_endpoint(&*w.dns, &t.peer().endpoint).await.ok(),
@@ -204,7 +215,7 @@ async fn ensure_steps(op: &mut Op<'_>, ep: Option<SocketAddr>, resume: bool, app
     // П4 (решение владельца 21.12): списка после подтверждённого создания нет. Цена: запись,
     // снесённую не нами в эти миллисекунды, батч настроек не отличит (rci B8 — обращение к
     // отсутствующей могло создать её заново); отказ батча — снос созданного.
-    if let Err(e) = settle(op, t, &created).await {
+    if let Err(e) = settle(op, t, &created, via.as_deref()).await {
         discard(op, &name).await;
         return Err(e);
     }
@@ -226,8 +237,9 @@ async fn ensure_steps(op: &mut Op<'_>, ep: Option<SocketAddr>, resume: bool, app
 /// Настройки, которых нет в `.conf`, по подтверждённому имени. `down` — страховка: импорт
 /// оставляет запись выключенной (стенд 5.02.C.2), `up:false` выключенной не вредит.
 /// keepalive — из записи: импорт ставит 15 и без `PersistentKeepalive` (стенд 5.02.C.2,
-/// приёмка задачи 17), а старт его не шлёт.
-async fn settle(op: &mut Op<'_>, t: &Tunnel, created: &Created) -> Result<(), Reason> {
+/// приёмка задачи 17), а старт его не шлёт. Привязка (`via`) — сразу: включить могут и в веб-морде, без
+/// нашего старта (B18).
+async fn settle(op: &mut Op<'_>, t: &Tunnel, created: &Created, via: Option<&str>) -> Result<(), Reason> {
     let own = own::created(created, "Wireguard");
     let p = t.peer();
     let cmds = [
@@ -235,6 +247,7 @@ async fn settle(op: &mut Op<'_>, t: &Tunnel, created: &Created) -> Result<(), Re
         own.ip_global(),
         own.mtu_mss(t.interface().mtu),
         own.peer(own::peer_keepalive(&p.public_key, p.persistent_keepalive.as_deref())),
+        own.peer(own::peer_connect(&p.public_key, via, None)),
         own.down(),
     ];
     op.batch(&cmds, Some((cmds.len() - 1, false))).await?;

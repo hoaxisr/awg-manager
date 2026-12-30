@@ -198,6 +198,7 @@ mod tests {
     use crate::tunnel::record::{EndpointRoute, InterfaceEdit, WanRef, sample};
     use crate::tunnel::route::FakeResolve;
     use crate::tunnel::task::OWN_WINDOW;
+    use crate::tunnel::window::CONF_SETTLE;
     use serde_json::{Value, json};
     use std::net::IpAddr;
 }

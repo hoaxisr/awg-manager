@@ -176,8 +176,7 @@ impl Boot {
         }
         // Р27: любой хук — повод для причин `Dns`/`Ndms` и ждущей правки, остальным не нужен; один
         // на пачку.
-        let waits = |id: &TunnelId| snap.tunnels.get(id).is_some_and(Tunnel::restart_pending);
-        x.send_where(|id, m| matches!(m.reason, Some(Reason::Dns(_) | Reason::Ndms(_))) || waits(id), || Event::World);
+        x.send_where(|id, m| matches!(m.reason, Some(Reason::Dns(_) | Reason::Ndms(_))) || x.waits(id), || Event::World);
     }
 
     fn foreign(x: &Inner, map: &BTreeMap<String, Iface>) -> BTreeSet<String> {

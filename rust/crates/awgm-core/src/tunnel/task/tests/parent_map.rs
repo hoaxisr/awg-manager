@@ -273,24 +273,23 @@ async fn tunnels_b18_silent_list_keeps_edit() {
     assert_eq!((x.reason(), x.t().stale()), (None, false));
 }
 
-// Правка ждёт лежащего родителя, а «Перезапустить» успело выключить: ответ на `down` потерян, хук его подтвердил
-// и причину снял (так только у nativewg). Подъём этого родителя поднимает туннель. Мутация: повод — только
-// показанная причина → красный.
+// Правка ждёт лежащего родителя, а туннель выключили в веб-морде: причина снята, команд нет, но правка — нет.
+// Подъём этого родителя ставит её лежащей записи, один раз. Мутация: повод — только показанная причина /
+// ждущей считается лишь правка включённого → красный.
 #[tokio::test(start_paused = true)]
 async fn tunnels_b18_refused_edit_raised_without_shown_reason() {
     let mut x = child(Be::N, |_| {}).await;
     let next = x.other("disabled").await;
     x.edit(via(&next)).await;
     assert_eq!((x.reason(), x.t().restart_pending()), (Some(Reason::ParentDown), true));
-    x.f.rule("\"up\":false", Reply::Lost);
-    x.on(Event::Restart).await;
-    assert!(matches!(x.reason(), Some(Reason::Ndms(_))), "{:?}", x.reason());
-    x.f.clear_rules();
     x.hooks(x.conf_hook("disabled"), true).await;
-    assert_eq!(x.reason(), None);
-    tokio::time::sleep(OWN_WINDOW * 2).await;
+    tokio::time::sleep(CONF_SETTLE * 2).await;
+    x.sync().await;
+    assert_eq!((x.t().enabled(), x.reason(), x.t().on_router().is_some()), (false, None, true));
     x.count_from_here();
     x.other_conf_is("running");
-    x.on(Event::Parent(next, true)).await;
-    assert_eq!((x.ups(), x.t().restart_pending(), x.reason()), (vec![true], false, None), "{:?}", x.posts());
+    for _ in 0..2 {
+        x.on(Event::Parent(next.clone(), true)).await;
+    }
+    assert_eq!((x.ups(), x.posts().len(), x.t().on_router().is_some(), x.reason()), (vec![], 1, false, None), "{:?}", x.posts());
 }

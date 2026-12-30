@@ -116,8 +116,9 @@ pub(super) async fn edit_steps(
 
 /// Полное применение записи (задача туннеля: правка не применилась, `stale`): все
 /// настройки записи `t`, без прежней — NDMS мог принять батч частично. Пиры записи NDMS с
-/// другим ключом снимаются: остаток неприменённой смены ключа. Endpoint и `connect` —
-/// за стартом/перенацеливанием. Запись — правда: PSK в ней нет — снятие `{"no":true}`.
+/// другим ключом снимаются: остаток неприменённой смены ключа. Endpoint — за
+/// стартом/перенацеливанием, `connect` поднятой — тоже; лежащей — здесь: включить её могут без нашего старта
+/// (B18). Запись — правда: PSK в ней нет — снятие `{"no":true}`.
 /// Дамп `WgRead` PSK не отдаёт, поэтому снятие шлётся и пиру без PSK; ответ NDMS на снятие
 /// отсутствующего на стенде не снят (CARRY стенда) — отказ держал бы `stale`.
 /// `known` — как у `apply_edit`; нужен только IPv6.
@@ -155,6 +156,9 @@ pub(super) async fn reapply_steps(op: &mut Op<'_>, t: &Tunnel, v6: Option<Socket
     let psk = p.preshared_key.as_deref().map_or(Psk::Remove, Psk::Set);
     cmds.push(own.peer(own::peer_full(&p.public_key, psk, None, &allowed, p.persistent_keepalive.as_deref(), None)));
     cmds.extend(gone);
+    if own.iface().conf != "running" {
+        cmds.push(own.peer(own::peer_connect(&p.public_key, via_of(&w.store.get(), t)?.as_deref(), None)));
+    }
     let r = op.batch(&cmds, None).await;
     // И при отказе, как в правке. Пира в устройстве не было — `wg set` завёл бы его мимо NDMS.
     let back = match v6 {
@@ -164,6 +168,14 @@ pub(super) async fn reapply_steps(op: &mut Op<'_>, t: &Tunnel, v6: Option<Socket
     dns.save(op, t, &r).await?;
     r?;
     back
+}
+
+pub(super) async fn rebind_steps(op: &mut Op<'_>, t: &Tunnel) -> Result<(), Reason> {
+    let Some(l) = t.link() else { return Ok(()) };
+    let Some(own) = claim(op, l).await?.filter(|o| o.iface().conf != "running") else { return Ok(()) };
+    let via = via_of(&op.w.store.get(), t)?;
+    op.batch(&[own.peer(own::peer_connect(&t.peer().public_key, via.as_deref(), None))], None).await?;
+    Ok(())
 }
 
 /// Серверы имён живут от старта до стопа (`dns_set`): у поднятой записи (или с

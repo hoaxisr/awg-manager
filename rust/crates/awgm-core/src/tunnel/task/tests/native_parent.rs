@@ -29,14 +29,9 @@ impl Fx {
     }
 
     /// Родитель стоит на другой записи NDMS: прежнюю снесли, импорт дал новое имя.
-    async fn parent_link(&self, n: Option<u8>) {
+    pub(super) async fn parent_link(&self, n: Option<u8>) {
         let l = n.map(|n| Link::from_system(Backend::NativeWg, format!("Wireguard{n}"), format!("nwg{n}")));
         self.owned(move |d, _| record::set_link(d, &parent(), l)).await;
-    }
-
-    async fn parent_conf(&self, conf: &str) {
-        self.iface("Wireguard4", "par [awgm:t-bbbbbb]", conf);
-        self.w.ndms.ifaces().mark_dirty();
     }
 }
 
@@ -57,7 +52,7 @@ async fn tunnels_b18_native_child_starts_after_parent_up() {
         x.assert_awaits();
         x.on(parent_up()).await;
         x.assert_awaits();
-        x.parent_conf("running").await;
+        x.parent_conf_is("running");
         x.on(parent_up()).await;
         assert_eq!((x.reason(), x.ups(), x.mem().active_wan), (None, vec![true], None), "{wan}");
         assert!(x.batch_text().contains(VIA), "{}", x.batch_text());
@@ -100,7 +95,7 @@ async fn tunnels_b18_native_boot_shows_parent_down() {
     let mut x = kid("disabled", "running").await;
     x.rebooted().await;
     x.assert_awaits();
-    x.parent_conf("running").await;
+    x.parent_conf_is("running");
     x.on(parent_up()).await;
     assert_eq!((x.reason(), x.ups()), (None, vec![]));
     assert!(x.batch_text().contains(VIA), "{}", x.batch_text());
@@ -121,7 +116,7 @@ async fn tunnels_b18_native_edit_waits_for_parent() {
     x.assert_awaits();
     assert!(x.t().restart_pending() && !x.t().stale());
     assert_eq!(x.mem().active_wan.as_deref(), Some("PPPoE0"));
-    x.parent_conf("running").await;
+    x.parent_conf_is("running");
     x.on(parent_up()).await;
     assert_eq!((x.reason(), x.t().restart_pending(), x.mem().active_wan, x.posts().len()), (None, false, None, 2));
     assert!(x.batch_text().contains(VIA), "{}", x.batch_text());
@@ -176,7 +171,7 @@ async fn tunnels_b18_native_rebinds_at_device_address() {
         x.under(&parent(), "disabled").await;
         x.rebooted().await;
         x.assert_awaits();
-        x.parent_conf("running").await;
+        x.parent_conf_is("running");
         x.on(parent_up()).await;
         let Some(want) = want else {
             assert!(matches!(x.reason(), Some(Reason::Dns(_))), "{:?}", x.reason());
@@ -205,7 +200,7 @@ async fn tunnels_b18_native_ddns_goes_via_parent() {
         dns.set(Ok("192.0.2.1"));
         x.adopted().await;
         dns.set(Ok("192.0.2.9"));
-        x.parent_conf(if up { "running" } else { "disabled" }).await;
+        x.parent_conf_is(if up { "running" } else { "disabled" });
         x.on(Event::Wan(WanChange::Up("PPPoE0".into()))).await;
         if !up {
             x.assert_awaits();

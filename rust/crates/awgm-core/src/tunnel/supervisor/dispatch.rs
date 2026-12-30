@@ -151,6 +151,11 @@ impl Inner {
         self.send_children(id, || Event::Parent(id.clone(), up));
     }
 
+    /// Правка туннеля ждёт — и у выключенного, без показанной причины.
+    pub(super) fn waits(&self, id: &TunnelId) -> bool {
+        self.w.store.get().tunnels.get(id).is_some_and(|t| t.working_peer().is_some())
+    }
+
     /// B18: родитель поднялся — детям `ParentUp`. Наблюдаемое туннеля сменилось (П2) —
     /// `tunnel.changed`.
     pub(super) fn notice(&self, n: Notice) {
