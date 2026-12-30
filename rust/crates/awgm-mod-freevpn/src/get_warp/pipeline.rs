@@ -11,6 +11,10 @@ pub(super) async fn run_get_warp_pipeline(
     let runtime = args.runtime.clone();
     let run_id = args.run_id;
     let auto = args.auto.as_ref().map(|task| task.run.clone());
+    let Some(binary) = args.binary.clone() else {
+        let e = FreeVpnError::ScannerUnavailable(ERR_SCANNER_UNAVAILABLE.to_owned());
+        return StepOutcome::Failed(GetWarpStage::Search, e);
+    };
 
     // ── Стадия 1: аккаунт (регистрация основного слота при отсутствии + слот сканера) ──
     if *args.cancel_rx.borrow() {
@@ -24,7 +28,7 @@ pub(super) async fn run_get_warp_pipeline(
         scrubber.push_account(acct);
     }
     let effective_api_route =
-        api::effective_warp_route(args.explicit_api_route.clone(), &data.config);
+        api::effective_route(args.explicit_api_route.clone(), &data.config.warp_api_route);
 
     let snapshot = match st.snapshot_with_routes(&data, false).await {
         Ok(s) => s,
@@ -42,12 +46,7 @@ pub(super) async fn run_get_warp_pipeline(
     if let (Some(task), Some(t)) = (&mut args.auto, &target)
         && let Some(tunnel) = snapshot.raw_tunnel(t.mode, id)
     {
-        task.mask = runtime::mask_print(&tunnel.interface.awg);
-        task.before = Some(Before {
-            place: data.place_of(id, &tunnel.peer.endpoint).cloned(),
-            mask: data.masks.get(id).cloned(),
-            tunnel,
-        });
+        task.remember(&data, tunnel);
     }
     let resolved_route = match scan_route::resolve(&snapshot, &args.req.ifname, &data.config.scan_interface)
     {
@@ -193,7 +192,7 @@ pub(super) async fn run_get_warp_pipeline(
     let step0_res = run_get_warp_scan_step(
         &runtime,
         &st,
-        &args.binary,
+        &binary,
         run_id,
         &params,
         &mut args.cancel_rx,
@@ -243,7 +242,7 @@ pub(super) async fn run_get_warp_pipeline(
                 let step_res = run_get_warp_scan_step(
                     &runtime,
                     &st,
-                    &args.binary,
+                    &binary,
                     run_id,
                     &trial.params,
                     &mut args.cancel_rx,

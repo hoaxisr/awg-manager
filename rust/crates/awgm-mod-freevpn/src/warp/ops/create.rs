@@ -272,6 +272,18 @@ impl PreparedWarpSwap {
         })
     }
 
+    /// Сменится только сервер: маскировка и имя прежние. Чей туннель, проверил вызывающий.
+    pub(crate) fn same_mask(tun: &TunnelRef, endpoint: &str) -> Self {
+        Self {
+            target_mode: tun.mode,
+            target_id: tun.id.clone(),
+            target_endpoint: endpoint.to_owned(),
+            current_name: tun.name.clone(),
+            new_name: None,
+            swap_opts: SwapOptions::default(),
+        }
+    }
+
     pub fn finish(&self, final_name: String, before: BeforeWrite) -> ApplyResult {
         ApplyResult {
             tunnel_id: self.target_id.clone(),

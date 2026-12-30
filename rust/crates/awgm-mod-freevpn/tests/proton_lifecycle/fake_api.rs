@@ -2,20 +2,9 @@
 
 use super::*;
 
-/// Ответ `/vpn/v1/certificate` со сроками сертификата.
-pub(super) fn cert_ok(expires: i64, refresh: i64) -> (u16, String) {
-    (200, json!({"Code": 1000, "ExpirationTime": expires, "RefreshTime": refresh}).to_string())
-}
-
 /// Отказ API ProtonVPN.
 pub(super) fn api_fail(status: u16, code: u32, error: &str) -> (u16, String) {
     (status, json!({"Code": code, "Error": error}).to_string())
-}
-
-/// Выданная гостевая сессия.
-pub(super) fn session_ok(uid: &str, access: &str, refresh: &str) -> (u16, String) {
-    let body = json!({"Code": 1000, "UID": uid, "AccessToken": access, "RefreshToken": refresh});
-    (200, body.to_string())
 }
 
 /// Список из одного сервера `NL-FREE#1` на ключе `key`.

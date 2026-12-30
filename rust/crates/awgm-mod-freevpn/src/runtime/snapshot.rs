@@ -18,6 +18,7 @@ pub struct SnapshotDir {
     tunnels: Vec<TunnelRef>,
     sources: Vec<ObfuscationSource>,
     used_ipv4: Vec<String>,
+    holders: Vec<AddressHolder>,
     pub(crate) wan_routes: Vec<RouteRef>,
     default_wan: String,
     ndms_to_kernel: BTreeMap<String, String>,
@@ -227,6 +228,7 @@ impl SnapshotDir {
         }
 
         Self {
+            holders: address_holders(&raw, ndms_ifaces),
             raw,
             tunnels,
             sources,
@@ -239,7 +241,7 @@ impl SnapshotDir {
     }
 
     /// Проверяет, соответствует ли интерфейс события `iface_id` (NDMS ID или имя ядра)
-    /// выбранному маршруту `route_ifname` (имени ядра из `config.warpApiRoute`).
+    /// выбранному маршруту `route_ifname` (имени ядра из `config.protonApiRoute`).
     pub fn matches_route_iface(&self, iface_id: &str, route_ifname: &str) -> bool {
         let iface = iface_id.trim();
         let route = route_ifname.trim();
@@ -323,13 +325,17 @@ impl SnapshotDir {
         Ok(tun.clone())
     }
 
-    /// Свои туннели WARP — те, что ведёт автоподмена.
-    pub(crate) fn own_warp(&self) -> impl Iterator<Item = &Tunnel> {
+    /// Свои туннели WARP и ProtonVPN — те, что ведёт автоподмена.
+    pub(crate) fn own_auto(&self) -> impl Iterator<Item = &Tunnel> {
         self.raw
             .iter()
             .zip(&self.tunnels)
-            .filter(|(_, t)| t.owned && t.is_warp)
+            .filter(|(_, t)| t.owned && (t.is_warp || t.is_proton))
             .map(|(raw, _)| raw)
+    }
+
+    pub(crate) fn is_proton(&self, id: &TunnelId) -> bool {
+        self.raw.iter().zip(&self.tunnels).any(|(raw, t)| raw.id == *id && t.is_proton)
     }
 
     pub fn raw_tunnel(&self, mode: TargetMode, id: &str) -> Option<Tunnel> {
@@ -350,6 +356,7 @@ impl SnapshotDir {
             targets,
             self.sources,
             &self.used_ipv4,
+            self.holders,
             self.wan_routes,
             &self.default_wan,
         )

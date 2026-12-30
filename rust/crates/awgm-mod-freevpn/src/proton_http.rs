@@ -10,9 +10,12 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
+use std::net::{Ipv4Addr, SocketAddrV4};
+use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use awgm_net::NetError;
 use awgm_proto::check::CheckState;
 use awgm_proto::log;
 use awgm_proto::tunnel::{Tunnel, WanRef};
@@ -22,19 +25,20 @@ use tokio::sync::{mpsc, watch};
 use tokio::time::Instant;
 use zeroize::Zeroize;
 
-use crate::api::{Route, St, effective_warp_route, ensure_not_getting_warp};
+use crate::api::{Route, St, effective_route, ensure_not_getting_warp};
 use crate::data::{ModuleData, Place};
 use crate::error::FreeVpnError;
-use crate::fetch::{FetchClient, FetchError, FetchRequest};
+use crate::fetch::{FetchClient, FetchError, FetchRequest, FetchRoute};
 use crate::proton::{
     PROTON_CERT_DURATION, PROTON_TUNNEL_IPV4, ParsedLogicals, ProtonAccount, ProtonApiError,
     ProtonApplyRequest, ProtonImportRequest, ProtonSecrets, ProtonServer, ProtonSource,
     PublicProtonAccount, apply_cert_times, check_owned_proton_target,
     check_proton_key_free_for_delete, check_proton_key_moveable, generate_proton_keys,
     merge_proton_servers, parse_import_confs, proton_cert_public_pem, proton_key_owners,
-    proton_used_servers, stream_parse_free_servers,
+    proton_used_servers, sort_proton_servers, stream_parse_free_servers,
 };
 use crate::runtime::{self, CoreWriteError, SnapshotDir, TunnelCreateSpec};
+use crate::scanner_exec::UserTurn;
 use crate::warp::{self, ApplyResult, BeforeWrite, TargetMode, TunnelRef};
 use crate::warp_http::random_secret_bytes;
 
@@ -43,19 +47,29 @@ mod client;
 mod session;
 mod account;
 mod move_keys;
+mod address;
 mod apply;
+mod next;
+mod path;
+mod ping;
 mod worker;
 mod clock;
 use move_keys::proton_place_from;
+use address::check_address_free;
+use apply::active_account;
+use path::check_wan;
 use session::{load_and_save_servers, refresh_proton_inner, update_proton_for_key};
 use account::{ProtonRenewFailure, connect_or_rotate_inner};
 use worker::{renew_why, route_key_from_config, watched_proton_endpoints};
 use client::{fetch_free_servers, fetch_guest_session, refresh_access_token, register_certificate};
-pub(crate) use state::{ProtonRuntime, UnsavedProtonTokens, apply_tokens_overlay};
+pub(crate) use state::{ProtonRuntime, RenewError, UnsavedProtonTokens, apply_tokens_overlay};
 pub(crate) use session::refresh_proton;
 pub(crate) use account::{connect_or_rotate, delete_proton, import_proton};
 pub(crate) use move_keys::move_proton_tunnels;
 pub(crate) use apply::{proton_create, proton_swap};
+pub use ping::Pinger;
+pub(crate) use ping::{measure_servers, pinger, save_pings};
+pub(crate) use next::{next_servers, server_for_auto};
 pub(crate) use worker::{is_proton_retry_iface, is_proton_retry_tunnel, run_proton_worker};
 pub use clock::{arm_realtime_timerfd, wait_realtime_timespec, watch_clock_set_target};
 

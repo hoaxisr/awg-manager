@@ -3,6 +3,8 @@
 
 #[path = "../common/mod.rs"]
 mod common;
+#[path = "../common/proton_api.rs"]
+mod proton_api;
 #[path = "../common/tunnel_accounts.rs"]
 mod tunnel_accounts;
 
@@ -70,16 +72,18 @@ mod autoswap_rekey_fate;
 mod autoswap_rekey_restart;
 mod autoswap_rekey_user;
 mod autoswap_order;
+mod autoswap_proton;
+mod autoswap_proton_account;
 use autoswap_rekey::{Fates, NEW, OLD_KEY, deaf_module, fates, ids, key_puts, nudged, old_account, reg_calls, registrar, search_after_sparse};
 use autoswap_runs::logged;
 use retire_recovery::delete_recorder;
 use autoswap_state::{autoswap_rows, edit_disk, switch};
 use autoswap_verdict::{scout_runs_or_none, user_server};
-use auto_support::{OLD, assert_swapped, auto_end, auto_module, auto_row, changed, check_event, core_set, down_tunnel, first_hit_placed, goes_down, install_gated_scout, next_search_starts_over, open_gate, phase_is, searches, settled, started_down, swap_items, verdict_is};
+use auto_support::{OLD, PARENT, assert_swapped, auto_end, auto_module, auto_row, changed, check_event, core_set, down_tunnel, first_hit_placed, goes_down, install_gated_scout, next_search_starts_over, open_gate, phase_is, searches, settled, started_down, swap_items, verdict_is, with_parent, with_tunnel};
 use get_warp_choice::created_body;
 use get_warp_wait::{THREE, WAIT_FOREVER, WAIT_SHORT, pairs, put_bodies, swap_to, three_hits, written_endpoints};
 use live_core::{CREATE_UNKNOWN, SWAP_ID, SWAP_UNKNOWN, count, get_warp_state, gw_module, gw_module_with, install_scout_lines, install_scout_runs, live_core, own_warp_tunnel, put_answers_5xx, run_get_warp, scout_done, scout_hit, scout_reject, scout_runs, start_stuck_search, unknown_place};
-use support::{edit_check, reg_disabled_json, reg_ok_json, set_check, tunnel_json};
+use support::{edit_check, reg_disabled_json, reg_ok_json, set_check, set_unprobed, tunnel_json};
 
 /// Причина отказа шага туннеля, как её отдаёт ядро.
 const CORE_REFUSAL: &str = "NDMS отказал: unable to find interface";

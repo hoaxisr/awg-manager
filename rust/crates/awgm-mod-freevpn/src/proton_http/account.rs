@@ -9,7 +9,7 @@ async fn stop_auto_replace(st: &St, err: &FreeVpnError) {
         "ключ больше не действует, а новый зарегистрировать не удалось: {err} — нажмите «Сменить ключ»"
     );
     log::warn(format_args!("ProtonVPN: {msg}"));
-    st.proton_rt.set_no_auto(msg.clone());
+    st.proton_rt.set_no_auto(msg.clone(), err.code());
     if let Err(se) = st
         .update(move |d| {
             if let Some(a) = d.proton.as_mut() {
@@ -24,6 +24,18 @@ async fn stop_auto_replace(st: &St, err: &FreeVpnError) {
         ));
     }
     st.publish("proton_need_key").await;
+}
+
+/// Автоподмена уступает смене ключа, как и `/apply`: иначе она дописала бы туннелю сервер прежней учётной
+/// записи. Пока жива метка, новая не начнётся.
+async fn stop_autoswap(st: &St) -> Result<UserTurn, FreeVpnError> {
+    let turn = st.scanner.yield_auto().await;
+    if st.scanner.is_auto_writing() {
+        return Err(FreeVpnError::ScannerBusy(
+            "автоподмена сейчас меняет сервер туннеля — повторите через несколько секунд".to_owned(),
+        ));
+    }
+    Ok(turn)
 }
 
 async fn stop_auto_if_needed(st: &St, by_user: bool, cancelled: bool, err: &FreeVpnError) {
@@ -46,22 +58,33 @@ impl ProtonRenewFailure {
 }
 
 /// Подключение новой гостевой учётной записи ProtonVPN Free или «Смена ключа» с переводом
-/// собственных туннелей без их удаления. Выполняется под `st.proton_lock`.
+/// собственных туннелей без их удаления. `save_route` — новый `config.protonApiRoute`: запросы идут уже
+/// им, а сохраняется он той же записью, что и учётная запись. Выполняется под `st.proton_lock`.
 pub(crate) async fn connect_or_rotate(
     st: &St,
     explicit_route: Route,
-    by_user: bool,
+    save_route: Option<Option<FetchRoute>>,
 ) -> Result<PublicProtonAccount, FreeVpnError> {
-    connect_or_rotate_inner(st, explicit_route, by_user)
+    let route = match &save_route {
+        Some(new) => new.as_ref().map(FetchRoute::to_tuple),
+        None => effective_route(explicit_route, &st.data().config.proton_api_route),
+    };
+    connect_or_rotate_inner(st, route, save_route, true)
         .await
         .map_err(ProtonRenewFailure::into_error)
 }
 
 pub(super) async fn connect_or_rotate_inner(
     st: &St,
-    explicit_route: Route,
+    route: Route,
+    save_route: Option<Option<FetchRoute>>,
     by_user: bool,
 ) -> Result<PublicProtonAccount, ProtonRenewFailure> {
+    // Без пользователя смена ключа автоподмену не прерывает: перевод туннелей её дожидается.
+    let _turn = match by_user {
+        true => Some(stop_autoswap(st).await.map_err(ProtonRenewFailure::Renew)?),
+        false => None,
+    };
     let data = st.data();
     // Снимаем прежнюю запись Free ДО сохранения новой: серверы своих конфигов (`custom`)
     // никогда не переносятся в список Free.
@@ -69,7 +92,6 @@ pub(super) async fn connect_or_rotate_inner(
         .proton
         .clone()
         .filter(|p| p.source == ProtonSource::Free);
-    let route = effective_warp_route(explicit_route, &data.config);
     let snapshot = st.snapshot(&data).await.map_err(ProtonRenewFailure::Renew)?;
     check_proton_key_moveable(snapshot.tunnels(), &data, &data.proton_keys(), "")
         .map_err(ProtonRenewFailure::Renew)?;
@@ -139,6 +161,9 @@ pub(super) async fn connect_or_rotate_inner(
                 .filter(|k| k != &next.public_key)
                 .collect();
             d.proton = Some(next.clone());
+            if let Some(new) = save_route {
+                d.config.proton_api_route = new;
+            }
             Ok(next)
         })
         .await
@@ -214,6 +239,7 @@ pub(crate) async fn import_proton(
     req: ProtonImportRequest,
 ) -> Result<PublicProtonAccount, FreeVpnError> {
     let (priv_key, pub_key, servers) = parse_import_confs(&req)?;
+    let _turn = stop_autoswap(st).await?;
     let now = st.proton_rt.now_unix();
 
     let data = st.data();
@@ -242,11 +268,16 @@ pub(crate) async fn import_proton(
         },
     };
     let save = acct.clone();
+    let save_route = req.proton_api_route.clone();
     st.update(move |d| {
         d.proton = Some(save);
+        if let Some(new) = save_route {
+            d.config.proton_api_route = new;
+        }
         Ok(())
     })
     .await?;
+    st.auto().book.servers_renewed();
     st.proton_rt.clear_no_auto();
     st.proton_rt.set_servers_refresh_pending(false);
     st.proton_rt.clear_unsaved_tokens();

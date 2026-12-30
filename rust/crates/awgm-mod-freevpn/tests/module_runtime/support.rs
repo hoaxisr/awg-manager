@@ -39,6 +39,12 @@ pub(super) fn set_check(t: &mut Value, state: &str, cause: Option<&str>) {
     }
 }
 
+/// То же, пока о туннеле ничего не известно: пробы ещё не было.
+pub(super) fn set_unprobed(t: &mut Value, state: &str) {
+    set_check(t, state, None);
+    t["check"].as_object_mut().unwrap().remove("last");
+}
+
 /// Правка `check` из тела запроса — по полям, как в ядре.
 pub(super) fn edit_check(t: &mut Value, body: &Value) {
     for (k, v) in body["check"].as_object().into_iter().flatten() {

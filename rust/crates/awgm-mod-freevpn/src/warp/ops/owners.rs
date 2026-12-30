@@ -126,9 +126,10 @@ pub fn check_address_available(candidate: &str, used_ipv4: &[String]) -> Result<
         .filter_map(|u| bare_ip_host(u))
         .any(|h| h == cand_host)
     {
-        return Err(FreeVpnError::AddressInUse(format!(
-            "IPv4-адрес {cand_host} уже занят туннелем или интерфейсом роутера"
-        )));
+        return Err(FreeVpnError::AddressInUse {
+            message: format!("IPv4-адрес {cand_host} уже занят туннелем или интерфейсом роутера"),
+            tunnels: Vec::new(),
+        });
     }
     Ok(())
 }
@@ -179,6 +180,7 @@ pub fn list_targets(
     mut targets: Vec<Target>,
     mut obfuscation_sources: Vec<ObfuscationSource>,
     used_ipv4: &[String],
+    used_ipv4_by: Vec<AddressHolder>,
     wan_routes: Vec<RouteRef>,
     default_wan_iface: &str,
 ) -> TargetsSnapshot {
@@ -247,6 +249,7 @@ pub fn list_targets(
         targets,
         obfuscation_sources,
         used_ipv4: used_set.into_iter().collect(),
+        used_ipv4_by,
         routes,
         default_route_tunnel_id,
     }

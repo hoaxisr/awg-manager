@@ -22,6 +22,20 @@ pub(super) fn core_set(h: &H, id: &str, edit: impl FnOnce(&mut Value)) {
     h.fake.rule("GET", "/tunnels", 200, list.clone());
 }
 
+pub(super) const PARENT: &str = "t-parent";
+
+/// Живой туннель, через который может идти свой.
+pub(super) fn with_parent(h: &H) {
+    with_tunnel(h, tunnel_json(PARENT, "Родитель", OLD, None));
+}
+
+/// Добавляет туннель ядру.
+pub(super) fn with_tunnel(h: &H, t: Value) {
+    let mut list = h.tunnels.lock().unwrap();
+    list.as_array_mut().unwrap().push(t);
+    h.fake.rule("GET", "/tunnels", 200, list.clone());
+}
+
 pub(super) fn check_event(h: &H, id: &str, state: CheckEvent) {
     h.fake.emit(CoreEvent::TunnelCheck { id: id.parse().unwrap(), state });
 }

@@ -11,7 +11,7 @@ use crate::error::FreeVpnError;
 use crate::runtime::{self, CoreWriteError};
 use crate::warp::{self, ApplyRequest, ApplyResult};
 use crate::warp_http::{self, CreateNewParams};
-use super::{Route, unix_now, effective_warp_route};
+use super::{Route, unix_now, effective_route};
 use super::st::St;
 use super::guards::{ensure_not_getting_warp, ensure_primary_key_not_scanning, reconcile_draft_if_any, reconcile_pending_if_any, abort_pending_create};
 
@@ -82,7 +82,7 @@ pub(crate) async fn warp_create_unified(
             return Ok(None);
         }
 
-        let create_route = effective_warp_route(opts.explicit_route, &data.config);
+        let create_route = effective_route(opts.explicit_route, &data.config.warp_api_route);
         let known_ids: BTreeSet<String> = snapshot.tunnels().iter().map(|t| t.id.clone()).collect();
         let plan = if req.reuse_account {
             let plan = warp::prepare_create_reuse_account(

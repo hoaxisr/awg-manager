@@ -2,6 +2,7 @@
 //! параметры маскировки, сканер эндпоинтов WARP, `find-junk`, операция «Получить WARP»,
 //! гостевой поток и автопродление ProtonVPN, туннели ядра, хранилище и HTTP API по MODULES.md.
 
+mod address_holder;
 pub mod api;
 mod autoswap;
 mod card;

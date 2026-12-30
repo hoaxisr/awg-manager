@@ -7,6 +7,7 @@ use std::fmt;
 use serde::Serialize;
 
 use crate::data::ModuleData;
+use crate::address_holder::AddressHolder;
 use crate::error::FreeVpnError;
 use crate::signature::{ensure_signature, is_generated_profile};
 use crate::warp_import::parse_account_import;
@@ -293,6 +294,9 @@ pub fn apply_config_patch(
     let mut cfg = data.config.clone();
     if let Some(route_opt) = patch.warp_api_route {
         cfg.warp_api_route = route_opt;
+    }
+    if let Some(route_opt) = patch.proton_api_route {
+        cfg.proton_api_route = route_opt;
     }
     if let Some(raw_iface) = patch.scan_interface {
         cfg.scan_interface = validate_scan_iface_name(&raw_iface)?;

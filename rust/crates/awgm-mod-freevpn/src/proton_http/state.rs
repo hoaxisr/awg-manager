@@ -29,9 +29,28 @@ pub(crate) struct ProtonRuntime {
     core_write_tx: watch::Sender<bool>,
 }
 
+/// Отказ продления: код состояния, текст и код самой причины (пусто — её нет или она в тексте).
+#[derive(Clone, Default)]
+pub(crate) struct RenewError {
+    pub(crate) code: &'static str,
+    pub(crate) text: String,
+    pub(crate) cause: &'static str,
+}
+
+impl RenewError {
+    pub(super) fn renew(why: &FreeVpnError) -> Self {
+        Self { code: PROTON_ERR_RENEW_FAILED, text: format!("Продление ключа не удалось: {why}"), cause: why.code() }
+    }
+
+    /// Сертификат уже продлён, не пришёл только список.
+    pub(super) fn servers(why: &FreeVpnError) -> Self {
+        let text = format!("Ключ продлён, список серверов обновить не удалось: {why}");
+        Self { code: PROTON_ERR_SERVERS_REFRESH_FAILED, text, cause: why.code() }
+    }
+}
+
 struct ProtonRuntimeInner {
-    proton_error: String,
-    proton_error_code: String,
+    proton_error: RenewError,
     proton_move_error: String,
     proton_move_error_code: String,
     no_auto: bool,
@@ -98,8 +117,7 @@ impl ProtonRuntime {
         let (core_write_tx, _) = watch::channel(false);
         Self {
             inner: Mutex::new(ProtonRuntimeInner {
-                proton_error: String::new(),
-                proton_error_code: String::new(),
+                proton_error: RenewError::default(),
                 proton_move_error: String::new(),
                 proton_move_error_code: String::new(),
                 no_auto: false,
@@ -139,10 +157,9 @@ impl ProtonRuntime {
         self.lock().wake_tx = tx;
     }
 
-    pub(crate) fn errors(&self) -> (String, String, String, String) {
+    pub(crate) fn errors(&self) -> (RenewError, String, String) {
         let g = self.lock();
         (
-            g.proton_error_code.clone(),
             g.proton_error.clone(),
             g.proton_move_error_code.clone(),
             g.proton_move_error.clone(),
@@ -177,15 +194,13 @@ impl ProtonRuntime {
 
     pub(super) fn clear_proton_error_only(&self) {
         let mut g = self.lock();
-        g.proton_error.clear();
-        g.proton_error_code.clear();
+        g.proton_error = RenewError::default();
     }
 
     pub(super) fn clear_clock_hint_if_set(&self) -> bool {
         let mut g = self.lock();
-        if g.proton_error_code == PROTON_ERR_CLOCK_SKEW || g.proton_error == PROTON_CLOCK_HINT {
-            g.proton_error.clear();
-            g.proton_error_code.clear();
+        if g.proton_error.code == PROTON_ERR_CLOCK_SKEW {
+            g.proton_error = RenewError::default();
             true
         } else {
             false
@@ -231,11 +246,10 @@ impl ProtonRuntime {
         self.lock().no_auto
     }
 
-    pub(super) fn set_no_auto(&self, msg: String) {
+    pub(super) fn set_no_auto(&self, text: String, cause: &'static str) {
         let mut g = self.lock();
         g.no_auto = true;
-        g.proton_error = msg;
-        g.proton_error_code = PROTON_ERR_NEED_KEY.to_owned();
+        g.proton_error = RenewError { code: PROTON_ERR_NEED_KEY, text, cause };
         g.tried_renew_key.clear();
     }
 
@@ -245,15 +259,13 @@ impl ProtonRuntime {
 
     pub(super) fn clear_renew_error(&self, tried_key: String) {
         let mut g = self.lock();
-        g.proton_error.clear();
-        g.proton_error_code.clear();
+        g.proton_error = RenewError::default();
         g.tried_renew_key = tried_key;
     }
 
-    pub(super) fn set_renew_error(&self, tried_key: String, code: impl Into<String>, msg: String) {
+    pub(super) fn set_renew_error(&self, tried_key: String, error: RenewError) {
         let mut g = self.lock();
-        g.proton_error = msg;
-        g.proton_error_code = code.into();
+        g.proton_error = error;
         g.tried_renew_key = tried_key;
     }
 
@@ -359,7 +371,7 @@ impl ProtonRuntime {
                 && p.has_session()
                 && p.need_key.is_empty()
                 && !g.no_auto
-                && (!g.proton_error.is_empty()
+                && (!g.proton_error.code.is_empty()
                     || g.servers_refresh_pending
                     || p.needs_cert_refresh(now)
                     || p.needs_initial_servers()))
@@ -458,8 +470,7 @@ impl ProtonRuntime {
 
     pub(super) fn clear_all(&self) {
         let mut g = self.lock();
-        g.proton_error.clear();
-        g.proton_error_code.clear();
+        g.proton_error = RenewError::default();
         g.proton_move_error.clear();
         g.proton_move_error_code.clear();
         g.no_auto = false;

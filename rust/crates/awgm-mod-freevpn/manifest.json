@@ -1,7 +1,7 @@
 {
   "name": "freevpn",
   "title": {"ru": "Бесплатные VPN", "en": "Free VPN"},
-  "description": {"ru": "Cloudflare WARP: учётная запись, туннели и маскировка", "en": "Cloudflare WARP: account, tunnels and obfuscation"},
+  "description": {"ru": "Cloudflare WARP и ProtonVPN: учётные записи, туннели и маскировка", "en": "Cloudflare WARP and ProtonVPN: accounts, tunnels and obfuscation"},
   "bin": "awgm-mod-freevpn",
   "executors": [{"name": "warpscout", "path": "bin/awgm-warpscout"}],
   "requires": {"modules": [], "kmod": false},

@@ -95,6 +95,12 @@ impl ScannerRuntime {
         turn
     }
 
+    /// Пишет ли ещё ядро то, что начала автоподмена: саму операцию отменяют раньше ([`Self::yield_auto`]).
+    pub(crate) fn is_auto_writing(&self) -> bool {
+        let g = self.lock_inner();
+        g.in_flight_creates > 0 && g.get_warp.status().auto
+    }
+
     async fn launch_get_warp(
         &self,
         st: St,
@@ -104,11 +110,13 @@ impl ScannerRuntime {
         auto: Option<AutoTask>,
     ) -> Result<GetWarpStatus, FreeVpnError> {
         let explicit_api_route = validate_get_warp_request(&req)?;
-        let Some(binary) = self.binary_path() else {
+        // Туннелю ProtonVPN поиск не нужен: серверы дал Proton.
+        let binary = self.binary_path();
+        if binary.is_none() && !auto.as_ref().is_some_and(|a| a.run.proton) {
             return Err(FreeVpnError::ScannerUnavailable(
                 ERR_SCANNER_UNAVAILABLE.to_owned(),
             ));
-        };
+        }
 
         // Короткий `op_lock` для взаимоисключения с `account/*` и `/apply` (без удержания поверх сети).
         let (initial_status, started_tx) = {

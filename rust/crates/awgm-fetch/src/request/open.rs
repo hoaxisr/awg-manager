@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use awgm_net::NetError;
-use awgm_proto::fetch::CERT_NOT_YET_VALID;
+use awgm_proto::fetch::{CERT_NOT_YET_VALID, CERT_WRONG_HOST, TLS_BROKEN};
 use http_body_util::Full;
 use hyper::body::Bytes;
 use hyper::header::{HOST, LOCATION, RANGE, USER_AGENT};
@@ -48,7 +48,7 @@ pub(crate) fn classify_tls_error(err: std::io::Error) -> RequestError {
             _ => {}
         }
     }
-    RequestError::Network("сбой tls-соединения".into())
+    RequestError::Network(TLS_BROKEN.into())
 }
 
 fn safe_cert_reason(err: &rustls::CertificateError) -> &'static str {
@@ -57,9 +57,7 @@ fn safe_cert_reason(err: &rustls::CertificateError) -> &'static str {
         CertificateError::Expired | CertificateError::ExpiredContext { .. } => "сертификат истёк",
         CertificateError::NotValidYet | CertificateError::NotValidYetContext { .. } => CERT_NOT_YET_VALID,
         CertificateError::UnknownIssuer => "неизвестный издатель сертификата",
-        CertificateError::NotValidForName | CertificateError::NotValidForNameContext { .. } => {
-            "сертификат не подходит к узлу"
-        }
+        CertificateError::NotValidForName | CertificateError::NotValidForNameContext { .. } => CERT_WRONG_HOST,
         CertificateError::Revoked => "сертификат отозван",
         _ => "сертификат не прошёл проверку",
     }

@@ -141,6 +141,7 @@ fn warp_item4_partial_config_patch() {
         &mut data,
         ConfigPatch {
             warp_api_route: Some(Some(route.clone())),
+            proton_api_route: Some(Some(route.clone())),
             scan_interface: Some("opkgtun3".to_owned()),
             exclude_colos: None,
             awg: None,
@@ -155,6 +156,7 @@ fn warp_item4_partial_config_patch() {
         &mut data,
         ConfigPatch {
             warp_api_route: None,
+            proton_api_route: None,
             scan_interface: None,
             exclude_colos: None,
             awg: Some(AwgParamsPatch {
@@ -167,7 +169,7 @@ fn warp_item4_partial_config_patch() {
     )
     .unwrap();
     assert_eq!(c2.scan_interface, "opkgtun3");
-    assert_eq!(c2.warp_api_route, Some(route));
+    assert_eq!((c2.warp_api_route, c2.proton_api_route), (Some(route.clone()), Some(route.clone())));
     assert_eq!(c2.awg.jc, 7);
     assert_eq!(c2.awg.jmin, 40);
     assert_eq!(c2.awg.i1, "<b 0x0102>");
@@ -175,6 +177,7 @@ fn warp_item4_partial_config_patch() {
     let clear_patch: ConfigPatch = serde_json::from_str(r#"{"warpApiRoute":null}"#).unwrap();
     let c3 = warp::apply_config_patch(&mut data, clear_patch).unwrap();
     assert!(c3.warp_api_route.is_none());
+    assert_eq!(c3.proton_api_route, Some(route));
     assert_eq!(c3.awg.jc, 7);
     assert_eq!(c3.awg.i1, "<b 0x0102>");
 }

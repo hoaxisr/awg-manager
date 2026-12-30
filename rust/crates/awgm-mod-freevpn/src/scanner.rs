@@ -377,7 +377,7 @@ pub fn parse_engine_event_line(line: &str) -> Result<Option<EngineEvent>, FreeVp
 }
 
 /// Найденный рабочий узел WARP (B24, B29).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Hit {
     pub endpoint: String,
