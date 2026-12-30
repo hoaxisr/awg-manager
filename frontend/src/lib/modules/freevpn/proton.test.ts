@@ -123,7 +123,7 @@ describe('keyNotice', () => {
 	});
 
 	it('a failed renewal says until when the key works', () => {
-		expect(notice({}, { protonErrorCode: 'freevpn.proton_renew_failed' })?.text).toContain('5 января 2027');
+		expect(notice({}, { protonErrorCode: 'freevpn.proton_renew_failed' })?.text).toMatch(/до 5 января 2027 г\., /);
 	});
 
 	it('the cause comes first; only a replaced address asks for a tunnel', () => {

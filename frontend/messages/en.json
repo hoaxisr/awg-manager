@@ -1882,7 +1882,7 @@
 	"m_freevpn_proton_moving": "The connection is moving to the new key",
 	"m_freevpn_proton_moving_text": "The link will drop for a few seconds.",
 	"m_freevpn_proton_move_failed": "The connection stayed on the previous key",
-	"m_freevpn_proton_renew_text": "The current key is valid until {date}. The router will try again when the internet connection or a tunnel changes. You can also do it yourself.",
+	"m_freevpn_proton_renew_text": "The current key is valid until {date}, and the router will try again when the internet connection or a tunnel changes. You can also do it yourself.",
 	"m_freevpn_proton_cause_spoofed": "Your provider seems to replace the Proton address. Choose a tunnel for requests to Proton: it goes around that.",
 	"m_freevpn_proton_cause_spoofed_tunnel": "Proton was not reachable last time: its address seems to be replaced. If it fails again, choose another tunnel.",
 	"m_freevpn_proton_cause_pick": "Choose a tunnel",
