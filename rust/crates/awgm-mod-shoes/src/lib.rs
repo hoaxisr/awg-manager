@@ -13,6 +13,7 @@ mod config;
 mod controller;
 pub mod data;
 pub mod dnsproxy;
+pub mod dnsredirect;
 mod engine;
 mod exits;
 mod firc;
