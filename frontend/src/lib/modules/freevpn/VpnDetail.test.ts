@@ -3,7 +3,7 @@ import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
 import { createRawSnippet } from 'svelte';
 import { m } from '$lib/i18n';
 import { NOW, auto, check, down, entry, row, status } from './rows.test-helper';
-import { contactText } from './view';
+import { contactText } from './rows';
 
 const { copyToClipboard } = vi.hoisted(() => ({ copyToClipboard: vi.fn(async () => true) }));
 vi.mock('$lib/utils/clipboard', () => ({ copyToClipboard }));

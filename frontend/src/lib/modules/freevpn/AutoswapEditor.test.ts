@@ -6,7 +6,7 @@ import { auto, check, down } from './rows.test-helper';
 
 function show(over = {}) {
 	const on = { onsave: vi.fn(), onclose: vi.fn() };
-	return { ...on, ...render(AutoswapEditor, { props: { auto: auto(), check: check(), locale: 'ru', saving: false, ...on, ...over } }) };
+	return { ...on, ...render(AutoswapEditor, { props: { vpn: 'WARP', auto: auto(), check: check(), locale: 'ru', saving: false, ...on, ...over } }) };
 }
 const toggle = () => screen.getByRole<HTMLInputElement>('checkbox');
 const press = (name: string) => fireEvent.click(screen.getByRole('button', { name }));

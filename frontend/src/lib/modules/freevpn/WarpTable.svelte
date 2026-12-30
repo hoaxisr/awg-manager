@@ -9,11 +9,11 @@
 	import ChecksStrip from '$lib/components/tunnels/ChecksStrip.svelte';
 	import { outage } from './outage';
 	import { cityName } from './places';
-	import { contactText, unchecked, type WarpRow } from './view';
+	import { contactText, unchecked, type VpnRow } from './rows';
 	import Reason from './Reason.svelte';
 
 	interface Props {
-		rows: WarpRow[];
+		rows: VpnRow[];
 		/** Последние проверки по туннелям. */
 		checks: Record<string, CheckEntry[]>;
 		locale: keyof L10n;
@@ -27,7 +27,7 @@
 
 	let { rows, checks, locale, toggling, busy, ontoggle, onopen, onadd }: Props = $props();
 
-	const server = (row: WarpRow) => cityName(row.colo, locale) || row.colo || row.endpoint;
+	const server = (row: VpnRow) => cityName(row.colo, locale) || row.colo || row.endpoint;
 </script>
 
 <div class="kv-actions add">
@@ -66,7 +66,7 @@
 				<td>
 					<span class="state"><StatusDot variant={DOT[row.status.tone]} />{[row.status.text[locale], latency].filter(Boolean).join(', ')}</span>
 					{#if row.status.code === 'error'}<div class="why"><Reason reason={row.reason} /></div>{/if}
-					{#if row.status.code === 'paused'}<div class="why">{m.m_freevpn_paused()}</div>{/if}
+					{#if row.status.code === 'paused'}<div class="why">{m.m_freevpn_paused({ vpn: row.vpn })}</div>{/if}
 					{#if trouble}<div class="why">{trouble.title}</div>{/if}
 				</td>
 				<td>{#if !unchecked(row)}<ChecksStrip entries={checks[row.id] ?? []} {locale} compact />{/if}</td>

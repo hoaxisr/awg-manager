@@ -2,7 +2,7 @@
 <script lang="ts">
 	import { Button } from '$lib/components/ui';
 	import { formatLocale, m } from '$lib/i18n';
-	import type { WarpRow } from './view';
+	import type { WarpRow } from './rows';
 
 	interface Props {
 		row: WarpRow;

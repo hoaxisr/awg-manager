@@ -7,9 +7,11 @@
 	import type { AutoswapRow, CheckPatch, TunnelCheck } from './api';
 	import { formatEvery } from '$lib/utils/format';
 	import { cityName } from './places';
+	import type { Vpn } from './rows';
 	import StateNotice from './StateNotice.svelte';
 
 	interface Props {
+		vpn: Vpn;
 		auto: AutoswapRow;
 		check: TunnelCheck;
 		locale: string;
@@ -19,7 +21,7 @@
 		onclose: () => void;
 	}
 
-	let { auto, check, locale, saving, onsave, onclose }: Props = $props();
+	let { vpn, auto, check, locale, saving, onsave, onclose }: Props = $props();
 
 	const INTERVALS = [30, 45, 60, 120, 300];
 	const THRESHOLDS = [2, 3, 4, 5];
@@ -56,7 +58,7 @@
 </script>
 
 <DraftDrawer open title={m.m_freevpn_if_down()} dirty={edited} {saving} onsave={save} {onclose}>
-	<p>{m.m_freevpn_if_down_desc()} {m.m_freevpn_if_down_new_key()}</p>
+	<p>{m.m_freevpn_if_down_desc({ vpn })} {m.m_freevpn_if_down_new_key()}</p>
 	<FormToggle size="sm" label={m.m_freevpn_if_down_toggle()} bind:checked={enabled} disabled={saving} />
 	{#if !initial.checked}
 		<StateNotice tone="warn" text={enabled ? m.m_freevpn_if_down_check_on() : ''}>{m.m_freevpn_if_down_check_off()}</StateNotice>

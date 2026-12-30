@@ -16,7 +16,8 @@ vi.mock('$lib/api/events', () => import('$lib/test-utils/coreStream'));
 
 import { auto, check, down, entry } from './rows.test-helper';
 import { createFreeVpnState } from './state.svelte';
-import { pageView, warpRows } from './view';
+import { warpRows } from './rows';
+import { pageView } from './view';
 import { event, stream } from '$lib/test-utils/coreStream';
 
 const done = parseState(STATE_DONE);

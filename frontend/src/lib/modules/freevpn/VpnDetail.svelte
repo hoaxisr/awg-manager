@@ -1,4 +1,4 @@
-<!-- Одно подключение WARP: выключатель, состояние, сервер, счётчики. -->
+<!-- Одно подключение: выключатель, состояние, сервер, счётчики. -->
 <script lang="ts">
 	import type { Snippet } from 'svelte';
 	import { Copy } from 'lucide-svelte';
@@ -9,17 +9,18 @@
 	import { copyNotify } from '$lib/utils/copyNotify';
 	import { formatBytes } from '$lib/utils/format';
 	import { latencyText } from '$lib/utils/latencyText';
-	import type { CheckEntry } from './api';
+	import type { CheckEntry, PublicWarpAccount } from './api';
 	import ChecksStrip from '$lib/components/tunnels/ChecksStrip.svelte';
 	import { emptySearch, swapsText } from './history';
 	import { outage, serverAge } from './outage';
 	import { placeLabel } from './places';
-	import { contactText, unchecked, type WarpRow } from './view';
+	import { contactText, unchecked, type VpnRow } from './rows';
 	import StateNotice from './StateNotice.svelte';
 	import Reason from './Reason.svelte';
 
 	interface Props {
-		row: WarpRow;
+		/** Аккаунт — только у WARP: из него строка «Тариф». */
+		row: VpnRow & { account?: PublicWarpAccount | null };
 		checks: CheckEntry[];
 		locale: keyof L10n;
 		toggling: boolean;
@@ -99,7 +100,7 @@
 {:else if trouble}
 	<StateNotice tone="error" text={trouble.text} action={search}>{trouble.title}</StateNotice>
 {:else if row.status.code === 'paused'}
-	<p class="paused">{m.m_freevpn_paused()}</p>
+	<p class="paused">{m.m_freevpn_paused({ vpn: row.vpn })}</p>
 {/if}
 {#if row.stale}<p class="kv-muted stale">{m.m_freevpn_stale()}</p>{/if}
 

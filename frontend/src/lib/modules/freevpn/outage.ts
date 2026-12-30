@@ -5,10 +5,10 @@ import { formatDuration, formatEvery } from '$lib/utils/format';
 import type { StatusCode, TunnelCheck } from './api';
 import { errorText } from './errors';
 import { cityName } from './places';
-import type { WarpRow } from './view';
+import type { VpnRow } from './rows';
 
 /** Сколько работает нынешний сервер; пусто — неизвестно либо сейчас не работает. */
-export function serverAge(row: WarpRow): string {
+export function serverAge(row: VpnRow): string {
 	const since = row.auto?.since;
 	if (since === undefined || row.status.code !== 'working' || row.check?.state !== 'ok' || !row.check.last) return '';
 	const age = row.check.last.at - since;
@@ -37,7 +37,7 @@ export interface Outage {
 const DOWN: StatusCode[] = ['no_link', 'moved', 'not_warp'];
 
 /** `null` — рассказывать не о чем. */
-export function outage(row: WarpRow, locale: string): Outage | null {
+export function outage(row: VpnRow, locale: string): Outage | null {
 	const { check, auto } = row;
 	const swapping = row.status.code === 'swapping';
 	// Поток проверок опережает состояние: сервер, который уже ответил, не молчит.
@@ -69,7 +69,7 @@ export function outage(row: WarpRow, locale: string): Outage | null {
 	if (auto?.phase === 'queued') {
 		text.push(m.m_freevpn_down_queued());
 	} else {
-		if (empty && cause === 'no_link') text.push(m.m_freevpn_down_provider());
+		if (empty && cause === 'no_link') text.push(m.m_freevpn_down_provider({ vpn: row.vpn }));
 		if (attempt?.errorCode === 'freevpn.key_in_use' && cause !== 'no_link' && auto?.nextIn === undefined) {
 			// Связь есть, а искать можно только ключом этого подключения: поиск не начинали.
 			if (auto?.enabled) text.push(m.m_freevpn_down_no_key());
