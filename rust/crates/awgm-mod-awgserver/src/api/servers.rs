@@ -1,23 +1,27 @@
 //! Ручки `/servers`.
 
+use std::fs::File;
+
 use awgm_proto::body;
 use awgm_proto::fail::Fail;
 use awgm_proto::name::OwnId;
 use awgm_proto::ndms::FRESH;
+use awgm_proto::tunnel::AwgParams;
 use axum::body::Bytes;
 use axum::extract::rejection::BytesRejection;
 use axum::extract::{Path, RawQuery, State};
 use axum::http::StatusCode;
+use axum::http::header::{CACHE_CONTROL, HeaderName};
 use axum::response::Json;
 use serde::Serialize;
 
 use crate::api::server_id;
 use crate::api::view::{Listed, ServerRow, ServerView};
-use crate::ops::{St, apply, create, delete, edit, toggle};
+use crate::ops::{St, apply, create, delete, edit, no_random, toggle};
 use crate::ops::apply::Applied;
 use crate::ops::peernets::settings_of;
 use crate::owned::prove;
-use crate::{acl, endpoint, live};
+use crate::{acl, ascgen, endpoint, live};
 
 /// Интерфейсы для состояний; `?fresh=true` — человек открыл страницу, список читается с роутера заново. Не
 /// прочитан — записи всё равно отдаются (B25).
@@ -88,6 +92,14 @@ pub async fn edit(State(st): State<St>, Path(id): Path<String>, body: Result<Byt
 
 pub async fn apply(State(st): State<St>, Path(id): Path<String>) -> Result<Json<Applied>, Fail> {
     st.alone(apply::apply(st.clone(), server_id(&id)?)).await.map(Json)
+}
+
+/// Новая маскировка того же режима (B11) — только ответом. Ключ защиты заголовков в нём есть: человек просил новые
+/// значения, и другого пути отдать их в `PUT` нет (B7).
+pub async fn masking(State(st): State<St>, Path(id): Path<String>) -> Result<([(HeaderName, &'static str); 1], Json<AwgParams>), Fail> {
+    let mode = st.store.get().server(&server_id(&id)?)?.mode;
+    let new = File::open("/dev/urandom").and_then(|mut random| ascgen::generate(mode, &mut random)).map_err(no_random)?;
+    Ok(([(CACHE_CONTROL, "no-store")], Json(new)))
 }
 
 pub async fn delete(State(st): State<St>, Path(id): Path<String>) -> Result<StatusCode, Fail> {

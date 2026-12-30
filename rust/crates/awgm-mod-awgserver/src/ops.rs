@@ -148,7 +148,7 @@ fn proved(list: &[IfaceOut], data: &Data, server: &OwnId) -> Result<OwnedIface, 
         .ok_or_else(|| Fail::module(409, "awgserver.not_on_router", "сервера нет на роутере: его интерфейс удалён или больше не наш"))
 }
 
-fn no_random(e: io::Error) -> Fail {
+pub fn no_random(e: io::Error) -> Fail {
     Fail::common(Code::Internal, format!("/dev/urandom: {e}"))
 }
 

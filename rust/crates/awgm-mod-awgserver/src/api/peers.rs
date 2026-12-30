@@ -1,4 +1,4 @@
-//! Ручки `/servers/{id}/peers`. Тело ответа с секретом одно — `.conf` (B7).
+//! Ручки `/servers/{id}/peers`. Тело ответа с секретом здесь одно — `.conf` (B7).
 
 use awgm_proto::body;
 use awgm_proto::fail::Fail;
