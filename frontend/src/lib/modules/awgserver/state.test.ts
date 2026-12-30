@@ -1,11 +1,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
-import { tick } from 'svelte';
 
-vi.mock('$app/stores', async () => (await import('$lib/test-utils/kitStores')).pageAt('http://router/servers/wireguard/s-1'));
 vi.mock('$app/navigation', () => ({ goto: vi.fn(), beforeNavigate: vi.fn() }));
+vi.mock('$app/stores', async () => (await import('$lib/test-utils/kitStores')).pageAt('http://router/servers/wireguard/s-1'));
 import { droppedLine, leftLine } from './report';
-import { router, view } from './pages.test-helper';
+import { router, view, settle } from './pages.test-helper';
 import ServerPage from './ServerPage.svelte';
 import type { ServerView } from './types';
 
@@ -14,16 +13,10 @@ afterEach(() => {
 	vi.unstubAllGlobals();
 });
 
-const flush = async () => {
-	for (let i = 0; i < 4; i++) {
-		await new Promise((r) => setTimeout(r));
-		await tick();
-	}
-};
 async function open(over: Partial<ServerView>) {
 	const fake = router({ '/servers/s-1': view(over), '/options': { segments: [], policies: [], modes: [] } });
 	render(ServerPage, { id: 's-1' });
-	await flush();
+	await settle();
 	return fake;
 }
 const button = (name: string) => screen.queryByRole<HTMLButtonElement>('button', { name });
@@ -39,20 +32,20 @@ describe('состояния сервера', () => {
 			false,
 		]);
 		await fireEvent.click(button('Восстановить')!);
-		await flush();
+		await settle();
 		expect(sent).toEqual([['POST', '/servers/s-1/apply', undefined]]);
 	});
 
 	it('нет на роутере: правятся только DNS и адрес для клиентов', async () => {
 		await open({ state: 'missing' });
 		await fireEvent.click(screen.getByRole('button', { name: 'Настройки' }));
-		await flush();
+		await settle();
 		// jsdom `inert` не знает: Svelte ставит свойство, его и ищем по предкам.
 		const inert = (el: Element | null): boolean => !!el && ((el as HTMLElement).inert || inert(el.parentElement));
 		const at = (label: string) => inert(screen.getByLabelText(label));
 		expect([at('Порт'), at('Адрес и маска'), at('Название'), at('Адрес')]).toEqual([true, true, true, false]);
 		await fireEvent.click(screen.getByRole('button', { name: 'Маскировка' }));
-		await flush();
+		await settle();
 		expect(inert(screen.getByRole('button', { name: /Создать другие/ }))).toBe(true);
 	});
 
@@ -60,7 +53,7 @@ describe('состояния сервера', () => {
 		const fake = await open({ state: 'missing' });
 		fake.replies['POST /servers/s-1/apply'] = [[409, { code: 'awgserver.no_private_key', message: 'ключа нет' }]];
 		await fireEvent.click(button('Восстановить')!);
-		await flush();
+		await settle();
 		expect(screen.getByText(/В записи нет ключа сервера/)).toBeTruthy();
 		expect(button('Восстановить')!.disabled).toBe(true);
 	});
@@ -70,7 +63,7 @@ describe('состояния сервера', () => {
 		expect([!!button('Применить заново'), !!button('Восстановить'), !!button('Добавить клиента')]).toEqual([true, false, true]);
 		fake.replies['POST /servers/s-1/apply'] = [[502, { code: 'ndms_timeout', message: 'NDMS не ответил' }]];
 		await fireEvent.click(button('Применить заново')!);
-		await flush();
+		await settle();
 		expect(screen.getByRole('alert').textContent).toContain('NDMS не ответил');
 	});
 
@@ -86,7 +79,7 @@ describe('состояния сервера', () => {
 			],
 		];
 		await fireEvent.click(button('Применить заново')!);
-		await flush();
+		await settle();
 		expect(screen.getByText('Сеть 10.0.0.0/24 снята с клиента «Офис»: у него она не сохранена.')).toBeTruthy();
 		expect(screen.getByText('q1: новое')).toBeTruthy();
 		await fireEvent.click(button('Закрыть')!);

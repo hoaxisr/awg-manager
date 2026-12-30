@@ -7,7 +7,7 @@ vi.mock('$app/navigation', () => ({ goto: vi.fn(), beforeNavigate: vi.fn() }));
 import { beforeNavigate, goto } from '$app/navigation';
 import { invalidateResource, LISTENER_COALESCE_MS } from '$lib/stores/storeRegistry';
 import { formOf, settingsOf } from './changes';
-import { router, view } from './pages.test-helper';
+import { router, view, settle } from './pages.test-helper';
 import ServerPage from './ServerPage.svelte';
 
 afterEach(() => {
@@ -74,12 +74,6 @@ const OPTIONS = {
 	routerDns: '192.168.1.1',
 };
 
-const settle = async () => {
-	for (let i = 0; i < 5; i++) {
-		await new Promise((r) => setTimeout(r));
-		await tick();
-	}
-};
 
 async function open(tab = 'Настройки', server = SERVER) {
 	const fake = router({ '/servers/s-1': server, '/options': OPTIONS });

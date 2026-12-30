@@ -1,12 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/svelte';
-import { tick } from 'svelte';
 
 vi.mock('$app/stores', async () => (await import('$lib/test-utils/kitStores')).pageAt('http://router/servers/wireguard'));
 vi.mock('$app/navigation', () => ({ goto: vi.fn(), beforeNavigate: vi.fn() }));
 import { goto } from '$app/navigation';
 import { notifications } from '$lib/stores/notifications';
-import { router, view } from './pages.test-helper';
+import { router, view, settle } from './pages.test-helper';
 import ServersPage from './ServersPage.svelte';
 
 const OPTIONS = {
@@ -27,28 +26,22 @@ afterEach(() => {
 	vi.clearAllMocks();
 });
 
-const flush = async () => {
-	for (let i = 0; i < 4; i++) {
-		await new Promise((r) => setTimeout(r));
-		await tick();
-	}
-};
 const field = (label: string) => screen.getByLabelText<HTMLInputElement>(label);
 const hintOf = (label: string) => document.getElementById(field(label).getAttribute('aria-describedby') ?? '')?.textContent ?? '';
 const type = (label: string, value: string) => fireEvent.input(field(label), { target: { value } });
 const button = (name: string) => screen.getByRole<HTMLButtonElement>('button', { name });
 const submit = async () => {
 	await fireEvent.click(button('Создать'));
-	await flush();
+	await settle();
 };
 
 async function open(options: object = OPTIONS, over: Record<string, unknown> = {}) {
 	const fake = router({ '/servers': [], '/options': options, '/servers/s-9': view({ id: 's-9' }), ...over });
 	fake.replies['POST /servers'] = [[201, { id: 's-9' }]];
 	render(ServersPage);
-	await flush();
+	await settle();
 	await fireEvent.click(button('Добавить сервер'));
-	await flush();
+	await settle();
 	await type('Название', 'Офис');
 	return fake;
 }
