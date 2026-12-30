@@ -52,11 +52,12 @@ impl FetchServer {
         let mut resp_rw = pipe(&resp_fifo);
 
         let script = dir.join("fake-fetch.sh");
+        // Клиента сняли раньше, чем он написал запрос: stdin закрыт пустым, отвечать не на что.
         executable(
             &script,
             &format!(
                 "#!/bin/sh\n\
-                 IFS= read -r line\n\
+                 IFS= read -r line || [ -n \"$line\" ] || exit 1\n\
                  printf '%s\\n' \"$line\" > '{}'\n\
                  IFS= read -r rdir < '{}'\n\
                  if [ -s \"$rdir/stderr\" ]; then cat \"$rdir/stderr\" >&2; fi\n\
@@ -123,5 +124,21 @@ impl Drop for FetchServer {
         if let (Some(worker), false) = (self.worker.take(), std::thread::panicking()) {
             worker.join().expect("поток FetchServer завершился с паникой");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::process::{Command, Stdio};
+
+    // Мутация: пустой stdin уходит обработчику → поток паникует: красный.
+    #[test]
+    fn fetch_server_survives_a_client_cut_before_its_request() {
+        let dir = crate::TmpDir::new("fetch-cut");
+        let server = FetchServer::start(&dir, |_| FakeReply::ok(200, ""));
+        let status = Command::new(&server.script).stdin(Stdio::null()).status().unwrap();
+        assert_eq!(status.code(), Some(1));
+        assert_eq!(server.calls(), Vec::<Value>::new());
     }
 }
