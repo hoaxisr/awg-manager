@@ -625,6 +625,7 @@
 	"editor_discard_title": "Discard changes?",
 	"editor_discard_message": "Your edits will not be saved.",
 	"editor_discard_confirm": "Discard changes",
+	"common_policy_filter_off": "While the engine runs, the internet filter of an access policy does not apply to devices.",
 	"dns_bad_address": "Check the address of the DNS server",
 	"dns_bad_ipv6": "Encrypted DNS with an IPv6 address is not supported. Enter an IPv4 address",
 	"dns_servers": "DNS servers",
@@ -936,15 +937,19 @@
 		}
 	],
 	"m_shoes_unrouted_some": "Some addresses go past the tunnel",
-	"m_shoes_dns_for_router": "DNS server for the router",
-	"m_shoes_dns_where": "Where to set it?",
-	"m_shoes_dns_text": "Router page “Internet safety”, section “DNS configuration”. Without this server the rules for sites will not work.",
-	"m_shoes_dns_copy": "Copy",
+	"m_shoes_redirect_on": "Home devices need no settings: the engine answers their DNS requests.",
+	"m_shoes_redirect_no_fake_dns": "Fake DNS is off, so the router answers the DNS requests of devices.",
+	"m_shoes_redirect_no_iptables": "The router has no iptables program, so the engine cannot answer the DNS requests of devices. Install the iptables package and turn routing on again.",
+	"m_shoes_redirect_no_addresses": "The router named no home network addresses, so it answers the DNS requests of devices itself.",
+	"m_shoes_redirect_slow_start": "The engine is taking longer than usual to start, and the router answers DNS requests meanwhile. Sites from the rules may open directly.",
+	"m_shoes_redirect_failed": "Taking over DNS requests could not be set up. Turn routing off and on to try again.",
+	"m_shoes_redirect_failed_active": "Something is wrong with taking over DNS requests. Turn routing off and on.",
+	"m_shoes_redirect_unknown": "The engine does not answer the DNS requests of devices right now. This version of the panel does not know why.",
 	"m_shoes_dns_remove": "If the router has {dns} set as a DNS server, remove it: without routing it does not answer.",
 	"m_shoes_off_title": "Turn routing off?",
 	"m_shoes_off_text": "The router uses the DNS server {dns}. Without routing it does not answer, and sites will not open on any device. Remove it first on the Internet filters page.",
 	"m_shoes_off_confirm": "Turn off",
-	"m_shoes_dns_down": "While routing is not working, the DNS server {dns} does not answer.",
+	"m_shoes_dns_down": "If the router has DNS server {dns} set, it does not answer while routing is not working.",
 	"m_shoes_pending_routes": [
 		{
 			"declarations": [

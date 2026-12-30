@@ -8,10 +8,6 @@ import { model, rule, shoesState, STATE_LIST_FAILED, STATE_OVER_LIMIT } from './
 import { draftOf, moveRule } from './model';
 import StatePanel from './StatePanel.svelte';
 
-const h = vi.hoisted(() => ({ copy: vi.fn(), success: vi.fn(), error: vi.fn() }));
-vi.mock('$lib/utils/clipboard', () => ({ copyToClipboard: h.copy }));
-vi.mock('$lib/stores/notifications', () => ({ notifications: { success: h.success, error: h.error } }));
-
 const FREE = { held: false, holder: null, lock: null, error: null };
 const HELD = { ...FREE, held: true, holder: 'shoes' };
 const titles: Record<string, string> = { ads: 'Реклама' };
@@ -70,40 +66,59 @@ describe('shoes state panel', () => {
 		expect(text()).toContain('Список «Реклама» слишком большой: ему нужно 2001 маршрутов, а на все списки отведено 1500.');
 	});
 
-	it('the DNS hint shows the address of the state and copies it', async () => {
-		h.copy.mockResolvedValue(true);
-		show(shoesState({ clientDns: '172.19.7.2' }));
-		expect(text()).toContain('Сервер DNS для роутера 172.19.7.2');
-		await fireEvent.click(screen.getByRole('button', { name: 'Скопировать' }));
-		expect(h.copy.mock.calls).toEqual([['172.19.7.2']]);
-		await vi.waitFor(() => expect(h.success).toHaveBeenCalledWith(m.common_copied()));
-
-		h.copy.mockResolvedValue(false);
-		await fireEvent.click(screen.getByRole('button', { name: 'Скопировать' }));
-		await vi.waitFor(() => expect(h.error).toHaveBeenCalledTimes(1));
-		cleanup();
-		show(shoesState({ ready: false }));
-		expect(text()).toContain('Запускается');
-		expect(text()).toContain('Сервер DNS для роутера 172.18.0.2');
-		cleanup();
-		// Движок не отвечает — совет оставил бы дом без DNS.
-		show(shoesState({ ready: false, running: false }));
-		expect(text()).not.toContain('Сервер DNS для роутера');
-		cleanup();
-		// Адрес есть и у выключенной маршрутизации, совета по нему нет.
-		show(shoesState({ ready: false, running: false, right: FREE }));
-		expect(text()).not.toContain('Сервер DNS для роутера');
+	it('every reason the router is not answered for has its own words', () => {
+		const told: Record<string, string> = {
+			no_fake_dns: m.m_shoes_redirect_no_fake_dns(),
+			no_iptables: m.m_shoes_redirect_no_iptables(),
+			no_addresses: m.m_shoes_redirect_no_addresses(),
+			slow_start: m.m_shoes_redirect_slow_start(),
+			failed: m.m_shoes_redirect_failed(),
+			// Причина от более новой сборки.
+			from_the_future: m.m_shoes_redirect_unknown(),
+		};
+		expect(new Set(Object.values(told)).size).toBe(6);
+		for (const [reason, words] of Object.entries(told)) {
+			show(shoesState({ dnsRedirect: { active: false, reason } }));
+			expect(screen.getByText(words)).toBeInTheDocument();
+			expect(text()).not.toContain(m.m_shoes_redirect_on());
+			expect(text()).not.toContain(m.common_policy_filter_off());
+			cleanup();
+		}
 	});
 
-	it('where to set the DNS is told when asked', async () => {
+	it('off and not running are left to the switch and the failure plate', () => {
+		for (const reason of ['off', 'not_running']) {
+			show(shoesState({ dnsRedirect: { active: false, reason } }));
+			expect(text()).not.toContain(m.m_shoes_redirect_unknown());
+			expect(document.querySelector('.notice')).toBeNull();
+			cleanup();
+		}
+	});
+
+	it('a working redirect asks nothing of the devices, warns of the policy filter and offers no DNS address', () => {
+		show(shoesState({ dnsRedirect: { active: true } }));
+		expect(text()).toContain('Устройствам дома ничего настраивать не нужно');
+		expect(screen.getByText(m.common_policy_filter_off())).toBeInTheDocument();
+		expect(text()).not.toContain('172.18.0.2');
+		expect(button('Где указать?')).toBeNull();
+		cleanup();
+		// Прежний модуль поля не даёт.
 		show(shoesState());
-		const ask = screen.getByRole('button', { name: 'Где указать?' });
-		const where = screen.getByText(/Без этого сервера правила по сайтам не сработают/);
-		expect(where).not.toBeVisible();
-		await fireEvent.click(ask);
-		expect(where).toBeVisible();
-		expect(ask).toHaveAttribute('aria-expanded', 'true');
-		expect(document.getElementById(ask.getAttribute('aria-controls')!)).toContainElement(where);
+		expect(text()).not.toContain('172.18.0.2');
+		expect(text()).not.toContain(m.common_policy_filter_off());
+	});
+
+	it('what the module refused is told under the words, also while the rules still stand', () => {
+		const message = 'iptables: No chain/target/match by that name.';
+		const { rerender } = show(shoesState({ dnsRedirect: { active: false, reason: 'failed', message } }));
+		const plate = () => document.querySelector('.notice.error')!;
+		expect(plate()).toHaveTextContent(m.m_shoes_redirect_failed());
+		expect(plate().querySelector('details')).toHaveTextContent(message);
+		return rerender({ state: shoesState({ dnsRedirect: { active: true, reason: 'failed', message } }) }).then(() => {
+			expect(plate()).toHaveTextContent(m.m_shoes_redirect_failed_active());
+			expect(text()).not.toContain(m.m_shoes_redirect_on());
+			expect(screen.getByText(m.common_policy_filter_off())).toBeInTheDocument();
+		});
 	});
 
 	it('with routing down the DNS address is to be taken off the router', async () => {
@@ -111,12 +126,12 @@ describe('shoes state panel', () => {
 		const remove = (dns: string) => `Если в роутере прописан сервер DNS ${dns}, уберите его: без маршрутизации он не отвечает.`;
 		const { rerender } = show(shoesState({ ...down, clientDns: '172.19.7.2' }));
 		// Не запустилась — её запустят снова: убирать адрес рано.
-		expect(text()).toContain('Пока маршрутизация не работает, DNS 172.19.7.2 не отвечает.');
-		expect(text()).not.toContain('Если в роутере прописан');
+		expect(text()).toContain('Если в роутере прописан сервер DNS 172.19.7.2, то пока маршрутизация не работает, он не отвечает.');
+		expect(text()).not.toContain('уберите его');
 		const off = shoesState({ ...down, right: FREE, clientDns: '172.19.7.3' });
 		await rerender({ state: off });
 		expect(text()).toContain(remove('172.19.7.3'));
-		expect(text()).not.toContain('Пока маршрутизация не работает');
+		expect(text()).not.toContain('то пока маршрутизация не работает');
 		const engine = { status: 'absent' as const, version: null, build: null, reason: null };
 		await rerender({ state: shoesState({ ...down, engine }) });
 		expect(text()).toContain(remove('172.18.0.2'));
