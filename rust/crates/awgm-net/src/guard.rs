@@ -23,26 +23,29 @@ pub fn own_addrs() -> io::Result<Vec<IpAddr>> {
         // SAFETY: `cur` — элемент ещё не освобождённого списка.
         let ifa = unsafe { &*cur };
         if !ifa.ifa_addr.is_null() {
-            // SAFETY: непустой `ifa_addr` — sockaddr своего семейства: у AF_INET это sockaddr_in, у AF_INET6 — sockaddr_in6.
-            unsafe {
-                match i32::from((*ifa.ifa_addr).sa_family) {
-                    libc::AF_INET => {
-                        let sin = ifa.ifa_addr.cast::<libc::sockaddr_in>().read_unaligned();
-                        out.push(Ipv4Addr::from(u32::from_be(sin.sin_addr.s_addr)).into());
-                    }
-                    libc::AF_INET6 => {
-                        let sin = ifa.ifa_addr.cast::<libc::sockaddr_in6>().read_unaligned();
-                        out.push(Ipv6Addr::from(sin.sin6_addr.s6_addr).into());
-                    }
-                    _ => {}
-                }
-            }
+            // SAFETY: непустой `ifa_addr` — sockaddr своего семейства.
+            out.extend(unsafe { ip_of(ifa.ifa_addr) });
         }
         cur = ifa.ifa_next;
     }
     // SAFETY: список получен от `getifaddrs`, ссылок на него больше нет.
     unsafe { libc::freeifaddrs(list) };
     Ok(out)
+}
+
+/// Адрес из sockaddr; у прочих семейств его нет.
+///
+/// # Safety
+/// `sa` указывает на sockaddr того семейства, что в нём названо, целиком.
+unsafe fn ip_of(sa: *const libc::sockaddr) -> Option<IpAddr> {
+    // SAFETY: обещано вызвавшим: у AF_INET это sockaddr_in, у AF_INET6 — sockaddr_in6.
+    unsafe {
+        match i32::from((*sa).sa_family) {
+            libc::AF_INET => Some(Ipv4Addr::from(u32::from_be(sa.cast::<libc::sockaddr_in>().read_unaligned().sin_addr.s_addr)).into()),
+            libc::AF_INET6 => Some(Ipv6Addr::from(sa.cast::<libc::sockaddr_in6>().read_unaligned().sin6_addr.s6_addr).into()),
+            _ => None,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -79,13 +82,17 @@ mod tests {
         assert!(is_outside(ip("93.184.216.35"), &own));
     }
 
-    // Мутации: пропустить AF_INET; пропустить AF_INET6 → красный.
+    // Мутации: пропустить AF_INET; пропустить AF_INET6 → красный. IPv6 на машине теста может быть выключен,
+    // поэтому его разбор — на готовом sockaddr.
     #[test]
     fn own_addrs_reads_this_machine() {
         let own = own_addrs().unwrap();
         assert!(own.contains(&ip("127.0.0.1")), "{own:?}");
-        // IPv6 на машине может быть выключен.
-        let v6 = std::net::UdpSocket::bind("[::1]:0").is_ok();
-        assert_eq!(own.contains(&ip("::1")), v6, "{own:?}");
+        // SAFETY: нули — годное значение sockaddr_in6.
+        let mut sin: libc::sockaddr_in6 = unsafe { std::mem::zeroed() };
+        sin.sin6_family = libc::AF_INET6 as libc::sa_family_t;
+        sin.sin6_addr.s6_addr = Ipv6Addr::LOCALHOST.octets();
+        // SAFETY: семейство названо верно, `sin` жив до конца вызова.
+        assert_eq!(unsafe { ip_of((&raw const sin).cast()) }, Some(ip("::1")));
     }
 }

@@ -72,11 +72,8 @@ fn text<R: Read>(e: &mut tar::Entry<R>) -> Result<String, Fail> {
         return Err(bad(format!("файл настроек в пакете больше предела {TEXT_MAX}")));
     }
     let mut buf = Vec::with_capacity(size as usize);
+    // Оборванный текст tar отдаёт без ошибки, она придёт при переходе к следующей записи.
     e.read_to_end(&mut buf).map_err(read_fail)?;
-    // Поток кончился раньше записи: tar отдаёт это как конец файла.
-    if buf.len() as u64 != size {
-        return Err(bad("пакет оборван"));
-    }
     String::from_utf8(buf).map_err(|_| bad("файл настроек в пакете — не UTF-8"))
 }
 

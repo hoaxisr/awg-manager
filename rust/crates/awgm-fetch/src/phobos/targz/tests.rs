@@ -95,7 +95,7 @@ fn targz_b34_package_composition() {
     assert_eq!(code(&gz(&tar_bytes(&[inst(), file("phobos-a/a.conf", b"\xff")]))), ARCHIVE);
 }
 
-// B34. Мутации: не дочитывать поток (сумма gzip); не сверять длину текста с заголовком → красный.
+// B34. Мутации: не дочитывать поток (сумма gzip); ошибку перехода к записи считать концом → красный.
 #[test]
 fn targz_b34_broken_package() {
     let whole = with(vec![]);
