@@ -3,6 +3,7 @@
 	import { onMount, type Snippet } from 'svelte';
 	import Notice from '$lib/components/routing/Notice.svelte';
 	import PageTop from '$lib/components/routing/PageTop.svelte';
+	import PolicyFilterNote from '$lib/components/routing/PolicyFilterNote.svelte';
 	import { LoadError, LoadingSpinner, PageContainer } from '$lib/components/layout';
 	import { ConfirmModal } from '$lib/components/ui';
 	import { m } from '$lib/i18n';
@@ -93,6 +94,7 @@
 	{:else}
 		{#if bar}
 			<FircBar {status} {view} busy={busy || working} onaction={act} />
+			{#if view.on}<PolicyFilterNote />{/if}
 		{:else if status.op.busy}
 			<p class="kv-muted" role="status">{opText(status.op)}</p>
 		{/if}
