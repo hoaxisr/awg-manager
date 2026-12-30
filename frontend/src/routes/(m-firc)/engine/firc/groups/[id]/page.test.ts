@@ -178,6 +178,25 @@ describe('страница группы FIRC', () => {
 		expect(screen.getByRole('checkbox', { name: m.m_firc_rule_toggle({ rule: 'youtu.be' }) })).not.toBeChecked();
 	});
 
+	// Мутации: открыть длинную развёрнутой; короткую — свёрнутой; не раскрыть при добавлении.
+	it('own sites fold: a long card opens folded and says how many', async () => {
+		const long = Array.from({ length: 11 }, (_, i) => rule(`s${i}.example`));
+		await open({ rules: long });
+		const rules = () => within(card(m.m_firc_card_rules()));
+		const title = () => rules().getByRole('button', { name: m.m_firc_card_rules() });
+		expect(title()).toHaveAttribute('aria-expanded', 'false');
+		expect(rules().getByText(m.m_firc_count_sites({ count: 11 }))).toBeInTheDocument();
+		expect(button('s0.example')).toBeNull();
+		await press(title());
+		expect(button('s0.example')).toBeInTheDocument();
+		await press(title());
+		await press(rules().getByRole('button', { name: m.common_add() }));
+		expect(title()).toHaveAttribute('aria-expanded', 'true');
+		cleanup();
+		await open({ rules: long.slice(1) });
+		expect(title()).toHaveAttribute('aria-expanded', 'true');
+	});
+
 	it('says which group above already has the rule', async () => {
 		await open();
 		cleanup();

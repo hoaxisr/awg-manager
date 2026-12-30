@@ -195,6 +195,8 @@
 				onreturn={() => void goBack()}
 			/>
 			<AudienceCard {group} hosts={hosts.data} policies={policies.data} {readonly} problem={problemAt('devices')} onchange={() => (open = 'devices')} />
+		{/snippet}
+		{#snippet below()}
 			{#if kind === 'tunnels'}
 				<ServiceCheckCard
 					{group}

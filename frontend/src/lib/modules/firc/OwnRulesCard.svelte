@@ -5,6 +5,7 @@
 	import { m } from '$lib/i18n';
 	import CardRow from '$lib/components/routing/CardRow.svelte';
 	import { withoutUrls } from './errors';
+	import { ownNote } from './groupRows';
 	import type { GroupEdit } from './groupsApi';
 	import type { Group, Rule } from './groupTypes';
 	import type { Overlap } from './overlap';
@@ -40,6 +41,18 @@
 	const rules = $derived(group.rules ?? []);
 	const movable = $derived(!readonly && rules.length > 1);
 
+	/** Длиннее — открываем свёрнутой: под ней ещё карточки. */
+	const LONG = 10;
+	// svelte-ignore state_referenced_locally
+	let open = $state(rules.length <= LONG);
+	const fold = $derived(rules.length ? { open, brief: ownNote(group, rules.length), ontoggle: () => (open = !open) } : undefined);
+
+	function add() {
+		// Добавленное должно быть видно.
+		open = true;
+		onadd();
+	}
+
 	function overlapText(rule: Rule): string | undefined {
 		const o = overlaps.get(rule.id);
 		if (!o || !rule.enable) return undefined;
@@ -64,9 +77,9 @@
 	<span class="awgm-dnd-handle handle" title={m.route_drag()} aria-hidden="true">⋮⋮</span>
 {/snippet}
 
-<PageCard id="rules" title={m.m_firc_card_rules()} {problem}>
+<PageCard id="rules" title={m.m_firc_card_rules()} {problem} {fold}>
 	{#snippet actions()}
-		{#if !readonly}<Button size="md" onclick={onadd}>{m.common_add()}</Button>{/if}
+		{#if !readonly}<Button size="md" onclick={add}>{m.common_add()}</Button>{/if}
 	{/snippet}
 	{#each rules.slice(0, shown) as rule, i (rule.id)}
 		<div

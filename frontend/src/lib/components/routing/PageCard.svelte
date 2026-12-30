@@ -1,6 +1,7 @@
 <!-- Карточка страницы движка: заголовок с кнопкой и, если дело в ней, — чего не принял движок. -->
 <script lang="ts">
 	import type { Snippet } from 'svelte';
+	import { ChevronDown } from 'lucide-svelte';
 	import HelpTitle from '$lib/components/ui/HelpTitle.svelte';
 
 	interface Props {
@@ -15,19 +16,29 @@
 		/** Справа от заголовка. */
 		actions?: Snippet;
 		children: Snippet;
+		/** Сворачивается нажатием на заголовок; `brief` — что внутри, пока свёрнута. */
+		fold?: { open: boolean; brief: string; ontoggle: () => void };
 	}
 
-	let { id, title, desc, help, problem, actions, children }: Props = $props();
+	let { id, title, desc, help, problem, actions, children, fold }: Props = $props();
 </script>
 
 <section class:bad={problem} data-card={id} aria-labelledby="card-{id}">
 	<div class="head">
-		<HelpTitle {title} {help} id="card-{id}" />
+		{#if fold}
+			<h2 class="kv-title">
+				<button type="button" class="fold" aria-expanded={fold.open} onclick={fold.ontoggle}>
+					<span id="card-{id}">{title}</span><span class="chevron" class:open={fold.open} aria-hidden="true"><ChevronDown size={18} /></span>
+				</button>
+			</h2>
+		{:else}
+			<HelpTitle {title} {help} id="card-{id}" />
+		{/if}
 		{@render actions?.()}
 	</div>
 	{#if desc}<p class="kv-desc">{desc}</p>{/if}
 	{#if problem}<p class="problem">{problem}</p>{/if}
-	{@render children()}
+	{#if fold && !fold.open}<p class="kv-muted brief">{fold.brief}</p>{:else}{@render children()}{/if}
 </section>
 
 <style>
@@ -54,6 +65,39 @@
 
 	.head:has(+ .kv-desc) {
 		margin-bottom: 0;
+	}
+
+	.fold {
+		display: inline-flex;
+		align-items: center;
+		gap: 6px;
+		padding: 0;
+		border: 0;
+		background: none;
+		color: inherit;
+		font: inherit;
+		text-align: left;
+		cursor: pointer;
+	}
+
+	.fold:focus-visible {
+		outline: 2px solid var(--color-accent);
+		outline-offset: 2px;
+	}
+
+	.chevron {
+		display: inline-flex;
+		flex-shrink: 0;
+		color: var(--color-text-muted);
+		transition: transform var(--t-fast) ease;
+	}
+
+	.chevron.open {
+		transform: rotate(180deg);
+	}
+
+	.brief {
+		margin: 0;
 	}
 
 	.problem {

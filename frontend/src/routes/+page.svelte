@@ -27,7 +27,8 @@
 </script>
 
 <PageContainer width="full">
-	<PageHeader />
+	<!-- Видимого заголовка нет (владелец, 30.12.2026): вкладке браузера и диктору он нужен. -->
+	<div class="sr-only"><PageHeader /></div>
 
 	<OverviewGrid {ids} {card} />
 	<div class="ov-footer">
