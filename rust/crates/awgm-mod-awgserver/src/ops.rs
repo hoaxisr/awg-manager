@@ -23,6 +23,7 @@ use crate::live::Live;
 use crate::nat::Shift;
 use crate::owned::orphans;
 
+pub mod apply;
 pub mod create;
 pub mod delete;
 pub mod discard;
@@ -110,6 +111,8 @@ impl St {
     async fn halted(&self, server: &OwnId, trail: Trail, fail: Fail) -> Fail {
         let fail = self.broken(server, Broken { fail, unsure: trail.touched }).await;
         if let Some(tried) = self.marks().get_mut(server) {
+            tried.nat |= trail.tried.nat;
+            tried.policy |= trail.tried.policy;
             tried.exits.extend(trail.tried.exits);
         }
         fail
@@ -204,6 +207,12 @@ impl Trail {
         self.send(core, step, cmds, &[]).await
     }
 
+    /// Привязка политики или её снятие ([`crate::policy::shift`]).
+    async fn policy(&mut self, core: &Core, command: Option<Value>) -> Result<(), Fail> {
+        self.tried.policy |= command.is_some();
+        self.write(core, "policy", command.into_iter().collect()).await
+    }
+
     /// Пустой набор ядро отвергает: он не посылается.
     async fn send(&mut self, core: &Core, step: &str, cmds: Vec<Value>, tolerate: &[&str]) -> Result<(), Fail> {
         if cmds.is_empty() {
@@ -216,6 +225,7 @@ impl Trail {
     /// Переход NAT; выходы и `ip nat` помнятся до записи.
     async fn nat(&mut self, core: &Core, shift: &Shift) -> Result<(), Fail> {
         self.tried.exits.extend(shift.exits.iter().cloned());
+        self.tried.nat |= shift.full;
         self.write(core, "nat", shift.set.clone()).await?;
         self.send(core, "nat", shift.unset.clone(), &[NO_EXIT]).await
     }
@@ -225,5 +235,7 @@ impl Trail {
 /// только это.
 #[derive(Default, Clone)]
 struct Tried {
+    nat: bool,
+    policy: bool,
     exits: BTreeSet<String>,
 }

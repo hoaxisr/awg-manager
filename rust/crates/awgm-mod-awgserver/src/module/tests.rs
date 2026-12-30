@@ -39,6 +39,7 @@ async fn awgserver_refuses_a_foreign_core() {
         ("DELETE", "/api/m/awgserver/servers/s-0a1b2c3d", ""),
         ("PUT", SERVER, edit.as_str()),
         ("POST", "/api/m/awgserver/servers/s-0a1b2c3d/start", ""),
+        ("POST", "/api/m/awgserver/servers/s-0a1b2c3d/apply", ""),
         ("POST", "/api/m/awgserver/servers/s-0a1b2c3d/stop", ""),
         ("POST", "/api/m/awgserver/servers/s-0a1b2c3d/peers", r#"{"name":"Дача"}"#),
         ("PUT", "/api/m/awgserver/servers/s-0a1b2c3d/peers/p-1", r#"{"enabled":false}"#),

@@ -23,6 +23,7 @@ pub fn router(st: St) -> Router {
         .route("/api/m/awgserver/servers/{id}", get(servers::one).put(servers::edit).delete(servers::delete))
         .route("/api/m/awgserver/servers/{id}/start", post(servers::start))
         .route("/api/m/awgserver/servers/{id}/stop", post(servers::stop))
+        .route("/api/m/awgserver/servers/{id}/apply", post(servers::apply))
         .route("/api/m/awgserver/servers/{id}/peers", post(peers::add))
         .route("/api/m/awgserver/servers/{id}/peers/{pid}", put(peers::edit).delete(peers::delete))
         .route("/api/m/awgserver/servers/{id}/peers/{pid}/conf", get(peers::conf))

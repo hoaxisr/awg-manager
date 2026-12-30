@@ -28,6 +28,20 @@ pub struct Stands {
 }
 
 impl Stands {
+    /// По `show/rc/interface/<имя>`. Ключа там нет, поэтому он — всегда «не стоит»; непонятое — тоже.
+    pub fn read(settings: &Value) -> Stands {
+        let number = |v: &Value| v.as_u64().or_else(|| v.as_str()?.parse().ok()).and_then(|n| u16::try_from(n).ok());
+        let address = |field: &str| settings["ip"]["address"][field].as_str()?.parse().ok();
+        Stands {
+            private: settings["security-level"]["private"] == true,
+            port: number(&settings["wireguard"]["listen-port"]["port"]),
+            address: address("address").zip(address("mask")),
+            mtu: number(&settings["ip"]["mtu"]),
+            key: false,
+            asc: read::asc(settings.pointer("/wireguard/asc")).ok(),
+        }
+    }
+
     /// Роутер, который совпадает с записью.
     pub fn of(s: &Server) -> Stands {
         let asc = read::asc(asc::body(&s.asc).as_ref()).ok();

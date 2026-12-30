@@ -13,7 +13,9 @@ use serde::Serialize;
 
 use crate::api::server_id;
 use crate::api::view::{Listed, ServerRow, ServerView};
-use crate::ops::{St, create, delete, edit, toggle};
+use crate::ops::{St, apply, create, delete, edit, toggle};
+use crate::ops::apply::Applied;
+use crate::ops::peernets::settings_of;
 use crate::owned::prove;
 use crate::{acl, endpoint, live};
 
@@ -60,7 +62,7 @@ pub async fn one(State(st): State<St>, Path(id): Path<String>, RawQuery(query): 
     let seen = live::read(&st, &server.id, live::unix_now(), None).await;
     let mut view = ServerView::new(&st, &data, &list, server, endpoint, seen);
     if let Some(own) = list.as_ref().ok().and_then(|list| prove(list, &data, &server.id)) {
-        let settings = st.core.ndms_rci(&format!("show/rc/interface/{}", own.id())).await.ok();
+        let settings = settings_of(&st.core, &own).await.ok();
         view.foreign_acl = settings.map(|s| acl::foreign(&own, &s));
     }
     Ok(Json(view))
@@ -82,6 +84,10 @@ pub async fn edit(State(st): State<St>, Path(id): Path<String>, body: Result<Byt
     let (id, wanted) = (server_id(&id)?, body::secret(body)?);
     st.alone(edit::edit(st.clone(), id, wanted)).await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn apply(State(st): State<St>, Path(id): Path<String>) -> Result<Json<Applied>, Fail> {
+    st.alone(apply::apply(st.clone(), server_id(&id)?)).await.map(Json)
 }
 
 pub async fn delete(State(st): State<St>, Path(id): Path<String>) -> Result<StatusCode, Fail> {

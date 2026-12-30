@@ -48,7 +48,8 @@ impl Broken {
     }
 }
 
-/// Клиент, чьё место на роутере правится. `list` — свежий список интерфейсов: из него подсети сегментов (B24). `peer` — каким он там стоит: имя из него несёт каждая команда (B18).
+/// Клиент, чьё место на роутере правится. `peer` — каким он там стоит: имя из него несёт каждая команда (B18).
+/// `list` — свежий список интерфейсов: из него подсети сегментов (B24).
 pub struct Client<'a> {
     pub core: &'a Core,
     pub own: &'a OwnedIface,
@@ -59,13 +60,16 @@ pub struct Client<'a> {
     pub doubt: bool,
 }
 
+/// Маршруты через интерфейс с комментариями.
+pub type Routes = BTreeMap<Net, String>;
+
 /// Что стоит у клиента на роутере.
 #[derive(Clone)]
 pub struct Stood {
     /// IPv4-сети пира, кроме `0.0.0.0/0`: адрес клиента и сети за ним. Прочего модуль не ставит и не трогает.
     allow: BTreeSet<Net>,
     /// Все маршруты через интерфейс с комментариями; `None` — правка маршрутов не касается.
-    routes: Option<BTreeMap<Net, String>>,
+    routes: Option<Routes>,
     /// Набор доступа: сравнивает его со стоящим ядро, поэтому «было» — по записи. `None` — неизвестно или
     /// правка его не касается.
     acl: Option<AclSet>,
@@ -149,15 +153,7 @@ impl Client<'_> {
     async fn stood(&self, routes: bool) -> Result<Stood, Fail> {
         let peer = peer_on(self.core, self.own, &self.peer.public_key).await?;
         let peer = peer.ok_or_else(|| Fail::module(409, "awgserver.peer_not_on_router", "клиента на роутере нет: удалите его и добавьте заново"))?;
-        let mut allow = BTreeSet::new();
-        let nets = if peer["allow-ips"].is_null() { &[] } else { configured(&peer["allow-ips"]) };
-        for net in nets {
-            let (address, mask) = (net["address"].as_str().unwrap_or_default(), net["mask"].as_str().unwrap_or_default());
-            // Маска — точками, у IPv6 — длиной префикса.
-            let net = Net::with_mask(address, mask).or_else(|| Net::parse(&format!("{address}/{mask}")));
-            allow.insert(net.ok_or_else(unreadable)?);
-        }
-        allow.retain(|n| n.address.is_ipv4() && n.prefix > 0);
+        let allow = allow_ips(&peer)?;
         let routes = if routes { Some(routes_via(self.core, self.own).await?) } else { None };
         Ok(Stood { allow, routes, acl: None })
     }
@@ -180,7 +176,7 @@ impl Client<'_> {
         let mut after = before.clone();
         let host = |a: Ipv4Addr| Net::host(a.into());
         if let Some(nets) = nets {
-            after.allow = nets.iter().copied().chain([host(address)]).collect();
+            after.allow = allowed(address, nets);
         } else if address != self.peer.address {
             after.allow.remove(&host(self.peer.address));
             after.allow.insert(host(address));
@@ -197,17 +193,11 @@ impl Client<'_> {
     /// Разница в порядке B39: allow-ips → маршруты → набор доступа; в каждом сначала новое. Чужой маршрут (без метки модуля) не
     /// снимается и не переписывается: повтор заменил бы его комментарий.
     fn steps(&self, from: &Stood, to: &Stood) -> Vec<Step> {
-        let key = &self.peer.public_key;
-        let new: Vec<_> = to.allow.difference(&from.allow).map(|n| forms::pair(*n)).collect();
-        let new = (!new.is_empty()).then(|| peer_nets(key, &new, None));
-        let gone = from.allow.difference(&to.allow).map(|n| peer_allow_no(key, &forms::pair(*n)));
-        let allow = new.into_iter().chain(gone).map(|p| forms::peer(self.own, with_comment(p, Some(&self.peer.name)))).collect();
-        let (mut set, mut unset) = (Vec::new(), Vec::new());
-        if let (Some(from), Some(to)) = (&from.routes, &to.routes) {
-            let free = |net: &Net, comment: &String| from.get(net).is_none_or(|stands| stands != comment && ours(stands));
-            set.extend(to.iter().filter(|(n, c)| ours(c) && free(n, c)).map(|(n, c)| route_add(self.own.id(), *n, c, false)));
-            unset.extend(from.iter().filter(|(n, c)| ours(c) && !to.contains_key(n)).map(|(n, _)| *n));
-        }
+        let allow = readdress(self.own, self.peer, &from.allow, &to.allow);
+        let (set, unset) = match (&from.routes, &to.routes) {
+            (Some(from), Some(to)) => reroute(self.own, from, to),
+            _ => Default::default(),
+        };
         let mut all = vec![
             Step::Cmds { name: "allow-ips", cmds: allow, tolerate: &[] },
             Step::Cmds { name: "routes", cmds: set, tolerate: &[] },
@@ -219,21 +209,66 @@ impl Client<'_> {
     }
 }
 
+/// Что стоит у пира в `allow-ips`, кроме IPv6 и `0.0.0.0/0` ([`Stood::allow`]).
+pub fn allow_ips(peer: &Value) -> Result<BTreeSet<Net>, Fail> {
+    let mut allow = BTreeSet::new();
+    let nets = if peer["allow-ips"].is_null() { &[] } else { configured(&peer["allow-ips"]) };
+    for net in nets {
+        let (address, mask) = (net["address"].as_str().unwrap_or_default(), net["mask"].as_str().unwrap_or_default());
+        // Маска — точками, у IPv6 — длиной префикса.
+        let net = Net::with_mask(address, mask).or_else(|| Net::parse(&format!("{address}/{mask}")));
+        allow.insert(net.ok_or_else(unreadable)?);
+    }
+    allow.retain(|n| n.address.is_ipv4() && n.prefix > 0);
+    Ok(allow)
+}
+
+/// `allow-ips` клиента (B42): его адрес и сети за ним.
+pub fn allowed(address: Ipv4Addr, nets: &[Net]) -> BTreeSet<Net> {
+    nets.iter().copied().chain([Net::host(address.into())]).collect()
+}
+
+/// Разница `allow-ips`: сначала новое.
+pub fn readdress(own: &OwnedIface, peer: &Peer, from: &BTreeSet<Net>, to: &BTreeSet<Net>) -> Vec<Value> {
+    let key = &peer.public_key;
+    let new: Vec<_> = to.difference(from).map(|n| forms::pair(*n)).collect();
+    let new = (!new.is_empty()).then(|| peer_nets(key, &new, None));
+    let gone = from.difference(to).map(|n| peer_allow_no(key, &forms::pair(*n)));
+    new.into_iter().chain(gone).map(|p| forms::peer(own, with_comment(p, Some(&peer.name)))).collect()
+}
+
+/// Разница маршрутов: что поставить и что снять. Чужих нет ни там, ни там.
+pub fn reroute(own: &OwnedIface, from: &Routes, to: &Routes) -> (Vec<Value>, Vec<Net>) {
+    let free = |net: &Net, comment: &String| from.get(net).is_none_or(|stands| stands != comment && ours(stands));
+    let set = to.iter().filter(|(n, c)| ours(c) && free(n, c)).map(|(n, c)| route_add(own.id(), *n, c, false));
+    let unset = from.iter().filter(|(n, c)| ours(c) && !to.contains_key(n)).map(|(n, _)| *n);
+    (set.collect(), unset.collect())
+}
+
 fn unreadable() -> Fail {
     at("read", Fail::common(Code::Unavailable, "настройки интерфейса роутера не разобраны"))
 }
 
-/// Пир в настройках интерфейса. Незнакомая форма — отказ, а не «пира нет».
-pub async fn peer_on(core: &Core, own: &OwnedIface, key: &str) -> Result<Option<Value>, Fail> {
-    let settings = core.ndms_rci(&format!("show/rc/interface/{}", own.id())).await.map_err(|e| at("read", e))?;
+/// Настройки своего интерфейса.
+pub async fn settings_of(core: &Core, own: &OwnedIface) -> Result<Value, Fail> {
+    core.ndms_rci(&format!("show/rc/interface/{}", own.id())).await.map_err(|e| at("read", e))
+}
+
+/// Пиры в настройках интерфейса. Незнакомая форма — отказ, а не «пиров нет».
+pub fn peers_in(settings: &Value) -> Result<&[Value], Fail> {
     let settings = settings.as_object().ok_or_else(unreadable)?;
-    let Some(peers) = settings.get("wireguard").and_then(|w| w.get("peer")).filter(|p| !p.is_null()) else { return Ok(None) };
-    let peers = peers.as_array().filter(|list| list.iter().all(|p| p["key"].is_string())).ok_or_else(unreadable)?;
-    Ok(peers.iter().find(|p| p["key"] == key).cloned())
+    let Some(peers) = settings.get("wireguard").and_then(|w| w.get("peer")).filter(|p| !p.is_null()) else { return Ok(&[]) };
+    let peers = peers.as_array().filter(|list| list.iter().all(|p| p["key"].is_string()));
+    peers.map(Vec::as_slice).ok_or_else(unreadable)
+}
+
+pub async fn peer_on(core: &Core, own: &OwnedIface, key: &str) -> Result<Option<Value>, Fail> {
+    let settings = settings_of(core, own).await?;
+    Ok(peers_in(&settings)?.iter().find(|p| p["key"] == key).cloned())
 }
 
 /// Статические маршруты через интерфейс.
-async fn routes_via(core: &Core, own: &OwnedIface) -> Result<BTreeMap<Net, String>, Fail> {
+pub async fn routes_via(core: &Core, own: &OwnedIface) -> Result<Routes, Fail> {
     let routes = core.ndms_rci("ip/route").await.map_err(|e| at("read", e))?;
     let mut all = BTreeMap::new();
     for route in configured(&routes) {

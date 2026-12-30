@@ -14,6 +14,8 @@ use crate::owned::{OwnedIface, server_of};
 pub struct Shift {
     pub set: Vec<Value>,
     pub unset: Vec<Value>,
+    /// В `set` есть `ip nat`.
+    pub full: bool,
     /// Выходы, на которые static NAT поставил модуль, после перехода (`owned.staticNat`).
     pub exits: Vec<String>,
 }
@@ -34,10 +36,11 @@ pub fn shift(own: &OwnedIface, mode: Nat, list: &[IfaceOut], stands: &Egress, pl
     kept.extend(new.iter().map(|to| (**to).to_owned()));
 
     let mut set: Vec<_> = new.iter().map(|to| forms::static_nat(own, to)).collect();
-    set.extend((mode == Nat::Full && !stands.nat).then(|| forms::nat(own)));
+    let full = mode == Nat::Full && !stands.nat;
+    set.extend(full.then(|| forms::nat(own)));
     let mut unset: Vec<_> = gone.iter().map(|to| forms::no_static_nat(own, to)).collect();
     unset.extend((mode != Nat::Full && stands.nat).then(|| forms::no_nat(own)));
-    Shift { set, unset, exits: kept }
+    Shift { set, unset, full, exits: kept }
 }
 
 /// Режиму «только интернет» нужен выход: без него `no ip nat` отрезал бы клиентов.

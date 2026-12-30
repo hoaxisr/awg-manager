@@ -17,6 +17,7 @@ use crate::data::{Data, Mode, Nat, Owned, Server};
 use crate::forms::Stands;
 use crate::occupied::{self, Editing};
 use crate::ops::discard::{discard, uncertain};
+use crate::ops::peernets::settings_of;
 use crate::ops::{St, at, no_random, without_secrets, write};
 use crate::owned::{OwnedIface, labeled, orphans};
 use crate::{ascgen, check, forms, keys};
@@ -112,6 +113,9 @@ pub async fn create(st: St, new: NewServer) -> Result<OwnId, Fail> {
     Ok(id)
 }
 
+/// Приписка к созданию без ответа: интерфейса без метки модуль не найдёт.
+pub const MAYBE_LEFT: &str = ". Интерфейс мог остаться: проверьте список WireGuard в веб-интерфейсе Keenetic";
+
 /// Ядро не ответило номером интерфейса. С нашей меткой он мог остаться — снимаем; без метки снять нельзя,
 /// скажем человеку.
 async fn not_made(core: &Core, id: &OwnId, refusal: CoreError) -> Fail {
@@ -124,7 +128,7 @@ async fn not_made(core: &Core, id: &OwnId, refusal: CoreError) -> Fail {
         }
     }
     if maybe && left.is_empty() {
-        fail.1.message += ". Интерфейс мог остаться: проверьте список WireGuard в веб-интерфейсе Keenetic";
+        fail.1.message += MAYBE_LEFT;
     }
     fail
 }
@@ -151,7 +155,7 @@ async fn configure(core: &Core, own: &OwnedIface, s: &Server) -> Result<(), Fail
 /// настоящим. `hint` — совет к отказу.
 pub async fn asc_applied(core: &Core, own: &OwnedIface, s: &Server, hint: &str) -> Result<(), Fail> {
     let not = |why: &str| at("asc", Fail::module(502, "awgserver.asc_not_applied", format!("роутер не применил параметры AmneziaWG: {why}")));
-    let settings = core.ndms_rci(&format!("show/rc/interface/{}", own.id())).await.map_err(|e| not(&e.to_string()))?;
+    let settings = settings_of(core, own).await.map_err(|e| not(&e.1.message))?;
     let stands = read::asc(settings.pointer("/wireguard/asc")).map_err(|e| not(&format!("{e}{hint}")))?;
     if Some(stands) == Stands::of(s).asc { Ok(()) } else { Err(not(&format!("в настройках стоят другие{hint}"))) }
 }

@@ -132,7 +132,7 @@ async fn tell(st: &St, data: &Data, old: &Server, new: &Server, trail: &mut Trai
         trail.note(ACL, core.set_acl(own.id(), &set).await)?;
     }
     trail.nat(core, &shift).await?;
-    trail.write(core, "policy", policy.into_iter().collect()).await?;
+    trail.policy(core, policy).await?;
     if old.name != new.name {
         trail.note("name", core.ndms_describe_iface(own.id(), &new.name).await)?;
     }
