@@ -163,9 +163,11 @@ name = "awgm-mod-awgserver"
 version = "3.0.0"
 dependencies = [
  "awgm-devkit",
+ "awgm-net",
  "awgm-proto",
  "awgm-store",
  "axum",
+ "futures-util",
  "serde",
  "serde_json",
  "tokio",

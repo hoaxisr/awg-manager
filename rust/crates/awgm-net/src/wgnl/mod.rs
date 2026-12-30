@@ -57,6 +57,9 @@ pub enum WgError {
     Malformed(&'static str),
 }
 
+/// Рукопожатие моложе — пир на связи: WireGuard обновляет его не реже раза в ~2 минуты трафика.
+pub const HANDSHAKE_FRESH: std::time::Duration = std::time::Duration::from_secs(180);
+
 /// Блокирующий: зовётся из `spawn_blocking`.
 pub trait WgRead: Send + Sync {
     fn peers(&self, family: Family, dev: &str) -> Result<Vec<PeerStat>, WgError>;
@@ -87,19 +90,37 @@ pub fn iface_bytes(sysfs: &Path, dev: &str) -> Option<(u64, u64)> {
 /// Пиры по имени устройства; устройства нет в таблице — `NoDevice`. Семейство не различается.
 #[cfg(any(test, feature = "testkit"))]
 #[derive(Default)]
-pub struct FakeWg(std::sync::Mutex<std::collections::HashMap<String, Vec<PeerStat>>>);
+pub struct FakeWg {
+    devs: std::sync::Mutex<std::collections::HashMap<String, Vec<PeerStat>>>,
+    reads: std::sync::atomic::AtomicUsize,
+    broken: std::sync::atomic::AtomicBool,
+}
 
 #[cfg(any(test, feature = "testkit"))]
 impl FakeWg {
     pub fn set(&self, dev: &str, peers: Vec<PeerStat>) {
-        self.0.lock().unwrap().insert(dev.to_owned(), peers);
+        self.devs.lock().unwrap().insert(dev.to_owned(), peers);
+    }
+
+    /// Сколько раз читали.
+    pub fn reads(&self) -> usize {
+        self.reads.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Чтения отказывают, пока `true`.
+    pub fn broken(&self, broken: bool) {
+        self.broken.store(broken, std::sync::atomic::Ordering::SeqCst);
     }
 }
 
 #[cfg(any(test, feature = "testkit"))]
 impl WgRead for FakeWg {
     fn peers(&self, _family: Family, dev: &str) -> Result<Vec<PeerStat>, WgError> {
-        self.0.lock().unwrap().get(dev).cloned().ok_or(WgError::NoDevice)
+        self.reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        if self.broken.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(WgError::Malformed("сломан"));
+        }
+        self.devs.lock().unwrap().get(dev).cloned().ok_or(WgError::NoDevice)
     }
 }
 

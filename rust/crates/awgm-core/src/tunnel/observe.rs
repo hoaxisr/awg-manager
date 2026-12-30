@@ -4,6 +4,7 @@
 
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
+#[cfg(test)]
 use std::time::Duration;
 
 use tokio::time::Instant;
@@ -17,7 +18,7 @@ use crate::sys::netdev::{self, DevKind};
 use awgm_net::wgnl::{self, Family};
 
 /// kernel: рукопожатие моложе — `Running`, иначе `Starting`.
-pub const HANDSHAKE_FRESH: Duration = Duration::from_secs(180);
+pub use awgm_net::wgnl::HANDSHAKE_FRESH;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum State {

@@ -4,8 +4,9 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use awgm_devkit::rig::{Rig, Running};
+use awgm_devkit::rig::{Rig, Running, Stop, Vars};
 use awgm_devkit::within;
+use awgm_net::wgnl::FakeWg;
 use awgm_proto::ndms::IfaceOut;
 use awgm_proto::testkit::Recorded;
 use serde_json::{Value, json};
@@ -18,8 +19,20 @@ use crate::owned::server_of;
 pub const PEERS: &str = "/api/m/awgserver/servers/s-0a1b2c3d/peers";
 pub const ONE: &str = "/api/m/awgserver/servers/s-0a1b2c3d/peers/p-1";
 
+/// [`run`] для проверок каркаса: клиентов читать неоткуда.
+pub async fn bare(get: Vars, stop: Stop) -> u8 {
+    run(get, stop, Arc::new(FakeWg::default())).await
+}
+
+/// Клиент «Ноутбук» в ответе роутера.
+pub fn laptop(key: &str, address: &str) -> Value {
+    json!({"key": key, "allow-ips": [{"address": address, "mask": "255.255.255.255"}], "comment": "Ноутбук"})
+}
+
 pub struct Keenetic {
     pub rig: Rig,
+    /// Чтения netlink.
+    pub wg: Arc<FakeWg>,
     stand: Arc<Mutex<Stand>>,
 }
 
@@ -59,7 +72,7 @@ impl Keenetic {
             stale: None,
             refuse: Vec::new(),
         }));
-        let h = Keenetic { rig, stand };
+        let h = Keenetic { rig, wg: Arc::default(), stand };
         h.answers();
         h
     }
@@ -75,8 +88,7 @@ impl Keenetic {
     pub async fn with_peers(name: &str) -> Keenetic {
         let h = Keenetic::two(name).await;
         for (id, address) in [("Wireguard2", "10.8.0.2"), ("Wireguard3", "10.9.0.2")] {
-            let peer = json!({"key": "PEER-PUBLIC", "allow-ips": [{"address": address, "mask": "255.255.255.255"}], "comment": "Ноутбук"});
-            h.stand().peers.insert(id.into(), vec![peer]);
+            h.stand().peers.insert(id.into(), vec![laptop("PEER-PUBLIC", address)]);
         }
         h
     }
@@ -96,7 +108,8 @@ impl Keenetic {
     /// Модуль после `ready` и первой уборки сирот: её запросы не перемешаны с запросами теста.
     pub async fn started(&self) -> Running {
         let mut sweep = self.rig.hits("GET", "/ndms/interfaces");
-        let m = self.rig.started(run).await;
+        let wg = self.wg.clone();
+        let m = self.rig.started(|get, stop| run(get, stop, wg)).await;
         within("уборка сирот", sweep.recv()).await.unwrap();
         self.idle().await;
         m

@@ -25,7 +25,7 @@ use crate::ops::peernets::{Broken, Client, Stood, label, peer_on, unroute};
 use crate::ops::{St, at, no_random, proved, without_secrets};
 use crate::owned::{OwnedIface, prove};
 use crate::subnet::{cidr, free_address, free_of, is_host, server_net};
-use crate::{check, forms, keys, peernets};
+use crate::{check, forms, keys, live, peernets};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -229,6 +229,10 @@ pub async fn edit(st: St, id: OwnId, pid: String, patch: Patch) -> Result<(), Fa
         let told = command.is_some();
         let rest = async {
             if let (Some(own), Some(command)) = (&own, command) {
+                // Выключение и включение пира обнуляют его счётчик (B30).
+                if patch.enabled.is_some() {
+                    live::read(&st, &id, live::unix_now(), None).await;
+                }
                 let sent = st.core.ndms_write(&WriteReq { cmds: vec![forms::peer(own, command)], tolerate: Vec::new() }).await;
                 sent.map_err(|e| Broken { unsure: reached(&e), fail: at("peer", e) })?;
             }

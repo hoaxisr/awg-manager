@@ -222,7 +222,8 @@ fn delete_b5_a_broken_connection_may_have_reached_the_router() {
 async fn delete_b25_forgets_the_mark() {
     let h = Keenetic::new("mark", vec![ours("Wireguard2", "Дом", "s-0a1b2c3d", "10.8.0.1")]).await;
     let core = Core::new(h.rig.env[awgm_proto::env::CORE_SOCK].clone().into(), "awgserver".parse().unwrap());
-    let st = St::new(core, awgm_store::in_memory(data()), Default::default());
+    let live = crate::live::Live::new(std::sync::Arc::new(awgm_net::wgnl::FakeWg::default()));
+    let st = St::new(core, awgm_store::in_memory(data()), Default::default(), live, tokio::sync::watch::channel(()).1);
     let id: OwnId = "s-0a1b2c3d".parse().unwrap();
     h.stand().refuse = vec![("DELETE", 502)];
     assert!(delete(st.clone(), id.clone()).await.is_err());
