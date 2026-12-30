@@ -9,6 +9,7 @@ use awgm_proto::tunnel::{AwgParams, TunnelLink};
 use serde::Serialize;
 
 use crate::data::{Data, Mode, Nat, Peer, Server};
+use crate::live::{Stat, Stats};
 use crate::observe::{Status, status};
 use crate::ops::St;
 
@@ -25,6 +26,9 @@ pub struct ServerRow {
     address: Ipv4Addr,
     prefix: u8,
     peers: usize,
+    /// Клиентов на связи; нет — прочитать не удалось.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    online: Option<usize>,
     #[serde(flatten)]
     status: Status,
     /// Как в [`ServerView::endpoint`].
@@ -84,10 +88,13 @@ struct PeerView {
     dns: Vec<String>,
     allowed_ips: Vec<String>,
     remote_subnets: Vec<String>,
+    /// Связь и трафик (B29, B30); нет — прочитать не удалось.
+    #[serde(flatten)]
+    live: Option<Stat>,
 }
 
 impl ServerRow {
-    pub fn new(st: &St, data: &Data, list: &Listed, s: &Server, endpoint: Option<String>) -> ServerRow {
+    pub fn new(st: &St, data: &Data, list: &Listed, s: &Server, endpoint: Option<String>, live: Option<&Stats>) -> ServerRow {
         ServerRow {
             id: s.id.clone(),
             name: s.name.clone(),
@@ -96,6 +103,7 @@ impl ServerRow {
             address: s.address,
             prefix: s.prefix,
             peers: s.peers.len(),
+            online: live.map(|l| l.values().filter(|p| p.online).count()),
             status: status(list, data, &s.id, st.is_mismatched(&s.id)),
             endpoint,
         }
@@ -103,7 +111,7 @@ impl ServerRow {
 }
 
 impl ServerView {
-    pub fn new(st: &St, data: &Data, list: &Listed, s: &Server, endpoint: Option<String>) -> ServerView {
+    pub fn new(st: &St, data: &Data, list: &Listed, s: &Server, endpoint: Option<String>, mut live: Option<Stats>) -> ServerView {
         ServerView {
             id: s.id.clone(),
             name: s.name.clone(),
@@ -122,13 +130,13 @@ impl ServerView {
             link: data.owned.get(&s.id).map(|o| o.link.clone()),
             status: status(list, data, &s.id, st.is_mismatched(&s.id)),
             endpoint,
-            peers: s.peers.iter().map(PeerView::new).collect(),
+            peers: s.peers.iter().map(|p| PeerView::new(p, live.as_mut().and_then(|l| l.remove(&p.id)))).collect(),
         }
     }
 }
 
 impl PeerView {
-    fn new(p: &Peer) -> PeerView {
+    fn new(p: &Peer, live: Option<Stat>) -> PeerView {
         PeerView {
             id: p.id.clone(),
             name: p.name.clone(),
@@ -139,6 +147,7 @@ impl PeerView {
             dns: p.dns.clone(),
             allowed_ips: p.allowed_ips.clone(),
             remote_subnets: p.remote_subnets.clone(),
+            live,
         }
     }
 }

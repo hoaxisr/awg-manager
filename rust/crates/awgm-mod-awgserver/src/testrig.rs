@@ -4,8 +4,9 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use awgm_devkit::rig::{Rig, Running};
+use awgm_devkit::rig::{Rig, Running, Stop, Vars};
 use awgm_devkit::within;
+use awgm_net::wgnl::FakeWg;
 use awgm_proto::ndms::IfaceOut;
 use awgm_proto::testkit::Recorded;
 use serde_json::{Value, json};
@@ -14,8 +15,15 @@ use crate::fixtures::{iface, ours, owned, second, server};
 use crate::module::{NAME, run};
 use crate::owned::server_of;
 
+/// [`run`] для проверок каркаса: клиентов читать неоткуда.
+pub async fn bare(get: Vars, stop: Stop) -> u8 {
+    run(get, stop, Arc::new(FakeWg::default())).await
+}
+
 pub struct Keenetic {
     pub rig: Rig,
+    /// Чтения netlink.
+    pub wg: Arc<FakeWg>,
     stand: Arc<Mutex<Stand>>,
 }
 
@@ -54,7 +62,7 @@ impl Keenetic {
             stale: None,
             refuse: Vec::new(),
         }));
-        let h = Keenetic { rig, stand };
+        let h = Keenetic { rig, wg: Arc::default(), stand };
         h.answers();
         h
     }
@@ -81,7 +89,8 @@ impl Keenetic {
     /// Модуль после `ready` и первой уборки сирот: её запросы не перемешаны с запросами теста.
     pub async fn started(&self) -> Running {
         let mut sweep = self.rig.hits("GET", "/ndms/interfaces");
-        let m = self.rig.started(run).await;
+        let wg = self.wg.clone();
+        let m = self.rig.started(|get, stop| run(get, stop, wg)).await;
         within("уборка сирот", sweep.recv()).await.unwrap();
         self.idle().await;
         m

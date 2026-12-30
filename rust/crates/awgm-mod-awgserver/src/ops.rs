@@ -16,8 +16,10 @@ use awgm_proto::ndms::WriteReq;
 use awgm_proto::whole::whole;
 use awgm_store::{StoreHandle, UpdateError};
 use serde_json::{Map, Value};
+use tokio::sync::watch;
 
 use crate::data::Data;
+use crate::live::Live;
 use crate::owned::orphans;
 
 pub mod create;
@@ -39,11 +41,15 @@ pub struct St {
     turn: Arc<tokio::sync::Mutex<()>>,
     /// Серверы, у которых правка прошла частично (B25). Живёт до удаления сервера или перезапуска модуля.
     mismatched: Arc<Mutex<BTreeSet<OwnId>>>,
+    /// Чтение клиентов и накопленный трафик (B29, B30).
+    pub live: Arc<Live>,
+    /// Закрыт — модуль останавливается.
+    pub down: watch::Receiver<()>,
 }
 
 impl St {
-    pub fn new(core: Core, store: StoreHandle<Data>, turn: Arc<tokio::sync::Mutex<()>>) -> St {
-        St { store, core, turn, mismatched: Arc::default() }
+    pub fn new(core: Core, store: StoreHandle<Data>, turn: Arc<tokio::sync::Mutex<()>>, live: Live, down: watch::Receiver<()>) -> St {
+        St { store, core, turn, mismatched: Arc::default(), live: Arc::new(live), down }
     }
 
     /// Правка в свою очередь.

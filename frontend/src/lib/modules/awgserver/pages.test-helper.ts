@@ -2,6 +2,22 @@
 import { vi } from 'vitest';
 import type { PeerView, ServerRow, ServerView } from './types';
 
+/** Потоки модуля: `jsdom` своего `EventSource` не имеет. */
+export class Source extends EventTarget {
+	static open: Source[] = [];
+	onerror: (() => void) | null = null;
+	constructor(readonly url: string) {
+		super();
+		Source.open.push(this);
+	}
+	close() {
+		Source.open = Source.open.filter((s) => s !== this);
+	}
+	send(name: string, data: unknown) {
+		this.dispatchEvent(new MessageEvent(name, { data: JSON.stringify(data) }));
+	}
+}
+
 export const row = (over: Partial<ServerRow> = {}): ServerRow => ({
 	id: 's-1',
 	name: 'Дом',
@@ -48,6 +64,8 @@ export const view = (over: Partial<ServerView> = {}): ServerView => ({
 export function router(gets: Record<string, unknown>) {
 	const sent: [string, string, unknown][] = [];
 	const asked: string[] = [];
+	Source.open = [];
+	vi.stubGlobal('EventSource', Source);
 	vi.stubGlobal(
 		'fetch',
 		vi.fn(async (url: string, init: RequestInit = {}) => {

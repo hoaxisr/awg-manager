@@ -13,9 +13,8 @@ use serde::Serialize;
 
 use crate::api::server_id;
 use crate::api::view::{Listed, ServerRow, ServerView};
-use crate::data::Server;
-use crate::endpoint;
 use crate::ops::{St, create, delete, toggle};
+use crate::{endpoint, live};
 
 /// Интерфейсы для состояний; `?fresh=true` — человек открыл страницу, список читается с роутера заново. Не
 /// прочитан — записи всё равно отдаются (B25).
@@ -32,11 +31,15 @@ pub async fn list(State(st): State<St>, RawQuery(query): RawQuery) -> Json<Vec<S
         false => None,
     };
     let data = st.store.get();
-    let row = |s: &Server| {
+    // По одному чтению на сервер: «на связи N из M» (B44).
+    let now = live::unix_now();
+    let mut rows = Vec::new();
+    for s in &data.servers {
+        let seen = live::read(&st, &s.id, now, None).await;
         let host = s.endpoint_host.as_deref().or(found.as_deref());
-        ServerRow::new(&st, &data, &list, s, host.map(|h| endpoint::with_port(h, s.port)))
-    };
-    Json(data.servers.iter().map(row).collect())
+        rows.push(ServerRow::new(&st, &data, &list, s, host.map(|h| endpoint::with_port(h, s.port)), seen.as_ref()));
+    }
+    Json(rows)
 }
 
 /// Адрес для клиентов (B21) без порта; нет — не определился. Список не прочитан — новых чтений не ждём.
@@ -53,7 +56,8 @@ pub async fn one(State(st): State<St>, Path(id): Path<String>, RawQuery(query): 
     let list = listed(&st, query.as_deref()).await;
     let host = host(&st, &list, server.endpoint_host.as_deref()).await;
     let endpoint = host.map(|h| endpoint::with_port(&h, server.port));
-    Ok(Json(ServerView::new(&st, &data, &list, server, endpoint)))
+    let seen = live::read(&st, &server.id, live::unix_now(), None).await;
+    Ok(Json(ServerView::new(&st, &data, &list, server, endpoint, seen)))
 }
 
 #[derive(Serialize)]

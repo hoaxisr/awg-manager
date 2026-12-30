@@ -10,6 +10,7 @@ mod endpoint;
 mod fixtures;
 mod forms;
 mod keys;
+mod live;
 mod module;
 mod observe;
 mod occupied;
@@ -20,8 +21,10 @@ mod presets;
 mod subnet;
 #[cfg(test)]
 mod testrig;
+mod traffic;
 mod uninstall;
 
 fn main() {
-    awgm_proto::start::main(uninstall::run(), module::run)
+    let wg = std::sync::Arc::new(awgm_net::wgnl::Netlink);
+    awgm_proto::start::main(uninstall::run(), |get, stop| module::run(get, stop, wg))
 }

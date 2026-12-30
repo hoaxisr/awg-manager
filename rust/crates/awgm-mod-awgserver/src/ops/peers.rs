@@ -22,7 +22,7 @@ use crate::ops::discard::reached;
 use crate::ops::{St, at, no_random, on_router, without_secrets};
 use crate::owned::{OwnedIface, prove};
 use crate::subnet::{cidr, free_address, is_host, server_net};
-use crate::{check, forms, keys};
+use crate::{check, forms, keys, live};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -193,6 +193,10 @@ pub async fn edit(st: St, id: OwnId, pid: String, patch: Patch) -> Result<(), Fa
             return Err(Fail::module(409, "awgserver.peer_not_on_router", "клиента на роутере нет: удалите его и добавьте заново"));
         }
         let cmds = cmds.into_iter().map(|p| forms::peer(&own, p)).collect();
+        // Выключение и включение пира обнуляют его счётчик (B30).
+        if patch.enabled.is_some() {
+            live::read(&st, &id, live::unix_now(), None).await;
+        }
         if let Err(e) = st.core.ndms_write(&WriteReq { cmds, tolerate: Vec::new() }).await {
             if reached(&e) {
                 st.mismatch(&id).await;
