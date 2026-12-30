@@ -24,7 +24,8 @@ use crate::ops::discard::reached;
 use crate::ops::peernets::{ACL, Broken, Client, Stood, label, peer_on, unroute};
 use crate::ops::{St, at, no_random, proved, without_secrets};
 use crate::owned::{OwnedIface, prove};
-use crate::subnet::{cidr, free_address, free_of, is_host, server_net};
+use crate::presets::allowed;
+use crate::subnet::{free_address, free_of, is_host, server_net};
 use crate::{acl, check, forms, keys, live, peernets};
 
 #[derive(Deserialize)]
@@ -72,13 +73,7 @@ fn name(text: &str) -> Result<String, Fail> {
     Ok(name.to_owned())
 }
 
-/// `AllowedIPs` клиента уходят в `.conf` дословно: только сети, в каноническом виде.
-fn allowed(list: &[String]) -> Result<Vec<String>, Fail> {
-    let one = |text: &str| cidr(text).map(|n| n.to_string()).ok_or_else(|| bad(format!("AllowedIPs — сети вида 0.0.0.0/0: {text:?}")));
-    list.iter().map(|t| t.trim()).filter(|t| !t.is_empty()).map(one).collect()
-}
-
-/// I1–I5 тоже уходят в `.conf` дословно: без переводов строк, с верными тегами и не длиннее предела (B22).
+/// I1–I5 уходят в `.conf` дословно: без переводов строк, с верными тегами и не длиннее предела (B22).
 fn signature(s: Signature) -> Result<Signature, Fail> {
     if [&s.i1, &s.i2, &s.i3, &s.i4, &s.i5].iter().any(|i| i.chars().any(char::is_control)) {
         return Err(bad("сигнатура: управляющие символы запрещены"));

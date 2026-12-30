@@ -62,7 +62,7 @@ pub async fn conf(State(st): State<St>, Path((id, pid)): Path<(String, String)>)
 }
 
 /// LAN-адрес роутера: `Bridge0` (домашняя сеть), иначе первый мост с адресом.
-fn lan(list: &[IfaceOut]) -> Option<std::net::Ipv4Addr> {
+pub fn lan(list: &[IfaceOut]) -> Option<std::net::Ipv4Addr> {
     let bridge = |i: &&IfaceOut| i.r#type == "Bridge" && i.address.parse::<std::net::Ipv4Addr>().is_ok();
     let home = list.iter().filter(bridge).find(|i| i.id == "Bridge0").or_else(|| list.iter().find(bridge));
     home?.address.parse().ok()

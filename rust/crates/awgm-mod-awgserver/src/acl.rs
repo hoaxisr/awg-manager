@@ -25,11 +25,16 @@ pub fn missing<'a>(s: &'a Server, list: &[IfaceOut]) -> Vec<&'a str> {
     s.lan_segments.iter().map(String::as_str).filter(|id| found(list, id).is_none()).collect()
 }
 
+/// Подсети выбранных сегментов; пропавших нет.
+pub fn chosen(s: &Server, list: &[IfaceOut]) -> Vec<Net> {
+    s.lan_segments.iter().filter_map(|id| segment(found(list, id)?)).collect()
+}
+
 /// {подсеть сервера и сети за клиентами} × {подсети выбранных сегментов}. Сегмента на роутере нет — пар о нём нет.
 pub fn permits(s: &Server, list: &[IfaceOut]) -> Result<AclSet, Fail> {
     let nets = s.peers.iter().flat_map(|p| &p.remote_subnets).filter_map(|n| Net::parse(n));
     let from: BTreeSet<_> = nets.chain([server_net(s.address, s.prefix)]).collect();
-    let to: BTreeSet<_> = s.lan_segments.iter().filter_map(|id| segment(found(list, id)?)).collect();
+    let to: BTreeSet<_> = chosen(s, list).into_iter().collect();
     if from.len() * to.len() > ACL_MAX {
         let message = format!("правил доступа {}: сетей {}, сегментов {}; больше {ACL_MAX} роутеру не поставить", from.len() * to.len(), from.len(), to.len());
         return Err(Fail::common(Code::InvalidBody, message));

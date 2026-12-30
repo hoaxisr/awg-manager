@@ -1,5 +1,4 @@
 //! `AllowedIPs` клиента (B42): то, что он ведёт к нам. «Весь трафик» — пустой список.
-#![cfg_attr(not(test), expect(dead_code, reason = "потребитель — М4"))]
 
 use std::net::{IpAddr, Ipv4Addr};
 
