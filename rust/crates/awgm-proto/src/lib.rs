@@ -17,6 +17,7 @@ pub mod exit;
 pub mod fail;
 pub mod fetch;
 pub mod flock;
+pub mod hookfile;
 pub mod hop;
 #[cfg(feature = "start")]
 pub mod invalidate;
