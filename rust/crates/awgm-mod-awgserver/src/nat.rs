@@ -74,7 +74,7 @@ pub fn revise(own: &OwnedIface, mode: Nat, list: &[IfaceOut], stands: &Egress, p
 /// Режиму «только интернет» нужен выход: без него `no ip nat` отрезал бы клиентов.
 pub fn reachable(mode: Nat, list: &[IfaceOut]) -> Result<(), Fail> {
     if mode == Nat::InternetOnly && exits(list).is_empty() {
-        return Err(Fail::module(409, "awgserver.no_exits", "на роутере нет ни одного выхода в интернет: «только интернет» отключил бы клиентов"));
+        return Err(Fail::module(409, "awgserver.no_exits", "на роутере нет ни одного выхода в интернет: «только интернет» отключил бы клиентов").at_field("nat"));
     }
     Ok(())
 }

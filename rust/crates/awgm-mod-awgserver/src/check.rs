@@ -12,8 +12,8 @@ use crate::data::Server;
 use crate::module::NAME;
 use crate::subnet::{Occupied, free_of, is_host, server_net};
 
-fn bad(message: impl Into<String>) -> Fail {
-    Fail::common(Code::InvalidBody, message)
+fn bad(field: &str, message: impl Into<String>) -> Fail {
+    Fail::common(Code::InvalidBody, message).at_field(field)
 }
 
 /// Адрес для клиентов: IP или имя, без порта. Скобки вокруг IPv6 снимаются — их ставит `.conf`.
@@ -24,7 +24,7 @@ pub fn host(value: &str) -> Result<String, Fail> {
     if value.parse::<IpAddr>().is_ok() || is_name(value) {
         return Ok(value.to_owned());
     }
-    Err(bad(format!("адрес для клиентов — IP или доменное имя без порта: {value:?}")))
+    Err(bad("endpointHost", format!("адрес для клиентов — IP или доменное имя без порта: {value:?}")))
 }
 
 /// Адрес для клиентов в записи; пустой — не задан.
@@ -42,7 +42,7 @@ fn is_name(value: &str) -> bool {
 
 /// DNS — список IP в каноническом виде; уходит в `.conf` дословно, поэтому ничего иного.
 pub fn ips(values: &[String]) -> Result<Vec<String>, Fail> {
-    let ip = |v: &String| v.trim().parse::<IpAddr>().map(|a| a.to_string()).map_err(|_| bad(format!("DNS — IP-адреса: {v:?}")));
+    let ip = |v: &String| v.trim().parse::<IpAddr>().map(|a| a.to_string()).map_err(|_| bad("dns", format!("DNS — IP-адреса: {v:?}")));
     values.iter().filter(|v| !v.trim().is_empty()).map(ip).collect()
 }
 
@@ -50,34 +50,34 @@ pub fn ips(values: &[String]) -> Result<Vec<String>, Fail> {
 /// `occupied` — занятые сети роутера и записей без самого сервера.
 pub fn server(s: &Server, servers: &[Server], occupied: &[Occupied]) -> Result<(), Fail> {
     if s.name.trim().is_empty() {
-        return Err(bad("имя сервера не задано"));
+        return Err(bad("name", "имя сервера не задано"));
     }
-    described(&s.name, &NAME.parse().expect("имя модуля"), &s.id).map_err(bad)?;
+    described(&s.name, &NAME.parse().expect("имя модуля"), &s.id).map_err(|e| bad("name", e))?;
     if !s.address.is_private() {
-        return Err(bad(format!("адрес {} не из частных сетей 10/8, 172.16/12, 192.168/16", s.address)));
+        return Err(bad("address", format!("адрес {} не из частных сетей 10/8, 172.16/12, 192.168/16", s.address)));
     }
     if !(16..=30).contains(&s.prefix) {
-        return Err(bad(format!("префикс /{}: нужен /16…/30", s.prefix)));
+        return Err(bad("prefix", format!("префикс /{}: нужен /16…/30", s.prefix)));
     }
     let net = server_net(s.address, s.prefix);
     if !is_host(net, s.address) {
-        return Err(bad(format!("{} — не адрес хоста в {net}", s.address)));
+        return Err(bad("address", format!("{} — не адрес хоста в {net}", s.address)));
     }
-    free_of(net, occupied)?;
+    free_of(net, occupied).map_err(|e| e.at_field("address"))?;
     if s.port == 0 {
-        return Err(bad("порт: 1…65535"));
+        return Err(bad("port", "порт: 1…65535"));
     }
     if let Some(other) = servers.iter().find(|o| o.id != s.id && o.port == s.port) {
-        return Err(Fail::common(Code::Conflict, format!("порт {} занят сервером «{}»", s.port, other.name)));
+        return Err(Fail::common(Code::Conflict, format!("порт {} занят сервером «{}»", s.port, other.name)).at_field("port"));
     }
     if !(1280..=1500).contains(&s.mtu) {
-        return Err(bad(format!("MTU {}: нужно 1280…1500", s.mtu)));
+        return Err(bad("mtu", format!("MTU {}: нужно 1280…1500", s.mtu)));
     }
     if let Some(h) = &s.endpoint_host {
         host(h)?;
     }
     ips(&s.dns)?;
-    check_awg(&s.asc).map_err(bad)
+    check_awg(&s.asc).map_err(|e| bad("asc", e))
 }
 
 #[cfg(test)]

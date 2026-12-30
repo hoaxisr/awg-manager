@@ -63,7 +63,7 @@ fn exclude(base: Net, minus: &[Net], out: &mut Vec<Net>) {
 /// Свой список клиента: CIDR обоих семейств, в `.conf` уходит только разобранное. Пересечения
 /// допустимы — WireGuard берёт самый длинный префикс.
 pub fn allowed(list: &[String]) -> Result<Vec<String>, Fail> {
-    let net = |t: &str| cidr(t).map(|n| n.to_string()).ok_or_else(|| Fail::common(Code::InvalidBody, format!("AllowedIPs клиента — CIDR: {t:?}")));
+    let net = |t: &str| cidr(t).map(|n| n.to_string()).ok_or_else(|| Fail::common(Code::InvalidBody, format!("AllowedIPs клиента — CIDR: {t:?}")).at_field("allowedIps"));
     list.iter().map(|t| t.trim()).filter(|t| !t.is_empty()).map(net).collect()
 }
 

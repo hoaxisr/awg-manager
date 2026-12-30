@@ -136,6 +136,7 @@ async fn create_b12_refuses_when_asc_is_not_applied() {
     h.stand().deaf_to_asc = true;
     let answer = rolls_back(&h, "asc", 502).await;
     assert_eq!(answer["code"], "awgserver.asc_not_applied");
+    assert_eq!(answer["details"]["field"], "mode", "{answer}");
     let hinted = |answer: &Value| answer["message"].as_str().unwrap().contains("режим 2.0");
     assert!(hinted(&answer), "{answer}");
     let (status, answer) = post(&h, &body("2.0")).await;
@@ -249,10 +250,15 @@ async fn create_b9_checks_before_the_first_command() {
     let before = std::fs::read(h.rig.data()).unwrap();
     let cases = [
         ("name", json!(""), 400, "invalid_body"),
+        ("name", json!("а".repeat(300)), 400, "invalid_body"),
         ("prefix", json!(31), 400, "invalid_body"),
+        ("address", json!("8.8.8.8"), 400, "invalid_body"),
+        ("address", json!("10.10.0.0"), 400, "invalid_body"),
         ("address", json!("10.8.0.1"), 409, "awgserver.subnet_occupied"),
         ("address", json!("192.168.1.9"), 409, "awgserver.subnet_occupied"),
+        ("port", json!(0), 400, "invalid_body"),
         ("port", json!(51820), 409, "conflict"),
+        ("mtu", json!(100), 400, "invalid_body"),
         ("endpointHost", json!("vpn.example.org:1"), 400, "invalid_body"),
         ("dns", json!(["dns"]), 400, "invalid_body"),
         ("nat", json!("none"), 400, "invalid_body"),
@@ -262,6 +268,8 @@ async fn create_b9_checks_before_the_first_command() {
         body[field] = value.clone();
         let (got, answer) = post(&h, &body).await;
         assert_eq!((got, answer["code"].as_str()), (status, Some(code)), "{field}={value}: {answer}");
+        // Незнакомое значение `nat` отвергает разбор тела, а не проверка поля.
+        assert_eq!(answer["details"]["field"].as_str(), (field != "nat").then_some(field), "{field}={value}: {answer}");
     }
     h.stand().rci.remove("ip/route");
     assert_eq!(post(&h, &body("2.0")).await.0, 404);
