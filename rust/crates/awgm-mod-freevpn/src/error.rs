@@ -66,6 +66,10 @@ pub enum FreeVpnError {
     #[error("{0}")]
     ScannerUnavailable(String),
 
+    /// Задержку до серверов ProtonVPN мерить нечем или негде (B83).
+    #[error("{0}")]
+    PingFailed(String),
+
     /// Подключения, выбранного для поиска, нет или оно не работает (B40).
     #[error("{0}")]
     ScanRouteUnavailable(String),
@@ -138,6 +142,7 @@ impl FreeVpnError {
             Self::RunIdMismatch(_) => "freevpn.run_id_mismatch",
             Self::NoWorkingAttempt(_) => "freevpn.no_working_attempt",
             Self::ScannerUnavailable(_) => "freevpn.scanner_unavailable",
+            Self::PingFailed(_) => "freevpn.ping_failed",
             Self::ScanRouteUnavailable(_) => "freevpn.scan_route_unavailable",
             Self::RateLimited(_) => "freevpn.rate_limited",
             Self::Upstream(_) => "freevpn.upstream_error",
@@ -186,7 +191,7 @@ impl FreeVpnError {
             | Self::TunnelError(_)
             | Self::NotConnected(_)
             | Self::KeyNotRenewed(_) => 502,
-            Self::ScannerUnavailable(_) => 503,
+            Self::ScannerUnavailable(_) | Self::PingFailed(_) => 503,
         }
     }
 }

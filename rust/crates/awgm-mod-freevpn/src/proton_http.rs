@@ -10,9 +10,12 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
+use std::net::{Ipv4Addr, SocketAddrV4};
+use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use awgm_net::NetError;
 use awgm_proto::check::CheckState;
 use awgm_proto::log;
 use awgm_proto::tunnel::{Tunnel, WanRef};
@@ -32,7 +35,7 @@ use crate::proton::{
     PublicProtonAccount, apply_cert_times, check_owned_proton_target,
     check_proton_key_free_for_delete, check_proton_key_moveable, generate_proton_keys,
     merge_proton_servers, parse_import_confs, proton_cert_public_pem, proton_key_owners,
-    proton_used_servers, stream_parse_free_servers,
+    proton_used_servers, sort_proton_servers, stream_parse_free_servers,
 };
 use crate::runtime::{self, CoreWriteError, SnapshotDir, TunnelCreateSpec};
 use crate::warp::{self, ApplyResult, BeforeWrite, TargetMode, TunnelRef};
@@ -47,6 +50,7 @@ mod address;
 mod apply;
 mod next;
 mod path;
+mod ping;
 mod worker;
 mod clock;
 use move_keys::proton_place_from;
@@ -61,6 +65,8 @@ pub(crate) use session::refresh_proton;
 pub(crate) use account::{connect_or_rotate, delete_proton, import_proton};
 pub(crate) use move_keys::move_proton_tunnels;
 pub(crate) use apply::{proton_create, proton_swap};
+pub use ping::Pinger;
+pub(crate) use ping::{measure_servers, pinger, save_pings};
 pub(crate) use next::{next_servers, server_for_auto};
 pub(crate) use worker::{is_proton_retry_iface, is_proton_retry_tunnel, run_proton_worker};
 pub use clock::{arm_realtime_timerfd, wait_realtime_timespec, watch_clock_set_target};

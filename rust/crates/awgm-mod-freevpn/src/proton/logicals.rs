@@ -160,6 +160,7 @@ impl<'a> FreeServersSink<'a> {
                 country: exit_country,
                 city: clean_field_value(logical.city).unwrap_or_default(),
                 load,
+                ping_ms: 0,
                 endpoint: format!("{ip}:{PROTON_PORT}"),
                 public_key: key,
             });

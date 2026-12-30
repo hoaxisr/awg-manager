@@ -84,8 +84,15 @@ pub struct ProtonServer {
     pub city: String,
     #[serde(default)]
     pub load: u32,
+    /// Измеренная задержка, мс (B83); 0 — не ответил или не измерялся.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub ping_ms: u32,
     pub endpoint: String,
     pub public_key: String,
+}
+
+fn is_zero(v: &u32) -> bool {
+    *v == 0
 }
 
 /// Секреты учётной записи ProtonVPN (никогда не выходят в публичные ответы, события и журнал).
@@ -388,6 +395,7 @@ pub fn proton_used_servers(
                 country: String::new(),
                 city: String::new(),
                 load: 0,
+                ping_ms: 0,
                 endpoint: ep.to_owned(),
                 public_key: r.peer_public_key.trim().to_owned(),
             }
@@ -399,7 +407,7 @@ pub fn proton_used_servers(
 }
 
 /// Объединяет свежий каталог серверов с серверами своих туннелей (не отбрасывая последние)
-/// и сортирует по возрастанию нагрузки.
+/// и упорядочивает их.
 pub fn merge_proton_servers(
     mut fresh: Vec<ProtonServer>,
     used: Vec<ProtonServer>,
@@ -410,8 +418,13 @@ pub fn merge_proton_servers(
             fresh.push(srv);
         }
     }
-    fresh.sort_by_key(|s| s.load);
+    sort_proton_servers(&mut fresh);
     fresh
+}
+
+/// Порядок списка: измеренные — первыми, быстрые выше, остальные — по нагрузке.
+pub fn sort_proton_servers(list: &mut [ProtonServer]) {
+    list.sort_by_key(|s| (s.ping_ms == 0, s.ping_ms, s.load));
 }
 
 /// Вычисляет сроки действия и продления сертификата из ответа `/vpn/v1/certificate`.

@@ -20,6 +20,7 @@ use awgm_mod_freevpn::module::{NAME, RunHooks, run_with};
 use awgm_mod_freevpn::proton::{
     ProtonAccount, ProtonSecrets, ProtonServer, ProtonSource, generate_proton_keys,
 };
+use awgm_mod_freevpn::proton_http::Pinger;
 use awgm_proto::events::{CoreEvent, HookName};
 use awgm_proto::testkit::Recorded;
 use awgm_proto::{HEADER_CORE_VERSION, VERSION, env as ev};
@@ -55,6 +56,7 @@ pub fn sample_free_proton(seed_byte: u8, exp: i64, refresh: i64, servers_at: i64
                 country: "NL".to_owned(),
                 city: "Amsterdam".to_owned(),
                 load: 20,
+                ping_ms: 0,
                 endpoint: "203.0.113.10:51820".to_owned(),
                 public_key: b64_key(1),
             },
@@ -63,6 +65,7 @@ pub fn sample_free_proton(seed_byte: u8, exp: i64, refresh: i64, servers_at: i64
                 country: "JP".to_owned(),
                 city: "Tokyo".to_owned(),
                 load: 35,
+                ping_ms: 0,
                 endpoint: "203.0.113.20:51820".to_owned(),
                 public_key: b64_key(2),
             },
@@ -85,6 +88,8 @@ pub struct H {
     pub iface_ipv4: Arc<Mutex<Vec<String>>>,
     /// Сроки «Получить WARP» после записи туннеля.
     pub waits: Waits,
+    /// Чем меряется задержка до серверов ProtonVPN.
+    pub pinger: Pinger,
     /// Как `live_core` поступает с записью туннеля.
     pub core_mode: Arc<Mutex<CoreMode>>,
     /// Туннели `live_core`.
@@ -301,6 +306,7 @@ impl H {
             rig: Rig::new(name, NAME).await,
             iface_ipv4: Arc::default(),
             waits: WAITS,
+            pinger: Arc::new(|_, _, _| panic!("замер задержки не подменён")),
             core_mode: Arc::default(),
             tunnels: Arc::default(),
             dead_key: Arc::default(),
@@ -430,6 +436,7 @@ impl H {
         RunHooks {
             iface_ipv4: Arc::new(move || Ok(ips.lock().unwrap().clone())),
             waits: self.waits,
+            pinger: self.pinger.clone(),
             now_fn: self.clock.as_ref().map(|clock| {
                 let clock = clock.clone();
                 Arc::new(move || *clock.lock().unwrap_or_else(|e| e.into_inner()))

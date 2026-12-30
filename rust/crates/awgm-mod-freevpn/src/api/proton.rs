@@ -1,6 +1,7 @@
 //! `/proton/*`.
 
 use awgm_proto::fail::Fail;
+use awgm_proto::tunnel::WanRef;
 use axum::body::Bytes;
 use axum::extract::rejection::BytesRejection;
 use axum::extract::State;
@@ -13,7 +14,7 @@ use crate::proton_http;
 use awgm_proto::body::secret as secret_body;
 use super::{require_ready, parse_optional_body, parse_optional_route};
 use super::st::St;
-use super::ops::spawn_proton_op;
+use super::ops::{spawn_op, spawn_proton_op};
 
 #[derive(Default, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -65,6 +66,35 @@ pub(super) async fn proton_refresh(
         proton_http::refresh_proton(&st, explicit_route, true).await
     })
     .await?;
+    Ok(Json(public))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ProtonPingBody {
+    #[serde(default = "auto")]
+    wan: WanRef,
+}
+
+fn auto() -> WanRef {
+    WanRef::Auto
+}
+
+impl Default for ProtonPingBody {
+    fn default() -> Self {
+        Self { wan: auto() }
+    }
+}
+
+/// Замер живёт вместе с запросом: закрыли страницу — мерить незачем. Запись готового — уже отдельной задачей.
+pub(super) async fn proton_ping(
+    State(st): State<St>,
+    b: Result<Bytes, BytesRejection>,
+) -> Result<Json<PublicProtonAccount>, Fail> {
+    require_ready(&st)?;
+    let body: ProtonPingBody = parse_optional_body(b)?;
+    let pings = proton_http::measure_servers(&st, &body.wan).await?;
+    let public = spawn_op(st, move |st| async move { proton_http::save_pings(&st, pings).await }).await?;
     Ok(Json(public))
 }
 

@@ -16,7 +16,7 @@ use crate::data::{ModuleData, read_store, update_store};
 use crate::error::FreeVpnError;
 use crate::fetch::FetchClient;
 use crate::get_warp::{GetWarpStatus, WAITS, Waits};
-use crate::proton_http::{ProtonRuntime, apply_tokens_overlay};
+use crate::proton_http::{self, Pinger, ProtonRuntime, apply_tokens_overlay};
 use crate::runtime::{self, IfaceIpv4, SnapshotDir};
 use crate::scanner::{FindJunkStatus, ScanStatus};
 use crate::scanner_exec::ScannerRuntime;
@@ -36,6 +36,7 @@ pub struct St {
     pub(crate) proton_rt: Arc<ProtonRuntime>,
     pub(crate) scanner: ScannerRuntime,
     iface_ipv4: IfaceIpv4,
+    pub(crate) pinger: Pinger,
     /// Отметка каждого `tunnel.changed` и `tunnel.deleted` (и переподключения к `/events`): её ждёт
     /// проверка связи.
     tunnel_changes: Arc<watch::Sender<()>>,
@@ -111,6 +112,7 @@ impl St {
             proton_rt: Arc::new(ProtonRuntime::new(now_fn, worker_tx)),
             scanner,
             iface_ipv4: Arc::new(|| Ok(Vec::new())),
+            pinger: proton_http::pinger(),
             tunnel_changes: Arc::new(watch::Sender::new(())),
             waits: WAITS,
             retire_tx: Arc::new(std::sync::Mutex::new(None)),
@@ -137,6 +139,12 @@ impl St {
     /// туннелей ядра.
     pub fn with_iface_ipv4(mut self, source: IfaceIpv4) -> Self {
         self.iface_ipv4 = source;
+        self
+    }
+
+    /// Чем меряется задержка до серверов ProtonVPN; без вызова — ICMP.
+    pub fn with_pinger(mut self, pinger: Pinger) -> Self {
+        self.pinger = pinger;
         self
     }
 

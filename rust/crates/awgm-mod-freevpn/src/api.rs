@@ -47,7 +47,7 @@ use apply::apply_post;
 pub(crate) use create::{WarpCreateOptions, warp_create_unified};
 pub(crate) use rekey::swap_with_new_key;
 pub(crate) use swap::{SwapStep, SwapBy, AutoPut, GetWarpPut, warp_swap_unified, return_server};
-use proton::{proton_connect, proton_import, proton_refresh, proton_delete};
+use proton::{proton_connect, proton_import, proton_refresh, proton_ping, proton_delete};
 use scanner::{scan_start, scan_stop, find_junk_start, find_junk_stop, find_junk_apply, get_warp_start, get_warp_stop};
 use status::status;
 
@@ -78,6 +78,7 @@ pub fn router(st: St) -> Router {
         .route("/api/m/freevpn/proton/connect", post(proton_connect))
         .route("/api/m/freevpn/proton/import", post(proton_import))
         .route("/api/m/freevpn/proton/refresh", post(proton_refresh))
+        .route("/api/m/freevpn/proton/ping", post(proton_ping))
         .route("/api/m/freevpn/proton/delete", post(proton_delete))
         .route("/api/m/freevpn/autoswap", post(autoswap_post))
         .route("/api/m/freevpn/scan/start", post(scan_start))

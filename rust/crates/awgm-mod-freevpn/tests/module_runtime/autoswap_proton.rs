@@ -20,6 +20,7 @@ async fn proton_module(name: &str, answers: impl Fn(&str) -> bool + Send + Sync 
             country: "NL".to_owned(),
             city: format!("Город {n}"),
             load: 10 * u32::from(n),
+            ping_ms: 0,
             endpoint: server(n),
             public_key: b64_key(n),
         })
@@ -117,8 +118,9 @@ async fn phase_without_exhausted(h: &H, events: &mut mpsc::UnboundedReceiver<Rec
 async fn proton_keeps_server_when_the_path_is_down() {
     let parent = |h: &H, edit: fn(&mut Value)| core_set(h, PARENT, edit);
     type Edit = fn(&H, &dyn Fn(&H, fn(&mut Value)));
-    let cases: [(&str, bool, Edit); 9] = [
+    let cases: [(&str, bool, Edit); 10] = [
         ("alive", true, |_, _| {}),
+        ("unprobed", true, |h, p| p(h, |t| drop(t["check"].as_object_mut().unwrap().remove("last")))),
         ("gone", false, |h, _| core_set(h, SWAP_ID, |t| t["wan"] = json!({"tunnel": "t-missin"}))),
         ("error", false, |h, p| p(h, |t| t["state"] = json!("error"))),
         ("off", false, |h, p| p(h, |t| t["enabled"] = json!(false))),

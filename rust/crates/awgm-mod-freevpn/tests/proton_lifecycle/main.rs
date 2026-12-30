@@ -55,6 +55,7 @@ mod stop_and_save;
 mod interaction;
 mod wan;
 mod path;
+mod ping;
 mod address;
 mod refusals;
 mod parity;

@@ -27,6 +27,7 @@ async fn proton_f1_custom_to_free_logicals_fail_keeps_old_keys_until_free_list_l
                     country: "CH".to_owned(),
                     city: "Zurich".to_owned(),
                     load: 5,
+                    ping_ms: 0,
                     endpoint: cust_ep.to_owned(),
                     public_key: cust_peer.clone(),
                 }],

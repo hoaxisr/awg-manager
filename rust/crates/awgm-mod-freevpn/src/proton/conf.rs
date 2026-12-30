@@ -32,6 +32,7 @@ pub fn parse_proton_conf(raw: &str) -> Result<(String, ProtonServer), FreeVpnErr
         country: String::new(),
         city: String::new(),
         load: 0,
+        ping_ms: 0,
         endpoint: String::new(),
         public_key: String::new(),
     };

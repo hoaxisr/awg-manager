@@ -132,7 +132,11 @@ pub(super) async fn load_and_save_servers(
     acct.servers = merged.clone();
     acct.servers_at_unix = now_list;
     update_proton_for_key(st, &acct.public_key, move |cur| {
-        cur.servers = merged;
+        let was = std::mem::replace(&mut cur.servers, merged);
+        for srv in &mut cur.servers {
+            srv.ping_ms = was.iter().find(|w| w.endpoint == srv.endpoint).map_or(0, |w| w.ping_ms);
+        }
+        sort_proton_servers(&mut cur.servers);
         cur.servers_at_unix = now_list;
     })
     .await
