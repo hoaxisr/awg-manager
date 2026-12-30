@@ -18,7 +18,7 @@ function link(p: PeerView, server: ServerState): TunnelRowView['state'] {
 	const offline = { label: m.m_awgserver_offline(), tone: 'muted', dot: true } as const;
 	if (server === 'missing') return { ...offline, sub: m.m_awgserver_no_server() };
 	// Модуль живых данных не прислал: «не на связи» было бы выдумкой.
-	if (p.online === undefined) return { label: '—', tone: 'muted' };
+	if (p.online === undefined) return { label: '—', tone: 'muted', wide: true };
 	const seen = p.handshake ? handshakeText(p.handshake) : m.m_awgserver_never();
 	if (!p.online) return { ...offline, sub: [seen, behind && m.m_awgserver_net_unreachable()].filter(Boolean).join(' · ') };
 	const from = p.endpoint && splitEndpoint(p.endpoint).host;

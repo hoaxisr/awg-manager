@@ -64,6 +64,8 @@ export interface TunnelRowView {
 		badge?: 'ok' | 'off' | 'warn' | 'err';
 		/** Точка тона перед подписью обычного цвета. */
 		dot?: boolean;
+		/** На телефоне не показывать (прочерк). */
+		wide?: boolean;
 	};
 	/** Задержка через туннель; нажатие измеряет заново. Нет — ячейка пустая. */
 	ping?: PingView & { checking: boolean; onclick: () => void };
