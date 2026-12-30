@@ -158,3 +158,67 @@ async fn coresock_tunnel_no_delete_no_toggle() {
     let disk = c.disk_json();
     assert_eq!(disk["tunnels"][MINE]["enabled"], false, "{disk}");
 }
+
+const CONF: &str = "[Interface]\nPrivateKey = BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBA=\nAddress = 10.0.0.7/32\n\
+        [Peer]\nPublicKey = AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\nPresharedKey = CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCA=\n\
+        Endpoint = 192.0.2.7:4500\n";
+
+fn relay_body(port: u16) -> Value {
+    json!({"name": "ph", "backend": "nativewg", "defaultRoute": false, "wan": "auto", "relayPort": port, "conf": CONF})
+}
+
+// Модуль заводит туннель за реле одним `conf` и правит его им же (tunnels B40, B50); порт — у одного туннеля (B39).
+// Мутация: `core.sock` не разбирает `conf` / порта нет в ответе / прежний PSK остался → красный.
+#[tokio::test]
+async fn coresock_tunnel_relay_and_conf() {
+    let c = cx().await;
+    let (s, v) = c.call("POST", "/tunnels", "hello", relay_body(13255)).await;
+    assert_eq!(s, 201, "{v}");
+    let path = format!("/tunnels/{}", v["id"].as_str().unwrap());
+    let (_, t) = c.call("GET", &path, "hello", Value::Null).await;
+    assert_eq!((&t["relayPort"], &t["peer"]["endpoint"], &t["hasPresharedKey"]), (&json!(13255), &json!("192.0.2.7:4500"), &json!(true)), "{t}");
+    assert!(t.get("endpoint").is_none() && t.get("activeWan").is_none(), "маршрута ещё нет: {t}");
+    let (s, v) = c.call("POST", "/tunnels", "hello", relay_body(13255)).await;
+    assert_eq!((s, err(&v)), (409, "conflict"), "{v}");
+    let (s, v) = c.call("POST", "/tunnels", "hello", relay_body(13256)).await;
+    assert_eq!(s, 201, "{v}");
+    let (s, v) = c.call("PUT", &format!("/tunnels/{}", v["id"].as_str().unwrap()), "hello", json!({"relayPort": 13255})).await;
+    assert_eq!((s, err(&v)), (409, "conflict"), "{v}");
+    // Правка с `conf` заменяет пира целиком; порт — прежний.
+    let conf = CONF.replace(":4500", ":4600").replace("PresharedKey = CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCA=\n", "");
+    let (s, v) = c.call("PUT", &path, "hello", json!({ "conf": conf })).await;
+    assert_eq!(s, 204, "{v}");
+    let (_, t) = c.call("GET", &path, "hello", Value::Null).await;
+    assert_eq!((&t["relayPort"], &t["peer"]["endpoint"], &t["hasPresharedKey"]), (&json!(13255), &json!("192.0.2.7:4600"), &json!(false)), "{t}");
+    let before = c.disk();
+    for (m, p, b) in [
+        ("POST", "/tunnels", { let mut b = relay_body(13300); b["peer"] = create_body("x")["peer"].clone(); b }),
+        ("POST", "/tunnels", { let mut b = relay_body(13300); b["backend"] = json!("kernel"); b }),
+        // В `.conf` для реле часто стоит адрес самого реле.
+        ("POST", "/tunnels", { let mut b = relay_body(13300); b["conf"] = json!(CONF.replace("192.0.2.7", "127.0.0.1")); b }),
+        ("PUT", &path, json!({ "conf": CONF.replace("192.0.2.7", "127.0.0.1") })),
+    ] {
+        let (s, v) = c.call(m, p, "hello", b).await;
+        assert_eq!((s, err(&v)), (400, "invalid_body"), "{m}: {v}");
+    }
+    assert_eq!(c.disk(), before);
+}
+
+// Публичный API порт только показывает (B40), а `.conf` такого туннеля не отдаёт (B48). Мутация: снять проверку у
+// создания или у правки / отдавать `.conf` → красный.
+#[tokio::test]
+async fn coresock_tunnel_relay_public_api() {
+    let c = cx().await;
+    let (s, text) = c.api("POST", "/api/tunnels", relay_body(13255)).await;
+    assert!(s == 400 && text.contains("invalid_body") && text.contains("relayPort"), "{s} {text}");
+    let (_, v) = c.call("POST", "/tunnels", "hello", relay_body(13255)).await;
+    let path = format!("/api/tunnels/{}", v["id"].as_str().unwrap());
+    let (s, text) = c.api("PUT", &path, json!({"relayPort": 13256})).await;
+    assert!(s == 400 && text.contains("invalid_body"), "{s} {text}");
+    let (s, text) = c.api("PUT", &path, json!({"name": "ph2"})).await;
+    assert_eq!(s, 204, "{text}");
+    let (_, text) = c.api("GET", &path, Value::Null).await;
+    assert!(text.contains(r#""relayPort":13255"#) && text.contains("ph2"), "{text}");
+    let (s, text) = c.api("POST", &format!("{path}/conf"), Value::Null).await;
+    assert!(s == 409 && text.contains("conflict") && text.contains("у компонента"), "{s} {text}");
+}
