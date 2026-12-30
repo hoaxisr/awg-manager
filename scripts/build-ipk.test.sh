@@ -110,7 +110,7 @@ eq "Package" "$(field Package)" "$(const NAME)"
 # Без него opkg снял бы файлы 2.x из-под работающего демона.
 eq "Conflicts" "$(field Conflicts)" awg-manager
 eq "Version" "$(field Version)" '3.0.0~beta1+r5'
-eq "Depends" "$(field Depends)" 'ip-full, wireguard-tools'
+eq "Depends" "$(field Depends)" 'ip-full, wireguard-tools, iptables'
 eq "Architecture" "$(field Architecture)" aarch64-3.10
 eq "Installed-Size" "$(field Installed-Size)" "$(tar -tvzf "$T/x/data.tar.gz" | awk '/^-/{s += $3} END {print s}')"
 eq "conffiles" "$(stat -c %s "$T/x/control/conffiles")" 0

@@ -24,7 +24,7 @@ ipk_tree() {
     cat >"$control/control" <<CONTROL
 Package: awgm
 Version: $version
-Depends: ip-full, wireguard-tools
+Depends: ip-full, wireguard-tools, iptables
 Conflicts: awg-manager
 Section: net
 Architecture: $arch

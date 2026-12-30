@@ -705,7 +705,9 @@ tunnel interfaces that already exist, and never passes through the module itself
   router. Before routing is switched off the page asks `router-dns` and, when
   the router names the address, confirms first. 2.x also redirects the DNS of chosen VPN
   server interfaces with netfilter rules (`fakeip_ingress.go`); that belongs to
-  the servers module and is not here (Q19).
+  the servers module and is not here (Q19). Changed 2026-12-29 (R106): with
+  Fake DNS on, the router's own DNS address leads to shoes too (B92), no client
+  setting is needed.
 
 - **B53 - Nodes, delay tests and selection.** Source: B23-B26. `nodes` lists the
   tunnels and the connections of the router (`iface:<id>`, B89) by id and the groups with their members and choice; `delay` tests a
@@ -1482,6 +1484,49 @@ tunnel interfaces that already exist, and never passes through the module itself
   hook for a new description, and none is told of a connection that was just
   made: the page reads the list again when the user returns to it.
 
+- **B92 - The router's DNS address is answered by the module.** Source: R106, fircd `src/netfilter/port_remap.c`.
+  While the rules stand, a query to port 53 of a LAN address of the router, UDP or TCP, from any interface, has its port
+  rewritten to one the module listens on at that same address. LAN addresses are the IPv4 addresses of the `Bridge`
+  interfaces in `GET /ndms/interfaces`. The rules live in the chain `AWGM_SHOES_DNS` of `nat`, entered from the first
+  line of `PREROUTING`. A client needs no DNS setting. Not covered: a device that asks another resolver, DNS over TLS
+  or HTTPS, queries over IPv6, the router's own queries.
+
+- **B93 - shoes judges every name, the router answers what no rule names.** Source: R106. The module passes the query
+  to shoes on `judge.sock`: a group whose resolver is the router at `127.0.0.1:53`, with the rewrites of the model and a
+  Fake DNS pool nobody routes, `240.0.0.0/8` and, when the model has an IPv6 pool, `100::/64`. An answer from that pool
+  means a rule names the query: the module asks `fake.sock`, which shares the pool of the TUN, and sends that answer.
+  Any other answer is sent as it is. An address of the judging pool is never sent. `ANY` is answered `NOTIMP`. Nothing
+  is cached. A range, a rewrite or a resolver of the model inside the judging pools is refused.
+
+- **B94 - The rules outlive a restart of shoes.** Source: R106, B12. They are set when shoes is ready for the first
+  time (B58) with Fake DNS on, and stay through a crash and its restart (B12), a reload and a stop-and-start of B10.
+  While shoes does not answer, a query waits for it to be ready, no longer than 6 s, then is answered `SERVFAIL`; no
+  real address is given meanwhile. The rules are removed when shoes is stopped for good or on request, on disable, when
+  Fake DNS goes off, when the module ends, and by the uninstall hook: then the router answers. A start of the module
+  removes what an earlier run left, before anything else.
+
+- **B95 - Addresses follow the router.** Source: R106. On every `iface.changed`, whatever the interface (B91 is about
+  exits), the list is read again: new sockets and lines first, then the old ones go. A read that fails keeps what stands
+  and is a warning.
+
+- **B96 - The firmware's reset is answered by a script.** Source: R106.
+  `/opt/etc/ndm/netfilter.d/50-awgm-shoes-dns.sh` knows no rule: it applies the lines of `dns-redirect` in the run
+  directory when the file exists and the process named in it is alive and is the module. Installed on enable, compared
+  on every start, removed on disable and by the uninstall hook. When the module ends and is not restarted, the core
+  calls `bin release`, which removes the chain.
+
+- **B97 - Limits.** Source: R106. 64 queries at work and 32 TCP clients; at the limit the module stops reading and the
+  kernel queues or drops. A UDP answer larger than the client's EDNS size (512 without it, 1232 at most) is sent
+  truncated with `TC`. A TCP client silent for 10 s is closed. A packet shorter than a header, or a response, is
+  dropped.
+
+- **B98 - What the state says and what is not there.** Source: R106. `dnsRedirect`:
+  `{"active": bool, "addresses": [..], "reason"?}`, `reason` one of `off`, `no_fake_dns`, `not_running`, `no_iptables`,
+  `no_addresses`, `failed`; `ipv6: false`. `iptables` missing: enable is refused with `shoes.no_iptables`. A rule the
+  kernel refuses: shoes keeps running, `reason` is `failed` with the line of `iptables`, nothing is retried by itself. A
+  device behind an access policy with a DNS profile loses that profile while the rules stand; the page says so, in the
+  words of the FIRC page.
+
 ## Start, stop, removal
 
 - Start: B39, B45. The run directory is tmpfs; the configuration is written anew
@@ -1752,7 +1797,8 @@ Resources: `shoes.state`, `shoes.model`, `shoes.card` (B70), `shoes.proxies` (B7
   or the module offers to set the DNS server of a segment or policy; this is a new
   behaviour, not a port. Recommendation: (a) until the servers module, which
   brings the redirect. Decision (2026-12-23): (a), it stays as it is; the page of
-  the module will need a hint with the address.
+  the module will need a hint with the address. Changed 2026-12-29 (R106):
+  B92–B98.
 
 - **Q20 - A start before the network is there.** The right is kept across a
   reboot and the core starts modules without waiting for WAN, so shoes can start

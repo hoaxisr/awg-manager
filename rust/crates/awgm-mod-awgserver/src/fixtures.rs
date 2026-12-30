@@ -1,6 +1,6 @@
 //! Записи и интерфейсы роутера для тестов модуля.
 
-use awgm_proto::ndms::IfaceOut;
+pub use awgm_proto::testkit::iface;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
@@ -35,8 +35,3 @@ pub fn record(value: Value) -> Server {
 /// Снимки KN-1810, см. `fixtures/README.md`.
 pub const SHOW_IP_ROUTE: &str = include_str!("fixtures/show_ip_route.json");
 pub const SHOW_IP_POLICY: &str = include_str!("fixtures/show_ip_policy.json");
-
-pub fn iface(id: &str, kind: &str, description: &str, address: &str, mask: &str) -> IfaceOut {
-    parse(json!({"id": id, "type": kind, "description": description, "state": "up", "linkUp": true,
-                 "conf": "running", "address": address, "mask": mask, "kernel": null}))
-}
