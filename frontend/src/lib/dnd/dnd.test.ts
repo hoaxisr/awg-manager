@@ -46,7 +46,7 @@ describe('lib/dnd', () => {
 		expect(document.documentElement.classList.contains('awgm-dnd-dragging')).toBe(true);
 		expect(document.documentElement.dataset.awgmDndScope).toBe('t');
 		expect(source.classList.contains('awgm-dnd-origin')).toBe(true);
-		expect(document.querySelector('.awgm-dnd-chip')?.textContent).toBe('⋮⋮Туннели');
+		expect(document.querySelector('.awgm-dnd-chip')?.textContent).toBe('Туннели');
 		pointer(window, 'pointermove', 50, 170);
 		expect(dnd_state.target).toBe('b');
 		expect(target.nextElementSibling?.classList.contains('awgm-dnd-slot')).toBe(true);

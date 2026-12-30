@@ -1,8 +1,9 @@
 <!-- Карточка «Обзора» как у роутера: заголовок прописными слева. В сетке (OverviewGrid) —
-     ручка ⋮⋮ справа: тянется указателем (lib/dnd), стрелки на ней двигают карточку:
+     ручка справа: тянется указателем (lib/dnd), стрелки на ней двигают карточку:
      ↑/↓ — в своей колонке (на телефоне — по общему списку), ←/→ — в соседнюю. -->
 <script lang="ts">
 	import { getContext, tick, type Snippet } from 'svelte';
+	import GripDots from '$lib/components/ui/GripDots.svelte';
 	import { m } from '$lib/i18n';
 	import { phoneQuery } from '$lib/utils/phone';
 	import { GRID_IDS, overviewOrder, type OverviewCardId } from './cardOrder';
@@ -45,7 +46,7 @@
 				aria-label={m.overview_card_move()}
 				aria-keyshortcuts="ArrowUp ArrowDown ArrowLeft ArrowRight"
 				title={m.overview_card_move_hint()}
-				onkeydown={onKeydown}>⋮⋮</span
+				onkeydown={onKeydown}><GripDots /></span
 			>
 		{/if}
 	</header>

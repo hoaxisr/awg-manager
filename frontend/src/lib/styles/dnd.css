@@ -52,7 +52,6 @@ html.awgm-dnd-dragging * {
 .awgm-dnd-chip-grip {
 	display: inline-flex;
 	color: var(--color-text-secondary);
-	letter-spacing: -0.2em;
 }
 
 .awgm-dnd-chip-grip svg {
@@ -70,7 +69,7 @@ html.awgm-dnd-dragging * {
 	text-overflow: ellipsis;
 }
 
-/* Ручка ⋮⋮: размер — у того, кто её ставит. */
+/* Ручка: размер — у того, кто её ставит. */
 .awgm-dnd-handle {
 	display: inline-flex;
 	align-items: center;
@@ -80,7 +79,6 @@ html.awgm-dnd-dragging * {
 	/* Иначе на телефоне палец прокручивает страницу и браузер шлёт pointercancel. */
 	touch-action: none;
 	color: var(--ndwu-color-gray-40);
-	letter-spacing: -0.2em;
 	user-select: none;
 	transition: background var(--t-fast) ease, color var(--t-fast) ease;
 }

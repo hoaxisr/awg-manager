@@ -60,13 +60,13 @@ describe('OverviewGrid', () => {
 		expect(document.querySelectorAll('.ov-card button').length).toBe(0);
 	});
 
-	it('ArrowDown на ⋮⋮ — ниже в своей колонке', async () => {
+	it('ArrowDown на ручке — ниже в своей колонке', async () => {
 		render(Host);
 		await fireEvent.keyDown(handleOf('tunnels'), { key: 'ArrowDown' });
 		expect(cols()).toEqual([['traffic', 'tunnels'], ['system', 'routing']]);
 	});
 
-	it('ArrowUp на ⋮⋮ — выше в своей колонке', async () => {
+	it('ArrowUp на ручке — выше в своей колонке', async () => {
 		render(Host);
 		await fireEvent.keyDown(handleOf('traffic'), { key: 'ArrowUp' });
 		expect(cols()).toEqual([['traffic', 'tunnels'], ['system', 'routing']]);
@@ -85,13 +85,13 @@ describe('OverviewGrid', () => {
 		expect(document.activeElement).toBe(handleOf('traffic'));
 	});
 
-	it('перетаскивание за ⋮⋮ на верхнюю половину карточки другой колонки — перед ней', async () => {
+	it('перетаскивание за ручку на верхнюю половину карточки другой колонки — перед ней', async () => {
 		render(Host);
 		placeAt('tunnels', 0);
 		placeAt('routing', 300);
 		pointer(handleOf('routing'), 'pointerdown', 10, 310);
 		pointer(window, 'pointermove', 10, 330);
-		expect(document.querySelector('.awgm-dnd-chip')?.textContent).toBe('⋮⋮routing');
+		expect(document.querySelector('.awgm-dnd-chip')?.textContent).toBe('routing');
 		pointer(window, 'pointermove', 50, 50);
 		pointer(window, 'pointerup', 50, 50);
 		await tick();

@@ -64,7 +64,6 @@ function buildChip(d: Drag): HTMLElement {
 		grip.className = 'awgm-dnd-chip-grip';
 		const svg = d.handle.querySelector('svg');
 		if (svg) grip.appendChild(svg.cloneNode(true));
-		else grip.textContent = '⋮⋮';
 		chip.appendChild(grip);
 	}
 	for (const part of spec.parts) {
