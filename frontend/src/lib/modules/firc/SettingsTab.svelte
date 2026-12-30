@@ -142,6 +142,11 @@
 							</div>
 						{/if}
 						{@render field('app.dnsProxy.disableRemap53')}
+						<!-- Есть с FIRC 1.0.0. -->
+						{#if 'app.dnsProxy.forceRemap53' in draft.saved}
+							{@render field('app.dnsProxy.forceRemap53')}
+							{@render field('app.dnsProxy.forceRemap53Exclude')}
+						{/if}
 						{@render field('app.dnsProxy.disableDropAAAA')}
 					</div>
 				</PageCard>
