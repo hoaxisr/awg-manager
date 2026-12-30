@@ -3,6 +3,7 @@
 	import { Copy, Lock } from 'lucide-svelte';
 	import { m } from '$lib/i18n';
 	import { copyNotify } from '$lib/utils/copyNotify';
+	import { glueUnits } from '$lib/utils/format';
 	import { Badge } from '$lib/components/ui';
 	import WarpAutopilotBadge from '../WarpAutopilotBadge.svelte';
 	import type { TunnelRowView } from './types';
@@ -43,6 +44,9 @@
 {/if}
 {#if row.warpAutopilot}
 	<span class="name-badge"><WarpAutopilotBadge autopilot={row.warpAutopilot} /></span>
+{/if}
+{#if row.sub}
+	<span class="name-sub">{glueUnits(row.sub)}</span>
 {/if}
 
 <style>
@@ -103,8 +107,24 @@
 		background: var(--color-success);
 	}
 
+	.name-sub {
+		display: block;
+		font-size: 12px;
+		color: var(--color-text-muted);
+	}
+
 	/* 760 — как у TunnelRow: там имя становится flex-строкой. */
 	@container (max-width: 760px) {
+		/* Ячейка имени здесь — flex-строка: без переноса строка под именем отбирала бы у него ширину. */
+		:global(td.col-name:has(> .name-sub)) {
+			flex-wrap: wrap;
+		}
+
+		.name-sub {
+			flex-basis: 100%;
+			white-space: normal;
+		}
+
 		.activity {
 			flex: none;
 		}

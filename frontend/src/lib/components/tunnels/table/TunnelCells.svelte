@@ -4,8 +4,10 @@
 	import { Eye, EyeOff } from 'lucide-svelte';
 	import { m } from '$lib/i18n';
 	import { glueUnits } from '$lib/utils/format';
-	import { PingButton } from '$lib/components/ui';
-	import type { TunnelColumn, TunnelRowView } from './types';
+	import { Badge, PingButton, StatusDot, type StatusDotVariant } from '$lib/components/ui';
+	import type { RowTone, TunnelColumn, TunnelRowView } from './types';
+
+	const DOT: Record<RowTone, StatusDotVariant> = { success: 'success', warning: 'warning', danger: 'error', muted: 'muted' };
 
 	let { row, columns }: { row: TunnelRowView; columns: TunnelColumn[] } = $props();
 </script>
@@ -43,7 +45,7 @@
 		<td class="col-node sub" class:col-phone={col.phone}>{row.node ?? ''}</td>
 	{:else if col.id === 'state'}
 		<td class="col-state row-line1" title={row.state?.title ?? row.state?.label}>
-			{#if row.state}<span class="state tone-{row.state.tone}">{glueUnits(row.state.label)}</span>{#if row.state.sub}<span class="sub sub-line"><span class="sub-dot">{' '}·{'\u00a0'}</span>{glueUnits(row.state.sub)}</span>{/if}{/if}
+			{#if row.state}{#if row.state.badge}<Badge state={row.state.badge}>{row.state.label}</Badge>{:else if row.state.dot}<span class="dotted"><StatusDot variant={DOT[row.state.tone]} /> {glueUnits(row.state.label)}</span>{:else}<span class="state tone-{row.state.tone}">{glueUnits(row.state.label)}</span>{/if}{#if row.state.sub}<span class="sub sub-line"><span class="sub-dot">{' '}·{'\u00a0'}</span>{glueUnits(row.state.sub)}</span>{/if}{/if}
 		</td>
 	{:else if col.id === 'ping'}
 		<td class="col-ping">
@@ -81,6 +83,12 @@
 
 	.sub {
 		color: var(--color-text-muted);
+	}
+
+	.dotted {
+		display: inline-flex;
+		align-items: center;
+		gap: 8px;
 	}
 
 	/* В таблице второстепенная часть — своей строкой; точка нужна только в строку на телефоне. */

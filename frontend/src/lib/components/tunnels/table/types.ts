@@ -27,6 +27,8 @@ export interface TunnelCell {
 export interface TunnelRowView {
 	key: string;
 	name: string;
+	/** Строка под именем: адрес, режим. */
+	sub?: string;
 	/** Имя — ссылка на страницу. */
 	href?: string;
 	/** Имя — кнопка: открывает окно, а не страницу. */
@@ -50,7 +52,17 @@ export interface TunnelRowView {
 	warpAutopilot?: WarpAutopilotInfo;
 	server?: { host: string; port?: string; hidden: boolean; ontoggle: () => void };
 	/** Нет — ячейка пустая. */
-	state?: { label: string; tone: RowTone; title?: string; /** Приглушённо после подписи: сколько работает или почему нет. */ sub?: string };
+	state?: {
+		label: string;
+		tone: RowTone;
+		title?: string;
+		/** Приглушённо после подписи: сколько работает или почему нет. */
+		sub?: string;
+		/** Плашка состояния вместо цветного текста. */
+		badge?: 'ok' | 'off' | 'warn' | 'err';
+		/** Точка тона перед подписью обычного цвета. */
+		dot?: boolean;
+	};
 	/** Задержка через туннель; нажатие измеряет заново. Нет — ячейка пустая. */
 	ping?: PingView & { checking: boolean; onclick: () => void };
 	/** «↓ 12 Мбит/с ↑ 1 Мбит/с». */
