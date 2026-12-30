@@ -49,6 +49,16 @@ async fn request_reaches_stdin_and_success_leaves_file() {
     assert_eq!(fs::read(out).unwrap(), b"abc");
 }
 
+// Мутации: не звать `watch`; кончить чтение на первой незнакомой строке → красный.
+#[tokio::test]
+async fn watched_hands_over_the_steps() {
+    let d = TmpDir::new("fetch-file-steps");
+    let program = d.script("fetch", "cat >/dev/null; printf 'download 1 3\\nnoise\\ndownload 3 3\\nverify\\n'");
+    let mut seen = Vec::new();
+    file_watched(&program, &request(&d), LONG, never(), |p| seen.push(p)).await.unwrap();
+    assert_eq!(seen, [Progress::Download { done: 1, total: 3 }, Progress::Download { done: 3, total: 3 }, Progress::Verify]);
+}
+
 #[tokio::test]
 async fn exit_code_names_the_reason() {
     let d = TmpDir::new("fetch-file-code");

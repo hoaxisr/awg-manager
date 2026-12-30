@@ -246,6 +246,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "awgm-mod-phobos"
+version = "3.0.0"
+dependencies = [
+ "awgm-devkit",
+ "awgm-proto",
+ "awgm-store",
+ "axum",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tokio",
+]
+
+[[package]]
 name = "awgm-mod-shoes"
 version = "3.0.0"
 dependencies = [
