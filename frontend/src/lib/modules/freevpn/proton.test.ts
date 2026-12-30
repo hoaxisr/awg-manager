@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { m } from '$lib/i18n';
 import { STATE_DONE, TARGETS, parseState, parseTargets } from './fixtures.test-helper';
-import { addressTaken, detour, findServers, keyNotice, parentTunnels, protonRows, serverCountries, splitConfs, wanLabel } from './proton';
+import { addressTaken, detour, findServers, keyNotice, parentTunnels, protonRows, serverCountries, splitConfs, tunnelRoute, wanLabel } from './proton';
 import type { ProtonAccount, ProtonServer } from './protonApi';
 
 const state = parseState(STATE_DONE);
@@ -54,10 +54,11 @@ describe('findServers', () => {
 });
 
 describe('addressTaken', () => {
-	it('names the tunnel, or says only that the address is taken', () => {
-		expect(addressTaken([own, foreign], ['172.16.0.2'])).toBeNull();
-		expect(addressTaken([own, { ...foreign, addressV4: '10.2.0.2' }], ['10.2.0.2'])).toEqual({ id: foreign.id, name: 'Чужой' });
-		expect(addressTaken([own], ['10.2.0.2'])).toEqual({ id: '', name: '' });
+	it('names who holds the address, or says only that it is taken', () => {
+		const by = [{ address: '172.16.0.2', name: 'WARP', tunnelId: 'w' }, { address: '10.2.0.2', name: 'Дача', tunnelId: 'd' }];
+		expect(addressTaken(['172.16.0.2'], by.slice(0, 1))).toBeNull();
+		expect(addressTaken(['172.16.0.2', '10.2.0.2'], by)).toMatchObject({ name: 'Дача', tunnelId: 'd' });
+		expect(addressTaken(['10.2.0.2'], by.slice(0, 1))).toEqual({ name: '' });
 	});
 });
 
@@ -69,8 +70,10 @@ describe('the way to connect', () => {
 
 	it('the detour is the first working tunnel, not a router connection', () => {
 		const route = (name: string, kind: 'wan' | 'warp', up: boolean) => ({ name, label: name, kind, up });
-		expect(detour([route('ppp0', 'wan', true), route('a', 'warp', false), route('b', 'warp', true)])).toBe('b');
-		expect(detour([route('ppp0', 'wan', true)])).toBe('');
+		expect(detour([route('ppp0', 'wan', true), route('a', 'warp', false), route('b', 'warp', true)], '')).toBe('b');
+		expect(detour([route('b', 'warp', true), route('c', 'warp', true)], 'b')).toBe('c');
+		expect(detour([route('ppp0', 'wan', true)], '')).toBe('');
+		expect(tunnelRoute([route('ppp0', 'wan', true)], 'ppp0')).toBeUndefined();
 	});
 
 	it('wanLabel names the connection', () => {
@@ -95,7 +98,7 @@ describe('splitConfs', () => {
 });
 
 describe('keyNotice', () => {
-	const notice = (over: Partial<ProtonAccount>, codes = {}) => keyNotice(account(over), codes);
+	const notice = (over: Partial<ProtonAccount>, codes = {}) => keyNotice(account(over), codes, false);
 
 	it('is silent while all is well', () => expect(notice({})).toBeNull());
 
@@ -121,6 +124,17 @@ describe('keyNotice', () => {
 
 	it('a failed renewal says until when the key works', () => {
 		expect(notice({}, { protonErrorCode: 'freevpn.proton_renew_failed' })?.text).toContain('5 января 2027');
+	});
+
+	it('the cause comes first; only a replaced address asks for a tunnel', () => {
+		const renew = (cause: string) => notice({}, { protonErrorCode: 'freevpn.proton_renew_failed', protonErrorCause: `freevpn.${cause}` })!;
+		expect(renew('proton_rate_limited')).toMatchObject({ detour: false, fix: 'refresh' });
+		expect(renew('proton_rate_limited').text).toMatch(new RegExp(`^${m.m_freevpn_err_proton_rate_limited()} Нынешний ключ`));
+		expect(renew('proton_spoofed').detour).toBe(true);
+		expect(notice({ expired: true }, { protonErrorCause: 'freevpn.proton_spoofed' })).toMatchObject({ detour: true, fix: 'rekey' });
+		expect(notice({}, { protonErrorCode: 'freevpn.proton_servers_refresh_failed', protonErrorCause: 'freevpn.proton_upstream_error' })?.text).toBe(
+			m.m_freevpn_err_proton_upstream_error(),
+		);
 	});
 
 	it('without a session there is nothing to refresh with', () => {

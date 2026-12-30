@@ -72,7 +72,7 @@ async function fetchMock(url: string, init: RequestInit = {}): Promise<Response>
 		case '/state':
 			return json(server.state);
 		case '/targets':
-			return json({ targets: server.targets, obfuscationSources: server.masking, routes: ROUTES, usedIpv4: [] });
+			return json({ targets: server.targets, obfuscationSources: server.masking, routes: ROUTES, usedIpv4: [], usedIpv4By: [] });
 		case '/api/tunnels':
 			return json(server.targets.map((t) => ({ id: t.id, enabled: true, state: 'running', rx: 0, tx: 0, stale: false, check: server.check })));
 		case '/api/wan':
