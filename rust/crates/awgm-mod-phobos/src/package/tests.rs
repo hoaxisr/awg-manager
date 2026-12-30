@@ -71,7 +71,7 @@ async fn phobos_b33_package_goes_the_same_way_as_conf() {
     assert_eq!(p.fetch.calls(), [want.clone(), want]);
     assert_eq!(argv(&p), "phobos-package\nphobos-package\n");
     let sent = posts(&p);
-    assert_eq!((sent[0]["name"].as_str(), sent[0]["relayPort"].as_u64()), (Some("phobos-home"), Some(13255)));
+    assert_eq!((sent[0]["name"].as_str(), sent[0]["relayPort"].as_u64()), (Some("home"), Some(13255)));
     assert!(sent[0]["conf"].as_str().unwrap().contains("Endpoint = 130.49.185.136:51824\n"));
     let data: Value = serde_json::from_slice(&std::fs::read(p.h.rig.data()).unwrap()).unwrap();
     assert_eq!(data["tunnels"][ID]["key"], "XR0NEf8MhGAGcCpc");

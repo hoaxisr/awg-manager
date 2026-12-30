@@ -34,10 +34,11 @@ pub fn read(text: &str, page_name: Option<&str>) -> Result<(Parsed, String), Fai
     Ok((parsed, chosen(page_name, from_link)))
 }
 
-/// Два текста пакета склеиваются и идут тем же путём, что `.conf` (B33); имя — из имени каталога пакета.
+/// Два текста пакета склеиваются и идут тем же путём, что `.conf` (B33); имя — из каталога пакета `phobos-<имя>`.
 pub fn read_package(package: &PhobosPackage, page_name: Option<&str>) -> Result<(Parsed, String), Fail> {
     let parsed = instance::parse(&format!("{}\n{}", package.client, package.instance))?;
-    Ok((parsed, chosen(page_name, link::clean(&package.name))))
+    let name = package.name.strip_prefix("phobos-").unwrap_or(&package.name);
+    Ok((parsed, chosen(page_name, link::clean(name))))
 }
 
 /// Имя со страницы важнее присланного (B15).
