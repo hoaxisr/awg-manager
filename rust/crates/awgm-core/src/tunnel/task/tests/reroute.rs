@@ -173,7 +173,7 @@ async fn tunnels_q4_no_wan_left_keeps_interface_up() {
 }
 
 // Финальное ревью C1: PPPoE переподнялся (устройство `ppp0` пересоздано — строка
-// маршрута до endpoint ушла с ним), адрес endpoint тот же. Мутации: `place_route` с
+// маршрута до endpoint ушла с ним), адрес endpoint тот же. Мутации: `through_wan` с
 // «тот же — команд нет» / перерезолв kernel только на новом IP → красный.
 #[tokio::test(start_paused = true)]
 async fn tunnels_c1_kernel_wan_recreated_route_replaced() {
@@ -263,7 +263,7 @@ async fn tunnels_n5_external_tunnel_untouched_by_wan_parent_hook() {
             Event::Wan(WanChange::Down("PPPoE0".into())),
             Event::Wan(WanChange::Up("ISP2".into())),
             Event::Wan(WanChange::Addr("ISP2".into())),
-            Event::ParentUp,
+            parent_up(),
             Event::Hook(x.own_hook()),
         ] {
             x.ev(e);

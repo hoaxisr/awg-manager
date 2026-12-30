@@ -87,12 +87,38 @@ async fn tunnels_r27_world_only_to_tasks_with_dns_or_ndms_reason() {
     assert_eq!(x.sent(), (0, 0), "{:?} {:?}", x.posts(), x.lines());
 }
 
+// Правка nativewg ждёт DNS, а туннель выключили в веб-морде: причина снята, но повод повторить до него доходит —
+// включить могут там же, и сервер у записи должен быть уже новый. Мутация: ждёт лишь включённый → красный.
+#[tokio::test(start_paused = true)]
+async fn tunnels_r27_world_reaches_waiting_edit_of_off_tunnel() {
+    let mut x = sx().await;
+    x.dns(&[]);
+    x.add(A, Backend::NativeWg, 2, "running", None, |_| {}).await;
+    x.go();
+    x.sync().await;
+    x.server(A, &format!("{HOST}:51820")).await;
+    x.sync().await;
+    tokio::time::sleep(OWN_WINDOW * 2).await;
+    x.iface("Wireguard2", &format!("tun [awgm:{A}]"), "disabled");
+    x.hook(layer("Wireguard2", "nwg2", "conf", "disabled")).await;
+    x.sync().await;
+    tokio::time::sleep(CONF_SETTLE * 2).await;
+    x.sync().await;
+    assert_eq!((x.rec_of(A).unwrap().enabled(), x.t().x.mem(&id(A)).reason), (false, None));
+    let calls = x.dns_calls();
+    x.hook(layer("Bridge0", "br0", "link", "running")).await;
+    x.sync().await;
+    assert_eq!(x.dns_calls(), calls + 1);
+}
+
 // --- Родитель (B18) ---
 
+// Запись родителя поднята, а устройства под ней нет: старт хуков не даёт, и детей будит только слово его задачи.
+// Мутация: `Notice::Up` детям не шлётся → красный.
 #[tokio::test(start_paused = true)]
 async fn tunnels_b18_children_rerouted_after_parent_up() {
     let mut x = sx().await;
-    x.add(B, Backend::Kernel, 4, "disabled", None, |_| {}).await;
+    x.add(B, Backend::Kernel, 4, "running", None, |_| {}).await;
     x.add(A, Backend::Kernel, 3, "running", Some("amneziawg"), |c| {
         c.wan = WanRef::Tunnel(id(B));
         c.peer.endpoint = "192.0.2.9:51820".into();

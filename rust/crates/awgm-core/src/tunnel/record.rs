@@ -20,9 +20,9 @@ mod edit;
 mod validate;
 
 pub use edit::{EnabledProof, create, disable_external, edit, enable_external, enabled_proof, remove, set_enabled};
-pub(in crate::tunnel) use edit::{release, set_creating, set_dns, set_endpoint_route, set_link, set_stale, set_working};
+pub(in crate::tunnel) use edit::{goes_via, release, set_creating, set_dns, set_endpoint_route, set_link, set_stale, set_working};
 pub use validate::public_key;
-pub(in crate::tunnel) use validate::{is_check_url, is_endpoint, is_keepalive, is_prefix, is_server};
+pub(in crate::tunnel) use validate::{V6_VIA_TUNNEL, is_check_url, is_endpoint, is_keepalive, is_prefix, is_server};
 
 /// Длиннее NDMS не примет описание (tunnels B2).
 const NAME_MAX: usize = 256;
@@ -84,6 +84,9 @@ pub struct EndpointRoute {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wan: Option<String>,
     pub guard: bool,
+    /// Чьё устройство `dev`: родитель бывает пересоздан под другим именем.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<TunnelId>,
 }
 
 /// Поставленное нами в системе — пишут только сеттеры `tunnel/`.
@@ -326,7 +329,7 @@ pub enum RecordError {
     Exists(TunnelId),
     #[error("туннеля {0} нет")]
     NotFound(TunnelId),
-    #[error("туннель {id} — родитель для {children:?}: сначала удалить их")]
+    #[error("туннель {id} — родитель для {children:?}: сначала удалите их или уведите к другому; если правка уже ждёт нового родителя — дождитесь её или выключите туннель")]
     HasChildren { id: TunnelId, children: Vec<TunnelId> },
     #[error("родительского туннеля {0} нет")]
     UnknownParent(TunnelId),

@@ -1861,7 +1861,6 @@
 	"tunnel_card_default_route": "List among the router’s internet connections",
 	"tunnel_card_default_route_help": "You can then pick the tunnel in Keenetic access policies, and the router may make it the main connection. Off: the policies do not offer it.",
 	"tunnel_card_wan_gone": "{name} — not on the router now",
-	"tunnel_card_wan_nativewg": "A built-in Keenetic tunnel cannot go through another tunnel.",
 	"tunnel_card_default_route_nativewg": "A built-in Keenetic tunnel does not have this setting.",
 	"tunnel_card_tab_check": "Check",
 	"tunnel_card_check_section": "Connection check",

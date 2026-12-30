@@ -61,7 +61,7 @@ impl Task {
         }
         let dev = self.dev(&t);
         let up = admin_up(&t, t.link().and_then(|l| map.get(l.ndms())), &dev);
-        self.start(&t, map, dev, up, false, false).await;
+        self.start(&t, map, dev, up, false).await;
         if refused.is_some() && self.mem.borrow().reason.is_none() {
             self.set_reason(refused);
         }

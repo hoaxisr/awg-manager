@@ -26,6 +26,9 @@ impl Task {
     async fn put(&mut self, from: &Tunnel, t: &Tunnel, r: Report<Option<SocketAddr>>) -> Report<()> {
         self.stepped(r.sent, t);
         if let Ok(ep) = r.result {
+            if t.wan() != from.wan() {
+                self.bound = via_of(&self.w.store.get(), t).ok().flatten();
+            }
             // Новый адрес — в память: прежний сравнивал бы перерезолв не с тем (minor).
             if let Some(ep) = ep {
                 self.change_mem(|m| m.endpoint.replace(ep) != Some(ep));
@@ -49,13 +52,18 @@ impl Task {
             Event::Edited(old) if t.on_router().is_some() || old.on_router().is_some() => {
                 (self.base(old, t), old.on_router().is_none() && self.refusal.is_none())
             }
-            _ if again && t.restart_pending() => (self.base(t, t), false),
+            // У выключенного — тоже: включат и в веб-морде. Но пока он не погашен, раньше правки — «Стоп».
+            _ if again && t.on_router().is_some() && (t.enabled() || self.raised(t).await == Some(false)) => (self.base(t, t), false),
             _ => return None,
         };
         // Одно на смену и возврат: между ними пир стоит без сетей.
         let _hold = self.w.ndms.saver().hold_for_edit().await;
         let was = self.old_endpoint(&from, t).await;
-        let r = native::apply_edit(&self.w, &self.id, &from, t, was, !first).await;
+        let r = if self.leads_nowhere(t).await {
+            Report { result: Err(Reason::ParentGone), sent: Sent::default() }
+        } else {
+            native::apply_edit(&self.w, &self.id, &from, t, was, !first).await
+        };
         let r = self.put(&from, t, r).await;
         let refused = match r.result {
             Ok(()) => {

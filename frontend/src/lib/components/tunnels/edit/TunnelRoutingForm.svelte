@@ -4,7 +4,7 @@
 	import { wan, type Tunnel, type WanEntry } from '$lib/api/tunnels';
 	import { Dropdown, Toggle, type DropdownOption } from '$lib/components/ui';
 	import { notifyFailure } from '$lib/utils/failure';
-	import { selfAndChildren, type TunnelForm } from './model';
+	import { parentsFor, type TunnelForm } from './model';
 	import { m } from '$lib/i18n';
 
 	interface Props {
@@ -29,14 +29,13 @@
 	});
 
 	const options = $derived.by(() => {
-		const excluded = selfAndChildren(list, tunnel.id);
 		const out: DropdownOption[] = [
 			{ value: 'auto', label: m.tunnel_detail_isp_auto() },
 			...(wans ?? []).map((w) => ({
 				value: `iface:${w.id}`,
 				label: w.up ? `${w.label} (${w.id})` : m.tunnel_detail_isp_down({ label: w.label, name: w.id }),
 			})),
-			...(native ? [] : list.filter((t) => !excluded.has(t.id))).map((t) => ({
+			...parentsFor(list, tunnel).map((t) => ({
 				value: `tunnel:${t.id}`,
 				label: t.name,
 				group: m.tunnel_detail_isp_via_tunnel_group(),
@@ -59,7 +58,6 @@
 		<div class="kv-fields">
 			<Dropdown label={m.tunnel_card_wan()} help={m.tunnel_card_wan_help()} value={form.wan} {options} onchange={(v) => (form.wan = v)} fullWidth />
 		</div>
-		{#if native}<p class="kv-desc">{m.tunnel_card_wan_nativewg()}</p>{/if}
 	</section>
 
 	<section class="kv-section">

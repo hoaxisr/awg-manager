@@ -98,7 +98,7 @@ impl Task {
             };
         // События поднятого (задача 14); хук — только страж endpoint nativewg вне своего окна.
         let watch = match ev {
-            Event::Wan(WanChange::Down(_)) | Event::ParentUp => kernel,
+            Event::Wan(WanChange::Down(_)) | Event::ParentUp(_) => kernel,
             Event::Wan(_) => true,
             Event::Hook(h) => !kernel && !self.busy() && t.link().is_some_and(|l| l.ndms() == h.id),
             _ => false,
@@ -122,7 +122,7 @@ impl Task {
         let map = match map {
             Ok(m) => m,
             // Наблюдению поднятого карта не досталась — он работает как работал.
-            Err(_) if !trigger => return,
+            Err(_) if !trigger && !matches!(ev, Event::ParentUp(_)) => return,
             Err(e) => return self.set_reason(Some(Reason::Ndms(e.to_string()))),
         };
         // Запись NDMS по `link` пропала, пока ядро не работало: как снос не нами (B21) —
@@ -138,12 +138,15 @@ impl Task {
         let dev = self.dev(t);
         let iface = t.link().and_then(|l| map.get(l.ndms()));
         let up = admin_up(t, iface, &dev);
+        // Родитель лежал под работающим и поднялся: заново нужен только путь, на прежнем адресе и без DNS. Адреса
+        // в памяти нет — старт ядра застал родителя лежащим: ребёнка принимает `start`.
+        let rejoined = kernel && matches!(ev, Event::ParentUp(_)) && !self.routed && self.mem.borrow().endpoint.is_some();
         // Поднят и запись применена заново — приём (`syncconf`; причину снимет факт старта,
         // ревью I3); повтор причины — старт (ревью T6); иначе — события поднятого.
         if up && reapplied {
-            return self.start(t, &map, dev, true, false, false).await;
+            return self.start(t, &map, dev, true, false).await;
         }
-        if up && !(trigger && reason.is_some()) {
+        if up && (rejoined || !(trigger && reason.is_some())) {
             return self.running(ev, t, &map).await;
         }
         if !trigger {
@@ -153,14 +156,14 @@ impl Task {
             crate::log::info(format_args!("туннель {}: намерение «включён», интерфейс выключен — поднимаю", self.id));
         }
         let cold = matches!(ev, Event::Enable | Event::Edited(_) | Event::KmodLoaded) || reapplied;
-        self.start(t, &map, dev, up, cold, matches!(ev, Event::ParentUp)).await;
+        self.start(t, &map, dev, up, cold).await;
     }
 
     /// Повод повторить ждущую правку — её собственный отказ, а не показанная причина: ту могла поставить
     /// неудача пути.
     fn again(&self, ev: &Event) -> bool {
         self.refusal.as_ref().map_or_else(|| dns_retry(ev, self.busy()), |r| r.retry_on(ev, self.busy()))
-            || matches!(ev, Event::Boot | Event::KmodLoaded)
+            || matches!(ev, Event::Boot | Event::KmodLoaded | Event::Enable)
     }
 
     /// Р5 на старте ядра: выключен по намерению, а интерфейс поднят — одна W, команд нет.

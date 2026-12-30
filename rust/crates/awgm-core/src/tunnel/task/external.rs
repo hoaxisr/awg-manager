@@ -16,6 +16,16 @@ impl Task {
         Some(map.get(l.ndms()).is_some_and(|i| i.conf == "running"))
     }
 
+    /// Своё окно идёт, а хука нашей команды `up` ещё нет. После окна верят увиденному: хук мог потеряться.
+    pub(super) fn awaits(&self, up: bool) -> bool {
+        self.busy() && self.window.unconfirmed_up() == Some(up)
+    }
+
+    /// То же, но хук нашего `down` ещё в пути: карта от него отстаёт.
+    pub(super) async fn raised(&self, t: &Tunnel) -> Option<bool> {
+        if self.awaits(false) { Some(false) } else { self.conf_up(t).await }
+    }
+
     /// Хук слоя `conf` своего интерфейса — в автомат окна.
     pub(super) fn conf_hook(&mut self, h: &Hook, t: &Tunnel) {
         let own = t.link().is_some_and(|l| l.ndms() == h.id);
@@ -66,7 +76,7 @@ impl Task {
         } else if self.window.unconfirmed().is_some() {
             self.w.ndms.ifaces().confirm(&ndms).await
         } else {
-            return;
+            return self.say_up(t);
         };
         let probe = match read {
             Ok(Some(i)) => Some(i.conf == "running"),
@@ -81,7 +91,10 @@ impl Task {
         self.show_unconfirmed();
         match settled {
             Settled::Stale | Settled::Unknown | Settled::Own | Settled::Seen => {}
-            Settled::Agreed => self.applied(enabled),
+            Settled::Agreed => {
+                self.applied(enabled);
+                self.say_up(t);
+            }
             // Намерение прежнее (ревью C2); повтор — по таблице причин.
             Settled::NotApplied => {
                 let what = if enabled { "интерфейс не поднялся" } else { "интерфейс не остановился" };

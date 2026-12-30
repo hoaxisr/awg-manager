@@ -3,7 +3,7 @@
 use super::*;
 use super::teardown::del_leftover;
 use super::teardown::has_v6;
-use super::bring_up::place_route;
+use super::path::{release_route, through_wan};
 use super::bring_up::rollback;
 use super::bring_up::bring_up;
 use super::bring_up::adopt_running;
@@ -11,7 +11,7 @@ use super::bring_up::adopt_running;
 pub(super) async fn start_steps(
     op: &mut Op<'_>,
     wan: Option<WanDev<'_>>,
-    parent: Option<&str>,
+    parent: Option<ParentDev<'_>>,
     ep: Option<(&str, SocketAddr)>,
     mode: StartMode,
 ) -> Result<Started, Reason> {
@@ -45,28 +45,32 @@ pub(super) async fn start_steps(
         }
     };
     // 2. Запись.
-    let Claimed { own, dev, created_now } = claim(op, t).await?;
-    if mode == StartMode::Adopt && op.kind(&dev) == DevKind::Amneziawg && own.iface().conf == "running" {
+    let claimed = claim(op, t).await?;
+    let Claimed { own, dev, created_now } = &claimed;
+    if mode == StartMode::Adopt && op.kind(dev) == DevKind::Amneziawg && own.iface().conf == "running" {
         // Приём работающего (ревью N3): ни `down`, ни `up`, ни одного POST.
-        return adopt_running(op, t, &dev, ep, wan, parent).await.map(|()| Started::Up(Some(ep)));
+        return adopt_running(op, t, dev, ep, wan, parent).await.map(|()| Started::Up(Some(ep)));
     }
     // 3–9; отказ — откат.
     let mut global = false;
-    match bring_up(op, t, &own, &dev, ep, mode, &mut global).await {
-        Ok(true) => {}
-        Ok(false) => {
-            rollback(op, &own, &dev, created_now, global).await;
-            return Ok(Started::Withdrawn);
+    let up = bring_up(op, t, &claimed, ep, parent, mode, &mut global).await;
+    if !matches!(up, Ok(true)) {
+        rollback(op, own, dev, *created_now, global).await;
+        // Строка в родителя ставилась до `up` (B18): туннеля нет — и её нет.
+        if parent.is_some()
+            && let Err(e) = release_route(op).await
+        {
+            crate::log::warn(format_args!("туннель {}: откат: {e}", op.id));
         }
-        Err(e) => {
-            rollback(op, &own, &dev, created_now, global).await;
-            return Err(e);
-        }
+        return up.map(|_| Started::Withdrawn);
     }
     let config = t.config();
     op.save(move |d, id| record::set_working(d, id, Some(config))).await?;
-    // 10. Без маршрута до endpoint маршрута по умолчанию нет (Р16): интерфейс остаётся поднят.
-    place_route(op, ep.ip(), wan, parent, &dev).await?;
+    // 10. Без маршрута до endpoint маршрута по умолчанию нет (Р16): интерфейс остаётся поднят. Через родителя
+    // маршрут уже стоит (`bring_up`).
+    if parent.is_none() {
+        through_wan(op, ep.ip(), wan, dev).await?;
+    }
     // 11.
     if t.default_route() {
         op.write(&own.default_route(false), tolerate_none).await?;

@@ -144,6 +144,7 @@ impl Tunnels {
             Ok(()) => self.forget(id).await.inspect_err(|_| drop(self.x.add_task(id))),
             Err(Reason::Foreign(n)) => {
                 kernel::leave(&self.x.w, id, &n).await.map_err(TunnelError::Failed)?;
+                self.x.route_freed(id);
                 self.forget(id).await
             }
             Err(r) => Err(TunnelError::Failed(r)),
