@@ -57,14 +57,16 @@ enum Under {
     Next,
     /// Правка ждёт WAN, которого нет.
     Wan,
+    /// То же, но сменили один WAN: ждущей правки, чью причину вернуть, нет.
+    WanOnly,
 }
 
 // Родитель поднялся, а NDMS в этот миг список не отдал: причина — NDMS, и первый же хук роутера ставит путь,
 // один раз. Правка, если ждёт, ждёт и дальше, со своей причиной. Мутация: молча выйти / падение забыто /
-// отказ правки потерян / повтор мимо родителя → красный.
+// отказ правки потерян / повтор мимо родителя / у ушедшего от него — «родитель не поднят» → красный.
 #[tokio::test(start_paused = true)]
 async fn tunnels_b18_silent_list_at_parent_rise_repeats_path() {
-    for under in [Under::Nothing, Under::Dns, Under::Next, Under::Wan] {
+    for under in [Under::Nothing, Under::Dns, Under::Next, Under::Wan, Under::WanOnly] {
         let case = format!("{under:?}");
         let mut x = match under {
             Under::Dns => waits_dns(Be::K).await.0,
@@ -73,9 +75,10 @@ async fn tunnels_b18_silent_list_at_parent_rise_repeats_path() {
         if under == Under::Next {
             x.edit(via(&x.other("disabled").await)).await;
         }
-        if under == Under::Wan {
+        if matches!(under, Under::Wan | Under::WanOnly) {
             x.no_wan();
-            x.edit(record::TunnelEdit { wan: Some(WanRef::Auto), ..x.new_mtu() }).await;
+            let rest = if under == Under::Wan { x.new_mtu() } else { record::TunnelEdit::default() };
+            x.edit(record::TunnelEdit { wan: Some(WanRef::Auto), ..rest }).await;
             assert_eq!(x.reason(), Some(Reason::WanDown));
         }
         tokio::time::sleep(OWN_WINDOW * 2).await;
@@ -91,9 +94,28 @@ async fn tunnels_b18_silent_list_at_parent_rise_repeats_path() {
             Under::Nothing => assert_eq!(x.reason(), None, "{case}"),
             Under::Dns => assert!(matches!(x.reason(), Some(Reason::Dns(_))), "{case}: {:?}", x.reason()),
             Under::Next => assert_eq!(x.reason(), Some(Reason::ParentDown), "{case}"),
-            Under::Wan => assert_eq!(x.reason(), Some(Reason::WanDown), "{case}"),
+            Under::Wan | Under::WanOnly => assert_eq!(x.reason(), Some(Reason::WanDown), "{case}"),
         }
     }
+}
+
+// Правка одного WAN ждала его, NDMS промолчал на подъёмах и прежнего родителя, и WAN: туннель переходит на WAN по
+// первым же хукам. Мутация: «родитель не поднят» и тогда → красный.
+#[tokio::test(start_paused = true)]
+async fn tunnels_r131_left_parent_rise_does_not_hold_back_from_wan() {
+    let mut x = child(Be::K, |_| {}).await;
+    x.no_wan();
+    x.edit(record::TunnelEdit { wan: Some(WanRef::Auto), ..Default::default() }).await;
+    tokio::time::sleep(OWN_WINDOW * 2).await;
+    risen_unheard(&mut x).await;
+    x.wan.lock().unwrap().update(&map_from_fixture(KN1810), &BTreeSet::new(), &|_| Some("ppp0".into()));
+    map_is(&x, None);
+    x.on(Event::Wan(WanChange::Up("PPPoE0".into()))).await;
+    map_is(&x, Some("running"));
+    x.on(Event::World).await;
+    x.on(Event::World).await;
+    assert_eq!(x.reason(), None, "{:?}", x.lines());
+    assert!(has(&x.lines(), "route replace 192.0.2.1/32 via 10.1.1.1 dev ppp0"), "{:?}", x.lines());
 }
 
 // Ребёнок ушёл от упавшего родителя и вернулся, когда тот уже поднят: падение забыто вместе с уходом, подъём
