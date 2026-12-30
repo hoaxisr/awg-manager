@@ -3,30 +3,42 @@
 use awgm_proto::body;
 use awgm_proto::fail::Fail;
 use awgm_proto::name::OwnId;
+use awgm_proto::ndms::FRESH;
 use axum::body::Bytes;
 use axum::extract::rejection::BytesRejection;
-use axum::extract::{Path, State};
+use axum::extract::{Path, RawQuery, State};
 use axum::http::StatusCode;
 use axum::response::Json;
 use serde::Serialize;
 
 use crate::api::server_id;
-use crate::api::view::{ServerRow, ServerView};
+use crate::api::view::{Listed, ServerRow, ServerView};
 use crate::endpoint;
 use crate::ops::{St, create, delete, toggle};
 
-pub async fn list(State(st): State<St>) -> Result<Json<Vec<ServerRow>>, Fail> {
-    let data = st.store.get();
-    // Серверов нет — роутер не спрашивается: ответ от него не зависит.
-    let list = if data.servers.is_empty() { Vec::new() } else { st.core.ndms_interfaces(false).await? };
-    Ok(Json(data.servers.iter().map(|s| ServerRow::new(&st, &data, &list, s)).collect()))
+/// Интерфейсы для состояний; `?fresh=true` — человек открыл страницу, список читается с роутера заново. Не
+/// прочитан — записи всё равно отдаются (B25).
+async fn listed(st: &St, query: Option<&str>) -> Listed {
+    st.core.ndms_interfaces(query == Some(FRESH)).await.map_err(|e| Fail::from(e).1)
 }
 
-pub async fn one(State(st): State<St>, Path(id): Path<String>) -> Result<Json<ServerView>, Fail> {
+pub async fn list(State(st): State<St>, RawQuery(query): RawQuery) -> Json<Vec<ServerRow>> {
+    // Серверов нет — роутер не спрашивается: ответ от него не зависит.
+    let list = if st.store.get().servers.is_empty() { Ok(Vec::new()) } else { listed(&st, query.as_deref()).await };
+    let data = st.store.get();
+    Json(data.servers.iter().map(|s| ServerRow::new(&st, &data, &list, s)).collect())
+}
+
+pub async fn one(State(st): State<St>, Path(id): Path<String>, RawQuery(query): RawQuery) -> Result<Json<ServerView>, Fail> {
     let data = st.store.get();
     let server = data.server(&server_id(&id)?)?;
-    let list = st.core.ndms_interfaces(false).await?;
-    let host = endpoint::find(&st.core, server.endpoint_host.as_deref(), &list).await.ok();
+    let list = listed(&st, query.as_deref()).await;
+    let stored = server.endpoint_host.as_deref();
+    let host = match &list {
+        Ok(list) => endpoint::find(&st.core, stored, list).await.ok(),
+        // Роутер молчит: новых чтений не ждём.
+        Err(_) => endpoint::resolve(stored, None, None).ok(),
+    };
     let endpoint = host.map(|h| endpoint::with_port(&h, server.port));
     Ok(Json(ServerView::new(&st, &data, &list, server, endpoint)))
 }

@@ -67,3 +67,44 @@ async fn servers_b21_endpoint_of_the_card() {
         assert_eq!(m.stop().await, awgm_proto::exit::OK);
     }
 }
+
+// B25: список роутера не прочитан — записи всё равно отдаются, состояние неизвестно и причина названа; карточка
+// новых чтений не ждёт. Мутации: `?` на отказе списка; `missing` вместо `unknown`; причина потеряна; адрес ищется
+// у молчащего роутера; заданный адрес потерян: красный.
+#[tokio::test]
+async fn servers_b25_a_silent_router_does_not_hide_the_records() {
+    for host in [None, Some("vpn.example.org")] {
+        let mut record = server();
+        if let Some(host) = host {
+            record["endpointHost"] = json!(host);
+        }
+        let h = Keenetic::new("silent", vec![]).await.with(json!([record]), json!({"s-0a1b2c3d": owned("Wireguard2", "nwg3")}));
+        h.stand().refuse = vec![("GET /ndms/interfaces", 503)];
+        let m = h.started().await;
+        let (listed, rows) = h.rig.call("GET", "/api/m/awgserver/servers", "").await;
+        let (opened, card) = h.rig.call("GET", "/api/m/awgserver/servers/s-0a1b2c3d", "").await;
+        assert_eq!((listed, opened), (200, 200));
+        for answer in [&rows[0], &card] {
+            assert_eq!(json!([answer["name"], answer["state"], answer["reason"]["code"]]), json!(["Дом", "unknown", "ndms_rejected"]));
+        }
+        assert_eq!(card["endpoint"].as_str(), host.map(|h| format!("{h}:51820")).as_deref());
+        assert!(h.rig.requests().iter().all(|r| !r.starts_with("GET /ndms/rci/")));
+        assert_eq!(m.stop().await, awgm_proto::exit::OK);
+    }
+}
+
+// B25: `?fresh=true` доходит до ядра, без него список — известный ядру. Мутации: всегда `false`; всегда `true`:
+// красный.
+#[tokio::test]
+async fn servers_b25_fresh_on_the_page_opening() {
+    let h = Keenetic::new("fresh", vec![]).await.with(json!([server()]), json!({}));
+    let m = h.started().await;
+    for path in ["/api/m/awgserver/servers", "/api/m/awgserver/servers/s-0a1b2c3d"] {
+        for query in ["", "fresh=true"] {
+            assert_eq!(h.rig.call("GET", &format!("{path}?{query}"), "").await.0, 200);
+            let all = h.rig.fake.requests();
+            assert_eq!(all.iter().rfind(|r| r.path == "/ndms/interfaces").unwrap().query, query, "{path}");
+        }
+    }
+    assert_eq!(m.stop().await, awgm_proto::exit::OK);
+}

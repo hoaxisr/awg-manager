@@ -2,14 +2,18 @@
 
 use std::net::Ipv4Addr;
 
+use awgm_proto::error::ErrorBody;
 use awgm_proto::name::OwnId;
 use awgm_proto::ndms::IfaceOut;
 use awgm_proto::tunnel::{AwgParams, TunnelLink};
 use serde::Serialize;
 
 use crate::data::{Data, Mode, Nat, Peer, Server};
-use crate::observe::{State, state};
+use crate::observe::{Status, status};
 use crate::ops::St;
+
+/// Интерфейсы роутера или почему их нет.
+pub type Listed = Result<Vec<IfaceOut>, ErrorBody>;
 
 /// Строка списка (B44): без пиров.
 #[derive(Serialize)]
@@ -20,7 +24,8 @@ pub struct ServerRow {
     address: Ipv4Addr,
     prefix: u8,
     peers: usize,
-    state: State,
+    #[serde(flatten)]
+    status: Status,
 }
 
 #[derive(Serialize)]
@@ -45,7 +50,8 @@ pub struct ServerView {
     policy: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     link: Option<TunnelLink>,
-    state: State,
+    #[serde(flatten)]
+    status: Status,
     /// Адрес с портом, который уйдёт в `.conf` (B21); нет — не определился.
     #[serde(skip_serializing_if = "Option::is_none")]
     endpoint: Option<String>,
@@ -77,7 +83,7 @@ struct PeerView {
 }
 
 impl ServerRow {
-    pub fn new(st: &St, data: &Data, list: &[IfaceOut], s: &Server) -> ServerRow {
+    pub fn new(st: &St, data: &Data, list: &Listed, s: &Server) -> ServerRow {
         ServerRow {
             id: s.id.clone(),
             name: s.name.clone(),
@@ -85,13 +91,13 @@ impl ServerRow {
             address: s.address,
             prefix: s.prefix,
             peers: s.peers.len(),
-            state: state(list, data, &s.id, st.is_mismatched(&s.id)),
+            status: status(list, data, &s.id, st.is_mismatched(&s.id)),
         }
     }
 }
 
 impl ServerView {
-    pub fn new(st: &St, data: &Data, list: &[IfaceOut], s: &Server, endpoint: Option<String>) -> ServerView {
+    pub fn new(st: &St, data: &Data, list: &Listed, s: &Server, endpoint: Option<String>) -> ServerView {
         ServerView {
             id: s.id.clone(),
             name: s.name.clone(),
@@ -108,7 +114,7 @@ impl ServerView {
             lan_segments: s.lan_segments.clone(),
             policy: s.policy.clone(),
             link: data.owned.get(&s.id).map(|o| o.link.clone()),
-            state: state(list, data, &s.id, st.is_mismatched(&s.id)),
+            status: status(list, data, &s.id, st.is_mismatched(&s.id)),
             endpoint,
             peers: s.peers.iter().map(PeerView::new).collect(),
         }

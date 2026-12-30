@@ -9,7 +9,8 @@ const OPTIONS: &str = "/api/m/awgserver/options";
 
 // B13, B44: второму серверу — следующие подсеть и порт; сегменты и политики — как на роутере сейчас.
 // Мутации: своя подсеть не занята; маршруты настроек не в счёте; не-мост в сегментах; метка в имени;
-// политика без описания без имени; список роутера из кэша: красный.
+// политика без описания без имени; список роутера из кэша; отказ чтения политик роняет форму или
+// молчит: красный.
 #[tokio::test]
 async fn options_b13_for_the_second_server() {
     let ifaces = vec![
@@ -35,6 +36,10 @@ async fn options_b13_for_the_second_server() {
     });
     assert_eq!(h.rig.call("GET", OPTIONS, "").await, (200, want));
     assert_eq!(h.rig.fake.requests()[before].query, "fresh=true");
+    // Политики не прочитались — форма есть, причина названа.
+    h.stand().rci.remove("show/ip/policy");
+    let (status, answer) = h.rig.call("GET", OPTIONS, "").await;
+    assert_eq!(json!([status, answer["policies"], answer["policiesReason"]["code"], answer["port"]]), json!([200, [], "not_found", 51821]));
     // Занятое не прочиталось — подсказывать нечего.
     h.stand().rci.remove("ip/route");
     assert_eq!(h.rig.call("GET", OPTIONS, "").await.0, 404);
