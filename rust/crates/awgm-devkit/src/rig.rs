@@ -165,6 +165,18 @@ pub async fn send(
     headers: &[(&str, &str)],
     body: &str,
 ) -> Result<(u16, Value), Box<dyn std::error::Error + Send + Sync>> {
+    let (status, _, b) = raw(sock, method, path, headers, body).await?;
+    Ok((status, if b.is_empty() { Value::Null } else { serde_json::from_slice(&b)? }))
+}
+
+/// [`send`] без разбора тела: ответ не JSON или нужны заголовки.
+pub async fn raw(
+    sock: impl AsRef<Path>,
+    method: &str,
+    path: &str,
+    headers: &[(&str, &str)],
+    body: &str,
+) -> Result<(u16, hyper::HeaderMap, Bytes), Box<dyn std::error::Error + Send + Sync>> {
     let s = tokio::net::UnixStream::connect(sock).await?;
     let (mut tx, conn) = hyper::client::conn::http1::handshake(TokioIo::new(s)).await?;
     tokio::spawn(conn);
@@ -173,9 +185,8 @@ pub async fn send(
         req = req.header(*k, *v);
     }
     let resp = tx.send_request(req.body(Full::new(Bytes::from(body.to_owned())))?).await?;
-    let status = resp.status().as_u16();
-    let b = resp.into_body().collect().await?.to_bytes();
-    Ok((status, if b.is_empty() { Value::Null } else { serde_json::from_slice(&b)? }))
+    let (status, headers) = (resp.status().as_u16(), resp.headers().clone());
+    Ok((status, headers, resp.into_body().collect().await?.to_bytes()))
 }
 
 /// Как прокси ядра: с версией ядра. Без `Rig` — запросу в своей задаче.

@@ -10,7 +10,7 @@ use awgm_proto::ndms::IfaceOut;
 use awgm_proto::testkit::Recorded;
 use serde_json::{Value, json};
 
-use crate::fixtures::iface;
+use crate::fixtures::{iface, ours, owned, second, server};
 use crate::module::{NAME, run};
 use crate::owned::server_of;
 
@@ -23,6 +23,8 @@ pub struct Stand {
     pub ifaces: Vec<IfaceOut>,
     /// Маскировка по интерфейсу.
     pub asc: BTreeMap<String, Value>,
+    /// Пиры интерфейсов по ключу. Как NDMS: любая команда о пире с незнакомым ключом его создаёт.
+    pub peers: BTreeMap<String, Vec<String>>,
     /// Прошивка маскировку молча не взяла.
     pub deaf_to_asc: bool,
     /// Ответы на чтения `/ndms/rci/…`.
@@ -44,6 +46,7 @@ impl Keenetic {
         let stand = Arc::new(Mutex::new(Stand {
             ifaces,
             asc: BTreeMap::new(),
+            peers: BTreeMap::new(),
             deaf_to_asc: false,
             rci,
             egress: json!({"nat": true, "static": []}),
@@ -54,6 +57,13 @@ impl Keenetic {
         let h = Keenetic { rig, stand };
         h.answers();
         h
+    }
+
+    /// Два сервера: `Wireguard2` и `Wireguard3`.
+    pub async fn two(name: &str) -> Keenetic {
+        let ifaces = vec![ours("Wireguard2", "Дом", "s-0a1b2c3d", "10.8.0.1"), ours("Wireguard3", "Офис", "s-00000002", "10.9.0.1")];
+        let links = json!({"s-0a1b2c3d": owned("Wireguard2", "nwg3"), "s-00000002": owned("Wireguard3", "nwg4")});
+        Keenetic::new(name, ifaces).await.with(json!([server(), second()]), links)
     }
 
     /// Ответы стенда. Хуки идут по очереди: хук теста, который меняет стенд, ставится раньше — потом ответы
@@ -140,7 +150,7 @@ impl Stand {
             "GET" if path == "interfaces" => (200, json!(self.stale.as_ref().unwrap_or(&self.ifaces))),
             "GET" if path.ends_with("/egress") => self.bound(path.trim_start_matches("interfaces/").trim_end_matches("/egress")),
             "GET" => match path.strip_prefix("rci/show/rc/interface/") {
-                Some(id) => (200, self.asc.get(id).map_or(json!({"wireguard": {}}), |asc| json!({"wireguard": {"asc": asc}}))),
+                Some(id) => (200, self.settings(id)),
                 None => self.rci.get(path.strip_prefix("rci/").unwrap()).map_or((404, json!({"code": "not_found", "message": "нет"})), |v| (200, v.clone())),
             },
             "DELETE" => {
@@ -156,6 +166,14 @@ impl Stand {
                     if let Some(asc) = settings.pointer("/wireguard/asc").filter(|_| !self.deaf_to_asc) {
                         self.asc.insert(id.clone(), asc.clone());
                     }
+                    if let Some(peer) = settings.pointer("/wireguard/peer/0") {
+                        let keys = self.peers.entry(id.clone()).or_default();
+                        let key = peer["key"].as_str().unwrap().to_owned();
+                        keys.retain(|k| *k != key);
+                        if peer["no"] != true {
+                            keys.push(key);
+                        }
+                    }
                     let iface = self.ifaces.iter_mut().find(|i| i.id == *id).unwrap();
                     if let Some(address) = settings.pointer("/ip/address") {
                         (iface.address, iface.mask) = (address["address"].as_str().unwrap().into(), address["mask"].as_str().unwrap().into());
@@ -167,6 +185,17 @@ impl Stand {
                 (200, json!({"replies": []}))
             }
         }
+    }
+
+    fn settings(&self, id: &str) -> Value {
+        let mut wireguard = json!({});
+        if let Some(asc) = self.asc.get(id) {
+            wireguard["asc"] = asc.clone();
+        }
+        if let Some(keys) = self.peers.get(id) {
+            wireguard["peer"] = keys.iter().map(|k| json!({"key": k})).collect();
+        }
+        json!({"wireguard": wireguard})
     }
 
     /// Привязки ядро отдаёт по настоящему свежему списку и только владельцу.

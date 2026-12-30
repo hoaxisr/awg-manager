@@ -54,6 +54,11 @@ pub fn has_code(refusal: &CoreError, code: Code) -> bool {
     matches!(refusal, CoreError::Api { body, .. } if body.code == code.as_str())
 }
 
+/// Команда могла дойти до роутера. 400 и 403 — отказ самого ядра, 503 — не отправлено.
+pub fn reached(refusal: &CoreError) -> bool {
+    !matches!(refusal, CoreError::Api { status: 400 | 403 | 503, .. })
+}
+
 /// Роутер молчал или связь оборвалась: повтор имеет смысл. Отказ самого роутера повтор не изменит.
 pub fn unanswered(refusal: &CoreError) -> bool {
     matches!(refusal, CoreError::Transport(_) | CoreError::Api { status: 503 | 504, .. })

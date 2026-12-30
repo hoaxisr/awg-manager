@@ -51,7 +51,7 @@ export interface ServerView {
 	peers: PeerView[];
 }
 
-/** Строка списка `GET /servers`. «На связи», версию и адрес для клиентов модуль пока не отдаёт. */
+/** Строка списка `GET /servers`. «На связи» модуль пока не отдаёт. */
 export interface ServerRow {
 	id: string;
 	name: string;
