@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 pub mod client;
 #[cfg(feature = "client")]
 pub mod file;
+pub mod phobos;
 #[cfg(feature = "client")]
 mod route;
 #[cfg(feature = "client")]
