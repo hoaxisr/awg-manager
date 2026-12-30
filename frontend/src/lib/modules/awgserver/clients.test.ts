@@ -12,7 +12,6 @@ import { copyNotify } from '$lib/utils/copyNotify';
 import { saveConf } from '$lib/utils/saveConf';
 import { event } from '$lib/test-utils/coreStream';
 import { peer, router, view } from './pages.test-helper';
-import { QR_MAX } from './qr';
 import ServerPage from './ServerPage.svelte';
 
 afterEach(() => {
@@ -22,7 +21,7 @@ afterEach(() => {
 });
 
 const flush = () => new Promise((done) => setTimeout(done));
-const CONF = '[Interface]\nPrivateKey = secret\n';
+const CONF = '[Interface]\nPrivateKey = secret\nI1 = <b 0xab12>\n';
 
 async function open(server = view(), extra: Record<string, unknown> = {}) {
 	const fake = router({ '/servers/s-1': server, ...extra });
@@ -113,7 +112,7 @@ describe('конфигурация', () => {
 		await vi.waitFor(() => expect(button('Копировать').disabled).toBe(false));
 	};
 
-	it('QR, «Копировать» и «Скачать .conf» — один и тот же текст (B22)', async () => {
+	it('содержимое у QR, «Копировать» и «Скачать .conf» одно: в коде отличается только регистр hex (B22)', async () => {
 		await withConf();
 		const code = await screen.findByRole('img', { name: /QR/ });
 		expect(code.getAttribute('src')).toBe(`data:image/svg+xml;charset=utf-8,${encodeURIComponent('<svg viewBox="0 0 185 185"/>')}`);
@@ -122,15 +121,14 @@ describe('конфигурация', () => {
 		await fireEvent.click(button('Скачать .conf'));
 		expect(vi.mocked(copyNotify).mock.calls).toEqual([[CONF]]);
 		expect(vi.mocked(saveConf).mock.calls).toEqual([['Телефон', CONF]]);
-		expect(draw.mock.calls[0]).toContain(CONF);
+		expect(draw.mock.calls[0]).toContain(CONF.replace('ab12', 'AB12'));
 		expect(vi.mocked(fetch).mock.calls.at(-1)![0]).toBe('/api/m/awgserver/servers/s-1/peers/p2/conf');
 	});
 
-	it(`длиннее ${QR_MAX} байт: «скачайте файл», QR не рисуется`, async () => {
-		// Букв меньше предела, байт — больше.
-		await withConf('я'.repeat(QR_MAX / 2 + 1));
+	it('не помещается в код: «скачайте файл», картинки нет', async () => {
+		draw.mockRejectedValueOnce(new Error('The amount of data is too big to be stored in a QR Code'));
+		await withConf();
 		expect(await screen.findByText(/скачайте файл/)).toBeTruthy();
-		expect(draw).not.toHaveBeenCalled();
 		expect(screen.queryByRole('img', { name: /QR/ })).toBeNull();
 		expect(button('Скачать .conf').disabled).toBe(false);
 	});
