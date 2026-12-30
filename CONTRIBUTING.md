@@ -84,20 +84,20 @@ Watch-режим для отладки: `npx vitest`.
 
 ### CI
 
-В GitHub Actions (ubuntu-latest) на каждый PR: для frontend — `npm run check -- --threshold warning` (падает и на предупреждениях), `npm run lint` и `npm test`.
+В GitHub Actions (ubuntu-latest) на каждый PR: для frontend — `npm run check -- --threshold warning` (падает и на предупреждениях), `npm run lint` и `npm test`; для Rust — `cargo test` и `cargo clippy --all-targets -- -D warnings` в `rust/`.
 
 ## Pull Requests
 
 - Ветки от `develop`, PR — в `develop`: это исправления 2.22.x. Для 3.0 — ветки от `module/30-with-rust` и PR в неё.
-- В репозитории используется **fast-forward merge** — перед мержем нужно отребейзить ветку на актуальный `develop`:
+- Перед мержем ветка должна быть на актуальной базе PR:
 
 ```bash
 git fetch origin
-git rebase origin/develop
+git rebase origin/develop   # для 3.0 — origin/module/30-with-rust
 ```
 
 - В описании PR кратко опиши что изменилось и зачем.
-- Перед PR прогони проверки из раздела [CI](#ci), если менялся соответствующий код: frontend — `npm run check -- --threshold warning`, `npm run lint`, `npm test` во `frontend/`.
+- Перед PR прогони проверки из раздела [CI](#ci), если менялся соответствующий код: frontend — `npm run check -- --threshold warning`, `npm run lint`, `npm test` во `frontend/`; Rust — `cargo test` и `cargo clippy` в `rust/`.
 - Старайся не смешивать рефакторинг и новую функциональность в одном PR.
 
 ## Conventional Commits
