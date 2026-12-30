@@ -8,14 +8,14 @@
 	import { saveConf } from '$lib/utils/saveConf';
 	import { failureText } from '$lib/utils/failure';
 	import { getPeerConf } from './api';
-	import { qrDataUrl } from './qr';
+	import { drawQr, type Qr } from './qr';
 	import type { PeerView } from './types';
 
 	let { server, peer, onclose }: { server: string; peer: PeerView; onclose: () => void } = $props();
 
 	let conf = $state.raw<string>();
 	/** `null` — в код не помещается. */
-	let image = $state.raw<string | null>();
+	let image = $state.raw<Qr | null>();
 	let error = $state('');
 
 	onMount(async () => {
@@ -26,20 +26,20 @@
 			return;
 		}
 		try {
-			image = await qrDataUrl(conf);
+			image = await drawQr(conf);
 		} catch (e) {
 			error = failureText(m.m_awgserver_qr_failed(), e);
 		}
 	});
 </script>
 
-<Modal open title={peer.name} size="sm" {onclose}>
+<Modal open title={peer.name} size="xl" {onclose}>
 	<div class="qr">
 		{#if error}
 			<Plate tone="error" role="alert">{error}</Plate>
 		{/if}
 		{#if image}
-			<img src={image} alt={m.m_awgserver_qr_alt()} />
+			<img src={image.src} alt={m.m_awgserver_qr_alt()} style:--cell="{image.cells}px" />
 			<p>{m.m_awgserver_qr_hint()}</p>
 		{:else if image === null}
 			<p role="status">{m.m_awgserver_qr_too_big()}</p>
@@ -65,10 +65,25 @@
 	}
 
 	/* Код читается только чёрным по белому — и в тёмной теме. */
+	/* Код с сигнатурой — до 185 клеток: камере нужно не меньше 3 px на клетку. */
 	img {
-		width: min(320px, 100%);
+		width: 100%;
+		max-width: 560px;
 		aspect-ratio: 1;
 		background: #fff;
+	}
+
+	/* Целое число пикселей на клетку — где от этого код не мельчает вдвое. Из высоты вычтено остальное окно. */
+	@media (min-width: 761px) {
+		img {
+			width: min(100%, 560px, 100dvh - 16rem);
+		}
+	}
+
+	@media (min-width: 761px) and (min-height: 800px) {
+		img {
+			width: round(down, min(100%, 560px), var(--cell));
+		}
 	}
 
 	p {

@@ -6,7 +6,7 @@ vi.mock('$app/stores', async () => (await import('$lib/test-utils/kitStores')).p
 vi.mock('$app/navigation', () => ({ goto: vi.fn() }));
 vi.mock('$lib/utils/copyNotify', () => ({ copyNotify: vi.fn() }));
 vi.mock('$lib/utils/saveConf', () => ({ saveConf: vi.fn() }));
-const draw = vi.hoisted(() => vi.fn(async () => '<svg/>'));
+const draw = vi.hoisted(() => vi.fn(async () => '<svg viewBox="0 0 185 185"/>'));
 vi.mock('qrcode', () => ({ default: { toString: draw } }));
 import { copyNotify } from '$lib/utils/copyNotify';
 import { saveConf } from '$lib/utils/saveConf';
@@ -65,7 +65,7 @@ describe('окно клиента', () => {
 		await fireEvent.click(button('Добавить клиента'));
 		await type('Название', 'Дача');
 		await type('Сети за клиентом', '192.168.1.0/24');
-		const message = '192.168.1.0/24 пересекается с 192.168.1.0/24 (сеть «Home»)';
+		const message = 'Сеть 192.168.1.0/24 занята: сеть «Home»';
 		const second = 'Сети по обе стороны должны быть разными.';
 		refuse({ code: 'awgserver.subnet_occupied', message });
 		await fireEvent.click(button('Добавить'));
@@ -115,7 +115,9 @@ describe('конфигурация', () => {
 
 	it('QR, «Копировать» и «Скачать .conf» — один и тот же текст (B22)', async () => {
 		await withConf();
-		expect((await screen.findByRole('img', { name: /QR/ })).getAttribute('src')).toBe('data:image/svg+xml;charset=utf-8,%3Csvg%2F%3E');
+		const code = await screen.findByRole('img', { name: /QR/ });
+		expect(code.getAttribute('src')).toBe(`data:image/svg+xml;charset=utf-8,${encodeURIComponent('<svg viewBox="0 0 185 185"/>')}`);
+		expect(code.style.getPropertyValue('--cell')).toBe('185px');
 		await fireEvent.click(button('Копировать'));
 		await fireEvent.click(button('Скачать .conf'));
 		expect(vi.mocked(copyNotify).mock.calls).toEqual([[CONF]]);
