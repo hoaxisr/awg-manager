@@ -3,6 +3,7 @@ use crate::command::OUTPUT_MAX;
 use crate::oplock::{Action, OpLock};
 use crate::test_opkg::*;
 use awgm_devkit::TmpDir;
+use awgm_proto::fetch::exit;
 use std::fs::File;
 use std::io::Read;
 use std::ops::Deref;

@@ -8,6 +8,8 @@ use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
+use tokio::net::unix::pipe::Receiver;
+
 use super::{ExitInfo, FircdProcess};
 
 /// Сигнал отмены ожидания готовности `fircd` и внешних команд (без polling).
@@ -52,6 +54,15 @@ impl ReadyCancel {
 
     pub fn is_cancelled(&self) -> bool {
         self.inner.cancelled.load(AtomicOrdering::Acquire)
+    }
+
+    /// Дождаться отмены из рантайма. В трубу никто не пишет: читаемой её делает только
+    /// закрытый write-конец. Не встала на ожидание — считается отменой.
+    pub(crate) async fn cancelled(&self) {
+        // Копия дескриптора: рантайму нужен свой. `O_NONBLOCK` чтению не мешает — никто не читает.
+        if let Ok(end) = self.inner.read.try_clone().and_then(Receiver::from_owned_fd) {
+            let _ = end.readable().await;
+        }
     }
 
     pub(crate) fn raw_fd(&self) -> RawFd {
