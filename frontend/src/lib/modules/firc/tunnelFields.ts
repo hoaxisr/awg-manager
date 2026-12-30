@@ -20,7 +20,7 @@ const measured = (t: TunnelConfig) => !!t.bandwidth;
 
 export const TUNE_FIELDS: TuneField[] = [
 	num('interval', m.m_firc_tune_interval),
-	num('silence', m.m_firc_tune_silence),
+	{ ...num('silence', m.m_firc_tune_silence), help: m.m_firc_tune_silence_help },
 	{ ...num('tolerance', m.m_firc_tune_tolerance), when: byLatency },
 	{ key: 'failback', label: m.m_firc_tune_failback, kind: 'toggle', when: (t) => !byLatency(t) },
 	{
@@ -38,7 +38,7 @@ export const TUNE_FIELDS: TuneField[] = [
 	num('idleTimeout', m.m_firc_tune_idle),
 	{ ...num('selectedCheckInterval', m.m_firc_tune_selected), when: byLatency },
 	{ key: 'checkUrls', label: m.m_firc_tune_check_urls, kind: 'names' },
-	{ key: 'checkStatus', label: m.m_firc_tune_check_status, kind: 'text' },
+	{ key: 'checkStatus', label: m.m_firc_tune_check_status, help: m.m_firc_tune_check_status_help, kind: 'text' },
 	{ key: 'url', group: 'bandwidth', label: m.m_firc_tune_speed_url, kind: 'text', when: measured },
 	{ ...num('budgetMiB', m.m_firc_tune_budget, 'bandwidth'), when: measured },
 	{ ...num('sampleMiB', m.m_firc_tune_sample, 'bandwidth'), when: measured },

@@ -51,7 +51,7 @@
 	<div class="fields">
 		<GroupDnsFields {group} {saved} hint={picked || undefined} {readonly} {onedit} />
 		{#if takesCloudflare(kind)}
-			<Checkbox label={m.m_firc_dns_cloudflare()} checked={group.cloudflare ?? false} disabled={readonly} onchange={(cloudflare) => onedit({ cloudflare })} />
+			<Checkbox label={m.m_firc_dns_cloudflare()} help={m.m_firc_dns_cloudflare_help()} checked={group.cloudflare ?? false} disabled={readonly} onchange={(cloudflare) => onedit({ cloudflare })} />
 		{/if}
 	</div>
 </PageCard>

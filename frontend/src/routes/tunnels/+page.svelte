@@ -73,6 +73,7 @@
 	open={s.deleteTarget !== null}
 	title={m.tunnels_modals_delete_tunnel_title()}
 	message={`${m.tunnels_modals_delete_tunnel_lead()} «${s.deleteTarget?.name ?? ''}»?`}
+	secondary={m.tunnel_delete_sites()}
 	onConfirm={s.confirmDelete}
 	onClose={() => (s.deleteTarget = null)}
 />

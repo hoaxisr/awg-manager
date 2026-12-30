@@ -20,5 +20,12 @@ export function awgParamHints(): Record<string, string> {
 		i3: m.awg_param_hint_i3(),
 		i4: m.awg_param_hint_i4(),
 		i5: m.awg_param_hint_i5(),
+		headerProtectionKey: m.awg_param_hint_header_protection_key(),
+		rekeyAfterTime: m.awg_param_hint_rekey_after_time(),
+		rekeyTimeout: m.awg_param_hint_rekey_timeout(),
+		rejectAfterTime: m.awg_param_hint_reject_after_time(),
+		keepaliveTimeout: m.awg_param_hint_keepalive_timeout(),
+		maxHandshakeAttempts: m.awg_param_hint_max_handshake_attempts(),
+		contentPaddingAddition: m.awg_param_hint_content_padding_addition(),
 	};
 }

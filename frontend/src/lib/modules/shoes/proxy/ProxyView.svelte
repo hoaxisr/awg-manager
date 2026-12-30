@@ -118,6 +118,7 @@
 		</SelectCard>
 		<UplinkCard
 			title={m.m_proxy_uplink()}
+			help={m.m_shoes_uplink_help()}
 			value={proxy.uplink ?? ''}
 			options={[{ value: '', label: m.m_proxy_uplink_auto() }, ...exits]}
 			onchange={(v) => void store.update(proxy.id, { uplink: v || null })}

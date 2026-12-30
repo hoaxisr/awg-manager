@@ -1,12 +1,15 @@
 <!-- Карточка страницы движка: заголовок с кнопкой и, если дело в ней, — чего не принял движок. -->
 <script lang="ts">
 	import type { Snippet } from 'svelte';
+	import HelpTitle from '$lib/components/ui/HelpTitle.svelte';
 
 	interface Props {
 		id: string;
 		title: string;
 		/** Пояснение под заголовком. */
 		desc?: string;
+		/** Пояснение за «?» у заголовка. */
+		help?: string;
 		/** Что не так; карточка выделена. */
 		problem?: string;
 		/** Справа от заголовка. */
@@ -14,12 +17,12 @@
 		children: Snippet;
 	}
 
-	let { id, title, desc, problem, actions, children }: Props = $props();
+	let { id, title, desc, help, problem, actions, children }: Props = $props();
 </script>
 
 <section class:bad={problem} data-card={id} aria-labelledby="card-{id}">
 	<div class="head">
-		<h2 class="kv-title" id="card-{id}">{title}</h2>
+		<HelpTitle {title} {help} id="card-{id}" />
 		{@render actions?.()}
 	</div>
 	{#if desc}<p class="kv-desc">{desc}</p>{/if}

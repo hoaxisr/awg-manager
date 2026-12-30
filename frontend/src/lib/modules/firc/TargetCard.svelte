@@ -57,7 +57,7 @@
 	}
 </script>
 
-<PageCard id="target" title={m.m_firc_card_target()} {problem}>
+<PageCard id="target" title={m.m_firc_card_target()} help={ids.length > 1 ? m.m_firc_target_backup_help() : undefined} {problem}>
 	<div class="field">
 		<Dropdown
 			label={m.m_firc_target_kind()}
@@ -72,6 +72,7 @@
 		<div class="field">
 			<Dropdown
 				label={m.m_firc_block_answer()}
+				help={m.m_firc_block_answer_help()}
 				value={group.block ?? 'null'}
 				options={BLOCKS.map((value) => ({ value, label: BLOCK_NOTES[value]() }))}
 				disabled={readonly}

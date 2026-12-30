@@ -64,6 +64,7 @@
 			<div class="pair">
 				<Dropdown
 					label={m.m_firc_un_mode()}
+					hint={settings.mode === 'add' ? m.m_firc_un_mode_add_hint() : undefined}
 					value={settings.mode}
 					options={MODES}
 					disabled={readonly || store.pending.has('mode')}

@@ -39,6 +39,7 @@
 {#if kind === 'tunnels'}
 	<Dropdown
 		label={m.m_firc_dns_mode()}
+		help={m.m_firc_dns_mode_help()}
 		value={mode}
 		options={MODES.map(([value, label]) => ({ value, label: label() }))}
 		{hint}
@@ -55,6 +56,7 @@
 {#if takesFallback(kind) && mode !== 'off'}
 	<Checkbox
 		label={m.m_firc_dns_fallback()}
+		help={m.m_firc_dns_fallback_help()}
 		checked={group.resolve?.fallback ?? true}
 		disabled={readonly}
 		onchange={(fallback) => onedit({ resolve: { ...group.resolve, fallback } })}

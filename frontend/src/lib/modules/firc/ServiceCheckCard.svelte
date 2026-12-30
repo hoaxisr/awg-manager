@@ -40,7 +40,7 @@
 	const every = $derived(interval && found !== 'unchecked' ? m.m_firc_check_every({ every: formatEvery(interval) }) : undefined);
 </script>
 
-<PageCard id="check" title={m.m_firc_card_check()} desc={m.m_firc_check_desc()} {problem}>
+<PageCard id="check" title={m.m_firc_card_check()} help={m.m_firc_check_desc()} {problem}>
 	<div class="field">
 		<Input
 			label={m.m_firc_check_url()}

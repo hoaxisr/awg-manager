@@ -105,7 +105,7 @@
 			{/if}
 		</PageCard>
 		<PageCard id="rule-more" title={m.m_shoes_rule_more()}>
-			<Checkbox label={m.m_shoes_rule_quic()} checked={draft.quic} onchange={(on) => (draft.quic = on)} note={quicNote} />
+			<Checkbox label={m.m_shoes_rule_quic()} checked={draft.quic} onchange={(on) => (draft.quic = on)} help={m.m_shoes_rule_quic_desc()} note={draft.quic && draft.empty ? quicAll : undefined} />
 			{#if draft.from.sources.length > 0}
 				<Notice text={draft.from.sources.join(', ')}>{m.m_shoes_rule_sources()}</Notice>
 			{/if}
@@ -113,7 +113,7 @@
 	{/snippet}
 </Columns>
 
-{#snippet quicNote()}{draft.quic && draft.empty ? m.m_shoes_rule_quic_all() : m.m_shoes_rule_quic_desc()}{/snippet}
+{#snippet quicAll()}{m.m_shoes_rule_quic_all()}{/snippet}
 
 <div class="kv-actions foot">
 	<Button size="md" variant="primary" disabled={!ready} onclick={() => ondone(draft.next, draft.newSets)}>{m.common_done()}</Button>
