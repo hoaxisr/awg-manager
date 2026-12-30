@@ -93,7 +93,7 @@
 				{#if tab === 'settings'}
 					<SettingsTab {server} {draft} />
 				{:else}
-					<MaskingTab {server} {draft} />
+					<MaskingTab mode={server.mode} {draft} />
 				{/if}
 			</div>
 		{/if}

@@ -125,11 +125,11 @@
 {/snippet}
 
 {#snippet port()}
-	<Input label={m.m_awgserver_port()} type="number" min={1} max={65535} bind:value={form.port} fullWidth />
+	<Input label={m.m_awgserver_port()} type="number" min="1" max="65535" bind:value={form.port} fullWidth />
 {/snippet}
 
 {#snippet mtu()}
-	<Input label="MTU" type="number" min={1280} max={1500} bind:value={form.mtu} fullWidth />
+	<Input label="MTU" type="number" min="1280" max="1500" bind:value={form.mtu} fullWidth />
 {/snippet}
 
 <section>

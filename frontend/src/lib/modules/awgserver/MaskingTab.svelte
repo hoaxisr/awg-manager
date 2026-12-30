@@ -6,19 +6,19 @@
 	import { m } from '$lib/i18n';
 	import { failureText } from '$lib/utils/failure';
 	import type { ServerDraft } from './draft.svelte';
-	import type { ServerView } from './types';
+	import type { ServerMode } from './types';
 
-	let { server, draft }: { server: ServerView; draft: ServerDraft } = $props();
+	let { mode, draft }: { mode: ServerMode; draft: ServerDraft } = $props();
 </script>
 
 <div class="tab-form" inert={draft.saving.busy || draft.generating.busy}>
 	<div>
-		<KvRow label={m.m_awgserver_mode()} value={`AmneziaWG ${server.mode}`} />
+		<KvRow label={m.m_awgserver_mode()} value={`AmneziaWG ${mode}`} />
 		<p class="kv-desc">{m.m_awgserver_mode_fixed()}</p>
 		<Button size="md" loading={draft.generating.busy} onclick={() => void draft.generate()}>{m.m_awgserver_generate()}</Button>
 		{#if draft.generating.error}
 			<Plate tone="error" role="alert">{failureText(m.m_awgserver_generate_failed(), draft.generating.error)}</Plate>
 		{/if}
 	</div>
-	<ASCEditor bind:params={draft.form!} extended forServer awg3={server.mode === '3.1'} />
+	<ASCEditor bind:params={draft.form!} extended forServer awg3={mode === '3.1'} />
 </div>

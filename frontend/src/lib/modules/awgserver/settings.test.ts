@@ -89,7 +89,7 @@ async function open(tab = 'Настройки', server = SERVER) {
 	return fake;
 }
 
-const field = (label: string) => screen.getByLabelText(label) as HTMLInputElement;
+const field = (label: string) => screen.getByLabelText<HTMLInputElement>(label);
 const type = async (label: string, value: string) => {
 	await fireEvent.input(field(label), { target: { value } });
 	await tick();
