@@ -78,8 +78,9 @@ impl Task {
     /// Кроме того перенацеливание идёт и на том же IP: у kernel — всегда (финальное ревью
     /// C1: устройство WAN пересоздано — строка маршрута ушла вместе с ним, а хуки пачки
     /// дают `Up`/`Addr` или ничего); в авто-режиме — когда выбор WAN сменился (I4: вернулся
-    /// предпочтительный, failback). Резолв не удался — тогда на известном адресе. Повтор на
-    /// живом связь не рвёт (строка заменяется, а не снимается) и на флеш не пишет.
+    /// предпочтительный, failback); у nativewg — когда ядро потеряло адрес IPv6 (`v6_lost`). Резолв не удался —
+    /// тогда на известном адресе. Повтор на живом связь не рвёт (строка заменяется, а не снимается) и на флеш
+    /// не пишет.
     pub(super) async fn reresolve(&mut self, t: &Tunnel, map: &BTreeMap<String, Iface>) {
         if t.relay_port().is_some() {
             self.reroute(t, map, None).await;
@@ -119,17 +120,24 @@ impl Task {
                 crate::log::warn(format_args!("туннель {}: перерезолв endpoint: {e}", self.id));
                 let known = if kernel { self.working_endpoint(t).await } else { self.mem.borrow().endpoint };
                 match known {
-                    Some(ep) if kernel || failback => ep,
-                    _ => return,
+                    Some(ep) => ep,
+                    None => return,
                 }
             }
         };
         if peer::v6_via_tunnel(t, ep) {
             return crate::log::warn(format_args!("туннель {}: у сервера остался один IPv6, адрес прежний: {}", self.id, record::V6_VIA_TUNNEL));
         }
-        if known != Some(ep.ip()) || kernel || failback {
+        if known != Some(ep.ip()) || kernel || failback || self.v6_lost(t, ep).await {
             self.retarget(t, map, ep).await;
         }
+    }
+
+    /// Перерыв у WAN стёр в ядре адрес IPv6: у пира заглушка (B12) либо его там нет, а своего хука прошивка об этом не
+    /// шлёт (R131). WAN лежит — ставить рано, поставит его подъём.
+    async fn v6_lost(&self, t: &Tunnel, ep: SocketAddr) -> bool {
+        let wan = self.wan.lock().unwrap_or_else(PoisonError::into_inner).pick(t.wan()).is_ok();
+        ep.is_ipv6() && wan && self.live_endpoint(t).await.is_none()
     }
 
     /// WAN, на котором туннель работает: память шага; пуста (рестарт ядра) — WAN маршрута

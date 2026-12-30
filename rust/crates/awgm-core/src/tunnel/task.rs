@@ -364,6 +364,7 @@ mod tests {
     mod restart;
     mod threshold;
     mod relay;
+    mod v6_wan;
 
     use harness::*;
     use super::*;
