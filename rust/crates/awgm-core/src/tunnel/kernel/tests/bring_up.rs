@@ -23,7 +23,7 @@ async fn tunnels_b6_cold_recreates_live_device_adopt_syncs() {
     x.gw();
     assert!(matches!(x.start(StartMode::Cold).await.result, Ok(Started::Up(Some(_)))));
     let l = x.lines();
-    for c in [ip("link del dev opkgtun3"), ip("link add dev opkgtun3 type amneziawg"), awg("setconf opkgtun3 /dev/stdin")] {
+    for c in [ip("link del dev opkgtun3"), ip("link add dev opkgtun3 type amneziawg"), awg("setconf opkgtun3 /proc/self/fd/0")] {
         assert!(l.contains(&c), "{c}: {l:?}");
     }
     let x = linked(tun_with(|_| {}), LABEL, "disabled", Some("amneziawg")).await;
@@ -31,7 +31,7 @@ async fn tunnels_b6_cold_recreates_live_device_adopt_syncs() {
     assert!(matches!(x.start(StartMode::Adopt).await.result, Ok(Started::Up(Some(_)))));
     let l = x.lines();
     assert!(l.iter().all(|c| !c.contains("link del") && !c.contains("link add")), "{l:?}");
-    assert!(l.contains(&awg("syncconf opkgtun3 /dev/stdin")), "{l:?}");
+    assert!(l.contains(&awg("syncconf opkgtun3 /proc/self/fd/0")), "{l:?}");
 }
 
 // Правка пришла после решения задачи о приёме: старт по этой записи — холодный, адрес прежнего
@@ -59,7 +59,7 @@ async fn tunnels_r14_edit_between_decision_and_start() {
     let (old, ep) = ("192.0.2.1:51820", "192.0.2.1:51820".parse().unwrap());
     let r = super::start(&x.w, &x.id, Some(WAN), None, Some((old, ep)), StartMode::Adopt).await;
     assert_eq!(r.result, Ok(Started::Up(Some("192.0.2.7:443".parse().unwrap()))));
-    assert!(x.lines().contains(&awg("setconf opkgtun3 /dev/stdin")), "{:?}", x.lines());
+    assert!(x.lines().contains(&awg("setconf opkgtun3 /proc/self/fd/0")), "{:?}", x.lines());
     assert!(!x.t().restart_pending());
     // Во время старта: снимок записи он берёт первым же шагом.
     let (r, ()) = tokio::join!(x.start(StartMode::Cold), x.owned(edit("192.0.2.9:443")));
@@ -70,14 +70,16 @@ async fn tunnels_r14_edit_between_decision_and_start() {
 
 #[tokio::test]
 async fn tunnels_b8_setconf_via_stdin_no_key_in_argv() {
-    let x = linked(tun_with(|_| {}), LABEL, "disabled", None).await;
-    x.gw();
-    assert!(matches!(x.start(StartMode::Cold).await.result, Ok(Started::Up(Some(_)))));
-    let calls = x.rec.calls();
-    let (_, args, stdin) = calls.iter().find(|(p, ..)| *p == AWG).unwrap();
-    assert_eq!(args, &["setconf", "opkgtun3", "/dev/stdin"]);
-    assert!(String::from_utf8_lossy(stdin.as_ref().unwrap()).contains(PRIV));
-    assert!(x.lines().iter().all(|l| !l.contains(PRIV)), "{:?}", x.lines());
+    for (mode, verb) in [(StartMode::Cold, "setconf"), (StartMode::Adopt, "syncconf")] {
+        let x = linked(tun_with(|_| {}), LABEL, "disabled", Some("amneziawg")).await;
+        x.gw();
+        assert!(matches!(x.start(mode).await.result, Ok(Started::Up(Some(_)))));
+        let calls = x.rec.calls();
+        let (_, args, stdin) = calls.iter().find(|(p, ..)| *p == AWG).unwrap();
+        assert_eq!(args, &[verb, "opkgtun3", "/proc/self/fd/0"]);
+        assert!(String::from_utf8_lossy(stdin.as_ref().unwrap()).contains(PRIV));
+        assert!(x.lines().iter().all(|l| !l.contains(PRIV)));
+    }
 }
 
 // Мутация: откат без сноса созданной записи / снос существовавшей → красный.
@@ -92,7 +94,7 @@ async fn tunnels_b8_failure_rolls_back_and_removes_record_created_now() {
     assert!(matches!(r.result, Err(Reason::Kernel(_))), "{:?}", r.result);
     let rb = x.ribbon();
     let at = |l: &str| rb.iter().position(|x| *x == l).unwrap_or_else(|| panic!("{l}: {rb:#?}"));
-    let after = &rb[at(&awg("setconf opkgtun0 /dev/stdin"))..];
+    let after = &rb[at(&awg("setconf opkgtun0 /proc/self/fd/0"))..];
     assert!(after.contains(&ip("link del dev opkgtun0")), "{rb:#?}");
     assert!(after.contains(&s(remove_b("OpkgTun0"))), "{rb:#?}");
     assert!(x.t().link().is_none());

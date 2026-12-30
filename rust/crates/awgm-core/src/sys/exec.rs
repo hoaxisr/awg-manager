@@ -3,7 +3,7 @@
 //! (`module/install.rs`) и самого ядра под надзором (`run/`), которое запускает процессы
 //! (страж `rci_b5_ndmc_only_from_token`).
 //!
-//! Через stdin идут ключи (`awg setconf <dev> /dev/stdin`, B8), поэтому сам stdin в ошибку
+//! Через stdin идут ключи (`awg setconf <dev> /proc/self/fd/0`, B8), поэтому сам stdin в ошибку
 //! не кладём, а из stderr вырезаем его слова: `awg setconf` эхом печатает неразобранную
 //! строку и ключ (amneziawg-tools config.c). Ошибка несёт строку команды и stderr.
 
@@ -19,6 +19,8 @@ use tokio::process::ChildStdout;
 use tokio::process::Command;
 
 pub const IP: &str = "/opt/sbin/ip";
+/// В Keenetic может отсутствовать /dev/stdin. Дочерняя команда открывает свой fd 0 через procfs.
+pub(crate) const STDIN_PATH: &str = "/proc/self/fd/0";
 pub const AWG: &str = "/opt/sbin/awg";
 pub const WG: &str = "/opt/bin/wg";
 pub const INSMOD: &str = "insmod";
@@ -420,7 +422,8 @@ mod tests {
 
     #[tokio::test]
     async fn tunnels_exec_stdin_reaches_child() {
-        let out = RUN.run(&Cmd { program: "cat", args: vec![], stdin: Some(b"key = abc\n".to_vec()) }).await.unwrap();
+        let cmd = Cmd { program: "cat", args: vec![STDIN_PATH.into()], stdin: Some(b"key = abc\n".to_vec()) };
+        let out = RUN.run(&cmd).await.unwrap();
         assert_eq!(out.stdout, "key = abc\n");
         // Больше буфера трубы в обе стороны: запись stdin и чтение stdout идут вместе, иначе
         // `cat` встал бы на полном stdout, а мы — на полном stdin.

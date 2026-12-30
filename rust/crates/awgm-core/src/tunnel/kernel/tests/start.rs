@@ -33,7 +33,7 @@ async fn tunnels_b8_cold_start_order() {
             ip("link add dev opkgtun0 type amneziawg"),
             s(batch_b(n, &["1.1.1.1"])),
             ip("link set dev opkgtun0 mtu 1420"),
-            awg("setconf opkgtun0 /dev/stdin"),
+            awg("setconf opkgtun0 /proc/self/fd/0"),
             ip("address replace 10.0.0.2/32 dev opkgtun0"),
             ip("link set up dev opkgtun0"),
             s(up_b(n, true)),
@@ -100,7 +100,7 @@ async fn tunnels_n3_adopt_of_running_sends_no_post() {
     assert_eq!(r.sent.updown, None);
     assert!(x.posts().is_empty(), "{:?}", x.posts());
     // Маршрут ставится и при том же по записи (финальное ревью C1).
-    assert_eq!(&x.lines()[..2], [awg("syncconf opkgtun3 /dev/stdin"), ip("address replace 10.0.0.2/32 dev opkgtun3")]);
+    assert_eq!(&x.lines()[..2], [awg("syncconf opkgtun3 /proc/self/fd/0"), ip("address replace 10.0.0.2/32 dev opkgtun3")]);
     assert_eq!(&x.lines()[2..], [ip("route get 192.0.2.1 oif eth3"), ip("route replace 192.0.2.1/32 via 10.1.1.1 dev eth3")]);
     // Ревью T6: отказ резолва при приёме работающего — W, без команд, `Up`.
     let x = linked(tun_with(|c| c.peer.endpoint = "vpn.invalid:51820".into()), LABEL, "running", Some("amneziawg")).await;
