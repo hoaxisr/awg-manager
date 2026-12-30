@@ -1,12 +1,12 @@
 //! Операции над серверами: по одной (B4), проверка → NDMS → запись (B5). Каждая доводится до конца, даже
 //! если клиент ушёл.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::io;
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use awgm_proto::core::Core;
+use awgm_proto::core::{Core, CoreError};
 use awgm_proto::error::Code;
 use awgm_proto::fail::Fail;
 use awgm_proto::invalidate::invalidate;
@@ -20,17 +20,20 @@ use tokio::sync::watch;
 
 use crate::data::Data;
 use crate::live::Live;
+use crate::nat::Shift;
 use crate::owned::orphans;
 
+pub mod apply;
 pub mod create;
 pub mod delete;
 pub mod discard;
+pub mod edit;
 pub mod peernets;
 pub mod peers;
 pub mod toggle;
 
 use crate::owned::{OwnedIface, prove};
-use discard::{discard, unanswered};
+use discard::{NO_EXIT, discard, reached, unanswered};
 use peernets::Broken;
 
 const RESOURCE: &str = "awgserver.servers";
@@ -42,7 +45,7 @@ pub struct St {
     /// Один замок на модуль, а не на сервер: проверка пересечений читает записи всех.
     turn: Arc<tokio::sync::Mutex<()>>,
     /// Серверы, у которых правка прошла частично (B25). Живёт до удаления сервера или перезапуска модуля.
-    mismatched: Arc<Mutex<BTreeSet<OwnId>>>,
+    mismatched: Arc<Mutex<BTreeMap<OwnId, Tried>>>,
     /// Чтение клиентов и накопленный трафик (B29, B30).
     pub live: Arc<Live>,
     /// Закрыт — модуль останавливается.
@@ -83,12 +86,12 @@ impl St {
     }
 
     pub fn is_mismatched(&self, server: &OwnId) -> bool {
-        self.marks().contains(server)
+        self.marks().contains_key(server)
     }
 
     /// Роутер мог измениться, а запись — нет.
     async fn mismatch(&self, server: &OwnId) {
-        self.marks().insert(server.clone());
+        self.marks().entry(server.clone()).or_default();
         self.changed("mismatch").await;
     }
 
@@ -104,11 +107,28 @@ impl St {
         fail
     }
 
+    /// Отказ правки сервера: что она успела поставить, снимет следующая.
+    async fn halted(&self, server: &OwnId, trail: Trail, fail: Fail) -> Fail {
+        let fail = self.broken(server, Broken { fail, unsure: trail.touched }).await;
+        if let Some(tried) = self.marks().get_mut(server) {
+            tried.nat |= trail.tried.nat;
+            tried.policy |= trail.tried.policy;
+            tried.exits.extend(trail.tried.exits);
+        }
+        fail
+    }
+
+    /// Выходы, на которые static NAT поставил модуль: по записи и правкам, до неё не дошедшим.
+    fn placed(&self, data: &Data, server: &OwnId) -> Vec<String> {
+        let tried = self.marks().get(server).cloned().unwrap_or_default();
+        data.owned.get(server).into_iter().flat_map(|o| o.static_nat.iter().cloned()).chain(tried.exits).collect()
+    }
+
     pub async fn changed(&self, reason: &str) {
         invalidate(&self.core, RESOURCE, reason).await;
     }
 
-    fn marks(&self) -> MutexGuard<'_, BTreeSet<OwnId>> {
+    fn marks(&self) -> MutexGuard<'_, BTreeMap<OwnId, Tried>> {
         // Под замком только вставка, снятие и чтение: отравить его нечем.
         self.mismatched.lock().expect("отметки целы")
     }
@@ -153,7 +173,7 @@ fn without_secrets(fail: Fail, secrets: &[&str]) -> Fail {
 }
 
 /// Отказ с названием шага (B5); остальное в `details` — от ядра.
-fn at(step: &str, fail: impl Into<Fail>) -> Fail {
+pub fn at(step: &str, fail: impl Into<Fail>) -> Fail {
     let mut fail = fail.into();
     let mut details = match fail.1.details.take() {
         Some(Value::Object(details)) => details,
@@ -164,6 +184,58 @@ fn at(step: &str, fail: impl Into<Fail>) -> Fail {
 }
 
 async fn write(core: &Core, step: &str, cmds: Vec<Value>) -> Result<(), Fail> {
-    core.ndms_write(&WriteReq { cmds, tolerate: Vec::new() }).await.map_err(|e| at(step, e))?;
-    Ok(())
+    Trail::default().write(core, step, cmds).await
+}
+
+/// След правки из нескольких команд (B5).
+#[derive(Default)]
+struct Trail {
+    /// До роутера дошла хоть одна.
+    touched: bool,
+    /// Поставленное, о чём запись ещё не знает.
+    tried: Tried,
+}
+
+impl Trail {
+    /// Итог команды; отказ называет шаг.
+    fn note<T>(&mut self, step: &str, sent: Result<T, CoreError>) -> Result<T, Fail> {
+        self.touched |= sent.as_ref().err().is_none_or(reached);
+        sent.map_err(|e| at(step, e))
+    }
+
+    async fn write(&mut self, core: &Core, step: &str, cmds: Vec<Value>) -> Result<(), Fail> {
+        self.send(core, step, cmds, &[]).await
+    }
+
+    /// Привязка политики или её снятие ([`crate::policy::shift`]).
+    async fn policy(&mut self, core: &Core, command: Option<Value>) -> Result<(), Fail> {
+        self.tried.policy |= command.is_some();
+        self.write(core, "policy", command.into_iter().collect()).await
+    }
+
+    /// Пустой набор ядро отвергает: он не посылается.
+    async fn send(&mut self, core: &Core, step: &str, cmds: Vec<Value>, tolerate: &[&str]) -> Result<(), Fail> {
+        if cmds.is_empty() {
+            return Ok(());
+        }
+        let tolerate = tolerate.iter().map(|t| (*t).to_owned()).collect();
+        self.note(step, core.ndms_write(&WriteReq { cmds, tolerate }).await).map(drop)
+    }
+
+    /// Переход NAT; выходы и `ip nat` помнятся до записи.
+    async fn nat(&mut self, core: &Core, shift: &Shift) -> Result<(), Fail> {
+        self.tried.exits.extend(shift.exits.iter().cloned());
+        self.tried.nat |= shift.full;
+        self.write(core, "nat", shift.set.clone()).await?;
+        self.send(core, "nat", shift.unset.clone(), &[NO_EXIT]).await
+    }
+}
+
+/// Что модуль ставил на роутер правкой, которая до записи не дошла: своё от поставленного человеком отличает
+/// только это.
+#[derive(Default, Clone)]
+struct Tried {
+    nat: bool,
+    policy: bool,
+    exits: BTreeSet<String>,
 }

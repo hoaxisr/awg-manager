@@ -40,7 +40,10 @@ pub fn own_servers(servers: &[Server], except: Option<&OwnId>) -> Vec<Occupied> 
 /// Отказ, если `net` пересекается с занятой (B9, B38).
 pub fn free_of(net: Net, occupied: &[Occupied]) -> Result<(), Fail> {
     let Some(o) = occupied.iter().filter(|o| o.net.overlaps(&net)).min() else { return Ok(()) };
-    let message = format!("{net} пересекается с {} ({})", o.net, o.label);
+    let message = match o.net == net {
+        true => format!("Сеть {net} занята: {}", o.label),
+        false => format!("Сеть {net} пересекается с {} ({})", o.net, o.label),
+    };
     Err(Fail::module(409, "awgserver.subnet_occupied", message).with_details(json!({"net": o.net.to_string(), "label": o.label})))
 }
 
@@ -116,7 +119,7 @@ mod tests {
     }
 
     // B9, B38: называется владелец, свой раньше роутерного, при любом порядке источников.
-    // Мутации: брать первое по списку; `router` не первым полем: красный.
+    // Мутации: брать первое по списку; `router` не первым полем; тексты одинаковой и иной сети перепутаны: красный.
     #[test]
     fn subnet_b38_names_the_same_owner_in_any_order() {
         let mut list = vec![occupied(true, "10.0.0.0/8", "маршрут через PPPoE0"), occupied(false, "10.8.0.0/24", "сервер «Дом»")];
@@ -124,9 +127,11 @@ mod tests {
             let e = free_of(net("10.8.0.0/24"), &list).unwrap_err();
             assert_eq!((e.0.as_u16(), e.1.code.as_str()), (409, "awgserver.subnet_occupied"));
             assert_eq!(e.1.details, Some(json!({"net": "10.8.0.0/24", "label": "сервер «Дом»"})));
-            assert!(e.1.message.contains("сервер «Дом»"), "{}", e.1.message);
+            assert_eq!(e.1.message, "Сеть 10.8.0.0/24 занята: сервер «Дом»");
             list.reverse();
         }
+        let e = free_of(net("10.8.0.0/16"), &list).unwrap_err();
+        assert_eq!(e.1.message, "Сеть 10.8.0.0/16 пересекается с 10.8.0.0/24 (сервер «Дом»)");
         assert!(free_of(net("192.168.0.0/24"), &list).is_ok());
     }
 

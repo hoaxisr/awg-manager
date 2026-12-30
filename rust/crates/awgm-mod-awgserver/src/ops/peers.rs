@@ -11,21 +11,22 @@ use awgm_proto::error::Code;
 use awgm_proto::fail::Fail;
 use awgm_proto::log;
 use awgm_proto::name::OwnId;
-use awgm_proto::ndms::WriteReq;
+use awgm_proto::ndms::{IfaceOut, WriteReq};
 use awgm_proto::ndms::peer::{peer_connect, peer_no, peer_off, with_comment};
 use awgm_proto::net::Net;
 use awgm_proto::tunnel::AwgParams;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::data::{Data, Peer, Server, Signature};
+use crate::data::{Data, Peer, Server, Signature, same};
 use crate::occupied::{self, Editing};
 use crate::ops::discard::reached;
-use crate::ops::peernets::{Broken, Client, Stood, label, peer_on, unroute};
+use crate::ops::peernets::{ACL, Broken, Client, Stood, label, peer_on, unroute};
 use crate::ops::{St, at, no_random, proved, without_secrets};
 use crate::owned::{OwnedIface, prove};
-use crate::subnet::{cidr, free_address, free_of, is_host, server_net};
-use crate::{check, forms, keys, live, peernets};
+use crate::presets::allowed;
+use crate::subnet::{free_address, free_of, is_host, server_net};
+use crate::{acl, check, forms, keys, live, peernets};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -72,13 +73,7 @@ fn name(text: &str) -> Result<String, Fail> {
     Ok(name.to_owned())
 }
 
-/// `AllowedIPs` клиента уходят в `.conf` дословно: только сети, в каноническом виде.
-fn allowed(list: &[String]) -> Result<Vec<String>, Fail> {
-    let one = |text: &str| cidr(text).map(|n| n.to_string()).ok_or_else(|| bad(format!("AllowedIPs — сети вида 0.0.0.0/0: {text:?}")));
-    list.iter().map(|t| t.trim()).filter(|t| !t.is_empty()).map(one).collect()
-}
-
-/// I1–I5 тоже уходят в `.conf` дословно: без переводов строк, с верными тегами и не длиннее предела (B22).
+/// I1–I5 уходят в `.conf` дословно: без переводов строк, с верными тегами и не длиннее предела (B22).
 fn signature(s: Signature) -> Result<Signature, Fail> {
     if [&s.i1, &s.i2, &s.i3, &s.i4, &s.i5].iter().any(|i| i.chars().any(char::is_control)) {
         return Err(bad("сигнатура: управляющие символы запрещены"));
@@ -103,15 +98,15 @@ fn address(server: &Server, own: Option<&str>, address: Ipv4Addr) -> Result<Ipv4
     }
 }
 
-/// Свой интерфейс по свежему списку и сети, никем не занятые (B38).
-async fn place(st: &St, data: &Data, id: &OwnId, peer: Option<&str>, nets: &[Net]) -> Result<OwnedIface, Fail> {
+/// Свой интерфейс, свежий список, в котором он найден, и сети, никем не занятые (B38).
+async fn place(st: &St, data: &Data, id: &OwnId, peer: Option<&str>, nets: &[Net]) -> Result<(OwnedIface, Vec<IfaceOut>), Fail> {
     let list = st.core.ndms_interfaces(true).await?;
     let own = proved(&list, data, id)?;
     if !nets.is_empty() {
         let busy = occupied::read(&st.core, &list, data, Editing::Peer(id, peer)).await?;
         nets.iter().try_for_each(|n| free_of(*n, &busy))?;
     }
-    Ok(own)
+    Ok((own, list))
 }
 
 pub async fn add(st: St, id: OwnId, new: NewPeer) -> Result<String, Fail> {
@@ -141,14 +136,14 @@ pub async fn add(st: St, id: OwnId, new: NewPeer) -> Result<String, Fail> {
         remote_subnets: nets.iter().map(Net::to_string).collect(),
         signature,
     };
-    let own = place(&st, &data, &id, None, &nets).await?;
+    let (own, list) = place(&st, &data, &id, None, &nets).await?;
     if let Err(e) = st.core.ndms_write(&WriteReq { cmds: vec![forms::add_peer(&own, &peer)], tolerate: Vec::new() }).await {
         let went = reached(&e);
         let fail = without_secrets(at("peer", e), &[&psk]);
         // NDMS применяет payload поэлементно: ключ мог встать. Ключ свежий, чужого снятие не заденет.
         return Err(if went { undo(&st, &id, &own, &peer.public_key, fail).await } else { fail });
     }
-    let client = Client { core: &st.core, own: &own, server, peer: &peer };
+    let client = Client { core: &st.core, own: &own, server, peer: &peer, list: &list, doubt: st.is_mismatched(&id) };
     let done = async {
         let before = if nets.is_empty() { None } else { client.bring(address, Some(&nets)).await? };
         let (server, peer) = (id.clone(), peer.clone());
@@ -215,20 +210,21 @@ pub async fn edit(st: St, id: OwnId, pid: String, patch: Patch) -> Result<(), Fa
     }
 
     let command = command(old, &new, patch.enabled);
-    let own = match nets.is_some() || command.is_some() || old.address != new.address {
+    let place = match nets.is_some() || command.is_some() || old.address != new.address {
         true => Some(place(&st, &data, &id, Some(&pid), nets.as_deref().unwrap_or_default()).await?),
         false => None,
     };
-    let changed = serde_json::to_value(old).ok() != serde_json::to_value(&new).ok();
+    let changed = !same(old, &new);
     let done = async {
-        let client = own.as_ref().map(|own| Client { core: &st.core, own, server, peer: old });
+        let doubt = st.is_mismatched(&id);
+        let client = place.as_ref().map(|(own, list)| Client { core: &st.core, own, server, peer: old, list, doubt });
         let before = match &client {
             Some(client) => client.bring(new.address, nets.as_deref()).await?,
             None => None,
         };
         let told = command.is_some();
         let rest = async {
-            if let (Some(own), Some(command)) = (&own, command) {
+            if let (Some((own, _)), Some(command)) = (&place, command) {
                 // Выключение и включение пира обнуляют его счётчик (B30).
                 if patch.enabled.is_some() {
                     live::read(&st, &id, live::unix_now(), None).await;
@@ -277,18 +273,33 @@ fn replace(data: &mut Data, server: &OwnId, peer: Peer) {
     }
 }
 
-/// Пира на роутере уже нет (или нет самого интерфейса) — успех: снимается только запись (B19). Маршруты — раньше
+/// Набор доступа без сетей удаляемого клиента (B24); `false` — он не изменился.
+async fn recount(st: &St, own: &OwnedIface, list: &[IfaceOut], server: &Server, gone: &str) -> Result<bool, Broken> {
+    let mut left = server.clone();
+    left.peers.retain(|p| p.id != gone);
+    let set = acl::permits(&left, list).map_err(Broken::clean)?;
+    let same = acl::permits(server, list).is_ok_and(|stands| stands == set);
+    if server.lan_segments.is_empty() || (same && !st.is_mismatched(&server.id)) {
+        return Ok(false);
+    }
+    let sent = st.core.set_acl(own.id(), &set).await;
+    sent.map(|_| true).map_err(|e| Broken { unsure: reached(&e), fail: at(ACL, e) })
+}
+
+/// Пира на роутере уже нет (или нет самого интерфейса) — успех: снимается только запись (B19). Набор доступа и маршруты — раньше
 /// пира, найденные по метке: без него их уже никто не снял бы (B41).
 pub async fn delete(st: St, id: OwnId, pid: String) -> Result<(), Fail> {
     let data = st.store.get();
-    let peer = data.server(&id)?.peer(&pid)?;
+    let server = data.server(&id)?;
+    let peer = server.peer(&pid)?;
     let key = &peer.public_key;
     let list = st.core.ndms_interfaces(true).await?;
     let done = async {
         let mut touched = false;
         if let Some(own) = prove(&list, &data, &id) {
             let present = peer_on(&st.core, &own, key).await.map_err(Broken::clean)?.is_some();
-            touched = unroute(&st.core, &own, |comment| comment == label(key)).await?;
+            touched = recount(&st, &own, &list, server, &pid).await?;
+            touched |= unroute(&st.core, &own, |comment| comment == label(key)).await.map_err(|b| Broken { unsure: b.unsure || touched, ..b })?;
             if present {
                 let req = WriteReq { cmds: vec![forms::peer(&own, peer_no(key))], tolerate: vec!["no input".into()] };
                 st.core.ndms_write(&req).await.map_err(|e| Broken { unsure: touched || reached(&e), fail: at("peer", e) })?;

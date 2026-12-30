@@ -15,9 +15,22 @@ use crate::fixtures::{iface, ours, owned, second, server};
 use crate::module::{NAME, run};
 use crate::owned::server_of;
 
+/// Первый сервер.
+pub const SERVER: &str = "/api/m/awgserver/servers/s-0a1b2c3d";
 /// Клиенты первого сервера и клиент, который есть в его записи.
 pub const PEERS: &str = "/api/m/awgserver/servers/s-0a1b2c3d/peers";
 pub const ONE: &str = "/api/m/awgserver/servers/s-0a1b2c3d/peers/p-1";
+
+/// Интерфейс, на котором стоит `ip global`.
+pub fn exit_iface(id: &str) -> IfaceOut {
+    IfaceOut { global: true, ..iface(id, "PPPoE", "", "", "") }
+}
+
+/// Тело правки, совпадающей с записью сервера.
+pub fn settings(record: &Value) -> Value {
+    let fields = ["name", "address", "prefix", "port", "mtu", "asc", "dns", "nat", "lanSegments"];
+    fields.iter().map(|f| ((*f).to_owned(), record[f].clone())).collect::<serde_json::Map<_, _>>().into()
+}
 
 /// [`run`] для проверок каркаса: клиентов читать неоткуда.
 pub async fn bare(get: Vars, stop: Stop) -> u8 {
@@ -46,8 +59,14 @@ pub struct Stand {
     pub deaf_to_asc: bool,
     /// Ответы на чтения `/ndms/rci/…`.
     pub rci: BTreeMap<&'static str, Value>,
-    /// Привязки любого нашего интерфейса.
+    /// Привязки нашего интерфейса, о которых команд ещё не было.
     pub egress: Value,
+    /// Привязки после команд, по интерфейсу.
+    pub bound: BTreeMap<String, Value>,
+    /// Прочие настройки по интерфейсу: ветви `show/rc`, как их прислали.
+    pub conf: BTreeMap<String, Value>,
+    /// Набор доступа, который держит ядро, по интерфейсу.
+    pub acl: BTreeMap<String, Value>,
     /// Выход из `ip static`, которого на роутере больше нет.
     pub gone: Option<&'static str>,
     /// Список, известный ядру: роутер молчит и свежего не отдаёт.
@@ -68,6 +87,9 @@ impl Keenetic {
             deaf_to_asc: false,
             rci,
             egress: json!({"nat": true, "static": []}),
+            bound: BTreeMap::new(),
+            conf: BTreeMap::new(),
+            acl: BTreeMap::new(),
             gone: None,
             stale: None,
             refuse: Vec::new(),
@@ -96,7 +118,7 @@ impl Keenetic {
     /// Ответы стенда. Хуки идут по очереди: хук теста, который меняет стенд, ставится раньше — потом ответы
     /// подключаются ещё раз.
     fn answers(&self) {
-        for method in ["GET", "POST", "DELETE"] {
+        for method in ["GET", "POST", "PUT", "DELETE"] {
             let (stand, fake) = (self.stand.clone(), self.rig.fake.clone());
             self.rig.fake.on(method, "/ndms/", move |r| {
                 let (status, body) = stand.lock().unwrap().answer(r);
@@ -166,6 +188,11 @@ fn line(r: &Recorded) -> String {
     }
 }
 
+/// Интерфейс, чей набор доступа меняет запрос.
+fn acl_of(path: &str) -> Option<&str> {
+    path.strip_prefix("/ndms/interfaces/")?.strip_suffix("/acl")
+}
+
 impl Stand {
     fn answer(&mut self, r: &Recorded) -> (u16, Value) {
         let line = line(r);
@@ -174,6 +201,9 @@ impl Stand {
                 if status == 504 || status == 502 && !cmd.to_string().contains(part) {
                     self.apply(cmd);
                 }
+            }
+            if let ("PUT", 504, Some(id)) = (r.method.as_str(), status, acl_of(&r.path)) {
+                self.acl.insert(id.to_owned(), r.body.clone());
             }
             let text = format!("отказ: {line}");
             return (status, json!({"code": "ndms_rejected", "message": text, "details": {"cmds": text}}));
@@ -190,6 +220,21 @@ impl Stand {
                 let id = path.strip_prefix("interfaces/").unwrap();
                 self.ifaces.retain(|i| i.id != id);
                 self.routes().retain(|r| r["interface"] != id);
+                for all in [&mut self.conf, &mut self.acl, &mut self.asc] {
+                    all.remove(id);
+                }
+                self.peers.remove(id);
+                (204, Value::Null)
+            }
+            "PUT" => {
+                if let Some(id) = acl_of(&r.path) {
+                    self.acl.insert(id.to_owned(), r.body.clone());
+                    return (200, r.body.clone());
+                }
+                let id = path.strip_prefix("interfaces/").unwrap().strip_suffix("/description").unwrap();
+                let iface = self.ifaces.iter_mut().find(|i| i.id == id).unwrap();
+                let label = iface.description.split_once(" [").unwrap().1;
+                iface.description = format!("{} [{label}", r.body["description"].as_str().unwrap());
                 (204, Value::Null)
             }
             _ if path == "interfaces" => self.create(&r.body),
@@ -211,6 +256,16 @@ impl Stand {
             if let Some(peer) = settings.pointer("/wireguard/peer/0") {
                 tell_peer(self.peers.entry(id.clone()).or_default(), peer);
             }
+            let stands = self.conf.entry(id.clone()).or_insert_with(|| json!({"ip": {}, "wireguard": {}}));
+            for (branch, field) in [("wireguard", "listen-port"), ("ip", "mtu"), ("ip", "address")] {
+                if let Some(told) = settings[branch].get(field) {
+                    // MTU настройки отдают строкой.
+                    stands[branch][field] = told.as_u64().map_or(told.clone(), |n| json!(n.to_string()));
+                }
+            }
+            if let Some(level) = settings.get("security-level") {
+                stands["security-level"] = level.clone();
+            }
             let iface = self.ifaces.iter_mut().find(|i| i.id == *id).unwrap();
             if let Some(address) = settings.pointer("/ip/address") {
                 (iface.address, iface.mask) = (address["address"].as_str().unwrap().into(), address["mask"].as_str().unwrap().into());
@@ -218,6 +273,15 @@ impl Stand {
             if let Some(on) = settings["up"].as_bool() {
                 iface.conf = if on { "running" } else { "disabled" }.into();
             }
+        }
+        for what in ["nat", "static"] {
+            let told = &cmd["ip"][what];
+            if let Some(told) = told.get(0).or(told.is_object().then_some(told)) {
+                self.bind(told["interface"].as_str().unwrap(), what, told);
+            }
+        }
+        if let Some(told) = cmd.pointer("/ip/hotspot/policy") {
+            self.bind(told["interface"].as_str().unwrap(), "policy", told);
         }
         // Запись ключуется сетью и интерфейсом: повтор заменяет комментарий.
         if let Some(route) = cmd.pointer("/ip/route") {
@@ -228,20 +292,38 @@ impl Stand {
         }
     }
 
+    fn bind(&mut self, id: &str, what: &str, told: &Value) {
+        let bound = self.bound.entry(id.to_owned()).or_insert_with(|| self.egress.clone());
+        let on = told["no"] != true;
+        match what {
+            "nat" => bound["nat"] = json!(on),
+            "policy" if on => bound["policy"] = told["policy"].clone(),
+            "policy" => drop(bound.as_object_mut().unwrap().remove("policy")),
+            _ => {
+                let exits = bound["static"].as_array_mut().unwrap();
+                exits.retain(|to| *to != told["to-interface"]);
+                if on {
+                    exits.push(told["to-interface"].clone());
+                }
+            }
+        }
+    }
+
     /// Статические маршруты настроек.
     pub fn routes(&mut self) -> &mut Vec<Value> {
         self.rci.get_mut("ip/route").unwrap().as_array_mut().unwrap()
     }
 
     fn settings(&self, id: &str) -> Value {
-        let mut wireguard = json!({});
+        let mut all = self.conf.get(id).cloned().unwrap_or_else(|| json!({"wireguard": {}}));
+        let wireguard = &mut all["wireguard"];
         if let Some(asc) = self.asc.get(id) {
             wireguard["asc"] = asc.clone();
         }
         if let Some(peers) = self.peers.get(id) {
             wireguard["peer"] = json!(peers);
         }
-        json!({"wireguard": wireguard})
+        all
     }
 
     /// Привязки ядро отдаёт по настоящему свежему списку и только владельцу.
@@ -251,7 +333,7 @@ impl Stand {
             _ if self.stale.is_some() => refusal(503, "unavailable"),
             None => refusal(404, "not_found"),
             Some(i) if server_of(i).is_none() => refusal(403, "not_owned"),
-            Some(_) => (200, self.egress.clone()),
+            Some(_) => (200, self.bound.get(id).unwrap_or(&self.egress).clone()),
         }
     }
 
@@ -298,5 +380,8 @@ fn tell_peer(peers: &mut Vec<Value>, told: &Value) {
         }
     }
     peer["comment"] = told["comment"].clone();
+    if let Some(connect) = told.get("connect") {
+        peer["connect"] = if *connect == false { json!({"no": true}) } else { connect.clone() };
+    }
     peers.push(peer);
 }

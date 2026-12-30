@@ -1,7 +1,7 @@
 //! ACL своего интерфейса: набор пар `PUT /ndms/interfaces/{id}/acl`, метки строк и снятие лишних.
 
 use awgm_proto::name::{ModuleName, OwnId};
-use awgm_proto::ndms::{AclPair, AclSet, labeled, owner_of};
+use awgm_proto::ndms::{ACL_MAX, AclPair, AclSet, labeled, owner_of};
 use sha2::{Digest, Sha256};
 
 use super::{Added, Ipv4Net, Line, Rule, RuleProto, Taken, default_list, same_owner, standing};
@@ -10,9 +10,6 @@ use crate::log;
 use crate::ndms::facade::{GuestError, Ndms, guest_rci, guest_write};
 use crate::ndms::transport::RciError;
 use crate::ndms::write::WriteError;
-
-/// Пар в наборе `PUT /ndms/interfaces/{id}/acl`.
-const ACL_MAX: usize = 64;
 
 pub(crate) const EDITED: &str = "правило изменили в веб-интерфейсе роутера";
 
