@@ -54,9 +54,8 @@ async fn tunnels_b18_web_enable_of_stopped_child_checks_parent() {
     }
 }
 
-// Номер снесённого родителя занял чужой интерфейс: записи родителя нет, ребёнок гасится, и «Включить» к чужому не
-// привязывает. Описания в карте ещё нет — это наша, только что импортированная. Мутация: смотреть один номер /
-// пустое описание — чужое → красный.
+// Номер снесённого родителя занял чужой интерфейс, с описанием или без: записи родителя нет, ребёнок гасится, и
+// «Включить» к чужому не привязывает. Мутация: смотреть один номер / пустое описание — наше → красный.
 #[tokio::test(start_paused = true)]
 async fn tunnels_b18_foreign_on_parent_number_stops_child() {
     for desc in ["Office", ""] {
@@ -69,10 +68,6 @@ async fn tunnels_b18_foreign_on_parent_number_stops_child() {
             x.w.ndms.ifaces().mark_dirty();
             x.f.clear();
             x.on(ev).await;
-            if desc.is_empty() {
-                assert_eq!((x.ups(), x.reason()), (vec![], None), "{case}");
-                continue;
-            }
             assert_eq!((x.ups(), x.reason()), (vec![false], Some(Reason::ParentGone)), "{case}");
             x.hooks(x.conf_hook("disabled"), true).await;
             x.f.clear();
@@ -82,20 +77,28 @@ async fn tunnels_b18_foreign_on_parent_number_stops_child() {
     }
 }
 
-// Правка ведёт к родителю, чей номер занят чужим: роутеру ничего, работающий идёт прежним путём и не гасится, что бы
-// ни пришло. Мутация: правку слать, не глядя в список → красный.
-#[tokio::test(start_paused = true)]
-async fn tunnels_b18_edit_never_binds_to_foreign_interface() {
+/// Работает через WAN, а рядом — поднятый родитель, к которому поведёт правка.
+pub(super) async fn beside_parent() -> Fx {
     let mut x = fx(Be::N, "running", None, |_| {}).await;
     x.wg.set("nwg2", vec![live(OLD, true)]);
     x.add_parent(&parent(), "running").await;
     x.adopted().await;
-    x.iface("Wireguard4", "Office", "running");
-    x.w.ndms.ifaces().mark_dirty();
-    x.edit(via(&parent())).await;
-    for ev in [Event::World, Event::Enable, Event::Restart] {
-        x.on(ev).await;
-        assert_eq!((x.posts(), x.reason(), x.t().restart_pending()), (vec![], Some(Reason::ParentGone), true));
+    x
+}
+
+// Правка ведёт к родителю, чей номер занят чужим: роутеру ничего, работающий идёт прежним путём и не гасится, что бы
+// ни пришло. Мутация: правку слать, не глядя в список → красный.
+#[tokio::test(start_paused = true)]
+async fn tunnels_b18_edit_never_binds_to_foreign_interface() {
+    let x = beside_parent().await;
+    for desc in ["Office", ""] {
+        x.iface("Wireguard4", desc, "running");
+        x.w.ndms.ifaces().mark_dirty();
+        x.edit(via(&parent())).await;
+        for ev in [Event::World, Event::Enable, Event::Restart] {
+            x.on(ev).await;
+            assert_eq!((x.posts(), x.reason(), x.t().restart_pending()), (vec![], Some(Reason::ParentGone), true), "{desc:?}");
+        }
     }
 }
 

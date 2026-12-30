@@ -18,7 +18,7 @@ pub(super) async fn read_hooks(mut hooks: mpsc::Receiver<Hook>, out: mpsc::Unbou
 #[derive(Default)]
 struct Boot {
     started: bool,
-    /// id своих записей, снесённых до снятия `link` (B21).
+    /// id своих записей, снесённых до снятия `link` (B21): о сносе задачам уже сказано.
     gone: BTreeSet<String>,
     waiting: Vec<TunnelId>,
     /// Не наши записи Wireguard, какими их видела прошлая пачка (router-tunnels B4).
@@ -33,6 +33,7 @@ pub(super) async fn run(x: Arc<Inner>, mut msgs: mpsc::UnboundedReceiver<Msg>, m
     if let Ok(map) = x.w.ndms.ifaces().current().await {
         x.update_wan(&map);
     }
+    let mut lists = x.w.ndms.ifaces().lists();
     boot.try_start(&x).await;
     loop {
         let at = boot.deadline;
@@ -83,6 +84,7 @@ pub(super) async fn run(x: Arc<Inner>, mut msgs: mpsc::UnboundedReceiver<Msg>, m
                 }
             }
             Some(n) = notices.recv() => x.notice(n),
+            Ok(()) = lists.changed() => boot.lost(&x).await,
             () = stable => boot.stable(&x),
         }
     }
@@ -100,6 +102,8 @@ impl Boot {
         let gateway = x.gateway_up();
         let snap = x.w.store.get();
         for (id, t) in snap.tunnels.iter() {
+            // Запись пропала, пока ядро не работало: разберёт `Boot`.
+            self.gone.extend(t.link().map(|l| l.ndms().to_owned()).filter(|n| !map.contains_key(n)));
             // Поднятый — приём без перезапуска (B23). Без WAN — `Boot` сразу: задача встаёт
             // в `WanDown`, повтор по `Wan(Up)`. Выключенным — сразу: шлюз им не нужен, а
             // `Boot` нужен ради Р5 (W «поднят не нами») и полного применения `stale`.
@@ -177,6 +181,27 @@ impl Boot {
         // Р27: любой хук — повод для причин `Dns`/`Ndms` и ждущей правки, остальным не нужен; один
         // на пачку.
         x.send_where(|id, m| matches!(m.reason, Some(Reason::Dns(_) | Reason::Ndms(_))) || x.waits(id), || Event::World);
+    }
+
+    /// Прочитан список, кем бы ни был запрошен: своей записи в нём нет, а хука о сносе не было — потерян (R131). Дальше —
+    /// как по хуку: снос доказывает разбор.
+    async fn lost(&mut self, x: &Inner) {
+        let Ok(map) = x.w.ndms.ifaces().current().await else { return };
+        for (id, t) in x.w.store.get().tunnels.iter() {
+            let Some(l) = t.link().filter(|l| self.started && !map.contains_key(l.ndms())) else { continue };
+            if self.gone.insert(l.ndms().to_owned()) {
+                let h = Hook {
+                    kind: HookKind::IfDestroyed,
+                    id: l.ndms().to_owned(),
+                    system_name: l.kernel().to_owned(),
+                    layer: String::new(),
+                    level: String::new(),
+                    address: String::new(),
+                };
+                x.parent_hook(id, &h);
+                let _ = x.send(id, Event::Hook(h));
+            }
+        }
     }
 
     fn foreign(x: &Inner, map: &BTreeMap<String, Iface>) -> BTreeSet<String> {

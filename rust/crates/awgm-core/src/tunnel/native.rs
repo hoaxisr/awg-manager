@@ -25,7 +25,7 @@ use awgm_net::wgnl::Family;
 mod edit;
 mod relay;
 
-pub use edit::reapply;
+pub use edit::{bind, reapply};
 pub use relay::{reroute, server_ip};
 use edit::Pass;
 use edit::edit_steps;

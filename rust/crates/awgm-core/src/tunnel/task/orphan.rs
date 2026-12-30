@@ -3,12 +3,17 @@
 //! ~5 с ведёт ребёнка напрямую, мимо туннеля (стенд KN-1810).
 
 use super::*;
+use crate::ndms::ifaces::Map;
+use crate::ndms::transport::RciError;
 
-/// Есть ли на роутере запись туннеля `p`: номер и метка — освободившийся номер мог занять чужой интерфейс. Описания
-/// у только что импортированной в карте ещё нет: пустое — не чужое.
+fn entry<'m>(d: &CoreData, p: &TunnelId, map: &'m BTreeMap<String, Iface>) -> Option<&'m Iface> {
+    d.tunnels.get(p).and_then(Tunnel::link).and_then(|l| map.get(l.ndms()))
+}
+
+/// Есть ли на роутере запись туннеля `p`: номер и метка — освободившийся номер мог занять чужой интерфейс, и без
+/// описания тоже. Карта хуков — через `labelled`.
 pub(super) fn listed(d: &CoreData, p: &TunnelId, map: &BTreeMap<String, Iface>) -> bool {
-    let i = d.tunnels.get(p).and_then(Tunnel::link).and_then(|l| map.get(l.ndms()));
-    i.is_some_and(|i| i.description.is_empty() || link::owner(&i.description).as_ref() == Some(p))
+    entry(d, p, map).is_some_and(|i| link::owner(&i.description).as_ref() == Some(p))
 }
 
 impl Task {
@@ -27,6 +32,16 @@ impl Task {
         self.bound.is_some() && self.bound.as_deref() == d.tunnels.get(p).and_then(Tunnel::link).map(link::Link::ndms)
     }
 
+    /// Карта хуков, годная для `listed`. Описания хуки не несут: у только что импортированного родителя его в карте
+    /// ещё нет, и чужой он или наш, скажет свежий список — метка ушла роутеру раньше, чем `link` в хранилище.
+    pub(super) async fn labelled(&self, t: &Tunnel, map: Result<Map, RciError>) -> Result<Map, RciError> {
+        let bare = |m: &Map, p| entry(&self.w.store.get(), p, m).is_some_and(|i| i.description.is_empty());
+        match (map, t.wan()) {
+            (Ok(m), WanRef::Tunnel(p)) if t.backend() == Backend::NativeWg && bare(&m, p) => self.w.ndms.ifaces().confirm_all().await,
+            (map, _) => map,
+        }
+    }
+
     /// Старт ядра: к чему привязан пир, говорят настройки роутера — прошлое ядро могло не дождаться ответа. Не
     /// прочитаны — ни к чему: поднятый привяжется заново, повтор той же привязки связь не рвёт.
     pub(super) async fn read_binding(&mut self, t: &Tunnel) {
@@ -35,6 +50,22 @@ impl Task {
             crate::log::warn(format_args!("туннель {}: привязка пира не прочитана: {e}", self.id));
             None
         });
+    }
+
+    /// Родитель `p` поднялся, а выключенный ребёнок привязан не к нынешней его записи: привязка — сразу, иначе
+    /// включённый в веб-морде пошёл бы мимо родителя. Поднятого не нами не трогаем (Р5).
+    pub(super) async fn follow_down(&mut self, p: &TunnelId, t: &Tunnel) {
+        let Some((on, _)) = self.led(t).filter(|(_, on)| on == p) else { return };
+        if t.enabled() || t.stale() || self.holds(p) || self.raised(t).await != Some(false) {
+            return;
+        }
+        let Ok(via) = via_of(&self.w.store.get(), &on) else { return };
+        let r = native::bind(&self.w, &self.id, &on, via.as_deref()).await;
+        self.stepped(r.sent, t);
+        match r.result {
+            Ok(()) => self.bound = via,
+            Err(e) => crate::log::warn(format_args!("туннель {}: привязка к родителю {p}: {e}", self.id)),
+        }
     }
 
     /// Записи родителя, через которого туннель идёт, на роутере нет — поднятый гасится, первой же командой;
@@ -124,7 +155,15 @@ impl Task {
         let Some((on, p)) = self.led(&t) else { return };
         let gone = self.mem.borrow().reason == Some(Reason::ParentGone) && on.wan() == t.wan();
         let astray = !self.holds(&p) && (risen || !self.silent());
-        if (gone || astray) && self.raised(&t).await == Some(true) {
+        if !gone && !astray {
+            return;
+        }
+        let raised = self.raised(&t).await;
+        // Поднят ли, не узнать: у `ParentGone` повода спросить снова нет, у молчания NDMS — есть.
+        if gone && raised.is_none() {
+            self.set_reason(Some(Reason::Ndms("список интерфейсов не прочитан".into())));
+        }
+        if raised == Some(true) {
             if gone {
                 self.bound = None;
                 // Окажется, что родитель есть, — отказ ждущей правки за ним вернулся бы причиной, и так на каждое событие.
@@ -143,7 +182,7 @@ impl Task {
     /// Правка ведёт к родителю, чьей записи на роутере нет: к чужому интерфейсу под его номером не привязываем.
     pub(super) async fn leads_nowhere(&self, t: &Tunnel) -> bool {
         let WanRef::Tunnel(p) = t.wan() else { return false };
-        let map = self.w.ndms.ifaces().snapshot(Duration::MAX).await;
+        let map = self.labelled(t, self.w.ndms.ifaces().snapshot(Duration::MAX).await).await;
         map.is_ok_and(|m| !listed(&self.w.store.get(), p, &m))
     }
 

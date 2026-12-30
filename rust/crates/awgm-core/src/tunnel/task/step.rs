@@ -121,7 +121,7 @@ impl Task {
         {
             map = self.w.ndms.ifaces().confirm_all().await;
         }
-        let map = match map {
+        let map = match self.labelled(t, map).await {
             Ok(m) => m,
             // Наблюдению поднятого карта не досталась — он работает как работал.
             Err(_) if !trigger && !matches!(ev, Event::ParentUp(_)) => return,
