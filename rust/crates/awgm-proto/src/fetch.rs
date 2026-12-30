@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 pub mod client;
 #[cfg(feature = "client")]
 mod route;
+pub mod phobos;
 
 /// Пределы и значения по умолчанию `awgm-fetch request` (MODULES.md §8).
 pub const MAX_REQUEST_BODY: u64 = 1 << 20;

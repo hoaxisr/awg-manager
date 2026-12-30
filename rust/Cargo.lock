@@ -139,6 +139,7 @@ dependencies = [
  "awgm-devkit",
  "awgm-net",
  "awgm-proto",
+ "flate2",
  "http-body-util",
  "hyper",
  "hyper-util",

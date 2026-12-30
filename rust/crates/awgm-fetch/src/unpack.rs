@@ -3,25 +3,20 @@
 //! на диске, поэтому при отказе `dir` удаляется целиком.
 
 use std::cell::Cell;
-use std::ffi::OsStr;
 use std::fs::{self, File, OpenOptions, Permissions};
 use std::io::{self, BufReader, Read, Write};
-use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use ruzstd::decoding::StreamingDecoder;
 
 use crate::module::{Fail, io_fail};
+use crate::tarball::{bad, one_more, rel_path};
 
 /// Окно zstd: память декодера растёт с ним, а кадр задаёт его сам.
 pub(crate) const ZSTD_WINDOW_MAX: u64 = 8 << 20;
 pub(crate) const ENTRIES_MAX: usize = 4096;
-
-fn bad(why: impl std::fmt::Display) -> Fail {
-    Fail::Archive(why.to_string())
-}
 
 /// Ошибки tar несут имя записи — чужие байты: в stderr они идут одной строкой, с экранированием.
 fn read_fail(e: io::Error) -> Fail {
@@ -74,10 +69,7 @@ fn extract(f: impl Read, dir: &Path, max: u64, on: &mut dyn FnMut(u64, u64) -> i
     let mut buf = vec![0u8; 64 << 10];
     for e in ar.entries().map_err(rd)?.raw(true) {
         let mut e = e.map_err(rd)?;
-        count += 1;
-        if count > ENTRIES_MAX {
-            return Err(bad(format!("записей в архиве больше {ENTRIES_MAX}")));
-        }
+        one_more(&mut count, ENTRIES_MAX)?;
         // Тип и путь — до чтения тела: в заголовке `L`/`x` размер может быть любым.
         let t = e.header().entry_type();
         if !t.is_file() && !t.is_dir() {
@@ -151,19 +143,6 @@ fn limit(dirs: usize, files: usize) -> Result<(), Fail> {
         return Err(bad(format!("файлов и каталогов в архиве больше {ENTRIES_MAX}")));
     }
     Ok(())
-}
-
-/// Относительный путь записи: ведущий `./` отброшен, остальное — обычные имена. Пусто — корень.
-fn rel_path(raw: &[u8]) -> Result<PathBuf, Fail> {
-    let mut out = PathBuf::new();
-    for (i, c) in Path::new(OsStr::from_bytes(raw)).components().enumerate() {
-        match c {
-            Component::CurDir if i == 0 => {}
-            Component::Normal(n) => out.push(n),
-            _ => return Err(bad(format!("недопустимый путь в архиве: {:?}", String::from_utf8_lossy(raw)))),
-        }
-    }
-    Ok(out)
 }
 
 /// Создаёт недостающие каталоги `rel` под `dir` (0755). Существующий не каталог — отказ:
