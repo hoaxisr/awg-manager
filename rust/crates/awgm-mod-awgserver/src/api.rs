@@ -5,11 +5,12 @@ use awgm_proto::fail::Fail;
 use awgm_proto::name::OwnId;
 use awgm_proto::routes::{refusals, same_version};
 use axum::Router;
-use axum::routing::{get, post};
+use axum::routing::{get, post, put};
 
 use crate::ops::St;
 
 mod options;
+mod peers;
 mod servers;
 mod view;
 
@@ -21,6 +22,9 @@ pub fn router(st: St) -> Router {
         .route("/api/m/awgserver/servers/{id}", get(servers::one).delete(servers::delete))
         .route("/api/m/awgserver/servers/{id}/start", post(servers::start))
         .route("/api/m/awgserver/servers/{id}/stop", post(servers::stop))
+        .route("/api/m/awgserver/servers/{id}/peers", post(peers::add))
+        .route("/api/m/awgserver/servers/{id}/peers/{pid}", put(peers::edit).delete(peers::delete))
+        .route("/api/m/awgserver/servers/{id}/peers/{pid}/conf", get(peers::conf))
         .route("/api/m/awgserver/options", get(options::get));
     same_version(refusals(app)).with_state(st)
 }

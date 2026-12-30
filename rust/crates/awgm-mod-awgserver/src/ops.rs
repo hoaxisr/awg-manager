@@ -3,6 +3,7 @@
 
 use std::collections::BTreeSet;
 use std::future::Future;
+use std::io;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use awgm_proto::core::Core;
@@ -22,8 +23,10 @@ use crate::owned::orphans;
 pub mod create;
 pub mod delete;
 pub mod discard;
+pub mod peers;
 pub mod toggle;
 
+use crate::owned::{OwnedIface, prove};
 use discard::{discard, unanswered};
 
 const RESOURCE: &str = "awgserver.servers";
@@ -101,6 +104,29 @@ impl St {
             Err(e @ (UpdateError::Io(_) | UpdateError::Closed)) => Err(at("record", Fail::common(Code::Internal, e.to_string()))),
         }
     }
+}
+
+/// Свой интерфейс сервера по свежему списку (B2); нет его — команд не будет.
+async fn on_router(st: &St, data: &Data, server: &OwnId) -> Result<OwnedIface, Fail> {
+    let list = st.core.ndms_interfaces(true).await?;
+    prove(&list, data, server)
+        .ok_or_else(|| Fail::module(409, "awgserver.not_on_router", "сервера нет на роутере: его интерфейс удалён или больше не наш"))
+}
+
+fn no_random(e: io::Error) -> Fail {
+    Fail::common(Code::Internal, format!("/dev/urandom: {e}"))
+}
+
+/// NDMS в отказе цитирует значение, а в команде есть ключи (B7).
+fn without_secrets(fail: Fail, secrets: &[&str]) -> Fail {
+    let clean = |text: String| {
+        secrets.iter().filter(|k| !k.is_empty()).fold(text, |text, key| text.replace(key, "<ключ>"))
+    };
+    let Fail(status, mut body) = fail;
+    body.message = clean(body.message);
+    // В base64 и в замене нет знаков, которые JSON экранирует: разбор возвращает то же дерево.
+    body.details = body.details.map(|d| clean(d.to_string()).parse().expect("JSON остался JSON"));
+    Fail(status, body)
 }
 
 /// Отказ с названием шага (B5); остальное в `details` — от ядра.

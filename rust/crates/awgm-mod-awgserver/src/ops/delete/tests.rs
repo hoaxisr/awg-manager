@@ -1,7 +1,7 @@
 //! Удаление через ручку модуля.
 
 use awgm_devkit::soon;
-use awgm_proto::core::Core;
+use awgm_proto::core::{Core, CoreError};
 use awgm_proto::exit;
 use awgm_proto::log::take_lines;
 use serde_json::{Value, json};

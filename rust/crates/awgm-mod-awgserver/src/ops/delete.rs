@@ -1,7 +1,6 @@
 //! Удаление сервера (B16а): привязки → интерфейс → запись. Пиры, список доступа и маршруты через интерфейс
 //! уходят вместе с ним.
 
-use awgm_proto::core::CoreError;
 use awgm_proto::error::Code;
 use awgm_proto::fail::Fail;
 use awgm_proto::log;
@@ -9,7 +8,7 @@ use awgm_proto::name::OwnId;
 use awgm_proto::ndms::IfaceOut;
 
 use crate::data::Data;
-use crate::ops::discard::{has_code, unbind};
+use crate::ops::discard::{has_code, reached, unbind};
 use crate::ops::{St, at};
 use crate::owned::{OwnedIface, labeled, server_of};
 
@@ -55,11 +54,6 @@ async fn remove(st: &St, id: &OwnId, own: &OwnedIface) -> Result<(), Fail> {
         st.mismatch(id).await;
     }
     Err(at(step, refusal))
-}
-
-/// Команда могла дойти до роутера. 400 и 403 — отказ самого ядра, 503 — не отправлено.
-fn reached(refusal: &CoreError) -> bool {
-    !matches!(refusal, CoreError::Api { status: 400 | 403 | 503, .. })
 }
 
 /// Меток сервера в списке нет. Молчащий роутер список не освежает: ядро отдаёт известный ему, без новых меток.

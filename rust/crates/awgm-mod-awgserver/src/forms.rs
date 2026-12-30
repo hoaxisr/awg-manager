@@ -1,11 +1,13 @@
 //! Команды NDMS о своём интерфейсе. Каждая берёт [`OwnedIface`]: о чужом команду не собрать (B2).
 
+use std::net::Ipv4Addr;
+
 use awgm_proto::asc;
-use awgm_proto::ndms::{Egress, iface};
+use awgm_proto::ndms::{Egress, iface, peer};
 use awgm_proto::net::mask4;
 use serde_json::{Value, json};
 
-use crate::data::Server;
+use crate::data::{Peer, Server};
 use crate::owned::OwnedIface;
 
 fn own(i: &OwnedIface, settings: Value) -> Value {
@@ -27,6 +29,26 @@ pub fn settings(i: &OwnedIface, s: &Server) -> Vec<Value> {
 
 pub fn up(i: &OwnedIface, on: bool) -> Value {
     own(i, iface::up(on))
+}
+
+/// Команда о пире сервера; `peer` — формы [`awgm_proto::ndms::peer`].
+pub fn peer(i: &OwnedIface, peer: Value) -> Value {
+    own(i, iface::peer(peer))
+}
+
+/// Новый клиент (B17): ключ, PSK, имя, адрес /32, `connect` — одной командой.
+pub fn add_peer(i: &OwnedIface, p: &Peer) -> Value {
+    let mut fields = peer::peer_connect(&p.public_key, None, Some(&p.name));
+    if let Some(psk) = &p.preshared_key {
+        fields["preshared-key"] = json!(psk);
+    }
+    fields["allow-ips"] = peer::nets(&[host(p.address)]);
+    self::peer(i, fields)
+}
+
+/// Сеть из одного адреса: пара (адрес, маска), как её берёт `allow-ips`.
+pub fn host(address: Ipv4Addr) -> (String, String) {
+    (address.to_string(), mask4(32).to_string())
 }
 
 pub fn nat(i: &OwnedIface) -> Value {

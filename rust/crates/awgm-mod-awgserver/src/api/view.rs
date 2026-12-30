@@ -20,12 +20,16 @@ pub type Listed = Result<Vec<IfaceOut>, ErrorBody>;
 pub struct ServerRow {
     id: OwnId,
     name: String,
+    mode: Mode,
     port: u16,
     address: Ipv4Addr,
     prefix: u8,
     peers: usize,
     #[serde(flatten)]
     status: Status,
+    /// Как в [`ServerView::endpoint`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    endpoint: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -83,15 +87,17 @@ struct PeerView {
 }
 
 impl ServerRow {
-    pub fn new(st: &St, data: &Data, list: &Listed, s: &Server) -> ServerRow {
+    pub fn new(st: &St, data: &Data, list: &Listed, s: &Server, endpoint: Option<String>) -> ServerRow {
         ServerRow {
             id: s.id.clone(),
             name: s.name.clone(),
+            mode: s.mode,
             port: s.port,
             address: s.address,
             prefix: s.prefix,
             peers: s.peers.len(),
             status: status(list, data, &s.id, st.is_mismatched(&s.id)),
+            endpoint,
         }
     }
 }
