@@ -74,3 +74,9 @@ pub enum Refusal {
     Ndms(GuestError),
     Internal(String),
 }
+
+impl From<Lost> for Refusal {
+    fn from(lost: Lost) -> Refusal {
+        Refusal::Internal(lost.to_string())
+    }
+}

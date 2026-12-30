@@ -46,7 +46,7 @@ rust/
   crates/awgm-mod-shoes/     `shoes` engine module: model, TUN interface and routes, runs the `shoes`
                              executor; page `/engine/shoes`: state, tabs for rules, groups (with icons),
                              lists with ready sets, settings
-  crates/awgm-mod-awgserver/  AmneziaWG server on the router: data file and server list so far.
+  crates/awgm-mod-awgserver/  AmneziaWG server on the router: servers are created, removed and toggled, no clients yet.
                          Not shipped until it is ready (not in `MODS` of build-rust.sh)
 frontend/src/routes/(m-<name>)/, frontend/src/lib/modules/<name>/   module pages (MODULES.md §6)
 scripts/build-rust.sh    cross build (repository root)

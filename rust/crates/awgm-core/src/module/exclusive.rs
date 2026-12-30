@@ -14,6 +14,7 @@ use std::sync::Arc;
 use awgm_proto::exclusive::ExclusiveState;
 use awgm_proto::manifest::{Exclusive as Decl, LockFile};
 use awgm_proto::name::ModuleName;
+use awgm_proto::whole::{Lost, whole};
 use tokio::sync::Mutex;
 
 use super::Registry;
@@ -31,6 +32,12 @@ pub enum Refusal {
     /// Чужой замок занят: `title` из манифеста.
     Busy(String),
     Internal(String),
+}
+
+impl From<Lost> for Refusal {
+    fn from(lost: Lost) -> Refusal {
+        Refusal::Internal(lost.to_string())
+    }
 }
 
 #[derive(Clone)]
@@ -148,7 +155,7 @@ impl Exclusive {
     where
         F: Future<Output = Result<(), Refusal>> + Send + 'static,
     {
-        tokio::spawn(f(self.0.clone(), name.clone())).await.unwrap_or_else(|e| Err(Refusal::Internal(e.to_string())))
+        whole(f(self.0.clone(), name.clone())).await
     }
 
     /// Для списка модулей; `None` — модуль группы не объявлял.

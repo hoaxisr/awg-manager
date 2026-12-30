@@ -8,12 +8,18 @@ mod data;
 mod endpoint;
 #[cfg(test)]
 mod fixtures;
+mod forms;
 mod keys;
 mod module;
+mod observe;
 mod occupied;
+mod ops;
+mod owned;
 mod peernets;
 mod presets;
 mod subnet;
+#[cfg(test)]
+mod testrig;
 mod uninstall;
 
 fn main() {

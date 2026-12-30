@@ -1,5 +1,6 @@
 //! Типы ручек NDMS на `core.sock` (MODULES.md §1 «NDMS») и метка владельца интерфейса модуля.
 
+pub mod iface;
 pub mod peer;
 pub mod route;
 

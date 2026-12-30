@@ -1,9 +1,9 @@
 //! Адрес для клиентов (B21): заданный → имя KeenDNS при прямом доступе → публичный адрес WAN.
 //! Внешние сервисы не опрашиваются.
-#![cfg_attr(not(test), expect(dead_code, reason = "потребитель — М3"))]
 
 use std::net::IpAddr;
 
+use awgm_proto::core::Core;
 use awgm_proto::fail::Fail;
 use awgm_proto::ndms::IfaceOut;
 use awgm_proto::ndms::route::default_iface;
@@ -30,6 +30,20 @@ pub fn resolve(stored: Option<&str>, ndns: Option<&Value>, wan: Option<IpAddr>) 
     wan.filter(|a| is_public(*a)).map(|a| a.to_string()).ok_or_else(|| {
         Fail::module(409, "awgserver.endpoint_unknown", "адрес роутера для клиентов не определился: задайте его в настройках сервера")
     })
+}
+
+/// `host:порт`; IPv6 — в скобках.
+pub fn with_port(host: &str, port: u16) -> String {
+    if host.contains(':') { format!("[{host}]:{port}") } else { format!("{host}:{port}") }
+}
+
+/// [`resolve`] с чтениями роутера; заданный адрес их не требует. Не прочиталось — источника нет.
+pub async fn find(core: &Core, stored: Option<&str>, ifaces: &[IfaceOut]) -> Result<String, Fail> {
+    if stored.is_some() {
+        return resolve(stored, None, None);
+    }
+    let (ndns, routes) = (core.ndms_rci("show/ndns").await.ok(), core.ndms_rci("show/ip/route").await.ok());
+    resolve(None, ndns.as_ref(), routes.and_then(|r| wan(&r, ifaces)))
 }
 
 #[cfg(test)]

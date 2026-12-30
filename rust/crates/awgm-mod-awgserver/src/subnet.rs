@@ -1,5 +1,4 @@
 //! Занятые сети, подсказки подсети, порта и адреса клиента (B9, B13, B17).
-#![cfg_attr(not(test), expect(dead_code, reason = "потребитель — М3"))]
 
 use std::net::{IpAddr, Ipv4Addr};
 
@@ -70,6 +69,7 @@ pub fn free_port(servers: &[Server]) -> Option<u16> {
 }
 
 /// Первый свободный адрес клиента (B17): перебор со второго хоста, первый (обычно сервер) — последним.
+#[cfg_attr(not(test), expect(dead_code, reason = "потребитель — М4"))]
 pub fn free_address(server: &Server) -> Option<Ipv4Addr> {
     let net = server_net(server.address, server.prefix);
     let IpAddr::V4(first) = net.address else { return None };
