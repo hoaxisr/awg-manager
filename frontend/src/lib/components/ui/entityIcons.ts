@@ -15,6 +15,7 @@ import {
 	Zap,
 } from 'lucide-svelte';
 import { brandIcons } from './brandIcons.gen';
+import { catalogUrl, isBlack } from './iconCatalog';
 
 export const MARKS = {
 	ban: Ban,
@@ -85,7 +86,8 @@ const isFlag = (name: string) => name.startsWith('flag-') && Object.hasOwn(FLAGS
 export type EntityIconView =
 	| { kind: 'mark'; mark: (typeof MARKS)[keyof typeof MARKS] }
 	| { kind: 'flag'; layers: readonly Layer[] }
-	| { kind: 'brand'; brand: (typeof brandIcons)[string]; dim: boolean };
+	| { kind: 'brand'; brand: (typeof brandIcons)[string]; dim: boolean }
+	| { kind: 'image'; url: string; dim: boolean };
 
 /** Почти чёрный или тёмно-синий знак на тёмной плитке не виден: яркость ниже 0.15 — контраст с ней меньше 3:1. */
 function isDim(hex: string): boolean {
@@ -93,11 +95,17 @@ function isDim(hex: string): boolean {
 	return 0.2126 * r + 0.7152 * g + 0.0722 * b < 0.15;
 }
 
-/** Есть ли такой значок. */
-export const isIcon = (name: string) => isMark(name) || isFlag(name) || Object.hasOwn(brandIcons, name);
+/** Рисует ли его сама панель; FIRC пишет те же сервисы с заглавной: `Steam`. */
+export function isIcon(name: string): boolean {
+	const own = name.toLowerCase();
+	return isMark(own) || isFlag(own) || Object.hasOwn(brandIcons, own);
+}
 
 export function iconView(name = ''): EntityIconView {
-	if (isFlag(name)) return { kind: 'flag', layers: FLAGS[name.slice(5)] };
-	if (isMark(name) || !isIcon(name)) return { kind: 'mark', mark: MARKS[isMark(name) ? name : COMMON_ICON] };
-	return { kind: 'brand', brand: brandIcons[name], dim: isDim(brandIcons[name].hex) };
+	const own = name.toLowerCase();
+	if (isFlag(own)) return { kind: 'flag', layers: FLAGS[own.slice(5)] };
+	if (isMark(own)) return { kind: 'mark', mark: MARKS[own] };
+	if (isIcon(own)) return { kind: 'brand', brand: brandIcons[own], dim: isDim(brandIcons[own].hex) };
+	const url = catalogUrl(name);
+	return url ? { kind: 'image', url, dim: isBlack(name) } : iconView(COMMON_ICON);
 }

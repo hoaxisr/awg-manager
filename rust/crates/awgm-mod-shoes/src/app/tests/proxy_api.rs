@@ -95,7 +95,7 @@ async fn b74_what_is_refused_is_not_written() {
     let code = "shoes.invalid_proxy";
     for (method, at, body, field) in [
         ("POST", "proxies", json!({"title": "  "}), "title"),
-        ("POST", "proxies", json!({"title": "x", "icon": "No"}), "icon"),
+        ("POST", "proxies", json!({"title": "x", "icon": "No icon"}), "icon"),
         ("PUT", path.as_str(), json!({"title": ""}), "title"),
         ("PUT", path.as_str(), json!({"uplink": "t-zzzzzz"}), "uplink"),
     ] {

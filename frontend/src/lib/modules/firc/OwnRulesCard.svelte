@@ -128,7 +128,7 @@
 		<p class="kv-muted">{m.m_firc_rules_none()}</p>
 	{/each}
 	{#if rules.length > shown}
-		<div class="kv-actions"><Button size="md" onclick={() => (shown += PAGE)}>{m.m_firc_more()}</Button></div>
+		<div class="kv-actions"><Button size="md" onclick={() => (shown += PAGE)}>{m.common_show_more()}</Button></div>
 	{/if}
 	<p class="sr-only" aria-live="polite">{moved ? m.m_firc_rule_moved(moved) : ''}</p>
 </PageCard>

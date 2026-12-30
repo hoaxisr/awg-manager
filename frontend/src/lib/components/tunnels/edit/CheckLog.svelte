@@ -81,7 +81,7 @@
 		<div class="kv-links">
 			<Button variant="link" disabled={!enabled || checking.busy} onclick={() => void check()}>{m.tunnel_checks_now()}</Button>
 			{#if log.data.length > limit}
-				<Button variant="link" onclick={() => (limit += PAGE)}>{m.logs_more()}</Button>
+				<Button variant="link" onclick={() => (limit += PAGE)}>{m.common_show_more()}</Button>
 			{/if}
 			<Button variant="link-danger" disabled={!rows.length} onclick={() => (ask = true)}>{m.common_clear()}</Button>
 		</div>

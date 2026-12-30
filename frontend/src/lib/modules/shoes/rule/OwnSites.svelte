@@ -99,7 +99,7 @@
 				</ul>
 			{/if}
 			{#if labels.length > shown}
-				<Button variant="link" onclick={() => (shown += SHOWN)}>{m.m_shoes_more()}</Button>
+				<Button variant="link" onclick={() => (shown += SHOWN)}>{m.common_show_more()}</Button>
 			{/if}
 		{:else}
 			<div class="text">

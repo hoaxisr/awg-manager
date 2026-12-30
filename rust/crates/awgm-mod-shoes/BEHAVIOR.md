@@ -437,8 +437,9 @@ tunnel interfaces that already exist, and never passes through the module itself
   B51, B68) and `choices` (the selectors, B34). A group and a rule set may have a `title`, the name the user reads: 1-64
   characters, none of them a control one, and no key when there is none; the
   spaces around it are taken off. A group may have an `icon`, the name of the
-  picture the page shows: 1-32 characters of `a-z`, `0-9` and `-`, and no key
-  when there is none; the module does not know which names have a picture.
+  picture the page shows: 1-64 characters of `A-Za-z0-9._+&!-`, the rule of the
+  icon catalog of FIRC, and no key when there is none; the module does not know
+  which names have a picture.
   Neither is in the configuration of shoes, so changing them alone does not touch
   shoes (B10); the tag stays the name in the model, in the API and in shoes. A tunnel
   is named by its core id. A target is `direct`, `block`, a tunnel, a connection of

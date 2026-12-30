@@ -1,4 +1,4 @@
-import { render } from '@testing-library/svelte';
+import { fireEvent, render } from '@testing-library/svelte';
 import { describe, expect, it } from 'vitest';
 import { brandIcons } from './brandIcons.gen';
 import EntityIcon from './EntityIcon.svelte';
@@ -19,10 +19,26 @@ describe('EntityIcon', () => {
 
 	it('an unknown name and no name are the common sign', () => {
 		const common = show('layers').innerHTML;
-		for (const name of [undefined, '', 'no-such', 'flag-zz', 'constructor', 'flag-constructor']) {
+		for (const name of [undefined, '', 'no such', 'dashboard.', 'dashboard.svg!..', 'lucide.a!b', 'orz3.No!a']) {
 			expect([name, show(name).innerHTML === common]).toEqual([name, true]);
 		}
 		expect(show('zap').innerHTML).not.toBe(common);
+	});
+
+	it('a service written with capitals, as FIRC does, is the same service', () => {
+		expect(show('YouTube').innerHTML).toBe(show('youtube').innerHTML);
+	});
+
+	// Мутации: без `onerror`; отказ помнить не по имени → красный.
+	it('a catalog picture that did not load is the common sign, the next one is tried again', async () => {
+		const { container, rerender } = render(EntityIcon, { name: 'dashboard.svg!netflix' });
+		const img = () => container.querySelector('img');
+		expect(img()!.src).toMatch(/\/dashboard-icons\/.*\/svg\/netflix\.svg$/);
+		expect(img()!.getAttribute('referrerpolicy')).toBe('no-referrer');
+		await fireEvent.error(img()!);
+		expect([img(), container.querySelector('.tile')!.innerHTML]).toEqual([null, show('layers').innerHTML]);
+		await rerender({ name: 'lucide.house' });
+		expect(img()!.classList.contains('dim')).toBe(true);
 	});
 
 	it('says nothing by itself: the name stands beside', () => {

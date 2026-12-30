@@ -136,7 +136,7 @@ describe('«Запросы сайтов»', () => {
 		const search = screen.getByRole('searchbox');
 		await fireEvent.input(search, { target: { value: ' you ' } });
 		expect(reads('/system/dnsstats')).toEqual(['/system/dnsstats?limit=50']);
-		await press(screen.getByRole('button', { name: m.logs_more() }));
+		await press(screen.getByRole('button', { name: m.common_show_more() }));
 		await fireEvent.submit(search.closest('form')!);
 		await flush();
 		// Набор поверх прежнего поиска сам не ищет.
