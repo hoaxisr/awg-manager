@@ -7,6 +7,8 @@ pub(super) const NEW_KEY: &str = "CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCA=";
 pub(super) const PSK: &str = "DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDA=";
 pub(super) const N: &str = "Wireguard2";
 pub(super) const K: &str = "nwg2";
+/// Выход маршрута до сервера за реле; туннелю без реле он не нужен.
+const WAN: WanDev<'static> = WanDev { id: "PPPoE0", dev: "ppp0", src: None };
 
 pub(super) struct Fx {
     pub(super) f: FakeNdms,
@@ -54,7 +56,7 @@ impl Fx {
     }
 
     pub(super) async fn start(&self, via: Option<&str>) -> Report<Started> {
-        self.with_hook(super::start(&self.w, &self.id, via, &mut None)).await
+        self.with_hook(super::start(&self.w, &self.id, via, Some(WAN), &mut None)).await
     }
 
     pub(super) async fn ensure(&self) -> Report<()> {

@@ -105,7 +105,9 @@ impl Tunnels {
 
     /// Запись `.conf` с закрытыми ключами.
     pub fn export(&self, id: &TunnelId) -> Result<String, TunnelError> {
-        self.record(id).map(|t| conf::export(&t))
+        let t = self.record(id)?;
+        t.exportable(id).map_err(TunnelError::Record)?;
+        Ok(conf::export(&t))
     }
 
     fn record(&self, id: &TunnelId) -> Result<Tunnel, TunnelError> {

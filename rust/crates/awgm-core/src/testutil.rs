@@ -252,7 +252,8 @@ pub(crate) async fn tunnels_on(f: &FakeNdms, d: &TmpDir, seed: Option<Value>) ->
     if let Some(v) = seed {
         std::fs::write(d.join("core.json"), v.to_string()).unwrap();
     }
-    let (w, _rec, _dns, _wg) = test_world(f, d).await;
+    let (mut w, _rec, _dns, _wg) = test_world(f, d).await;
+    w.release = Some(crate::ndms::firmware::Release::kn1810());
     let (hooks, rx) = mpsc::channel(HOOKS_CAP);
     let t = supervisor::spawn(w.clone(), rx, Box::new(std::fs::File::open("/dev/urandom").unwrap()), || 1);
     (w, hooks, t)
