@@ -13,7 +13,7 @@ use crate::tunnel::own::foreign::owned;
 pub(super) async fn list(State(st): State<St>, _g: Granted<NdmsRead>, RawQuery(query): RawQuery) -> Result<Json<Vec<IfaceOut>>, ApiError> {
     let ifaces = st.s.ndms.ifaces();
     let map = match query.as_deref() {
-        Some(FRESH) => ifaces.confirm_all().await,
+        Some(FRESH) => ifaces.seen().await,
         _ => ifaces.snapshot(Duration::MAX).await,
     };
     let map = map.map_err(|e| guest_error(guest_rci(e)))?;

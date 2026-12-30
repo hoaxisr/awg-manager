@@ -316,7 +316,7 @@ describe('shoes page: reading', () => {
 		await event('tunnels');
 		document.dispatchEvent(new Event('visibilitychange'));
 		await flush();
-		expect(h.listTunnels.mock.calls).toEqual([[false], [false], [false]]);
+		expect(h.listTunnels.mock.calls).toEqual([[false], [false], [true]]);
 		h.listTunnels.mockClear();
 		page.hold(true);
 		await flush();

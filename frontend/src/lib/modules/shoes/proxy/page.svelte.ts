@@ -65,7 +65,7 @@ export class ProxyPageStore {
 			onResourceInvalidated('shoes.model', () => void this.#loadModel()),
 			onResourceInvalidated('tunnels', () => void this.#loadTunnels()),
 			onResourceInvalidated('shoes.ifaces', () => void this.#loadTunnels()),
-			onTabVisible(() => load()),
+			onTabVisible(() => load(fresh)),
 		];
 		load(fresh);
 		return () => off.forEach((stop) => stop());

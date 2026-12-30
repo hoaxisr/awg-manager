@@ -186,7 +186,7 @@ async fn coresock_ifaces_report_global() {
 }
 
 // `global` и описание хуки не несут: без `fresh` — карта как есть, с ним — новый список, и карта дальше уже с ним
-// (R124). Мутации: `fresh` не читать; читать список и без него → красный.
+// (R124); роутер не ответил — известная карта. Мутации: `fresh` не читать; читать список и без него; отдать отказ → красный.
 #[tokio::test]
 async fn coresock_ifaces_fresh_reads_the_router_anew() {
     let f = FakeNdms::start(KN1810).await;
@@ -208,6 +208,8 @@ async fn coresock_ifaces_fresh_reads_the_router_anew() {
     assert_eq!(seen(false).await, old);
     assert_eq!(seen(true).await, new);
     assert_eq!(seen(false).await, new);
+    c.f.get_rule("/rci/show/interface/", Reply::Http { status: 500, detail: "" });
+    assert_eq!(seen(true).await, new);
 }
 
 // Чей интерфейс: туннеля (по метке и по записи, когда метки ещё нет), модуля, FIRC, остальные — человека.

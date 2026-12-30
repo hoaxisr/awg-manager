@@ -157,10 +157,10 @@ export class ShoesPage {
 			onResourceInvalidated('shoes.model', () => void this.loadModel()),
 			onResourceInvalidated('tunnels', () => void this.loadTunnels()),
 			onResourceInvalidated('shoes.ifaces', () => void this.loadTunnels()),
-			onTabVisible(() => load()),
+			onTabVisible(() => load(true)),
 			this.proxies.start(),
 		];
-		// Страницу открыл человек.
+		// Страницу открыл человек; вернулся на вкладку — мог сменить подключение в настройках роутера.
 		load(true);
 		return () => {
 			this.#live = false;

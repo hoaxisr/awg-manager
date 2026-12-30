@@ -49,7 +49,7 @@ export class FreeVpnState {
 	#tunnelsRead = 0;
 	#tunnelsReading: Promise<void> | null = null;
 	#life = 0;
-	/** Страницу открыл человек: первое чтение списка — со свежими названиями подключений роутера. */
+	/** Страницу открыл человек или вернулся на вкладку: следующее чтение — со свежими названиями подключений. */
 	#fresh = false;
 	/** Проверки, пришедшие потоком за время чтения списка: они новее его. */
 	#streamed = new Map<string, TunnelCheck>();
@@ -181,6 +181,7 @@ export class FreeVpnState {
 			// Пока соединения не было, проверки шли мимо.
 			onStream('connected', () => this.#readChecks()),
 			onTabVisible(() => {
+				this.#fresh = true;
 				this.#reloadAll();
 				this.#readChecks();
 			}),

@@ -146,6 +146,18 @@ impl Ifaces {
         self.ask(Cmd::Confirm).await
     }
 
+    /// Свежая карта для человека: `global`, описание и уровень хуки не несут. Роутер не ответил — известная:
+    /// отказ стёр бы подключения с открытой страницы.
+    pub async fn seen(&self) -> Result<Map, RciError> {
+        match self.confirm_all().await {
+            Err(e) => {
+                crate::log::warn(format_args!("свежий список интерфейсов NDMS не прочитан: {e}"));
+                self.snapshot(Duration::MAX).await
+            }
+            fresh => fresh,
+        }
+    }
+
     /// Имя ядра — ответ резолвера, если устройство есть в sysfs в момент вызова: после
     /// списка оно могло исчезнуть (hotplug, снос). `stat` по sysfs — не флеш.
     pub fn kernel_name(&self, iface: &Iface) -> Option<String> {
