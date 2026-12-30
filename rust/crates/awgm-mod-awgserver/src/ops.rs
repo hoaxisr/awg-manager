@@ -16,7 +16,7 @@ use awgm_proto::ndms::{IfaceOut, WriteReq};
 use awgm_proto::whole::whole;
 use awgm_store::{StoreHandle, UpdateError};
 use serde_json::{Map, Value};
-use tokio::sync::watch;
+use tokio::sync::watch::Receiver;
 
 use crate::data::Data;
 use crate::live::Live;
@@ -31,6 +31,7 @@ pub mod edit;
 pub mod peernets;
 pub mod peers;
 pub mod toggle;
+pub mod watch;
 
 use crate::owned::{OwnedIface, prove};
 use discard::{NO_EXIT, discard, reached, unanswered};
@@ -49,11 +50,11 @@ pub struct St {
     /// Чтение клиентов и накопленный трафик (B29, B30).
     pub live: Arc<Live>,
     /// Закрыт — модуль останавливается.
-    pub down: watch::Receiver<()>,
+    pub down: Receiver<()>,
 }
 
 impl St {
-    pub fn new(core: Core, store: StoreHandle<Data>, turn: Arc<tokio::sync::Mutex<()>>, live: Live, down: watch::Receiver<()>) -> St {
+    pub fn new(core: Core, store: StoreHandle<Data>, turn: Arc<tokio::sync::Mutex<()>>, live: Live, down: Receiver<()>) -> St {
         St { store, core, turn, mismatched: Arc::default(), live: Arc::new(live), down }
     }
 
@@ -67,19 +68,10 @@ impl St {
         .await
     }
 
-    /// Снять сирот (B27); `false` — роутер молчал: не прочитан список или не дошло снятие. Замок: сервер, который
-    /// сейчас создаётся, ещё без записи и выглядит сиротой.
-    pub async fn sweep(&self) -> bool {
-        let _turn = self.turn.lock().await;
-        let list = match self.core.ndms_interfaces(true).await {
-            Ok(list) => list,
-            Err(e) => {
-                log::warn(format_args!("серверы без записи не искались: {e}"));
-                return false;
-            }
-        };
+    /// Снять сирот (B27); `false` — снятие не дошло: роутер молчал. Замок держит [`watch::tend`].
+    async fn sweep(&self, list: &[IfaceOut]) -> bool {
         let mut done = true;
-        for iface in orphans(&list, &self.store.get()) {
+        for iface in orphans(list, &self.store.get()) {
             done &= !discard(&self.core, &iface).await.is_err_and(|e| unanswered(&e));
         }
         done

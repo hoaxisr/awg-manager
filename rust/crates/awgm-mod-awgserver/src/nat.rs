@@ -25,6 +25,11 @@ pub fn exits(list: &[IfaceOut]) -> Vec<&str> {
     list.iter().filter(|i| i.global && server_of(i).is_none()).map(|i| i.id.as_str()).collect()
 }
 
+/// Выходы, на которые `ip static` ещё не стоит.
+pub fn lacking<'a>(list: &'a [IfaceOut], stands: &Egress) -> Vec<&'a str> {
+    exits(list).into_iter().filter(|to| stands.r#static.iter().all(|s| s != to)).collect()
+}
+
 /// `placed` — выходы, поставленные модулем: прочие `ip static` поставил человек, их не снимают. О выходе, которого
 /// на роутере нет, команды не бывает; строка на него остаётся за модулем.
 pub fn shift(own: &OwnedIface, mode: Nat, list: &[IfaceOut], stands: &Egress, placed: &[String]) -> Shift {
@@ -32,8 +37,8 @@ pub fn shift(own: &OwnedIface, mode: Nat, list: &[IfaceOut], stands: &Egress, pl
     let mine = stands.r#static.iter().filter(|to| placed.contains(to));
     let (gone, mut kept): (Vec<_>, Vec<_>) =
         mine.cloned().partition(|to| !wanted.contains(&to.as_str()) && list.iter().any(|i| i.id == *to));
-    let new: Vec<_> = wanted.iter().filter(|to| stands.r#static.iter().all(|s| s != *to)).collect();
-    kept.extend(new.iter().map(|to| (**to).to_owned()));
+    let new = if mode == Nat::InternetOnly { lacking(list, stands) } else { Vec::new() };
+    kept.extend(new.iter().map(|to| (*to).to_owned()));
 
     let mut set: Vec<_> = new.iter().map(|to| forms::static_nat(own, to)).collect();
     let full = mode == Nat::Full && !stands.nat;
