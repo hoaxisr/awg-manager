@@ -136,4 +136,4 @@ pub fn refusal(query: &[u8], rcode: u8) -> Option<Vec<u8>> {
 }
 
 #[cfg(test)]
-pub(super) mod tests;
+pub(crate) mod tests;

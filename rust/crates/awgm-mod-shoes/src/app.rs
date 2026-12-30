@@ -20,9 +20,11 @@ use tokio::sync::{RwLock, oneshot, watch};
 use crate::api;
 use crate::config::Secret;
 use crate::data;
+use crate::dnsredirect::Netfilter;
 use crate::engine::Engine;
 use crate::firc::Firc;
 use crate::manager::{self, Msg, Setup, Shared};
+use crate::uninstall::LEFT;
 
 const NAME: &str = "shoes";
 
@@ -31,6 +33,7 @@ const NAME: &str = "shoes";
 pub async fn run(
     get: impl Fn(&str) -> Option<String>,
     firc: Firc,
+    netfilter: Netfilter,
     net: PathBuf,
     now: impl Fn() -> (SystemTime, Instant) + Send + Sync + 'static,
     stop: impl Future<Output = ()>,
@@ -66,6 +69,7 @@ pub async fn run(
         run_dir: env.run_dir.clone(),
         data_dir: data_dir.clone(),
         secret,
+        netfilter,
         firc: firc.clone(),
         net: net.clone(),
         now: Box::new(move || clock()),
@@ -99,11 +103,13 @@ pub async fn run(
     let _ = tx.send(Msg::Shutdown(done));
     // No change begins from here on, and those that have are waited for (B66).
     // shoes stops meanwhile, so that none waits for its controller.
-    let _ = tokio::join!(changes.write(), stopped);
+    let (_, clean) = tokio::join!(changes.write(), stopped);
     api::keep_times(&st).await;
     // No new connections; a request in flight does not hold the exit up.
     drop(server.close());
-    code
+    // DNS rules that stay lead nowhere now: with another code than 0 the core
+    // calls `bin release` (`MODULES.md` §4).
+    if code == exit::OK && clean == Ok(false) { LEFT } else { code }
 }
 
 fn stopped() -> u8 {
@@ -169,7 +175,9 @@ mod tests {
     use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant, UNIX_EPOCH};
 
-    use awgm_devkit::rig::{Rig, Running, mtime};
+    use std::pin::Pin;
+
+    use awgm_devkit::rig::{Rig, Running, Stop, Vars, mtime};
     use awgm_devkit::wired::{foreign_core, refuses_bad_data, wired};
     use awgm_devkit::{LIMIT, TmpDir, within};
     use awgm_proto::events::{CoreEvent, HookName};
@@ -183,11 +191,13 @@ mod tests {
     use super::*;
     use crate::controller::ControllerError;
     use crate::data::{ListRanges, Net, SCHEMA};
+    use crate::dnsredirect::stand_in::{Calls, iptables, netfilter};
     use crate::firc::Firc;
     use crate::lists::Lists;
     use crate::process::Host;
 
     mod controller;
+    mod dns;
     mod harness;
     mod fixtures;
     mod lifecycle;

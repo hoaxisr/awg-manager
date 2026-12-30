@@ -45,6 +45,8 @@ fn b38_the_manifest_matches_the_code() {
     assert_eq!(v["title"], json!({"ru": "Маршрутизация (shoes)", "en": "Routing (shoes)"}));
     assert_eq!(m.ui.routes, ["/engine/shoes"]);
     assert!(m.diagnostics);
+    // `main` knows the word (tests/uninstall.rs).
+    assert!(m.release);
 }
 
 // B39: the frame is wired in.
@@ -55,7 +57,8 @@ async fn shoes_is_wired() {
         config: "/nonexistent/firc.conf".into(),
         lock: "/nonexistent/fircd.lock".into(),
     };
-    let run = |get, stop| run(get, nowhere(), PathBuf::from("/nonexistent/net"), right_time, stop);
+    let netfilter = || Netfilter { iptables: "/nonexistent/iptables".into(), hooks: "/nonexistent/netfilter.d".into() };
+    let run = |get, stop| run(get, nowhere(), netfilter(), PathBuf::from("/nonexistent/net"), right_time, stop);
     wired(async || H::new().await.rig, run, "/api/m/shoes/state").await;
 }
 
@@ -166,7 +169,7 @@ async fn b39_a_bad_data_file_ends_the_start() {
         (r#"{"schema":4}"#, "schema 4"),
         (r#"{"schema":1,"enabled":true}"#, "enabled"),
     ];
-    let run = |get, stop| run(get, h.firc(), h.path("net"), right_time, stop);
+    let run = |get, stop| run(get, h.firc(), netfilter(&h.d), h.path("net"), right_time, stop);
     refuses_bad_data(&h, run, &cases).await;
 }
 

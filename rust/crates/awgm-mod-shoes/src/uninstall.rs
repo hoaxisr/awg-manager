@@ -13,14 +13,15 @@ use awgm_proto::log;
 use awgm_store::StoreHandle;
 
 use crate::data::{self, Data, Model, Owned, RULE_CACHE_DIR};
+use crate::dnsredirect::Netfilter;
 use crate::{ntp, rulelist, tun};
 
 /// Exit code of a cleanup that left something behind.
-const LEFT: u8 = 1;
+pub(crate) const LEFT: u8 = 1;
 
 /// Undoes what there is to undo and says what stays; the result is the exit
 /// code. Repeating it, or running it after one that was cut short, is safe.
-pub async fn uninstall(get: impl Fn(&str) -> Option<String>) -> u8 {
+pub async fn uninstall(get: impl Fn(&str) -> Option<String>, netfilter: Netfilter) -> u8 {
     let env = match Env::read(get) {
         Ok(env) => env,
         Err(e) => {
@@ -39,8 +40,13 @@ pub async fn uninstall(get: impl Fn(&str) -> Option<String>) -> u8 {
         .map_or_else(Data::default, |store| Data::clone(&store.get()));
     let core = Core::from_env(&env, "shoes".parse().expect("a valid module name"));
 
+    // First: without shoes these rules leave every device without DNS.
+    let rules = netfilter.clear().await.err();
+    let hook = netfilter.unhook().err();
     let mut left = network(&core, &data.owned, store.as_ref()).await;
     let network_done = left.is_empty();
+    left.extend(rules.map(|e| format!("the DNS rules stay: {e}")));
+    left.extend(hook.map(|e| format!("the hook of the DNS rules stays: {e}")));
     if let Some(store) = &store
         && let Err(e) = ntp::remove(&core, store).await
     {
@@ -78,6 +84,19 @@ pub async fn uninstall(get: impl Fn(&str) -> Option<String>) -> u8 {
         log::error(format_args!("uninstall: {what}"));
     }
     LEFT
+}
+
+/// `bin release`: the module ended without taking its DNS rules off, and the core
+/// does not start it again (B96, `MODULES.md` §4). The hook finds no file of a live
+/// module and does nothing.
+pub async fn release(netfilter: Netfilter) -> u8 {
+    match netfilter.clear().await {
+        Ok(()) => exit::OK,
+        Err(e) => {
+            log::error(format_args!("release: the DNS rules stay: {e}"));
+            LEFT
+        }
+    }
 }
 
 /// The recorded routes and those the router has for the interface without a
