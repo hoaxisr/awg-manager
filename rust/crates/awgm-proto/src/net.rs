@@ -26,6 +26,19 @@ pub fn unwrap_v4(ip: IpAddr) -> IpAddr {
     }
 }
 
+/// Имя хоста LDH: метки 1…63 из `[A-Za-z0-9-]`, не с `-` по краям, всё ≤ 253; последняя
+/// метка не из одних цифр (RFC 3696 §2: такое — испорченный IPv4, а не имя).
+pub fn is_hostname(s: &str) -> bool {
+    s.len() <= 253
+        && !s.rsplit('.').next().is_some_and(|l| l.bytes().all(|c| c.is_ascii_digit()))
+        && s.split('.').all(|l| {
+            (1..=63).contains(&l.len())
+                && !l.starts_with('-')
+                && !l.ends_with('-')
+                && l.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')
+        })
+}
+
 /// An address range with its host bits cleared.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Net {
