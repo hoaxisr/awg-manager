@@ -26,6 +26,7 @@ const TEXTS: Record<string, () => string> = {
 	'shoes.ndms': m.m_shoes_error_router,
 	'shoes.core': m.m_shoes_error_core,
 	'shoes.not_ready': m.m_shoes_error_not_ready,
+	'shoes.no_iptables': m.m_shoes_redirect_no_iptables,
 	'shoes.right_unavailable': m.m_shoes_error_right,
 	'shoes.firc_not_released': m.m_shoes_error_firc_not_released,
 	'shoes.firc_outdated': m.m_shoes_error_firc_outdated,

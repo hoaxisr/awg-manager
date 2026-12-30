@@ -28,6 +28,7 @@ describe('shoes errors: a refused request', () => {
 			'shoes.ndms': 'Роутер не принял часть настроек',
 			'shoes.core': 'Нет связи с AWG Manager',
 			'shoes.not_ready': 'Движок не установлен или не подходит',
+			'shoes.no_iptables': 'На роутере нет программы iptables: без неё Shoes не может отвечать устройствам на запросы DNS. Установите пакет iptables и включите маршрутизацию снова.',
 			'shoes.right_unavailable': 'Не удалось проверить, свободен ли FIRC. Повторите',
 			'shoes.firc_not_released': 'FIRC ещё не освободил маршруты. Включите ещё раз',
 			'shoes.firc_outdated': 'Обновите FIRC: эта версия не умеет уступать маршруты',
