@@ -7,6 +7,8 @@ pub mod body;
 pub mod card;
 pub mod catalog;
 pub mod check;
+#[cfg(feature = "child")]
+pub mod child;
 pub mod core;
 pub mod env;
 pub mod error;
@@ -36,7 +38,7 @@ pub mod ports;
 pub mod publications;
 #[cfg(feature = "start")]
 pub mod routes;
-#[cfg(feature = "start")]
+#[cfg(any(feature = "start", feature = "child"))]
 pub mod spawn;
 pub mod sse;
 #[cfg(feature = "start")]

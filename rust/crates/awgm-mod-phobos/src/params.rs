@@ -1,4 +1,4 @@
-//! Проверки значений параметров движка и сервера (B18–B21). Зовутся импортом; правкой (B55) — тоже.
+//! Проверки значений параметров движка и сервера (B18–B21). Одни на импорт, правку (B55) и конфиг движка (B43).
 //! `None` — значение негодно.
 
 use std::net::Ipv4Addr;
@@ -30,19 +30,16 @@ pub fn target(s: &str) -> Option<&str> {
     (host(h) && port(p).is_some()).then_some(s)
 }
 
-/// 1…255 байт, без перевода строки и пробелов по краям: движок их срезает, и ключ не совпал бы с
-/// сервером (B18). `#` и `=` внутри — часть ключа.
+/// 1…255 байт, без управляющих символов, кроме табуляции (B13), и пробелов по краям: движок их срезает, и
+/// ключ не совпал бы с сервером (B18). `#` и `=` внутри — часть ключа.
 pub fn key(s: &str) -> Option<&str> {
-    let ok = (1..=255).contains(&s.len()) && !s.contains(['\n', '\r']) && s.trim() == s;
+    let ok = (1..=255).contains(&s.len()) && !s.contains(|c: char| c.is_control() && c != '\t') && s.trim() == s;
     ok.then_some(s)
 }
 
 /// Без учёта регистра (B20); `TLS` — только SOCKS5.
 pub fn masking(s: &str) -> Option<Masking> {
-    [("STUN", Masking::Stun), ("MEDIA", Masking::Media), ("AUTO", Masking::Auto), ("NONE", Masking::None)]
-        .into_iter()
-        .find(|(name, _)| s.eq_ignore_ascii_case(name))
-        .map(|(_, m)| m)
+    Masking::ALL.into_iter().find(|m| s.eq_ignore_ascii_case(m.as_str()))
 }
 
 /// Числовые поля и их пределы из `config.c` (B21); `media-ssrc` — ещё и `0x…`.

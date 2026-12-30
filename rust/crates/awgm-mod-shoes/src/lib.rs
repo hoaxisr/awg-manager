@@ -19,7 +19,6 @@ mod exits;
 mod firc;
 mod http;
 pub mod link;
-mod lines;
 mod lists;
 mod manager;
 mod ntp;
