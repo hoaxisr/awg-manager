@@ -26,8 +26,8 @@ fn b31_overdue_command_is_killed_with_descendants() {
                 let (seen, ours) = fifo(&fx.d.join("seen"));
                 hook(&fx, step, "echo шум >&2; ( printf x; sleep 30; printf late ) > \"$D/seen\" & wait");
                 let mut ops = fx.ops();
-                let limits = if step == "fetch" { &mut ops.fetch_limits } else { &mut ops.opkg_limits };
-                limits.bound = Duration::from_secs(10);
+                let bound = if step == "fetch" { &mut ops.fetch_bound } else { &mut ops.opkg_limits.bound };
+                *bound = Duration::from_secs(10);
                 let e = install(&ops).unwrap_err().to_string();
                 assert!(e.ends_with(": не закончилась за 10 с, снята: шум"), "{step}: {e}");
                 drop(ours);
@@ -37,7 +37,7 @@ fn b31_overdue_command_is_killed_with_descendants() {
             });
         }
     });
-    assert_eq!((OPKG_LIMITS.bound, FETCH_LIMITS.bound), (Duration::from_secs(600), Duration::from_secs(600)));
+    assert_eq!((OPKG_LIMITS.bound, FETCH_BOUND), (Duration::from_secs(600), Duration::from_secs(600)));
 }
 
 // B31: `opkg` по сроку получает SIGINT и дописывает базу — и тогда, когда сам модуль запущен с
@@ -67,7 +67,7 @@ fn b31_overdue_fetch_is_killed_without_progress_in_text() {
     let fx = Fx::new("slow");
     hook(&fx, "fetch", "trap 'echo INT > \"$D/ints\"' INT; echo download 5 9; i=0; while [ $i -lt 30 ]; do sleep 1; i=$((i+1)); done");
     let mut ops = fx.ops();
-    ops.fetch_limits.bound = Duration::from_secs(10);
+    ops.fetch_bound = Duration::from_secs(10);
     assert_eq!(install(&ops), Err(PackageOpError::Fetch("не закончилась за 10 с, снята".into())));
     assert!(!fx.d.join("ints").exists());
 }

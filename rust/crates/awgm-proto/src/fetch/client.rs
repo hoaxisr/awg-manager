@@ -1,20 +1,21 @@
 //! Асинхронный клиент `awgm-fetch request` (MODULES.md §8).
 //!
-//! Запускает `awgm-fetch` из задачи рантайма через `tokio::process` и `tokio::select!`
-//! (без `spawn_blocking`, без опроса по таймеру и без `process_group(0)`), используя типы и коды
+//! Запускает `awgm-fetch` из задачи рантайма ([`Launch`](super::spawn::Launch), без
+//! `spawn_blocking` и своей группы процессов), используя типы и коды
 //! выхода `awgm_proto::fetch` и путь из `Env::fetch` (без поиска по `PATH`).
 
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{ExitStatus, Stdio};
+use std::process::ExitStatus;
 use std::sync::Arc;
 use std::time::Duration;
 
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::process::Command;
 use tokio::sync::{Mutex, watch};
 
+use super::spawn::{Cut, Launch};
 use super::{self as fetch, DEFAULT_MAX_RESPONSE, DEFAULT_TIMEOUT_SEC, HttpRequest, HttpResponseHead};
 pub use super::route::{
     FetchRoute, MAX_DNS_SERVERS, validate_dns_servers, validate_interface_name, validate_interface_route,
@@ -191,75 +192,32 @@ impl FetchClient {
         }
 
         let mut cmd = Command::new(program);
-        cmd.arg("request")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true);
-        let mut child = cmd
-            .spawn()
-            .map_err(|e| FetchError::Unavailable(format!("не удалось запустить загрузчик: {e}")))?;
-
-        let (Some(mut stdin), Some(stdout), Some(stderr)) =
-            (child.stdin.take(), child.stdout.take(), child.stderr.take())
-        else {
-            let _ = child.start_kill();
-            let _ = child.wait().await;
-            return Err(FetchError::Network(
-                "не удалось открыть каналы сетевого загрузчика".to_owned(),
-            ));
-        };
+        cmd.arg("request");
 
         let max_body = usize::try_from(max_limit).unwrap_or(DEFAULT_MAX_RESPONSE as usize);
         let max_stdout = max_body.saturating_add(MAX_HEAD_BYTES).saturating_add(1);
         let bound = Duration::from_secs(req_timeout.saturating_add(PARENT_TIMEOUT_GRACE_SEC));
-
-        let work = async {
-            let feed = async move {
-                let res = stdin.write_all(&payload).await;
-                let flush = if res.is_ok() {
-                    stdin.flush().await
-                } else {
-                    Ok(())
-                };
-                drop(stdin);
-                res.and(flush)
-            };
-            let out = read_bounded(stdout, max_stdout);
-            let err = read_stderr(stderr, MAX_STDERR_BYTES);
-            let (stdin_res, stdout_res, stderr_bytes) = tokio::join!(feed, out, err);
-            let status = child.wait().await;
-            (stdin_res, stdout_res, stderr_bytes, status)
-        };
-
-        let cut = tokio::select! {
-            biased;
-            () = wait_stopped_with_grace(&mut stop_rx, stop_grace) => FetchError::Cancelled,
-            res = tokio::time::timeout(bound, work) => match res {
-                Ok((stdin_res, stdout_res, stderr_bytes, status_res)) => {
-                    let status = status_res.map_err(|e| {
-                        FetchError::Network(format!("сбой ожидания сетевого запроса: {e}"))
-                    })?;
-                    if !status.success() {
-                        return Err(classify_exit(status, &stderr_bytes));
-                    }
-                    if let Err(e) = stdin_res {
-                        return Err(FetchError::Network(format!(
-                            "не удалось передать запрос: {}",
-                            e.kind()
-                        )));
-                    }
-                    let bytes = stdout_res?;
-                    return parse_response(bytes, max_body);
-                }
-                Err(_) => FetchError::Network(
-                    "превышено время ожидания ответа сервера".to_owned(),
-                ),
-            },
-        };
-        let _ = child.start_kill();
-        let _ = child.wait().await;
-        Err(cut)
+        // Без своей группы: SIGKILL группе модуля (MODULES.md §4) снимает и загрузчик.
+        let launch = Launch { cmd, input: payload, bound, own_group: false, stderr_max: MAX_STDERR_BYTES };
+        let mut stderr = Vec::new();
+        let done = launch
+            .run(wait_stopped_with_grace(&mut stop_rx, stop_grace), &mut stderr, |out| read_bounded(out, max_stdout))
+            .await
+            .map_err(|cut| match cut {
+                Cut::Spawn(e) => FetchError::Unavailable(format!("не удалось запустить загрузчик: {e}")),
+                Cut::Stopped => FetchError::Cancelled,
+                Cut::Timeout => FetchError::Network("превышено время ожидания ответа сервера".to_owned()),
+            })?;
+        let status = done
+            .status
+            .map_err(|e| FetchError::Network(format!("сбой ожидания сетевого запроса: {e}")))?;
+        if !status.success() {
+            return Err(classify_exit(status, &stderr));
+        }
+        if let Err(e) = done.stdin {
+            return Err(FetchError::Network(format!("не удалось передать запрос: {}", e.kind())));
+        }
+        parse_response(done.stdout?, max_body)
     }
 
     /// Ждёт остановки модуля.
@@ -326,13 +284,6 @@ async fn read_bounded<R: AsyncRead + Unpin>(
         ));
     }
     Ok(buf)
-}
-
-async fn read_stderr<R: AsyncRead + Unpin>(mut reader: R, limit: usize) -> Vec<u8> {
-    let mut buf = Vec::new();
-    let _ = (&mut reader).take(limit as u64).read_to_end(&mut buf).await;
-    let _ = tokio::io::copy(&mut reader, &mut tokio::io::sink()).await;
-    buf
 }
 
 fn sanitize_stderr_reason(raw: &[u8]) -> String {
