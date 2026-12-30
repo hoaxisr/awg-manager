@@ -93,11 +93,18 @@ impl Task {
         let dr = t.default_route() != old.default_route() && (t.enabled() || !t.default_route());
         let wan = t.wan() != old.wan();
         let Some(l) = t.link() else { return Ok(false) };
-        if !(name || dr || (t.enabled() && wan)) {
+        // Выключен в веб-морде: устройство и маршрут живы, и включение там же пошло бы прежним путём, пока
+        // его не примет задача. Своё снимается, как «Стоп»; повтор отказа — таблица причин.
+        let off = wan && !t.enabled() && self.dev(t) == DevKind::Amneziawg;
+        if !(name || dr || off || (t.enabled() && wan)) {
             return Ok(false);
         }
         let (own, up) = self.kernel_own(t, l).await?;
         self.kernel_record(t, &own, up, name, dr).await?;
+        // Поднятого не нами не трогаем (Р5).
+        if off && !up {
+            self.stop(t).await.result?;
+        }
         if t.enabled() && wan && up {
             let ep = self.endpoint(t).await.map_err(Reason::Dns)?;
             let map = self.w.ndms.ifaces().snapshot(Duration::MAX).await.map_err(|e| Reason::Ndms(e.to_string()))?;

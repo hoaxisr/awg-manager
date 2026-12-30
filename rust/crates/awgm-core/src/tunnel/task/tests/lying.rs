@@ -172,3 +172,22 @@ async fn tunnels_b18_off_native_rebinds_peer_it_has() {
     x.on(parent_hook(true)).await;
     assert_eq!(x.posts(), [bind(7)]);
 }
+
+// kernel выключили в веб-морде: устройство живо, строка — в прежний путь. Сменили путь — всё наше снимается,
+// иначе включение там же пошло бы по прежнему. Правка имени ничего не гасит. Мутация: у выключенного путь не
+// снимать → красный.
+#[tokio::test(start_paused = true)]
+async fn tunnels_b18_off_kernel_forgets_old_path() {
+    let mut x = fx(Be::K, "running", Some("amneziawg"), |_| {}).await;
+    x.add_parent(&parent(), "running").await;
+    x.adopted().await;
+    x.hooks(x.conf_hook("disabled"), true).await;
+    tokio::time::sleep(CONF_SETTLE * 2).await;
+    x.sync().await;
+    assert!(!x.t().enabled() && x.t().endpoint_route().is_some());
+    x.edit(x.rename()).await;
+    assert!(x.t().endpoint_route().is_some() && !has(&x.lines(), "link del"), "{:?}", x.lines());
+    x.edit(via(&parent())).await;
+    assert_eq!((x.t().endpoint_route(), x.ups(), x.reason()), (None, vec![], None));
+    assert!(has(&x.lines(), "link del dev opkgtun3") && has(&x.lines(), "route del 192.0.2.1/32"), "{:?}", x.lines());
+}
