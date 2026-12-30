@@ -1,7 +1,7 @@
 //! Подъём родителя (B18) — только по карте: `ParentUp` раньше хука, позднее второго падения и при молчащем NDMS.
 
 use super::*;
-use super::parent_order::{child, waits_dns};
+use super::parent_order::{child, path_once_edit_waits, waits_dns};
 use super::refusals::{child_with, via};
 use super::stale::peer_edit;
 
@@ -202,8 +202,7 @@ async fn tunnels_b18_silent_step_at_parent_rise_repeats_path() {
     map_is(&x, Some("running"));
     tokio::time::sleep(OWN_WINDOW * 2).await;
     x.on(Event::World).await;
-    assert_eq!(x.paths(4), 1, "{:?}", x.lines());
-    assert!(matches!(x.reason(), Some(Reason::Dns(_))) && x.t().restart_pending(), "{:?}", x.reason());
+    path_once_edit_waits(&x);
 }
 
 // Список не отдан, а к следующей команде NDMS ожил: попытка на хук — одна, иначе обычный шаг вернул бы причину

@@ -153,14 +153,20 @@ async fn tunnels_b18_lost_parent_stops_rising_child() {
     assert_eq!((x.ups(), x.reason()), (vec![true, false], Some(Reason::ParentGone)));
 }
 
-// `down` применился, а ответ пропал: причина переживает хук о нём, и подъём родителя ребёнка поднимает. Мутация:
-// причину снять хуком → красный.
-#[tokio::test(start_paused = true)]
-async fn tunnels_b18_lost_down_answer_keeps_reason() {
+/// Работающий через родителя.
+async fn child() -> Fx {
     let mut x = fx(Be::N, "running", None, |_| {}).await;
     x.wg.set("nwg2", vec![live(OLD, true)]);
     x.under(&parent(), "running").await;
     x.adopted().await;
+    x
+}
+
+// `down` применился, а ответ пропал: причина переживает хук о нём, и подъём родителя ребёнка поднимает. Мутация:
+// причину снять хуком → красный.
+#[tokio::test(start_paused = true)]
+async fn tunnels_b18_lost_down_answer_keeps_reason() {
+    let mut x = child().await;
     x.parent_dropped().await;
     x.f.rule("\"up\":false", Reply::Transport);
     x.on(Event::ParentLost).await;
@@ -203,10 +209,7 @@ async fn tunnels_b18_lost_parent_only_for_its_child() {
 // записи → красный.
 #[tokio::test(start_paused = true)]
 async fn tunnels_b18_lost_acting_parent_stops_child_with_waiting_edit() {
-    let mut x = fx(Be::N, "running", None, |_| {}).await;
-    x.wg.set("nwg2", vec![live(OLD, true)]);
-    x.under(&parent(), "running").await;
-    x.adopted().await;
+    let mut x = child().await;
     let next = x.other("running").await;
     x.f.rule("Wireguard5", Reply::Status("нет такого"));
     x.edit(via(&next)).await;

@@ -102,6 +102,12 @@ async fn tunnels_b18_parent_up_proves_only_its_parent() {
     assert_eq!((x.sent(), x.reason()), ((0, 0), Some(Reason::ParentDown)), "{:?}", x.lines());
 }
 
+/// Путь поставлен один раз, а правка по-прежнему ждёт DNS.
+pub(super) fn path_once_edit_waits(x: &Fx) {
+    assert_eq!(x.paths(4), 1, "{:?}", x.lines());
+    assert!(matches!(x.reason(), Some(Reason::Dns(_))) && x.t().restart_pending(), "{:?}", x.reason());
+}
+
 // Правка ждёт DNS, а родитель упал и поднялся: путь ставится снова, один раз, — причина правки прежняя.
 // Сообщили о подъёме и хук, и задача родителя — путь один. Мутация: падение забыто при чужой причине /
 // `ParentUp` — повод и отказу ждущей правки → красный.
@@ -111,8 +117,7 @@ async fn tunnels_b18_parent_bounce_under_foreign_reason_restores_path() {
     for ev in [parent_hook(false), parent_hook(true), parent_up(), parent_hook(true)] {
         x.on(ev).await;
     }
-    assert_eq!(x.paths(4), 1, "{:?}", x.lines());
-    assert!(matches!(x.reason(), Some(Reason::Dns(_))) && x.t().restart_pending(), "{:?}", x.reason());
+    path_once_edit_waits(&x);
 }
 
 // Правка ждёт DNS, родитель упал, а DNS вернулся раньше него: туннель с ней ждёт, не останавливаясь, и показывает,
