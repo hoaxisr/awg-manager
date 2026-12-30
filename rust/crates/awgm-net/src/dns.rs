@@ -293,7 +293,7 @@ fn parse_response(packet: &[u8], answers: usize, expected_qtype: u16) -> Result<
     let mut pos = answers;
     let mut ips = Vec::new();
     for _ in 0..ancount {
-        let (Record { rtype, class, rdata }, next) = record(packet, pos)?;
+        let (Record { rtype, class, rdata, .. }, next) = record(packet, pos)?;
         pos = next;
 
         if class == QCLASS_IN && rtype == expected_qtype {
@@ -311,10 +311,11 @@ fn parse_response(packet: &[u8], answers: usize, expected_qtype: u16) -> Result<
     Ok(DnsReply::Answers(ips))
 }
 
-/// Запись ресурса без имени и TTL: они никому не нужны.
+/// Запись ресурса без имени: оно никому не нужно.
 pub struct Record<'a> {
     pub rtype: u16,
     pub class: u16,
+    pub ttl: u32,
     pub rdata: &'a [u8],
 }
 
@@ -326,7 +327,8 @@ pub fn record(packet: &[u8], pos: usize) -> Result<(Record<'_>, usize), NetError
     let rdata = packet.get(pos + 10..end).ok_or(NetError::DnsFailed)?;
     let rtype = u16::from_be_bytes([head[0], head[1]]);
     let class = u16::from_be_bytes([head[2], head[3]]);
-    Ok((Record { rtype, class, rdata }, end))
+    let ttl = u32::from_be_bytes([head[4], head[5], head[6], head[7]]);
+    Ok((Record { rtype, class, ttl, rdata }, end))
 }
 
 /// Конец имени, начатого в `pos`. Указатель сжатия завершает имя, переходить по нему незачем — потому и

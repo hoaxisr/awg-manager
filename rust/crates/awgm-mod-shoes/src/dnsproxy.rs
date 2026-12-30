@@ -2,5 +2,6 @@
 //! [`ask`] puts them to shoes, [`wire`] reads them.
 
 pub mod ask;
+mod limit;
 pub mod serve;
 pub mod wire;

@@ -4,13 +4,13 @@
 use std::borrow::Cow;
 use std::net::{Ipv4Addr, Ipv6Addr};
 
-use awgm_net::{QTYPE_A as A, QTYPE_AAAA as AAAA, record, skip_name};
+use awgm_net::{QTYPE_A as A, QTYPE_AAAA as AAAA, Record, record, skip_name};
 
 /// The header of a message.
 const HEADER: usize = 12;
 const OPT: u16 = 41;
-/// The query type the proxy answers by itself (B93).
-pub const ANY: u16 = 255;
+const ANY: u16 = 255;
+const IN: u16 = 1;
 
 pub const SERVFAIL: u8 = 2;
 pub const NOTIMP: u8 = 4;
@@ -39,23 +39,29 @@ fn records_start(packet: &[u8]) -> Option<usize> {
 
 /// Gives every record of every section to `see`; `None` when the message
 /// cannot be read to its last record.
-fn records(packet: &[u8], mut see: impl FnMut(u16, u16, &[u8])) -> Option<()> {
+fn records(packet: &[u8], mut see: impl FnMut(Record<'_>)) -> Option<()> {
     let mut at = records_start(packet)?;
     let count: u32 = [6, 8, 10].iter().map(|&i| word(packet, i).map(u32::from)).sum::<Option<u32>>()?;
     for _ in 0..count {
         let (found, next) = record(packet, at).ok()?;
-        see(found.rtype, found.class, found.rdata);
+        see(found);
         at = next;
     }
     Some(())
 }
 
-/// The type of the first question.
-pub fn qtype(query: &[u8]) -> Option<u16> {
-    if word(query, 4)? == 0 {
-        return None;
-    }
-    word(query, skip_name(query, HEADER).ok()?)
+/// Whether shoes hands this query to the router without looking whether a rule
+/// names it: the answer would be the real address (B93). `query` is one for
+/// [`is_query`]; what cannot be read shoes refuses itself.
+pub fn passes_rules(query: &[u8]) -> bool {
+    let question = skip_name(query, HEADER).ok().filter(|_| word(query, 4) != Some(0));
+    let asked = question.and_then(|at| Some((word(query, at)?, word(query, at + 2)?)));
+    // `TC`, an RCODE, records of an answer.
+    let mut odd = query[2] & 0x02 != 0 || query[3] & 0x0f != 0 || query[6..10] != [0; 4];
+    odd |= asked.is_some_and(|(qtype, class)| qtype == ANY || class != IN);
+    // The first byte of the TTL of OPT is the upper part of the RCODE.
+    let _ = records(query, |r| odd |= r.rtype != OPT || r.ttl >> 24 != 0);
+    odd
 }
 
 /// Whether the answer has an address of the judging pools, `240.0.0.0/8` or
@@ -63,10 +69,10 @@ pub fn qtype(query: &[u8]) -> Option<u16> {
 /// has none.
 pub fn judged(reply: &[u8]) -> Option<bool> {
     let mut found = false;
-    records(reply, |rtype, _, data| {
-        found |= match rtype {
-            A => <[u8; 4]>::try_from(data).is_ok_and(|o| Ipv4Addr::from(o).octets()[0] == 240),
-            AAAA => <[u8; 16]>::try_from(data)
+    records(reply, |r| {
+        found |= match r.rtype {
+            A => <[u8; 4]>::try_from(r.rdata).is_ok_and(|o| Ipv4Addr::from(o).octets()[0] == 240),
+            AAAA => <[u8; 16]>::try_from(r.rdata)
                 .is_ok_and(|o| Ipv6Addr::from(o).segments()[..4] == [0x100, 0, 0, 0]),
             _ => false,
         };
@@ -79,9 +85,9 @@ pub fn judged(reply: &[u8]) -> Option<bool> {
 pub fn udp_size(query: &[u8]) -> usize {
     // The class of the OPT record is the size the client takes.
     let mut size = PLAIN_UDP;
-    let read = records(query, |rtype, class, _| {
-        if rtype == OPT {
-            size = class.clamp(PLAIN_UDP, EDNS_UDP);
+    let read = records(query, |r| {
+        if r.rtype == OPT {
+            size = r.class.clamp(PLAIN_UDP, EDNS_UDP);
         }
     });
     usize::from(if read.is_some() { size } else { PLAIN_UDP })

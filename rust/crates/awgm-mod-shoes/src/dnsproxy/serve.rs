@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
-use std::net::Ipv4Addr;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -14,17 +14,21 @@ use awgm_net::{bind_udp_ahead, read_message, write_message};
 use awgm_proto::log;
 use tokio::net::{TcpStream, UdpSocket};
 use tokio::runtime::Handle;
-use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, watch};
-use tokio::task::JoinSet;
+use tokio::sync::{Notify, watch};
+use tokio::task::{JoinSet, yield_now};
 use tokio::time::timeout;
 
 use super::ask::{Lost, ask};
-use super::wire::{ANY, NOTIMP, SERVFAIL, fit, is_query, qtype, refusal, udp_size};
+use super::limit::{Limit, Share};
+use super::wire::{NOTIMP, SERVFAIL, fit, is_query, passes_rules, refusal, udp_size};
 use crate::dnsredirect::plan::Ports;
 
-/// Queries at work, of UDP and TCP together, and TCP clients (B97).
+/// Queries at work, of UDP and TCP together, and TCP clients (B97): in all, and
+/// of one address.
 const QUERIES: usize = 64;
+const QUERIES_OF_ONE: usize = 48;
 const CLIENTS: usize = 32;
+const CLIENTS_OF_ONE: usize = 16;
 /// One query from its reading to its answer (B94): 5 s are the resolver's, by
 /// shoes, which then answers `SERVFAIL` itself; one is for our two steps.
 const ANSWER: Duration = Duration::from_secs(6);
@@ -71,8 +75,8 @@ impl Proxy {
             run_dir,
             shoes: watch::Sender::new(Shoes::Starting),
             late: AtomicBool::new(false),
-            queries: Limit::new(QUERIES, "queries"),
-            clients: Limit::new(CLIENTS, "TCP clients"),
+            queries: Limit::new(QUERIES, QUERIES_OF_ONE, "queries"),
+            clients: Limit::new(CLIENTS, CLIENTS_OF_ONE, "TCP clients"),
             freed: Notify::new(),
         };
         Self { rt, shared: Arc::new(shared), listeners: BTreeMap::new() }
@@ -80,6 +84,10 @@ impl Proxy {
 
     /// Listens at exactly these addresses, once [`Old`] is dropped; an address
     /// that stays keeps its port. A failure changes nothing.
+    ///
+    /// For whoever sets the rules: when `iptables` refuses the new lines, the old
+    /// ones still lead to the sockets in [`Old`]. It is kept until the chain is
+    /// removed.
     pub fn listen(&mut self, addresses: &BTreeSet<Ipv4Addr>) -> io::Result<(Ports, Old)> {
         // The sockets and the tasks belong to the runtime, the caller need not.
         let _entered = self.rt.enter();
@@ -127,38 +135,6 @@ impl Listener {
     }
 }
 
-/// So many at a time; the others wait in turn.
-struct Limit {
-    places: Arc<Semaphore>,
-    size: usize,
-    what: &'static str,
-    /// It was said that there is no place, and not all have been free since.
-    said: AtomicBool,
-}
-
-impl Limit {
-    fn new(size: usize, what: &'static str) -> Self {
-        Self { places: Arc::new(Semaphore::new(size)), size, what, said: AtomicBool::new(false) }
-    }
-
-    async fn place(&self) -> OwnedSemaphorePermit {
-        if let Ok(place) = Arc::clone(&self.places).try_acquire_owned() {
-            if self.places.available_permits() + 1 == self.size {
-                self.said.store(false, Ordering::Relaxed);
-            }
-            return place;
-        }
-        if !self.said.swap(true, Ordering::Relaxed) {
-            log::warn(format_args!("DNS: {} {} at once, the rest wait", self.size, self.what));
-        }
-        Arc::clone(&self.places).acquire_owned().await.expect("never closed")
-    }
-
-    fn is_full(&self) -> bool {
-        self.places.available_permits() == 0
-    }
-}
-
 struct Shared {
     run_dir: PathBuf,
     shoes: watch::Sender<Shoes>,
@@ -173,8 +149,7 @@ struct Shared {
 impl Shared {
     /// The answer to a query; `None` only for what is not one.
     async fn answer(&self, query: &[u8]) -> Option<Vec<u8>> {
-        // The resolver would answer it with the real address (B93).
-        if qtype(query) == Some(ANY) {
+        if passes_rules(query) {
             return refusal(query, NOTIMP);
         }
         let answer = timeout(ANSWER, self.ask_ready(query)).await;
@@ -213,59 +188,87 @@ impl Shared {
     }
 
     /// One client, its queries in turn.
-    async fn serve_client(&self, mut stream: TcpStream) {
+    async fn serve_client(&self, mut stream: TcpStream, client: IpAddr) {
         // The time is for the whole message: byte by byte is silence as well.
-        while let Ok(Ok(query)) = timeout(SILENCE, read_message(&mut stream, QUERY)).await {
+        let mut patience = SILENCE;
+        while let Ok(Ok(query)) = timeout(patience, read_message(&mut stream, QUERY)).await {
             if is_query(&query) {
+                let Some(share) = self.queries.share(client) else { return };
                 let place = self.queries.place().await;
                 let answer = self.answer(&query).await;
-                drop(place);
+                drop((place, share));
                 let Some(answer) = answer else { return };
                 let Ok(Ok(())) = timeout(SILENCE, write_message(&mut stream, &answer)).await else { return };
             }
-            // Others may be waiting for the place: who has more to ask comes
-            // again, after them.
-            if self.clients.is_full() {
-                return;
-            }
+            // Others may be waiting for the place: only what has already come is
+            // still answered. Closed on it, the client would lose the answers too.
+            patience = if self.clients.is_full() { Duration::ZERO } else { SILENCE };
         }
+    }
+}
+
+/// The tasks of one socket, which end with it.
+#[derive(Default)]
+struct Work(JoinSet<()>);
+
+impl Work {
+    fn spawn(&mut self, task: impl Future<Output = ()> + Send + 'static) {
+        // One that has ended is kept until it is asked for.
+        while self.0.try_join_next().is_some() {}
+        self.0.spawn(task);
     }
 }
 
 async fn serve_udp(shared: Arc<Shared>, socket: Arc<UdpSocket>) {
-    let mut work = JoinSet::new();
+    let mut work = Work::default();
     let mut packet = vec![0; QUERY];
     // A query is read when it has a place: until then the kernel keeps it.
     while socket.readable().await.is_ok() {
         let place = shared.queries.place().await;
-        let Ok((size, client)) = socket.try_recv_from(&mut packet) else { continue };
-        let query = &packet[..size];
-        if !is_query(query) {
+        let Some((query, client, share)) = take_query(&socket, &mut packet, &shared.queries) else {
+            // The module has one thread: a flood would never let go of it.
+            yield_now().await;
             continue;
-        }
-        while work.try_join_next().is_some() {}
-        let (shared, socket, query) = (Arc::clone(&shared), Arc::clone(&socket), query.to_vec());
+        };
+        let (shared, socket) = (Arc::clone(&shared), Arc::clone(&socket));
         work.spawn(async move {
+            let _held = (place, share);
             let answer = shared.answer(&query).await;
             if let Some(answer) = answer.as_deref().and_then(|a| fit(a, udp_size(&query))) {
-                // A client that is gone needs none.
-                let _ = socket.send_to(&answer, client).await;
+                // Not waited for: the buffer is full of packets to devices that
+                // are not there, and the place is needed. The client asks again.
+                let _ = socket.try_send_to(&answer, client);
             }
-            drop(place);
         });
     }
 }
 
+/// The next packet, unless it is dropped: not a query, or one too many of its
+/// client.
+fn take_query(socket: &UdpSocket, packet: &mut [u8], queries: &Limit) -> Option<(Vec<u8>, SocketAddr, Share)> {
+    let (size, client) = socket.try_recv_from(packet).ok()?;
+    let query = &packet[..size];
+    if !is_query(query) {
+        return None;
+    }
+    let share = queries.share(client.ip())?;
+    Some((query.to_vec(), client, share))
+}
+
 async fn serve_tcp(shared: Arc<Shared>, listener: Acceptor) {
-    let mut clients = JoinSet::new();
+    let mut work = Work::default();
     loop {
-        let (stream, _) = accept::next(&shared.freed, |cx| listener.poll_accept(cx)).await;
+        let (stream, client) = accept::next(&shared.freed, |cx| listener.poll_accept(cx)).await;
+        let Some(share) = shared.clients.share(client.ip()) else {
+            drop(stream);
+            yield_now().await;
+            continue;
+        };
         let place = shared.clients.place().await;
-        while clients.try_join_next().is_some() {}
         let shared = Arc::clone(&shared);
-        clients.spawn(async move {
-            shared.serve_client(stream).await;
-            drop(place);
+        work.spawn(async move {
+            shared.serve_client(stream, client.ip()).await;
+            drop((place, share));
             shared.freed.notify_waiters();
         });
     }

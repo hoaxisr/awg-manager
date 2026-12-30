@@ -62,7 +62,9 @@ fn b93_a_broken_answer_says_nothing_and_breaks_nothing() {
         let cut = &whole[..end];
         assert_eq!(judged(cut), None, "cut at {end}");
         udp_size(cut);
-        qtype(cut);
+        if is_query(cut) {
+            passes_rules(cut);
+        }
         fit(cut, 512);
         fit(cut, 0);
         refusal(cut, SERVFAIL);
@@ -87,12 +89,33 @@ fn b97_a_query_has_a_whole_header_and_is_not_a_response() {
 }
 
 #[test]
-fn b93_the_type_of_the_question_is_read() {
-    assert_eq!(qtype(&query(ANY)), Some(255));
-    assert_eq!(qtype(&query(A)), Some(A));
-    let mut none = query(A);
-    none[5] = 0;
-    assert_eq!(qtype(&none), None);
+fn b93_a_question_that_would_pass_the_rules_is_told_from_a_plain_one() {
+    let with = |change: &dyn Fn(&mut Vec<u8>)| {
+        let mut query = query(A);
+        change(&mut query);
+        passes_rules(&query)
+    };
+    assert!(!passes_rules(&query(A)) && !passes_rules(&query(16)));
+    assert!(passes_rules(&query(ANY)));
+    // EDNS with `DO`, as a resolver of a system asks.
+    assert!(!with(&|q| add(q, 10, &[0], OPT, 1232, &[])));
+    let class = query(A).len() - 1;
+    assert!(with(&|q| q[class] = 3), "class CH");
+    assert!(with(&|q| q[2] |= 0x02), "TC");
+    assert!(with(&|q| q[3] |= 1), "RCODE");
+    assert!(with(&|q| add(q, 10, &[0], A, 1, &[192, 0, 2, 1])), "a record that is not OPT");
+    for section in [6, 8] {
+        assert!(with(&|q| add(q, section, &[0], OPT, 1232, &[])), "section at {section}");
+    }
+    let edns = |ttl: [u8; 4]| {
+        with(&|q| {
+            add(q, 10, &[0], OPT, 1232, &[]);
+            let at = q.len() - 6;
+            q[at..at + 4].copy_from_slice(&ttl);
+        })
+    };
+    assert!(edns([1, 0, 0, 0]), "the upper part of RCODE");
+    assert!(!edns([0, 0, 0x80, 0]), "DO");
 }
 
 #[test]
