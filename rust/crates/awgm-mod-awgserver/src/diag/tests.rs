@@ -52,7 +52,9 @@ async fn diag_b37_holds_no_secrets() {
     let (status, report) = h.rig.call("GET", DIAGNOSTICS_PATH, "").await;
     assert_eq!(status, 200);
     assert_eq!(h.wg.reads(), reads);
-    assert_eq!(h.rig.requests()[asked..], ["GET /ndms/interfaces".to_owned()]);
+    // Из памяти ядра: без `fresh`.
+    let read: Vec<_> = h.rig.fake.requests().split_off(asked).into_iter().map(|r| (r.path, r.query)).collect();
+    assert_eq!(read, [("/ndms/interfaces".to_owned(), String::new())]);
     let text = report.to_string();
     for secret in secrets.iter().chain(&["203.0.113.14", "SERVER-PUBLIC", "Ещё не записано"]) {
         assert!(!text.contains(secret), "в разделе {secret:?}: {text}");

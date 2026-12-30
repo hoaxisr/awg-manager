@@ -32,6 +32,10 @@ fn published(h: &Keenetic) -> usize {
 async fn one(name: &str) -> (Keenetic, Running) {
     let mut record = server();
     record["peers"][0]["publicKey"] = json!(keys::base64(&[7; 32]));
+    // Второй клиент на связь не выходил.
+    let mut silent = record["peers"][0].clone();
+    (silent["id"], silent["publicKey"], silent["address"]) = (json!("p-2"), json!("SILENT-PUBLIC"), json!("10.8.0.3"));
+    record["peers"].as_array_mut().unwrap().push(silent);
     let h = Keenetic::new(name, vec![ours("Wireguard2", "Дом", "s-0a1b2c3d", "10.8.0.1")]).await;
     let h = h.with(json!([record]), json!({"s-0a1b2c3d": owned("Wireguard2", "nwg3")}));
     let m = h.started().await;
@@ -73,14 +77,14 @@ async fn card_b36_five_servers_are_three_and_a_rest() {
 async fn card_b36_online_comes_from_the_last_reading() {
     let (h, m) = one("online").await;
     let plain = row("Дом", "Работает", "Running", "ok", "s-0a1b2c3d");
-    // Чтение, на котором интерфейса нет, — не «0 из 1».
+    // Чтение, на котором интерфейса нет, — не «0 из 2».
     h.rig.call("GET", LIVE, "").await;
     assert_eq!(card(&h).await["rows"], json!([plain.clone()]));
     online(&h);
     assert_eq!(card(&h).await["rows"], json!([plain]));
     assert_eq!(h.wg.reads(), 1);
     h.rig.call("GET", LIVE, "").await;
-    assert_eq!(card(&h).await["rows"], json!([row("Дом", "Работает · на связи 1 из 1", "Running · 1 of 1 online", "ok", "s-0a1b2c3d")]));
+    assert_eq!(card(&h).await["rows"], json!([row("Дом", "Работает · на связи 1 из 2", "Running · 1 of 2 online", "ok", "s-0a1b2c3d")]));
     assert_eq!(h.wg.reads(), 2);
     h.stand().ifaces[0].conf = "disabled".into();
     assert_eq!(card(&h).await["rows"], json!([row("Дом", "Выключен", "Off", "off", "s-0a1b2c3d")]));
