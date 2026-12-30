@@ -58,20 +58,26 @@ impl ProtonRenewFailure {
 }
 
 /// Подключение новой гостевой учётной записи ProtonVPN Free или «Смена ключа» с переводом
-/// собственных туннелей без их удаления. Выполняется под `st.proton_lock`.
+/// собственных туннелей без их удаления. `save_route` — новый `config.protonApiRoute`: запросы идут уже
+/// им, а сохраняется он той же записью, что и учётная запись. Выполняется под `st.proton_lock`.
 pub(crate) async fn connect_or_rotate(
     st: &St,
     explicit_route: Route,
-    by_user: bool,
+    save_route: Option<Option<FetchRoute>>,
 ) -> Result<PublicProtonAccount, FreeVpnError> {
-    connect_or_rotate_inner(st, explicit_route, by_user)
+    let route = match &save_route {
+        Some(new) => new.as_ref().map(FetchRoute::to_tuple),
+        None => effective_route(explicit_route, &st.data().config.proton_api_route),
+    };
+    connect_or_rotate_inner(st, route, save_route, true)
         .await
         .map_err(ProtonRenewFailure::into_error)
 }
 
 pub(super) async fn connect_or_rotate_inner(
     st: &St,
-    explicit_route: Route,
+    route: Route,
+    save_route: Option<Option<FetchRoute>>,
     by_user: bool,
 ) -> Result<PublicProtonAccount, ProtonRenewFailure> {
     // Без пользователя смена ключа автоподмену не прерывает: перевод туннелей её дожидается.
@@ -86,7 +92,6 @@ pub(super) async fn connect_or_rotate_inner(
         .proton
         .clone()
         .filter(|p| p.source == ProtonSource::Free);
-    let route = effective_warp_route(explicit_route, &data.config);
     let snapshot = st.snapshot(&data).await.map_err(ProtonRenewFailure::Renew)?;
     check_proton_key_moveable(snapshot.tunnels(), &data, &data.proton_keys(), "")
         .map_err(ProtonRenewFailure::Renew)?;
@@ -156,6 +161,9 @@ pub(super) async fn connect_or_rotate_inner(
                 .filter(|k| k != &next.public_key)
                 .collect();
             d.proton = Some(next.clone());
+            if let Some(new) = save_route {
+                d.config.proton_api_route = new;
+            }
             Ok(next)
         })
         .await
@@ -260,8 +268,12 @@ pub(crate) async fn import_proton(
         },
     };
     let save = acct.clone();
+    let save_route = req.proton_api_route.clone();
     st.update(move |d| {
         d.proton = Some(save);
+        if let Some(new) = save_route {
+            d.config.proton_api_route = new;
+        }
         Ok(())
     })
     .await?;

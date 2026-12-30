@@ -152,7 +152,7 @@ fn b53_ed25519_spki_rfc8032_wg_key_compat_conf_and_logicals_status() {
     assert!(!parsed.down_endpoints.contains("203.0.113.10:51820"));
 
     // Фильтр WAN/маршрутов `SnapshotDir` (п. 4, F3/F4): LAN-VLAN без IP отсеиваются, WAN-VLAN
-    // с IP и явный `warpApiRoute` (NDMS -> kernel) определяются точно.
+    // с IP и явный `protonApiRoute` (NDMS -> kernel) определяются точно.
     let ndms_ifaces: Vec<awgm_proto::ndms::IfaceOut> = serde_json::from_value(json!([
         {
             "id": "GigabitEthernet0/Vlan1",
@@ -244,7 +244,7 @@ fn b53_ed25519_spki_rfc8032_wg_key_compat_conf_and_logicals_status() {
     for sec in [&acct.secrets.private_key, "uid-seed", "at-seed", "rt-seed"] {
         assert!(!acct_dbg.contains(sec), "утечка секрета в Debug: {acct_dbg}");
     }
-    let imp_dbg = format!("{:?}", ProtonImportRequest { confs: vec![conf] });
+    let imp_dbg = format!("{:?}", ProtonImportRequest { confs: vec![conf], proton_api_route: None });
     assert!(!imp_dbg.contains(&priv_k));
 }
 

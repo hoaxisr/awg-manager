@@ -19,7 +19,6 @@ use serde_json::json;
 use crate::error::FreeVpnError;
 use crate::fetch::{self, FetchRoute};
 use crate::scanner_exec::unix_now;
-use crate::warp::FreeVpnConfig;
 
 mod account;
 mod apply;
@@ -58,7 +57,7 @@ pub const STREAM_FIND_JUNK: &str = "freevpn.find_junk";
 pub const STREAM_GET_WARP: &str = "freevpn.get_warp";
 pub const STATUS_PATH: &str = "/api/m/freevpn/status";
 
-/// Маршрут запросов к Cloudflare: интерфейс ядра и DNS; `None` — из `config.warpApiRoute`.
+/// Маршрут запросов к Cloudflare или Proton: интерфейс ядра и DNS; `None` — из настроек.
 pub(crate) type Route = Option<(String, Vec<String>)>;
 
 pub fn router(st: St) -> Router {
@@ -145,12 +144,13 @@ fn parse_optional_route(
         .map_err(|e| FreeVpnError::InvalidInput(e).into())
 }
 
-/// Маршрут берётся только из текущего запроса или из настроек `config.warpApiRoute`.
-pub(crate) fn effective_warp_route(
+/// Маршрут берётся только из текущего запроса или из настроек: `config.warpApiRoute` у Cloudflare,
+/// `config.protonApiRoute` у Proton.
+pub(crate) fn effective_route(
     explicit: Option<(String, Vec<String>)>,
-    config: &FreeVpnConfig,
+    saved: &Option<FetchRoute>,
 ) -> Option<(String, Vec<String>)> {
-    explicit.or_else(|| config.warp_api_route.as_ref().map(FetchRoute::to_tuple))
+    explicit.or_else(|| saved.as_ref().map(FetchRoute::to_tuple))
 }
 
 #[cfg(test)]

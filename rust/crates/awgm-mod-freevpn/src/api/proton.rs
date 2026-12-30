@@ -9,6 +9,8 @@ use axum::response::Json;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use crate::error::FreeVpnError;
+use crate::fetch::FetchRoute;
 use crate::proton::{ProtonImportRequest, PublicProtonAccount};
 use crate::proton_http;
 use awgm_proto::body::secret as secret_body;
@@ -25,16 +27,32 @@ struct ProtonRouteBody {
     dns: Vec<String>,
 }
 
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ProtonConnectBody {
+    /// Путь одного этого запроса, как у `/proton/refresh`.
+    #[serde(default, alias = "interface")]
+    ifname: String,
+    #[serde(default)]
+    dns: Vec<String>,
+    /// Новый `config.protonApiRoute`: `null` — основное подключение, нет поля — сохранённый.
+    #[serde(default, deserialize_with = "awgm_proto::body::present")]
+    proton_api_route: Option<Option<FetchRoute>>,
+}
+
 pub(super) async fn proton_connect(
     State(st): State<St>,
     b: Result<Bytes, BytesRejection>,
 ) -> Result<Json<PublicProtonAccount>, Fail> {
     require_ready(&st)?;
-    let body: ProtonRouteBody = parse_optional_body(b)?;
+    let body: ProtonConnectBody = parse_optional_body(b)?;
     let explicit_route = parse_optional_route(&body.ifname, &body.dns)?;
+    if explicit_route.is_some() && body.proton_api_route.is_some() {
+        return Err(FreeVpnError::InvalidInput("путь назван дважды: protonApiRoute и ifname".to_owned()).into());
+    }
 
     let public = spawn_proton_op(st, move |st| async move {
-        proton_http::connect_or_rotate(&st, explicit_route, true).await
+        proton_http::connect_or_rotate(&st, explicit_route, body.proton_api_route).await
     })
     .await?;
     Ok(Json(public))

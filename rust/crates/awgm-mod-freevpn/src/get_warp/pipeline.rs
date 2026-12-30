@@ -28,7 +28,7 @@ pub(super) async fn run_get_warp_pipeline(
         scrubber.push_account(acct);
     }
     let effective_api_route =
-        api::effective_warp_route(args.explicit_api_route.clone(), &data.config);
+        api::effective_route(args.explicit_api_route.clone(), &data.config.warp_api_route);
 
     let snapshot = match st.snapshot_with_routes(&data, false).await {
         Ok(s) => s,

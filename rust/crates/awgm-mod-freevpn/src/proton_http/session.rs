@@ -173,7 +173,7 @@ pub(super) async fn refresh_proton_inner(
         )));
     }
 
-    let route = effective_warp_route(explicit_route.clone(), &data.config);
+    let route = effective_route(explicit_route, &data.config.proton_api_route);
     let now = st.proton_rt.now_unix();
     let need_cert = by_user || acct.needs_cert_refresh(now);
     let need_servers = by_user
@@ -203,7 +203,7 @@ pub(super) async fn refresh_proton_inner(
                 log::warn(format_args!(
                     "ProtonVPN: прежний ключ продлить нельзя, регистрирую новый: {dom}"
                 ));
-                return connect_or_rotate_inner(st, explicit_route, by_user).await;
+                return connect_or_rotate_inner(st, route, None, by_user).await;
             }
             Err(err) => return Err(ProtonRenewFailure::Renew(err.into_domain())),
         };
@@ -237,7 +237,7 @@ pub(super) async fn refresh_proton_inner(
                 log::warn(format_args!(
                     "ProtonVPN: сессия недействительна при загрузке серверов, регистрирую новый ключ: {dom}"
                 ));
-                return connect_or_rotate_inner(st, explicit_route, by_user).await;
+                return connect_or_rotate_inner(st, route, None, by_user).await;
             }
             let cancelled = err.is_cancelled();
             let dom = err.into_domain();

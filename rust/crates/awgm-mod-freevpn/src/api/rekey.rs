@@ -10,7 +10,7 @@ use crate::warp_http::{self, DraftParams};
 use super::guards::{abort_pending_create, reconcile_draft_if_any};
 use super::st::St;
 use super::swap::{GetWarpPut, NewKey, SwapBy, SwapStep, warp_swap_unified};
-use super::{effective_warp_route, unix_now};
+use super::{effective_route, unix_now};
 
 /// Получает туннелю вместо ключа `old` новый и ставит его одной записью с сервером. `None` — операция
 /// отменена, туннель не тронут. Регистрация, которая до туннеля не дошла, снимается.
@@ -31,7 +31,7 @@ pub(crate) async fn swap_with_new_key(
 
     let own = data.tunnel_accounts.iter().find(|ta| ta.tunnel_mode == req.mode && ta.tunnel_id == id);
     let own = own.map(|ta| &ta.account).filter(|a| warp::should_carry_license(Some(a)));
-    let route = effective_warp_route(None, &data.config);
+    let route = effective_route(None, &data.config.warp_api_route);
     let draft = DraftParams {
         relay_base: "",
         secret: warp_http::random_secret_bytes()?,

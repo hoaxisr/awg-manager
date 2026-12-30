@@ -239,7 +239,7 @@ impl SnapshotDir {
     }
 
     /// Проверяет, соответствует ли интерфейс события `iface_id` (NDMS ID или имя ядра)
-    /// выбранному маршруту `route_ifname` (имени ядра из `config.warpApiRoute`).
+    /// выбранному маршруту `route_ifname` (имени ядра из `config.protonApiRoute`).
     pub fn matches_route_iface(&self, iface_id: &str, route_ifname: &str) -> bool {
         let iface = iface_id.trim();
         let route = route_ifname.trim();

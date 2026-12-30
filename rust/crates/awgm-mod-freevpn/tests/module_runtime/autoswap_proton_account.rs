@@ -1,22 +1,16 @@
 //! Автоподмена у ProtonVPN и перемены его учётной записи: новый ключ, новый список (B67, B82).
 
-use awgm_mod_freevpn::proton::generate_proton_keys;
-
 use super::autoswap_proton::{proton_module, puts, server, stays_down};
 use super::autoswap_user::auto_module_with_proton;
 use super::*;
 use crate::common::{Gate, b64_key};
-use crate::proton_api::{cert_ok, sample_logicals_json, session_ok};
+use crate::proton_api::{cert_ok, proton_conf, sample_logicals_json, session_ok};
 
 const IMPORT: &str = "/api/m/freevpn/proton/import";
 
 /// Импорт одного сервера с ключом из `seed`.
 fn conf(seed: u8, server: &str, server_key: &str) -> Value {
-    let keys = generate_proton_keys([seed; 32]);
-    json!({"confs": [format!(
-        "[Interface]\nPrivateKey = {}\nAddress = 10.2.0.2/32\n\n[Peer]\nPublicKey = {server_key}\nEndpoint = {server}\n",
-        keys.wg_private_key
-    )]})
+    json!({"confs": [proton_conf(seed, server, server_key)]})
 }
 
 /// API ProtonVPN: выдаёт сессию и сертификат, в списке — серверы `list`.

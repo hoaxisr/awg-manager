@@ -27,7 +27,7 @@ pub(super) async fn config_post(
 ) -> Result<Json<FreeVpnConfig>, Fail> {
     require_ready(&st)?;
     let patch: ConfigPatch = body::json(b)?;
-    let route_changed = patch.warp_api_route.is_some();
+    let route_changed = patch.proton_api_route.is_some();
     let saved = spawn_op(st, move |st| async move {
         let saved = {
             let _lock = st.op_lock.lock().await;

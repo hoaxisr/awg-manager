@@ -17,6 +17,7 @@ use zeroize::Zeroize;
 
 use crate::data::ModuleData;
 use crate::error::FreeVpnError;
+use crate::fetch::FetchRoute;
 use crate::warp::{
     AwgParams, Protocol, TargetMode, TunnelRef, canonical_base64, is_disallowed_relay_ip,
     keypair_from_secret_bytes, public_key_of, valid_endpoint,
@@ -278,6 +279,9 @@ impl Drop for ProtonDerivedKeys {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ProtonImportRequest {
     pub confs: Vec<String>,
+    /// Новый `config.protonApiRoute`: сохраняется вместе с учётной записью.
+    #[serde(default, deserialize_with = "awgm_proto::body::present")]
+    pub proton_api_route: Option<Option<FetchRoute>>,
 }
 
 impl fmt::Debug for ProtonImportRequest {

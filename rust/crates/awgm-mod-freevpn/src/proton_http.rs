@@ -25,10 +25,10 @@ use tokio::sync::{mpsc, watch};
 use tokio::time::Instant;
 use zeroize::Zeroize;
 
-use crate::api::{Route, St, effective_warp_route, ensure_not_getting_warp};
+use crate::api::{Route, St, effective_route, ensure_not_getting_warp};
 use crate::data::{ModuleData, Place};
 use crate::error::FreeVpnError;
-use crate::fetch::{FetchClient, FetchError, FetchRequest};
+use crate::fetch::{FetchClient, FetchError, FetchRequest, FetchRoute};
 use crate::proton::{
     PROTON_CERT_DURATION, PROTON_TUNNEL_IPV4, ParsedLogicals, ProtonAccount, ProtonApiError,
     ProtonApplyRequest, ProtonImportRequest, ProtonSecrets, ProtonServer, ProtonSource,
