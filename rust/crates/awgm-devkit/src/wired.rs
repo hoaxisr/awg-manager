@@ -163,19 +163,17 @@ pub async fn sigterm(h: &Rig, bin: &str) {
     assert!(h.sock().exists());
 }
 
-/// Настоящий бинарь с `uninstall` и `release` у модуля, которому нечего снимать: код 0, данные не
-/// читаются, ни сокета, ни запросов к ядру.
+/// Настоящий бинарь с `uninstall` у модуля, которому нечего снимать: код 0, данные не читаются, ни
+/// сокета, ни запросов к ядру.
 pub async fn uninstall_is_idle(h: &Rig, bin: &str) {
     std::fs::write(h.data(), "чужое").unwrap();
     // Обычный старт вместо хука кончился бы кодом 75.
     h.fake.refuse_events(true);
-    for word in ["uninstall", "release"] {
-        let status = exited(h.command(bin).arg(word).stderr(Stdio::inherit()).spawn().unwrap()).await;
-        assert_eq!(status.code(), Some(0), "{word}: {status:?}");
-        assert!(!h.sock().exists(), "{word}");
-        assert_eq!(h.requests(), Vec::<String>::new(), "{word}");
-        assert_eq!(std::fs::read_to_string(h.data()).unwrap(), "чужое", "{word}");
-    }
+    let status = exited(h.command(bin).arg("uninstall").stderr(Stdio::inherit()).spawn().unwrap()).await;
+    assert_eq!(status.code(), Some(0), "{status:?}");
+    assert!(!h.sock().exists());
+    assert_eq!(h.requests(), Vec::<String>::new());
+    assert_eq!(std::fs::read_to_string(h.data()).unwrap(), "чужое");
 }
 
 /// Манифест крейта (`src`), как его увидит ядро: разбирается, имя — `name`, бинарь — пакет.

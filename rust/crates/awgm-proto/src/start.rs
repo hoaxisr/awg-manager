@@ -25,16 +25,12 @@ pub type Stop = Pin<Box<dyn Future<Output = ()>>>;
 
 /// Процесс модуля: однопоточный рантайм, SIGTERM → `Stop`, выход с кодом `run`. С аргументом
 /// `uninstall` (хук удаления, MODULES.md §4) — вместо `run` работает `uninstall`, и SIGTERM его
-/// прерывает. Модулю, которому нечего снимать, — `async { exit::OK }`. С аргументом `release`
-/// (конец без перезапуска, §4) — выход 0: снимать за упавшим модулю этой сборки нечего, а без
-/// разбора слова запустился бы второй экземпляр.
+/// прерывает. Модулю, которому нечего снимать, — `async { exit::OK }`.
 pub fn main<F: Future<Output = u8>>(uninstall: impl Future<Output = u8>, run: impl FnOnce(Get, Stop) -> F) -> ! {
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("рантайм tokio");
     let code = rt.block_on(async {
-        match std::env::args().nth(1).as_deref() {
-            Some("uninstall") => return uninstall.await,
-            Some("release") => return exit::OK,
-            _ => {}
+        if std::env::args().nth(1).as_deref() == Some("uninstall") {
+            return uninstall.await;
         }
         // Обработчик — до старта: SIGTERM во время старта идёт в `stop`, а не убивает процесс.
         let mut term = signal(SignalKind::terminate()).expect("обработчик SIGTERM");

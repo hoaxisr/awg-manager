@@ -31,6 +31,7 @@ fn expected() -> Manifest {
         ui: Ui { routes: vec!["/servers/vless".into()] },
         card: None,
         diagnostics: false,
+        release: false,
         schema: 1,
     }
 }
@@ -103,6 +104,15 @@ fn manifest_group_optional_and_closed() {
     assert_eq!(Manifest::parse(INGRESS.as_bytes()).unwrap().group, None);
     assert_eq!(group(&json!("rules")).unwrap(), Some(ShellSection::Rules));
     assert!(matches!(group(&json!("vpn")), Err(ManifestError::Json(e)) if e.contains("vpn")));
+}
+
+// §4: нет поля — модуль слова `release` не знает. Мутация: без `default` → красный.
+#[test]
+fn manifest_release_optional_bool() {
+    let release = |v: Value| Manifest::parse(&with(|m| m["release"] = v.clone())).map(|m| m.release);
+    assert!(!Manifest::parse(&with(|_| ())).unwrap().release);
+    assert!(release(json!(true)).unwrap());
+    assert!(matches!(release(json!("yes")), Err(ManifestError::Json(_))));
 }
 
 // Мутация: снять `deny_unknown_fields` у `Manifest` → красный.

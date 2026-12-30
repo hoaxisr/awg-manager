@@ -114,38 +114,35 @@ pub(super) fn dns(dns: &Dns, run_dir: &Path) -> Result<Rendered, Refused> {
             tun: format!("  dns:\n{block}"),
         });
     };
-    let (pool_v4, pool_v6, size) = {
-        let range = |value: &str, v4: bool| match cidr(value) {
-            Some(range) if range.contains(':') != v4 => Ok(range),
-            _ => Err(ConfigError::InvalidFakeRange {
-                value: value.to_owned(),
-            }),
-        };
-        let place = at("fakeIp.ipv4Range");
-        let ipv4 = range(&fake.ipv4_range, true).map_err(&place)?;
-        // shoes refuses more names than the pool has addresses, less the two
-        // lowest and the broadcast one.
-        let entries = ipv4
-            .rsplit_once('/')
-            .and_then(|(_, prefix)| prefix.parse::<u32>().ok())
-            .map(|prefix| {
-                (1u64 << (32 - prefix))
-                    .saturating_sub(3)
-                    .min(FAKE_DNS_ENTRIES)
-            })
-            .filter(|entries| *entries > 0)
-            .ok_or_else(|| ConfigError::InvalidFakeRange {
-                value: fake.ipv4_range.clone(),
-            })
-            .map_err(place)?;
-        let ipv6 = fake
-            .ipv6_range
-            .as_deref()
-            .map(|value| range(value, false))
-            .transpose()
-            .map_err(at("fakeIp.ipv6Range"))?;
-        (ipv4, ipv6, entries)
+    let range = |value: &str, v4: bool| match cidr(value) {
+        Some(range) if range.contains(':') != v4 => Ok(range),
+        _ => Err(ConfigError::InvalidFakeRange {
+            value: value.to_owned(),
+        }),
     };
+    let place = at("fakeIp.ipv4Range");
+    let pool_v4 = range(&fake.ipv4_range, true).map_err(&place)?;
+    // shoes refuses more names than the pool has addresses, less the two
+    // lowest and the broadcast one.
+    let size = pool_v4
+        .rsplit_once('/')
+        .and_then(|(_, prefix)| prefix.parse::<u32>().ok())
+        .map(|prefix| {
+            (1u64 << (32 - prefix))
+                .saturating_sub(3)
+                .min(FAKE_DNS_ENTRIES)
+        })
+        .filter(|size| *size > 0)
+        .ok_or_else(|| ConfigError::InvalidFakeRange {
+            value: fake.ipv4_range.clone(),
+        })
+        .map_err(place)?;
+    let pool_v6 = fake
+        .ipv6_range
+        .as_deref()
+        .map(|value| range(value, false))
+        .transpose()
+        .map_err(at("fakeIp.ipv6Range"))?;
     outside_pools(dns, fake)?;
     let pool = Pool {
         ipv4: &pool_v4,

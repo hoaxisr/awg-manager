@@ -7,6 +7,26 @@ fn released(x: &Mx, name: &str) -> usize {
     std::fs::read_to_string(x.d.join(name).join("released")).map_or(0, |s| s.lines().count())
 }
 
+/// Модуль, объявивший `release` в манифесте.
+fn rel(d: &Path, name: &str, body: &str) -> Installed {
+    edit(module(d, name, body), |m| m.release = true)
+}
+
+/// Стенд с одним таким `hello`.
+async fn mx_rel(body: &str) -> Mx {
+    mx(|d| vec![rel(d, "hello", body)]).await
+}
+
+/// Скрипт прежнего ядра и модуль, который после него не запустится (`kmod`).
+async fn mx_left(leave: impl FnOnce(&Path), kmod: bool) -> Mx {
+    mx(|d| {
+        let m = edit(rel(d, "hello", UP_SLEEP), |m| m.requires.kmod = kmod);
+        leave(d);
+        vec![m]
+    })
+    .await
+}
+
 fn script(x: &Mx, name: &str, text: &str) {
     std::fs::write(x.d.join(name).join("release.sh"), text).unwrap();
 }
@@ -22,7 +42,7 @@ sleep 1000 & wait"#;
 #[tokio::test]
 async fn crash_twice_calls_release_once() {
     let body = format!(r#"echo $$ > "$AWGM_MODULE_DIR/up"; {WAIT_CMD}"#);
-    let mut x = mx(|d| vec![module(d, "hello", &body)]).await;
+    let mut x = mx_rel(&body).await;
     script(
         &x,
         "hello",
@@ -49,11 +69,11 @@ echo $$ > "$AWGM_MODULE_DIR/up"; read c < "$AWGM_MODULE_DIR/cmd""#,
     x.fin().await;
 }
 
-// Обычная остановка, перезапуск человеком, выход 0, замена занятием с хуком и остановка ядра —
-// ни одного вызова. Мутации: вызов после всякого конца; без учёта кода 0 → красный.
+// Выход 0: обычная остановка с перезапуском человеком, сам вышедший и остановка ядра — ни одного
+// вызова. Мутации: вызов после всякого конца; без учёта кода 0 → красный.
 #[tokio::test]
 async fn clean_ends_call_no_release() {
-    let mut x = mx(|d| vec![module(d, "hello", CLEAN), module(d, "aa", "exit 0")]).await;
+    let mut x = mx(|d| vec![rel(d, "hello", CLEAN), rel(d, "aa", "exit 0")]).await;
     x.expect("aa", Starting).await;
     x.expect("aa", Stopped).await;
     for _ in 0..2 {
@@ -74,7 +94,7 @@ async fn clean_ends_call_no_release() {
 // Ждущий зависимости (69) снял своё сам: вызова нет.
 #[tokio::test]
 async fn blocked_exit_calls_no_release() {
-    let mut x = mx(|d| vec![module(d, "hello", &format!(r#"echo $$ > "$AWGM_MODULE_DIR/up"; {WAIT_CMD}"#))]).await;
+    let mut x = mx_rel(&format!(r#"echo $$ > "$AWGM_MODULE_DIR/up"; {WAIT_CMD}"#)).await;
     x.expect("hello", Starting).await;
     x.up("hello").await;
     x.blocked("hello", DepKind::Iface, "Wireguard2").await;
@@ -85,14 +105,14 @@ async fn blocked_exit_calls_no_release() {
     x.fin().await;
 }
 
-// Не поднялся (отказ 78, падение до готовности) — один вызов. Модуль, не знающий слова (код ≠ 0),
-// — строка в журнале; ядро и модуль живут, «Запустить» работает. Мутации: вызов только после
+// Не поднялся (отказ 78, потеря потока 75, падение до готовности) — один вызов. Модуль, не знающий слова (код ≠ 0),
+// — строка в журнале; ядро и модуль живут, «Запустить» работает, хвост stderr — только модуля. Мутации: вызов только после
 // падения готового; отказ `release` не пишется; причина `failed` затёрта — красный.
 #[tokio::test]
 async fn failed_start_calls_release_and_refusal_is_logged() {
-    for code in [78, 1] {
+    for code in [78, 75, 1] {
         let body = format!(r#"echo $$ > "$AWGM_MODULE_DIR/up"; {WAIT_CMD}"#);
-        let mut x = mx(|d| vec![module(d, "hello", &body)]).await;
+        let mut x = mx_rel(&body).await;
         script(&x, "hello", "echo 'E нет такого слова' >&2; exit 2");
         x.expect("hello", Starting).await;
         x.up("hello").await;
@@ -100,7 +120,9 @@ async fn failed_start_calls_release_and_refusal_is_logged() {
         x.say("hello", &code.to_string()).await;
         x.expect("hello", Failed).await;
         let reason = x.reason("hello");
+        let tail = x.info("hello").stderr_tail;
         x.m.sync().await;
+        assert_eq!(x.info("hello").stderr_tail, tail, "{code}");
         assert_eq!(released(&x, "hello"), 1, "{code}");
         assert!(crate::log::take_lines().contains(&"E модуль hello: release: нет такого слова".to_owned()), "{code}");
         assert_eq!((x.m.state("hello"), x.reason("hello")), (Some(Failed), reason));
@@ -117,7 +139,12 @@ async fn failed_start_calls_release_and_refusal_is_logged() {
 async fn killed_on_stop_releases_before_the_answer() {
     // Часы не прыгают сами: иначе срок `release` вышел бы, пока скрипт пишет метку.
     let h = hold();
-    let mut x = mx_term(DEAF).await;
+    let mut x = mx(|d| {
+        let m = rel(d, "hello", DEAF);
+        fifo(&d.join("hello/term"));
+        vec![m]
+    })
+    .await;
     script(&x, "hello", r#"echo > "$AWGM_MODULE_DIR/done""#);
     x.expect("hello", Starting).await;
     x.up("hello").await;
@@ -138,7 +165,7 @@ async fn killed_on_stop_releases_before_the_answer() {
 #[tokio::test]
 async fn start_waits_for_release() {
     let body = r#"[ -f "$AWGM_MODULE_DIR/done" ] && echo after > "$AWGM_MODULE_DIR/order"; exit 3"#;
-    let mut x = mx(|d| vec![module(d, "hello", body)]).await;
+    let mut x = mx_rel(body).await;
     // Метка — после кода от теста: `release` ещё идёт, пока её нет.
     script(&x, "hello", r#"echo $$ > "$AWGM_MODULE_DIR/up"; read c < "$AWGM_MODULE_DIR/cmd"; echo > "$AWGM_MODULE_DIR/done""#);
     x.expect("hello", Starting).await;
@@ -153,5 +180,128 @@ async fn start_waits_for_release() {
     assert_eq!(std::fs::read_to_string(x.d.join("hello/order")).unwrap(), "after\n");
     x.up("hello").await;
     x.say("hello", "0").await;
+    x.fin().await;
+}
+
+// Конец `release` возвращает «Запустить»: пока он идёт, pid в реестре. Мутация: без `released()`
+// в его конце → красный.
+#[tokio::test]
+async fn release_end_returns_start_button() {
+    let mut x = mx_rel("exit 78").await;
+    script(&x, "hello", r#"echo $$ > "$AWGM_MODULE_DIR/up"; read c < "$AWGM_MODULE_DIR/cmd""#);
+    x.expect("hello", Starting).await;
+    x.expect("hello", Failed).await;
+    x.up("hello").await;
+    assert!(!x.info("hello").startable);
+    while x.tap.try_recv().is_ok() {}
+    x.say("hello", "0").await;
+    x.m.sync().await;
+    assert!(std::iter::from_fn(|| x.tap.try_recv().ok()).any(|e| *e == crate::module::released()));
+    assert!(x.info("hello").startable);
+    x.fin().await;
+}
+
+// Срок `ready` вышел, модуль по SIGTERM вышел с 0 — всё равно `failed`, значит вызов. Мутация:
+// вызов только при коде не 0 → красный.
+#[tokio::test(start_paused = true)]
+async fn ready_deadline_calls_release() {
+    let h = hold();
+    let mut x = mx_rel(CLEAN).await;
+    x.expect("hello", Starting).await;
+    x.up("hello").await;
+    tokio::time::advance(READY_BOUND).await;
+    x.expect("hello", Failed).await;
+    x.m.sync().await;
+    assert_eq!((released(&x, "hello"), x.code("hello").0), (1, ReasonCode::NotReady));
+    drop(h);
+    x.fin().await;
+}
+
+// `release` не уложился в срок — SIGTERM и строка об этом, даже если вышел с 0. Мутация: у
+// `release` нет срока → `advance` ничего не снимает, красный.
+#[tokio::test(start_paused = true)]
+async fn release_is_bounded() {
+    let h = hold();
+    let mut x = mx_rel("exit 78").await;
+    script(&x, "hello", CLEAN);
+    x.expect("hello", Starting).await;
+    x.expect("hello", Failed).await;
+    x.up("hello").await;
+    crate::log::take_lines();
+    let from = tokio::time::Instant::now();
+    tokio::time::advance(HOOK_BOUND).await;
+    x.m.sync().await;
+    // Приостановленные часы: срок длиннее они перепрыгнули бы, когда истечёт `hold`.
+    assert!(from.elapsed() < HOOK_BOUND * 2);
+    assert!(crate::log::take_lines().contains(&"E модуль hello: release: не закончил за 60 с".to_owned()));
+    assert_eq!(x.m.pid("hello"), None);
+    drop(h);
+    x.fin().await;
+}
+
+// `release` запустить нечем — строка в журнале, «Остановить» и прочее не висят. Мутация: отказ
+// запуска без строки → красный.
+#[tokio::test]
+async fn release_that_cannot_start_is_logged() {
+    let mut x = mx_rel(r#"rm "$AWGM_MODULE_DIR/run.sh"; exit 78"#).await;
+    crate::log::take_lines();
+    x.expect("hello", Starting).await;
+    x.expect("hello", Failed).await;
+    x.m.sync().await;
+    assert!(crate::log::take_lines().iter().any(|l| l.starts_with("E модуль hello: release: ") && l.contains("run.sh")));
+    assert!(x.info("hello").startable);
+    x.fin().await;
+}
+
+// Без поля в манифесте — ни одного вызова: незнающий бинарь не запускается вторым экземпляром.
+// Мутация: не смотреть на поле → красный.
+#[tokio::test]
+async fn module_without_release_field_is_not_called() {
+    let mut x = mx(|d| vec![module(d, "hello", "exit 78")]).await;
+    x.expect("hello", Starting).await;
+    x.expect("hello", Failed).await;
+    x.m.sync().await;
+    assert_eq!((released(&x, "hello"), x.m.pid("hello")), (0, None));
+    x.fin().await;
+}
+
+// Занятый модуль вышел с 69 после `/blocked`: своё снял сам. Мутация: смотреть на `waiting`, а не
+// на код → красный.
+#[tokio::test]
+async fn blocked_exit_of_claimed_module_calls_no_release() {
+    let mut x = mx_rel(r#"trap 'exit 69' TERM; echo $$ > "$AWGM_MODULE_DIR/up"; sleep 1000 & wait"#).await;
+    x.expect("hello", Starting).await;
+    x.up("hello").await;
+    x.blocked("hello", DepKind::Iface, "Wireguard2").await;
+    let claim = x.m.claim("hello").await.unwrap();
+    x.m.sync().await;
+    assert_eq!((released(&x, "hello"), x.m.state("hello")), (0, Some(Stopped)));
+    drop(claim);
+    x.fin().await;
+}
+
+// Процесс прежнего ядра снят (или найден мёртвым по следу), а новый не запустился — один вызов;
+// следа нет или модуль запустился — ни одного. Мутации: без вызова после `oust`; вызов при всяком
+// отказе запуска на старте → красный.
+#[tokio::test]
+async fn left_behind_process_is_released_when_launch_fails() {
+    let dead = |d: &Path| {
+        std::fs::create_dir_all(d.join("run")).unwrap();
+        std::fs::write(d.join("run/mod-hello.lock"), "").unwrap();
+    };
+    let mut old = None;
+    let alive = |d: &Path| old = Some(stray(d, "echo $$; exec sleep 1000"));
+    for (mut x, want) in [(mx_left(alive, true).await, 1), (mx_left(dead, true).await, 1), (mx_left(|_| (), true).await, 0)] {
+        // Живой прежний процесс до снятия — `starting`.
+        while x.next("hello").await != Failed {}
+        x.m.sync().await;
+        assert_eq!(released(&x, "hello"), want);
+        x.fin().await;
+    }
+    old.unwrap().0.wait().unwrap();
+    let mut x = mx_left(dead, false).await;
+    x.expect("hello", Starting).await;
+    x.up("hello").await;
+    assert_eq!(released(&x, "hello"), 0);
     x.fin().await;
 }

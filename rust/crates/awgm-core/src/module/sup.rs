@@ -199,12 +199,19 @@ impl Owner {
     }
 
     pub(crate) async fn run(mut self) {
+        // Замок остаётся только от процесса, за которым не убрали: прежнее ядро его бросило.
+        let left = self.lock_file().exists();
         let begin = !self.closed() && self.oust().await;
         if self.closed() || self.held && begin {
             self.set(ModuleState::Stopped, None);
         } else if begin {
             self.begin();
         }
+        // Прежний процесс кончился, а новый не запустился: снять за ним больше некому.
+        if left && self.run.is_none() && vacant(&self.lock_file()).is_ok() {
+            self.owed = Some(Vec::new());
+        }
+        self.settle().await;
         while !(self.closing && self.run.is_none()) {
             #[cfg(test)]
             if let Some(h) = self.hold.take() {
@@ -240,10 +247,14 @@ impl Owner {
                     }
                 },
             }
-            if let Some(waiters) = self.owed.take() {
-                self.release().await;
-                answer(waiters);
-            }
+            self.settle().await;
+        }
+    }
+
+    async fn settle(&mut self) {
+        if let Some(waiters) = self.owed.take() {
+            self.release().await;
+            answer(waiters);
         }
     }
 
@@ -414,8 +425,8 @@ while :; do sleep 1000 & wait; done"#;
     }
 
     /// Модуль-скрипт `<d>/<name>/run.sh`: первая строка — запись в счётчик запусков `count`;
-    /// в каталоге FIFO `up` (скрипт → тест) и `cmd` (тест → скрипт). `release` в счётчик не идёт:
-    /// строка в `released`, затем `release.sh` из того же каталога, если он есть, и выход 0.
+    /// в каталоге FIFO `up` (скрипт → тест) и `cmd` (тест → скрипт). `release` (зовётся только у
+    /// модуля с полем `release`) в счётчик не идёт: строка в `released`, затем `release.sh` из того же каталога, если он есть, и выход 0.
     pub(crate) fn module(d: &Path, name: &str, body: &str) -> Installed {
         let dir = d.join(name);
         let release = r#"if [ "$1" = release ]; then
