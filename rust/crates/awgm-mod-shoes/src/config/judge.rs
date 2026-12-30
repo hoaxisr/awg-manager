@@ -1,6 +1,7 @@
 //! What the DNS proxy asks shoes (B93): the judging group, the entries on the two
 //! sockets, and the values of the model the judging pools must not hold.
 
+use crate::rulelist::shown_origin;
 use std::fmt::Write as _;
 use std::net::IpAddr;
 use std::path::Path;
@@ -9,17 +10,7 @@ use super::dns::{Pool, settings};
 use super::*;
 use crate::data::{Net, server_address};
 use crate::dnsproxy::ask::{FAKE, JUDGE};
-
-/// The pools of the judging group, which nobody routes (B93).
-const JUDGE_POOL_V4: &str = "240.0.0.0/8";
-const JUDGE_POOL_V6: &str = "100::/64";
-
-/// Whether `net` holds an address of the judging pools.
-fn in_judge_pools(net: &Net) -> bool {
-    [JUDGE_POOL_V4, JUDGE_POOL_V6]
-        .iter()
-        .any(|pool| Net::parse(pool).is_some_and(|pool| pool.overlaps(net)))
-}
+use crate::dnsproxy::wire::{JUDGE_POOL_V4, JUDGE_POOL_V6, in_judge_pools};
 
 /// The DNS group of the TUN and of `fake.sock`: one named group, one pool.
 pub(super) const DNS_GROUP: &str = "awgm-dns";
@@ -65,16 +56,17 @@ pub(super) fn outside_pools(dns: &Dns, fake: &FakeIp) -> Result<(), Refused> {
     }
     for server in &dns.servers {
         let net = server_address(server).map(Net::host);
-        refuse("dnsServers".to_owned(), server, net)?;
+        refuse("dnsServers".to_owned(), &shown_origin(server), net)?;
     }
     Ok(())
 }
 
 /// The judging group and the two entries, whose sockets lie in `run_dir`.
 pub(super) fn entries(run_dir: &Path, hosts: &str, ipv6: bool) -> Result<String, Refused> {
+    let (v4, v6) = (JUDGE_POOL_V4.to_string(), JUDGE_POOL_V6.to_string());
     let pool = Pool {
-        ipv4: JUDGE_POOL_V4,
-        ipv6: ipv6.then_some(JUDGE_POOL_V6),
+        ipv4: &v4,
+        ipv6: ipv6.then_some(&v6),
         state_file: None,
         entries: JUDGE_ENTRIES,
     };

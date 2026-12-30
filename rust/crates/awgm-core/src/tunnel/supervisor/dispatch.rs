@@ -164,10 +164,10 @@ impl Inner {
         self.w.store.get().tunnels.get(id).is_some_and(|t| t.working_peer().is_some())
     }
 
-    /// Туннель `by` снял свой маршрут до сервера: кому такой мешал (`Reason::Kernel`, в том числе отказ ждущей
-    /// правки), пробуют снова.
+    /// Туннель `by` снял свой маршрут до сервера: кому такой мешал, пробуют снова. Решает задача при разборе
+    /// (`retry_on`): её отказ мог случиться только что, и в памяти его ещё нет.
     pub(super) fn route_freed(&self, by: &TunnelId) {
-        self.send_where(|id, m| id != by && (matches!(m.reason, Some(Reason::Kernel(_))) || self.waits(id)), || Event::RouteFreed);
+        self.send_where(|id, _| id != by, || Event::RouteFreed);
     }
 
     /// B18: родитель поднялся — детям `ParentUp`. Наблюдаемое туннеля сменилось (П2) —

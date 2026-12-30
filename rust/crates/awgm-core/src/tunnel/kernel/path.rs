@@ -17,7 +17,7 @@ pub(in crate::tunnel) fn free(w: &World, id: &TunnelId, ip: IpAddr, wan: Option<
 /// Через WAN. Прежний свой в другое место снимается до нового. Тот же по записи всё равно ставится
 /// (`replace`): устройство WAN могло пересоздаться и унести строку с собой (PPPoE, финальное ревью C1), а
 /// запись `owned` об этом не знает.
-pub(super) async fn through_wan(op: &Op<'_>, ip: IpAddr, wan: Option<WanDev<'_>>, k: &str) -> Result<(), Reason> {
+pub(in crate::tunnel) async fn through_wan(op: &Op<'_>, ip: IpAddr, wan: Option<WanDev<'_>>, k: &str) -> Result<(), Reason> {
     let WanDev { id, dev, src } = wan.ok_or(Reason::WanDown)?;
     let snap = op.w.store.get();
     let others = others(&snap, op.id);
@@ -62,7 +62,7 @@ pub(super) async fn into_parent(op: &Op<'_>, ip: IpAddr, p: ParentDev<'_>, send:
     Ok(())
 }
 
-pub(super) async fn release_route(op: &Op<'_>) -> Result<(), Reason> {
+pub(in crate::tunnel) async fn release_route(op: &Op<'_>) -> Result<(), Reason> {
     let snap = op.w.store.get();
     let Some(r) = tunnel(&snap, op.id)?.endpoint_route() else { return Ok(()) };
     route::unset(op, r, &others(&snap, op.id)).await.map_err(kernel_route)?;

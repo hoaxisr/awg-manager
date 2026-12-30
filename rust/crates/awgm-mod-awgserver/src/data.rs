@@ -1,7 +1,7 @@
 //! Файл данных (BEHAVIOR.md B1): полное намерение о серверах и то, что заведено на роутере.
 //! Неизвестное поле на любой глубине — отказ старта. У типов нет `Debug`: в них ключи (B7).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::net::Ipv4Addr;
 
 use awgm_proto::error::Code;
@@ -21,6 +21,9 @@ pub struct Data {
     pub servers: Vec<Server>,
     /// По id сервера: что модуль завёл на роутере (L7: владение этим не доказывается).
     pub owned: BTreeMap<OwnId, Owned>,
+    /// Серверы, у которых правка прошла частично (B25), и что она успела поставить.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub mismatched: BTreeMap<OwnId, Tried>,
 }
 
 impl Data {
@@ -30,9 +33,14 @@ impl Data {
     }
 }
 
+/// Записи совпадают целиком; у типов с ключами нет `PartialEq` и `Debug`.
+pub fn same<T: Serialize>(a: &T, b: &T) -> bool {
+    serde_json::to_value(a).ok() == serde_json::to_value(b).ok()
+}
+
 impl Default for Data {
     fn default() -> Data {
-        Data { schema: SCHEMA, servers: Vec::new(), owned: BTreeMap::new() }
+        Data { schema: SCHEMA, servers: Vec::new(), owned: BTreeMap::new(), mismatched: BTreeMap::new() }
     }
 }
 
@@ -75,7 +83,7 @@ pub enum Mode {
     V31,
 }
 
-#[derive(Clone, Copy, Serialize, Deserialize)]
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Nat {
     Full,
@@ -119,6 +127,20 @@ pub struct Signature {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Owned {
     pub link: TunnelLink,
-    /// Выходы, на которые стоит static NAT (B23).
+    /// Выходы, на которые static NAT поставил или вот-вот поставит модуль (B23): записаны раньше команды, уходят
+    /// после подтверждённого снятия.
     pub static_nat: Vec<String>,
+}
+
+/// Что модуль ставил на роутер правкой, которая до записи не дошла: своё от поставленного человеком отличает
+/// только это.
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Tried {
+    /// Интерфейс заведён «Восстановить» и до конца не доведён: привязки его номера — не человека.
+    pub made: bool,
+    pub nat: bool,
+    pub policy: bool,
+    /// Публичные ключи клиентов, которых не удалось снять.
+    pub peers: BTreeSet<String>,
 }

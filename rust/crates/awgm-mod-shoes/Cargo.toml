@@ -9,7 +9,7 @@ workspace = true
 [dependencies]
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
 awgm-net = { path = "../awgm-net" }
-awgm-proto = { path = "../awgm-proto", features = ["start", "client"] }
+awgm-proto = { path = "../awgm-proto", features = ["start", "client", "child"] }
 awgm-store = { path = "../awgm-store" }
 base64 = "0.22"
 blake3 = { version = "1", default-features = false, features = ["pure"] }
@@ -17,7 +17,7 @@ libc = "0.2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.11"
-tokio = { version = "1", default-features = false, features = ["rt", "net", "sync", "io-util", "macros", "time"] }
+tokio = { version = "1", default-features = false, features = ["rt", "net", "sync", "io-util", "macros", "time", "process"] }
 yaml-rust2 = { version = "0.13", default-features = false }
 
 [dev-dependencies]

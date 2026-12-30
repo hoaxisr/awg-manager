@@ -111,7 +111,7 @@ async fn b91_a_new_name_of_the_device_reloads_once() {
     assert_eq!(m.stop().await, exit::OK);
 }
 
-// B91: the hooks of an interface nobody uses do nothing at all, the unused one a
+// B91: the hooks of an interface nobody uses do nothing but B95, the unused one a
 // tunnel of the same model sits beside too. A used one is told to the page.
 // Mutation: a convergence, or a publication, for any interface: red.
 #[tokio::test]
@@ -127,9 +127,10 @@ async fn b91_a_foreign_interface_is_no_reason() {
         }
     }
     h.events(1).await;
-    // The two events of tunnels that `events` sends.
+    // The two events of tunnels that `events` sends, and the addresses of the
+    // router once for each hook (B95).
     assert_eq!(h.count("GET /exclusive"), asked + 2);
-    assert!(h.count("GET /ndms/interfaces") <= read + 2);
+    assert!(h.count("GET /ndms/interfaces") <= read + 2 + 15);
     assert_eq!(h.hups(), 0);
     assert_eq!((mtime(&h.path("run/shoes.yaml")), mtime(&h.path("data/shoes.json"))), (yaml, data));
     assert_eq!(h.published.try_recv().ok(), None);

@@ -1,9 +1,11 @@
 //! The configuration file of shoes and the files beside it.
 
-use std::fs::{self, OpenOptions};
-use std::io::{self, Write};
-use std::os::unix::fs::{FileTypeExt, OpenOptionsExt};
+use std::fs;
+use std::io;
+use std::os::unix::fs::FileTypeExt;
 use std::path::{Path, PathBuf};
+
+use awgm_proto::child::write_config;
 
 use crate::dnsproxy::ask::{FAKE, JUDGE};
 
@@ -40,19 +42,7 @@ impl ConfigFile {
     /// No fsync: the file is derived, lives on tmpfs and is written again on
     /// every start.
     pub fn stage(&self, yaml: &str) -> io::Result<()> {
-        let candidate = self.candidate();
-        // A leftover may have another mode; the mode applies on creation only.
-        match fs::remove_file(&candidate) {
-            Ok(()) => {}
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error),
-        }
-        OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&candidate)?
-            .write_all(yaml.as_bytes())
+        write_config(&self.candidate(), yaml)
     }
 
     /// The selector choices shoes keeps across restarts, beside the file.

@@ -2,19 +2,14 @@
 
 use std::net::Ipv4Addr;
 
-use awgm_proto::error::ErrorBody;
 use awgm_proto::name::OwnId;
-use awgm_proto::ndms::IfaceOut;
 use awgm_proto::tunnel::{AwgParams, TunnelLink};
 use serde::Serialize;
 
 use crate::data::{Data, Mode, Nat, Peer, Server};
 use crate::live::{Stat, Stats};
-use crate::observe::{Status, status};
+use crate::observe::{Listed, Status, status};
 use crate::ops::St;
-
-/// Интерфейсы роутера или почему их нет.
-pub type Listed = Result<Vec<IfaceOut>, ErrorBody>;
 
 /// Строка списка (B44): без пиров.
 #[derive(Serialize)]
@@ -56,6 +51,9 @@ pub struct ServerView {
     lan_segments: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     policy: Option<String>,
+    /// Списки доступа, привязанные к интерфейсу человеком (B24); нет — не прочитались.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub foreign_acl: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     link: Option<TunnelLink>,
     #[serde(flatten)]
@@ -127,6 +125,7 @@ impl ServerView {
             nat: s.nat,
             lan_segments: s.lan_segments.clone(),
             policy: s.policy.clone(),
+            foreign_acl: None,
             link: data.owned.get(&s.id).map(|o| o.link.clone()),
             status: status(list, data, &s.id, st.is_mismatched(&s.id)),
             endpoint,

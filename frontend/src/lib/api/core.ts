@@ -52,6 +52,8 @@ export interface CoreInit {
 	keepalive?: boolean;
 	/** Тело длиннее — `bad_response`, чтение обрывается. */
 	maxBytes?: number;
+	/** Ответ — не JSON: тело возвращается строкой. Отказы — прежние. */
+	text?: boolean;
 }
 
 export async function coreFetch<T>(path: string, init: CoreInit = {}): Promise<T> {
@@ -85,6 +87,7 @@ export async function coreFetch<T>(path: string, init: CoreInit = {}): Promise<T
 		}
 		throw err;
 	}
+	if (init.text) return text as T;
 	// Без тела ядро отвечает не только 204, но и 202 (операции над модулями).
 	if (text === '') return undefined as T;
 	try {
@@ -123,6 +126,7 @@ export function apiFor(module: string) {
 		put: <T>(p: string, body?: unknown) => coreFetch<T>(base + p, { method: 'PUT', body }),
 		patch: <T>(p: string, body?: unknown) => coreFetch<T>(base + p, { method: 'PATCH', body }),
 		del: <T>(p: string) => coreFetch<T>(base + p, { method: 'DELETE' }),
+		text: (p: string) => coreFetch<string>(base + p, { text: true }),
 		/**
 		 * Поток событий. Сам не переподключается (браузер делал бы это без срока): на обрыве закрывает
 		 * и зовёт `onend`. Возвращает снятие.

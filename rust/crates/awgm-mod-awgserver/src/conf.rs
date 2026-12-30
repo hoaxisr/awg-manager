@@ -21,6 +21,14 @@ pub fn no_secret() -> Fail {
     Fail::module(409, "awgserver.no_secret", "ключа клиента у модуля нет: он остался у клиента")
 }
 
+/// DNS клиента: свой, иначе сервера, иначе роутер.
+pub fn resolvers(server: &Server, own: &[String], lan: Option<Ipv4Addr>) -> Vec<String> {
+    match (own, server.dns.as_slice()) {
+        ([], []) => lan.iter().map(Ipv4Addr::to_string).collect(),
+        ([], dns) | (dns, _) => dns.to_vec(),
+    }
+}
+
 /// `host` — без порта и скобок (`endpoint::resolve`), `lan` — LAN-адрес роутера.
 pub fn client(server: &Server, peer: &Peer, host: &str, lan: Option<Ipv4Addr>) -> Result<Conf, Fail> {
     let Some(private) = &peer.private_key else {
@@ -35,10 +43,7 @@ pub fn client(server: &Server, peer: &Peer, host: &str, lan: Option<Ipv4Addr>) -
         ula[12..].copy_from_slice(&peer.address.octets());
         address += &format!(", {}/128", Ipv6Addr::from(ula));
     }
-    let mut dns = if peer.dns.is_empty() { server.dns.join(", ") } else { peer.dns.join(", ") };
-    if dns.is_empty() {
-        dns = lan.map(|a| a.to_string()).unwrap_or_default();
-    }
+    let dns = resolvers(server, &peer.dns, lan).join(", ");
     let mut text = format!("[Interface]\nPrivateKey = {private}\nAddress = {address}\n");
     if !dns.is_empty() {
         text += &format!("DNS = {dns}\n");

@@ -31,6 +31,7 @@ pub(super) fn new(name: &str) -> TunnelCreate {
             allowed_ips: vec!["0.0.0.0/0".into(), "::/0".into()],
             persistent_keepalive: Some("25".into()),
         },
+        relay_port: None,
         check: None,
     }
 }
@@ -74,6 +75,7 @@ pub(super) fn full_edit() -> TunnelEdit {
             allowed_ips: vec!["10.0.0.0/8".into()],
             persistent_keepalive: None,
         }),
+        relay_port: None,
         check: Some(CheckEdit { interval_sec: Some(60), ..CheckEdit::default() }),
     }
 }

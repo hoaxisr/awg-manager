@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Mutex, PoisonError};
 
-use crate::lines::for_each_line;
+use awgm_proto::child::for_each_line;
 
 /// Marks a shoes build made for AWG Manager: `X.Y.Z-awgm.N`, N from 1.
 const AWGM_MARKER: &str = "-awgm.";

@@ -7,6 +7,8 @@ pub mod body;
 pub mod card;
 pub mod catalog;
 pub mod check;
+#[cfg(feature = "child")]
+pub mod child;
 pub mod core;
 pub mod env;
 pub mod error;
@@ -17,6 +19,7 @@ pub mod exit;
 pub mod fail;
 pub mod fetch;
 pub mod flock;
+pub mod hookfile;
 pub mod hop;
 #[cfg(feature = "start")]
 pub mod invalidate;
@@ -35,7 +38,7 @@ pub mod ports;
 pub mod publications;
 #[cfg(feature = "start")]
 pub mod routes;
-#[cfg(feature = "start")]
+#[cfg(any(feature = "start", feature = "child"))]
 pub mod spawn;
 pub mod sse;
 #[cfg(feature = "start")]
@@ -43,6 +46,7 @@ pub mod start;
 #[cfg(feature = "testkit")]
 pub mod testkit;
 pub mod tunnel;
+pub mod uri;
 pub mod whole;
 
 use std::path::Path;

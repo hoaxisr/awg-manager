@@ -15,5 +15,7 @@
      "label": {"ru": "Сервер AmneziaWG", "en": "AmneziaWG server"}, "order": 100}
   ],
   "ui": {"routes": ["/servers/wireguard"]},
+  "card": {},
+  "diagnostics": true,
   "schema": 1
 }

@@ -27,6 +27,11 @@ pub fn host(value: &str) -> Result<String, Fail> {
     Err(bad(format!("адрес для клиентов — IP или доменное имя без порта: {value:?}")))
 }
 
+/// Адрес для клиентов в записи; пустой — не задан.
+pub fn stored_host(value: Option<String>) -> Result<Option<String>, Fail> {
+    value.filter(|h| !h.trim().is_empty()).map(|h| host(&h)).transpose()
+}
+
 /// Последняя метка — буквы или punycode: из одних цифр она пропустила бы битый IPv4.
 fn is_name(value: &str) -> bool {
     let label = |l: &str| l.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-') && !l.starts_with('-') && !l.ends_with('-') && !l.is_empty();

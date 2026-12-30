@@ -79,6 +79,8 @@ impl Manager {
                 o.routes.clear();
             })?;
         }
+        self.dns.redirect.unhook()
+            .map_err(|e| CoreError::Transport(format!("the hook of the DNS rules stays: {e}")))?;
         self.iface = None;
         self.configured = None;
         self.routes = Routes {
@@ -93,6 +95,7 @@ impl Manager {
     }
 
     pub(super) fn iface_changed(&mut self, id: &str, destroyed: bool) {
+        self.dns.look_again();
         // The hooks of every interface of the router come here: only the
         // connections in use are a reason to converge (B89).
         let used = |exit: &Exit| matches!(exit, Exit::Iface(iface) if iface.as_str() == id);
@@ -102,7 +105,8 @@ impl Manager {
         }
         if destroyed && self.iface.as_ref().is_some_and(|i| i.id == id) {
             // Not one of ours when the module removed it: it has no `iface` then.
-            self.stop_engine();
+            // It is started again below, so the queries wait for it (B94).
+            self.halt_engine();
             self.iface = None;
             self.configured = None;
             self.routes = Routes {

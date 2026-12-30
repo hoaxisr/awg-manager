@@ -1,4 +1,5 @@
 // Строки клиентов сервера для общей таблицы.
+import { QrCode } from 'lucide-svelte';
 import { rateText, splitEndpoint, handshakeText } from '$lib/components/tunnels/sections/awgRows';
 import type { TunnelRowView } from '$lib/components/tunnels/table/types';
 import { m } from '$lib/i18n';
@@ -30,6 +31,8 @@ export function clientRows(
 	server: ServerState,
 	busy: Record<string, boolean>,
 	toggle: (peer: PeerView, on: boolean) => void,
+	open: (peer: PeerView) => void,
+	conf: (peer: PeerView) => void,
 ): TunnelRowView[] {
 	return peers.map((p) => {
 		const rate =
@@ -37,6 +40,8 @@ export function clientRows(
 		return {
 			key: p.id,
 			name: p.name,
+			onopen: () => open(p),
+			quick: { label: m.m_awgserver_conf(), icon: QrCode, disabled: p.hasSecret ? undefined : m.m_awgserver_no_secret(), onclick: () => conf(p) },
 			sub: address(p),
 			toggle: { checked: p.enabled, busy: busy[p.id], onchange: () => toggle(p, !p.enabled) },
 			state: link(p, server),

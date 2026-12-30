@@ -3,7 +3,7 @@ import * as api from '$lib/api/tunnels';
 import type { Tunnel } from '$lib/api/tunnels';
 import { notifications } from '$lib/stores/notifications';
 import { m } from '$lib/i18n';
-import { downloadText } from './download';
+import { saveConf } from './saveConf';
 import { notifyDeleteFailure, notifyFailure } from './failure';
 
 export async function checkLink({ id, name }: Pick<Tunnel, 'id' | 'name'>, owner?: api.TunnelOwner): Promise<void> {
@@ -30,7 +30,7 @@ export async function downloadConf({ id, name }: Tunnel): Promise<void> {
 	try {
 		const { conf } = await api.exportConf(id);
 		// Косая черта и прочее, чего не бывает в имени файла.
-		downloadText(`${name.replace(/[\\/:*?"<>|]/g, '_')}.conf`, conf);
+		saveConf(name, conf);
 	} catch (e) {
 		notifyFailure((reason) => m.tunnels_conf_failed({ name, reason }), e);
 	}

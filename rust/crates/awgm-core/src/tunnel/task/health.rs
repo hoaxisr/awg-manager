@@ -34,7 +34,7 @@ impl Task {
     /// (pingcheck П2); новую начнёт `sync_check`. `true` — правили только проверку: системе применять нечего.
     pub(super) fn check_edited(&mut self, old: &Tunnel, t: &Tunnel) -> bool {
         let (check, wan) = (t.check() != old.check(), t.wan() != old.wan());
-        let body = t.interface() != old.interface() || t.peer() != old.peer();
+        let body = t.interface() != old.interface() || t.peer() != old.peer() || t.relay_port() != old.relay_port();
         if check || wan || body {
             self.prober = None;
             self.server_changed |= t.peer().endpoint != old.peer().endpoint;
