@@ -30,6 +30,11 @@ impl Data {
     }
 }
 
+/// Записи совпадают целиком; у типов с ключами нет `PartialEq` и `Debug`.
+pub fn same<T: Serialize>(a: &T, b: &T) -> bool {
+    serde_json::to_value(a).ok() == serde_json::to_value(b).ok()
+}
+
 impl Default for Data {
     fn default() -> Data {
         Data { schema: SCHEMA, servers: Vec::new(), owned: BTreeMap::new() }

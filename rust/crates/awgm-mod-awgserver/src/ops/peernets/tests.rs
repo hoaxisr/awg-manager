@@ -135,8 +135,9 @@ async fn peernets_b39_an_edit_sends_the_difference() {
 async fn peernets_b41_switching_off_keeps_the_nets() {
     let h = behind("net-off", &["192.168.77.0/24"]).await;
     let m = h.started().await;
-    let before = stands(&h);
+    let mut before = stands(&h);
     assert_eq!(put(&h, json!({"enabled": false})).await.0, 204);
+    before["peers"][0]["connect"] = json!({"no": true});
     assert_eq!(told(&h), ["connect false"]);
     assert_eq!(stands(&h), before);
     assert_eq!(h.file()["servers"][0]["peers"][0]["remoteSubnets"], json!(["192.168.77.0/24"]));

@@ -1,8 +1,11 @@
 //! Команды NDMS о своём интерфейсе. Каждая берёт [`OwnedIface`]: о чужом команду не собрать (B2).
 
-use awgm_proto::asc;
+use std::net::Ipv4Addr;
+
+use awgm_proto::asc::{self, read};
 use awgm_proto::ndms::{Egress, iface, peer};
 use awgm_proto::net::{Net, mask4};
+use awgm_proto::tunnel::AwgParams;
 use serde_json::{Value, json};
 
 use crate::data::{Peer, Server};
@@ -12,17 +15,38 @@ fn own(i: &OwnedIface, settings: Value) -> Value {
     json!({"interface": {i.id(): settings}})
 }
 
-/// Настройки нового интерфейса из записи (B8), в порядке применения.
-pub fn settings(i: &OwnedIface, s: &Server) -> Vec<Value> {
-    let mut all = vec![
-        json!({"security-level": {"private": true}}),
-        json!({"wireguard": {"listen-port": {"port": s.port}}}),
-        iface::address(s.address, mask4(s.prefix)),
-        iface::mtu_mss(s.mtu),
-        iface::private_key(&s.private_key),
+/// Настройки, которые уже стоят; у нового интерфейса — ни одной.
+#[derive(Default, PartialEq)]
+pub struct Stands {
+    private: bool,
+    pub port: Option<u16>,
+    pub address: Option<(Ipv4Addr, Ipv4Addr)>,
+    mtu: Option<u16>,
+    key: bool,
+    /// В виде, в каком маскировку отдают настройки роутера.
+    pub asc: Option<AwgParams>,
+}
+
+impl Stands {
+    /// Роутер, который совпадает с записью.
+    pub fn of(s: &Server) -> Stands {
+        let asc = read::asc(asc::body(&s.asc).as_ref()).ok();
+        Stands { private: true, port: Some(s.port), address: Some((s.address, mask4(s.prefix))), mtu: Some(s.mtu), key: true, asc }
+    }
+}
+
+/// Настройки интерфейса из записи (B8), которых нет среди стоящих, в порядке применения.
+pub fn settings(i: &OwnedIface, stands: &Stands, s: &Server) -> Vec<Value> {
+    let want = Stands::of(s);
+    let all = [
+        (!stands.private).then(|| json!({"security-level": {"private": true}})),
+        (stands.port != want.port).then(|| json!({"wireguard": {"listen-port": {"port": s.port}}})),
+        (stands.address != want.address).then(|| iface::address(s.address, mask4(s.prefix))),
+        (stands.mtu != want.mtu).then(|| iface::mtu_mss(s.mtu)),
+        (!stands.key).then(|| iface::private_key(&s.private_key)),
+        asc::body(&s.asc).filter(|_| stands.asc != want.asc).map(iface::asc),
     ];
-    all.extend(asc::body(&s.asc).map(iface::asc));
-    all.into_iter().map(|settings| own(i, settings)).collect()
+    all.into_iter().flatten().map(|settings| own(i, settings)).collect()
 }
 
 pub fn up(i: &OwnedIface, on: bool) -> Value {

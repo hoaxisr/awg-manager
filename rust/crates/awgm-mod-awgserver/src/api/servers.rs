@@ -13,7 +13,7 @@ use serde::Serialize;
 
 use crate::api::server_id;
 use crate::api::view::{Listed, ServerRow, ServerView};
-use crate::ops::{St, create, delete, toggle};
+use crate::ops::{St, create, delete, edit, toggle};
 use crate::{endpoint, live};
 
 /// Интерфейсы для состояний; `?fresh=true` — человек открыл страницу, список читается с роутера заново. Не
@@ -69,6 +69,13 @@ pub async fn create(State(st): State<St>, body: Result<Bytes, BytesRejection>) -
     let new = body::json(body)?;
     let id = st.alone(create::create(st.clone(), new)).await?;
     Ok((StatusCode::CREATED, Json(Created { id })))
+}
+
+/// В теле бывает ключ защиты заголовков: отказ разбора присланного не цитирует.
+pub async fn edit(State(st): State<St>, Path(id): Path<String>, body: Result<Bytes, BytesRejection>) -> Result<StatusCode, Fail> {
+    let (id, wanted) = (server_id(&id)?, body::secret(body)?);
+    st.alone(edit::edit(st.clone(), id, wanted)).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 pub async fn delete(State(st): State<St>, Path(id): Path<String>) -> Result<StatusCode, Fail> {

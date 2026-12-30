@@ -6,7 +6,7 @@ use std::future::Future;
 use std::io;
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use awgm_proto::core::Core;
+use awgm_proto::core::{Core, CoreError};
 use awgm_proto::error::Code;
 use awgm_proto::fail::Fail;
 use awgm_proto::invalidate::invalidate;
@@ -25,12 +25,13 @@ use crate::owned::orphans;
 pub mod create;
 pub mod delete;
 pub mod discard;
+pub mod edit;
 pub mod peernets;
 pub mod peers;
 pub mod toggle;
 
 use crate::owned::{OwnedIface, prove};
-use discard::{discard, unanswered};
+use discard::{discard, reached, unanswered};
 use peernets::Broken;
 
 const RESOURCE: &str = "awgserver.servers";
@@ -164,6 +165,28 @@ fn at(step: &str, fail: impl Into<Fail>) -> Fail {
 }
 
 async fn write(core: &Core, step: &str, cmds: Vec<Value>) -> Result<(), Fail> {
-    core.ndms_write(&WriteReq { cmds, tolerate: Vec::new() }).await.map_err(|e| at(step, e))?;
-    Ok(())
+    Trail::default().write(core, step, cmds).await
+}
+
+/// След правки из нескольких команд: дошла ли до роутера хоть одна (B5).
+#[derive(Default)]
+struct Trail(bool);
+
+impl Trail {
+    fn touched(&self) -> bool {
+        self.0
+    }
+
+    /// Итог команды; отказ называет шаг.
+    fn note<T>(&mut self, step: &str, sent: Result<T, CoreError>) -> Result<T, Fail> {
+        self.0 |= sent.as_ref().err().is_none_or(reached);
+        sent.map_err(|e| at(step, e))
+    }
+
+    async fn write(&mut self, core: &Core, step: &str, cmds: Vec<Value>) -> Result<(), Fail> {
+        if cmds.is_empty() {
+            return Ok(());
+        }
+        self.note(step, core.ndms_write(&WriteReq { cmds, tolerate: Vec::new() }).await).map(drop)
+    }
 }

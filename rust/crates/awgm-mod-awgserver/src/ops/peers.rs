@@ -18,7 +18,7 @@ use awgm_proto::tunnel::AwgParams;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::data::{Data, Peer, Server, Signature};
+use crate::data::{Data, Peer, Server, Signature, same};
 use crate::occupied::{self, Editing};
 use crate::ops::discard::reached;
 use crate::ops::peernets::{Broken, Client, Stood, label, peer_on, unroute};
@@ -219,7 +219,7 @@ pub async fn edit(st: St, id: OwnId, pid: String, patch: Patch) -> Result<(), Fa
         true => Some(place(&st, &data, &id, Some(&pid), nets.as_deref().unwrap_or_default()).await?),
         false => None,
     };
-    let changed = serde_json::to_value(old).ok() != serde_json::to_value(&new).ok();
+    let changed = !same(old, &new);
     let done = async {
         let client = own.as_ref().map(|own| Client { core: &st.core, own, server, peer: old });
         let before = match &client {

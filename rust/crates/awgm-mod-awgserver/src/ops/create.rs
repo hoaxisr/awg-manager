@@ -4,7 +4,7 @@ use std::fs::File;
 use std::io::Read;
 use std::net::Ipv4Addr;
 
-use awgm_proto::asc::{self, read};
+use awgm_proto::asc::read;
 use awgm_proto::core::{Core, CoreError};
 use awgm_proto::fail::Fail;
 use awgm_proto::log;
@@ -14,6 +14,7 @@ use awgm_proto::tunnel::TunnelLink;
 use serde::Deserialize;
 
 use crate::data::{Data, Mode, Nat, Owned, Server};
+use crate::forms::Stands;
 use crate::occupied::{self, Editing};
 use crate::ops::discard::{discard, uncertain};
 use crate::ops::{St, at, no_random, without_secrets, write};
@@ -45,7 +46,7 @@ fn mtu() -> u16 {
 impl NewServer {
     /// Полная запись: id, ключи и маскировка — из `random`, адреса — в каноническом виде.
     fn record(self, data: &Data, random: &mut impl Read) -> Result<Server, Fail> {
-        let endpoint_host = self.endpoint_host.filter(|h| !h.trim().is_empty()).map(|h| check::host(&h)).transpose()?;
+        let endpoint_host = check::stored_host(self.endpoint_host)?;
         let dns = check::ips(&self.dns)?;
         let (private_key, public_key) = keys::pair(random).map_err(no_random)?;
         Ok(Server {
@@ -139,21 +140,20 @@ fn left_behind(own: &OwnedIface) -> String {
 
 async fn configure(core: &Core, own: &OwnedIface, s: &Server) -> Result<(), Fail> {
     let secrets = [s.private_key.as_str(), &s.asc.header_protection_key];
-    write(core, "settings", forms::settings(own, s)).await.map_err(|e| without_secrets(e, &secrets))?;
+    write(core, "settings", forms::settings(own, &Stands::default(), s)).await.map_err(|e| without_secrets(e, &secrets))?;
     write(core, "nat", vec![forms::nat(own)]).await?;
     write(core, "up", vec![forms::up(own, true)]).await?;
-    asc_applied(core, own, s).await
+    let hint = if matches!(s.mode, Mode::V31) { ". Выберите режим 2.0: прошивка могла не знать параметров 3.1" } else { "" };
+    asc_applied(core, own, s, hint).await
 }
 
 /// Сверка маскировки (B12): прошивка принимает непонятое ею молча, и сервер без обфускации выглядел бы
-/// настоящим.
-async fn asc_applied(core: &Core, own: &OwnedIface, s: &Server) -> Result<(), Fail> {
-    let hint = if matches!(s.mode, Mode::V31) { ". Выберите режим 2.0: прошивка могла не знать параметров 3.1" } else { "" };
+/// настоящим. `hint` — совет к отказу.
+pub async fn asc_applied(core: &Core, own: &OwnedIface, s: &Server, hint: &str) -> Result<(), Fail> {
     let not = |why: &str| at("asc", Fail::module(502, "awgserver.asc_not_applied", format!("роутер не применил параметры AmneziaWG: {why}")));
     let settings = core.ndms_rci(&format!("show/rc/interface/{}", own.id())).await.map_err(|e| not(&e.to_string()))?;
     let stands = read::asc(settings.pointer("/wireguard/asc")).map_err(|e| not(&format!("{e}{hint}")))?;
-    let sent = read::asc(asc::body(&s.asc).as_ref()).map_err(|e| not(&e))?;
-    if stands == sent { Ok(()) } else { Err(not(&format!("в настройках стоят другие{hint}"))) }
+    if Some(stands) == Stands::of(s).asc { Ok(()) } else { Err(not(&format!("в настройках стоят другие{hint}"))) }
 }
 
 async fn record(st: &St, server: Server, made: CreatedIface) -> Result<(), Fail> {
