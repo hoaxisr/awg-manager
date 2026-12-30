@@ -150,7 +150,7 @@ async fn tunnels_i2_link_none_stop_and_delete_release_own() {
         // Другой туннель к тому же IP через другое устройство — без `Conflict`.
         let snap = x.w.store.get();
         let held: Vec<&EndpointRoute> = snap.tunnels.iter().filter_map(|(_, t)| t.endpoint_route()).collect();
-        let r = route::set(&*x.w.run, "192.0.2.1".parse().unwrap(), "ISP2", "eth9", None, "opkgtun4", &held).await;
+        let r = route::check_shared(&EndpointRoute::via_wan("192.0.2.1".parse().unwrap(), "ISP2", "eth9"), &held);
         assert!(r.is_ok(), "{r:?}");
     }
     // nativewg без `link`: набор серверов имён забывается, команд нет.

@@ -226,11 +226,19 @@ pub(in crate::tunnel) fn set_creating(d: &mut CoreData, id: &TunnelId, name: Opt
     Ok(())
 }
 
+/// Строка на адрес одна: переставленная на новое имя того же WAN или родителя — и у остальных её держателей, иначе
+/// последний из них снимал бы её по прежнему имени (R131).
 pub(in crate::tunnel) fn set_endpoint_route(
     d: &mut CoreData,
     id: &TunnelId,
     r: Option<EndpointRoute>,
 ) -> Result<(), RecordError> {
+    record(&d.tunnels, id)?;
+    if let Some(new) = &r {
+        for o in d.tunnels.0.values_mut().filter_map(|t| t.owned.endpoint_route.as_mut()).filter(|o| new.same_way(o)) {
+            o.dev.clone_from(&new.dev);
+        }
+    }
     record_mut(d, id)?.owned.endpoint_route = r;
     Ok(())
 }
