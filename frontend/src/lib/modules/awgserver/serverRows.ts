@@ -1,7 +1,7 @@
 // Строки списка серверов для общей таблицы.
 import type { TunnelRowView } from '$lib/components/tunnels/table/types';
 import { m } from '$lib/i18n';
-import { serverOn, serverState } from './serverState';
+import { serverOn, serverReason, serverState } from './serverState';
 import type { ServerRow } from './types';
 
 export const serverHref = (id: string) => `/servers/wireguard/${encodeURIComponent(id)}`;
@@ -26,8 +26,14 @@ export function serverRows(
 			name: s.name,
 			href: serverHref(s.id),
 			sub: [`${s.address}/${s.prefix}`, s.mode && `AmneziaWG ${s.mode}`].filter(Boolean).join(' · '),
-			toggle: { checked: on, busy: busy[s.id], disabled: s.state === 'missing', onchange: () => toggle(s, !on) },
-			state: { label: state.text(), tone: state.tone, badge: state.badge },
+			toggle: {
+				checked: on,
+				mixed: s.state === 'unknown',
+				busy: busy[s.id],
+				disabled: s.state === 'missing' || s.state === 'unknown',
+				onchange: () => toggle(s, !on),
+			},
+			state: { label: state.text(), tone: state.tone, badge: state.badge, sub: serverReason(s.reason) },
 			cells: { clients: clientsText(s), endpoint: s.endpoint ?? '—' },
 		};
 	});

@@ -70,7 +70,7 @@
 		{/if}
 	{:else if col.id === 'traffic'}
 		<!-- Каждое значение — неразрывно: иначе «бит/с» рвётся после «/». -->
-		<td class="col-traffic row-line2">
+		<td class="col-traffic row-line2" class:wide-only-cell={row.trafficWide}>
 			{#each glueUnits(row.traffic ?? '').split(' ') as part, i (i)}{#if i}{' '}{/if}<span class="rate-part">{part}</span>{/each}
 		</td>
 	{/if}
@@ -188,6 +188,10 @@
 			overflow-wrap: anywhere;
 			font-size: 12px;
 			color: var(--color-text-muted);
+		}
+
+		:global(tbody tr) .col-traffic.wide-only-cell {
+			display: none;
 		}
 
 		:global(tbody tr) .col-traffic {

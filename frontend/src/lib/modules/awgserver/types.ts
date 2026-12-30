@@ -1,6 +1,12 @@
 // Формы ответов модуля awgserver (rust/crates/awgm-mod-awgserver/BEHAVIOR.md). Секретных полей нет (B7).
 
-export type ServerState = 'running' | 'stopped' | 'missing' | 'mismatch';
+export type ServerState = 'running' | 'stopped' | 'missing' | 'mismatch' | 'unknown';
+/** Отказ роутера или ядра: почему `unknown`, почему нет политик. */
+export interface Reason {
+	code: string;
+	message: string;
+	details?: Record<string, unknown>;
+}
 export type ServerMode = '2.0' | '3.1';
 export type ServerNat = 'full' | 'internet-only' | 'none';
 
@@ -38,6 +44,8 @@ export interface ServerView {
 	policy?: string;
 	link?: { ndms: string; kernel: string };
 	state: ServerState;
+	/** Только при `unknown`. */
+	reason?: Reason;
 	endpoint?: string;
 	foreignAcl?: string[];
 	peers: PeerView[];
@@ -52,6 +60,7 @@ export interface ServerRow {
 	prefix: number;
 	peers: number;
 	state: ServerState;
+	reason?: Reason;
 	online?: number;
 	mode?: ServerMode;
 	endpoint?: string;
@@ -66,10 +75,12 @@ export interface PeersEvent {
 }
 
 export interface ServerOptions {
-	subnet: string;
-	port: number;
+	/** Нет — свободных не осталось. */
+	subnet?: string;
+	port?: number;
 	segments: { id: string; name: string; subnet: string }[];
 	policies: { id: string; name: string }[];
+	policiesReason?: Reason;
 	endpointHost?: string;
 	modes: ServerMode[];
 }

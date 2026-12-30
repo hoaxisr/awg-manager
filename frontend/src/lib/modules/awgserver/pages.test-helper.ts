@@ -47,6 +47,7 @@ export const view = (over: Partial<ServerView> = {}): ServerView => ({
 /** `gets` — ответы по пути от `/api/m/awgserver`, тест их меняет; `sent` — изменяющие запросы. */
 export function router(gets: Record<string, unknown>) {
 	const sent: [string, string, unknown][] = [];
+	const asked: string[] = [];
 	vi.stubGlobal(
 		'fetch',
 		vi.fn(async (url: string, init: RequestInit = {}) => {
@@ -55,10 +56,13 @@ export function router(gets: Record<string, unknown>) {
 				sent.push([init.method, path, init.body ? JSON.parse(init.body as string) : undefined]);
 				return new Response(null, { status: 204 });
 			}
-			return path in gets
-				? new Response(JSON.stringify(gets[path]))
+			// Оболочка спрашивает и своё (`/api/modules`): в счёт идут только запросы модуля.
+			if (url.startsWith('/api/m/')) asked.push(path);
+			const key = path.split('?')[0];
+			return key in gets
+				? new Response(JSON.stringify(gets[key]))
 				: new Response(JSON.stringify({ code: 'not_found', message: 'нет' }), { status: 404 });
 		}),
 	);
-	return { gets, sent };
+	return { gets, sent, asked };
 }

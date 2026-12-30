@@ -87,15 +87,41 @@ describe('страница сервера', () => {
 		expect(text('Дача')).toContain('↓ 2 КБ ↑ 2 КБ');
 	});
 
-	it('перечитывание не монтирует страницу заново и не роняет живые данные', async () => {
+	it('перечитывание не монтирует страницу заново', async () => {
 		const fake = await open(view());
-		live({ server: 's-1', peers: [{ id: 'p2', online: true }] });
 		const before = line('Телефон');
 		fake.gets['/servers/s-1'] = view({ name: 'Дача', peers: [peer('p2', 'Телефон'), peer('p3', 'Планшет')] });
 		await event('awgserver.servers');
 		expect(screen.getByText('Планшет')).toBeTruthy();
 		expect(line('Телефон')).toBe(before);
+	});
+
+	it('успешное перечитывание свежее потока, следующее событие — снова поверх', async () => {
+		const fake = await open(view({ peers: [peer('p2', 'Телефон', { online: false })] }));
+		live({ server: 's-1', peers: [{ id: 'p2', online: true, rx: 4096, tx: 4096 }] });
+		fake.gets['/servers/s-1'] = view({ peers: [peer('p2', 'Телефон', { online: false, rx: 1024, tx: 1024 })] });
+		await event('awgserver.servers');
+		expect(text('Телефон')).toContain('Не на связи');
+		expect(text('Телефон')).toContain('↓ 1 КБ ↑ 1 КБ');
+		live({ server: 's-1', peers: [{ id: 'p2', online: true, rx: 2048, tx: 2048 }] });
+		expect(text('Телефон')).toContain('↓ 2 КБ ↑ 2 КБ');
+	});
+
+	it('неудачное перечитывание поток не сбрасывает', async () => {
+		const fake = await open(view({ peers: [peer('p2', 'Телефон')] }));
+		live({ server: 's-1', peers: [{ id: 'p2', online: true }] });
+		vi.mocked(fetch).mockResolvedValueOnce(new Response('', { status: 500 }));
+		await event('awgserver.servers');
 		expect(text('Телефон')).toContain('На связи');
+		expect(fake.asked).toEqual(['/servers/s-1?fresh=true']);
+	});
+
+	it('роутер не ответил: причина видна, переключатель заперт и не «выключен» (B25)', async () => {
+		await open(view({ state: 'unknown', reason: { code: 'ndms_timeout', message: 'NDMS не ответил' } }));
+		expect(screen.getByText('Неизвестно')).toBeTruthy();
+		expect(screen.getByText('NDMS не ответил')).toBeTruthy();
+		const toggle = screen.getByRole<HTMLInputElement>('checkbox', { name: 'Дом' });
+		expect([toggle.disabled, toggle.indeterminate]).toEqual([true, true]);
 	});
 
 	it('без online и foreignAcl — прочерк, а не «не на связи»', async () => {

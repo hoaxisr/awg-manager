@@ -25,8 +25,18 @@ class Switches {
 	}
 }
 
+/** Только первое чтение страницы просит роутер заново: перечитывания по событию — без этого. */
+function opening<T>(get: (fresh: boolean) => Promise<T>): () => Promise<T> {
+	let fresh = true;
+	return () => {
+		const first = fresh;
+		fresh = false;
+		return get(first);
+	};
+}
+
 export class ServerList {
-	readonly read = new Loaded<ServerRow[]>(getServers);
+	readonly read = new Loaded<ServerRow[]>(opening(getServers));
 	readonly switches = new Switches();
 
 	toggle(row: ServerRow, on: boolean): Promise<void> {
@@ -43,7 +53,11 @@ export class ServerList {
 export class ServerStore {
 	readonly read: Loaded<ServerView>;
 	readonly switches = new Switches();
-	#live = $state.raw<Record<string, PeerLive>>({});
+	/** Данные потока поверх прочитанного; каждое удачное чтение свежее их и сбрасывает. */
+	#live = $derived.by((): Record<string, PeerLive> => {
+		void this.read.data;
+		return {};
+	});
 
 	/** Прочитанный сервер с последними данными потока. */
 	server = $derived.by(() => {
@@ -52,7 +66,7 @@ export class ServerStore {
 	});
 
 	constructor(private readonly id: string) {
-		this.read = new Loaded(() => getServer(id));
+		this.read = new Loaded(opening((fresh) => getServer(id, fresh)));
 	}
 
 	toggle(on: boolean): Promise<void> {

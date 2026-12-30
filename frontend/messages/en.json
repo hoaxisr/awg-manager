@@ -791,6 +791,8 @@
 	"m_awgserver_state_running": "Running",
 	"m_awgserver_state_stopped": "Off",
 	"m_awgserver_state_missing": "Not on the router",
+	"m_awgserver_state_unknown": "Unknown",
+	"m_awgserver_summary_total": "Servers: {total}.",
 	"m_awgserver_state_mismatch": "Out of sync",
 	"m_awgserver_tab_clients": "Clients",
 	"m_awgserver_tab_settings": "Settings",

@@ -76,6 +76,21 @@ describe('список серверов (B44)', () => {
 		expect(screen.getByRole('link', { name: 'Дача' })).toBeTruthy();
 	});
 
+	it('роутер не ответил — «Неизвестно» с причиной, переключатель заперт и не «выключен» (B25)', async () => {
+		await open([row({ state: 'unknown', reason: { code: 'ndms_timeout', message: 'NDMS не ответил' } })]);
+		expect(line('Дом').textContent).toContain('Неизвестно');
+		expect(line('Дом').textContent).toContain('NDMS не ответил');
+		const toggle = within(line('Дом')).getByRole<HTMLInputElement>('checkbox');
+		expect([toggle.disabled, toggle.indeterminate]).toEqual([true, true]);
+		expect(screen.getByText('Серверов: 1.')).toBeTruthy();
+	});
+
+	it('fresh — только при открытии', async () => {
+		const server = await open();
+		await event('awgserver.servers');
+		expect(server.asked).toEqual(['/servers?fresh=true', '/servers']);
+	});
+
 	it('серверов нет — пустое состояние с кнопкой', async () => {
 		await open([]);
 		expect(screen.getByText('Серверов пока нет')).toBeTruthy();

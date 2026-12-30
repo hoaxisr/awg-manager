@@ -15,6 +15,12 @@
 
 	const list = $derived(store.read.data);
 	const rows = $derived(serverRows(list ?? [], store.switches.busy, (row, on) => void store.toggle(row, on)));
+	/** Хоть один неизвестен — «работают N» было бы выдумкой. */
+	const summary = $derived.by(() => {
+		const total = list?.length ?? 0;
+		if (list?.some((s) => s.state === 'unknown')) return m.m_awgserver_summary_total({ total });
+		return m.m_awgserver_summary({ total, running: list?.filter((s) => s.state === 'running').length ?? 0 });
+	});
 	const columns: TunnelColumn[] = $derived([
 		{ id: 'state', label: m.m_awgserver_col_state() },
 		{ id: 'text', key: 'clients', label: m.m_awgserver_col_clients() },
@@ -35,10 +41,7 @@
 			{/snippet}
 		</EmptyState>
 	{:else if list}
-		<ListBar
-			summary={m.m_awgserver_summary({ total: list.length, running: list.filter((s) => s.state === 'running').length })}
-			add={m.m_awgserver_add_server()}
-		/>
+		<ListBar {summary} add={m.m_awgserver_add_server()} />
 		<TunnelTable {columns} {rows} nameLabel={m.m_awgserver_col_server()} ariaLabel={m.m_awgserver_list()} />
 	{/if}
 </PageContainer>

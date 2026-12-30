@@ -31,12 +31,18 @@ export function clientRows(
 	busy: Record<string, boolean>,
 	toggle: (peer: PeerView, on: boolean) => void,
 ): TunnelRowView[] {
-	return peers.map((p) => ({
-		key: p.id,
-		name: p.name,
-		sub: address(p),
-		toggle: { checked: p.enabled, busy: busy[p.id], onchange: () => toggle(p, !p.enabled) },
-		state: link(p, server),
-		traffic: p.enabled && server !== 'missing' && p.rx !== undefined && p.tx !== undefined ? rateText(p.rx, p.tx) : '—',
-	}));
+	return peers.map((p) => {
+		const rate =
+			p.enabled && server !== 'missing' && p.rx !== undefined && p.tx !== undefined ? rateText(p.rx, p.tx) : undefined;
+		return {
+			key: p.id,
+			name: p.name,
+			sub: address(p),
+			toggle: { checked: p.enabled, busy: busy[p.id], onchange: () => toggle(p, !p.enabled) },
+			state: link(p, server),
+			traffic: rate ?? '—',
+			// Прочерк на телефоне занимал бы свою строку.
+			trafficWide: !rate,
+		};
+	});
 }

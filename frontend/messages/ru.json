@@ -803,6 +803,8 @@
 	"m_awgserver_state_running": "Работает",
 	"m_awgserver_state_stopped": "Выключен",
 	"m_awgserver_state_missing": "Нет на роутере",
+	"m_awgserver_state_unknown": "Неизвестно",
+	"m_awgserver_summary_total": "Серверов: {total}.",
 	"m_awgserver_state_mismatch": "Не совпадает",
 	"m_awgserver_tab_clients": "Клиенты",
 	"m_awgserver_tab_settings": "Настройки",

@@ -11,7 +11,7 @@
 	import { m } from '$lib/i18n';
 	import { copyNotify } from '$lib/utils/copyNotify';
 	import ClientsTab from './ClientsTab.svelte';
-	import { serverOn, serverState } from './serverState';
+	import { serverOn, serverReason, serverState } from './serverState';
 	import { ServerStore } from './state.svelte';
 
 	let { id }: { id: string } = $props();
@@ -50,7 +50,8 @@
 				label={server.name}
 				badge={{ state: view.badge, text: view.text() }}
 				busy={store.switches.busy[server.id]}
-				locked={server.state === 'missing'}
+				mixed={server.state === 'unknown'}
+				locked={server.state === 'missing' || server.state === 'unknown'}
 				ontoggle={(on) => void store.toggle(on)}
 			>
 				{#if server.endpoint}
@@ -63,6 +64,9 @@
 					</div>
 				{/if}
 			</EngineBar>
+			{#if server.reason}
+				<Plate tone="warn">{serverReason(server.reason)}</Plate>
+			{/if}
 		</div>
 		<Tabs {tabs} active={tab} onchange={(next) => (tab = next)} urlParam="tab" defaultTab="clients" />
 		{#if tab === 'clients'}

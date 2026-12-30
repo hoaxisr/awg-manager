@@ -12,6 +12,8 @@ export interface PingView {
 
 export interface TunnelRowToggle {
 	checked: boolean;
+	/** Положение неизвестно: ручка посередине. */
+	mixed?: boolean;
 	disabled?: boolean;
 	busy?: boolean;
 	title?: string;
@@ -67,6 +69,8 @@ export interface TunnelRowView {
 	ping?: PingView & { checking: boolean; onclick: () => void };
 	/** «↓ 12 Мбит/с ↑ 1 Мбит/с». */
 	traffic?: string;
+	/** traffic на телефоне не показывать (прочерк). */
+	trafficWide?: boolean;
 	/** Активный узел; на телефоне не показывается. */
 	node?: string;
 	/** Значения текстовых колонок по key; объект — с цветом и подсказкой. На телефоне не показываются. */
