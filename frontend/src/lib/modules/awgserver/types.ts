@@ -119,6 +119,30 @@ export interface ServerOptions {
 	modes: ServerMode[];
 }
 
+/** `POST /servers` (B8). Доступа здесь нет: модуль создаёт с «интернет и без сегментов», прочее — `PUT`. */
+export interface NewServer {
+	name: string;
+	mode: ServerMode;
+	address: string;
+	prefix: number;
+	port: number;
+	endpointHost?: string;
+}
+
+/** Строка итога «Применить заново»; `message` — слова модуля, для незнакомого `what`. */
+export interface ApplyNote {
+	what: string;
+	name: string;
+	peer?: string;
+	message?: string;
+}
+
+/** `dropped` — из записи не поставлено, `left` — стоит сверх записи и не тронуто (B26). */
+export interface Applied {
+	dropped: ApplyNote[];
+	left: ApplyNote[];
+}
+
 /** `PUT /servers/{id}` (B14): раздел целиком — не присланное необязательное снимается. */
 export interface ServerSettings {
 	name: string;

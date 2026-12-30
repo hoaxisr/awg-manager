@@ -39,6 +39,9 @@ describe('список серверов (B44)', () => {
 			expect(home).toContain(text);
 		expect(line('Гости').textContent).toContain('Нет на роутере');
 		expect(line('Гости').textContent).toContain('клиентов 3');
+		// Восстанавливают на странице сервера: там виден итог.
+		expect(within(line('Гости')).getByRole('link', { name: 'Восстановить' }).getAttribute('href')).toBe('/servers/wireguard/s-2');
+		expect(within(line('Дом')).queryByRole('link', { name: 'Восстановить' })).toBeNull();
 		expect(line('Офис').textContent).toContain('Не совпадает');
 		expect(screen.getByText('Серверов: 4. Работают 1.')).toBeTruthy();
 	});

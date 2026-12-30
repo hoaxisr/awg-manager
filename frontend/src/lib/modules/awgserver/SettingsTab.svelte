@@ -1,15 +1,16 @@
 <!-- Закладка «Настройки»: поля черновика; сохраняет их полоса внизу страницы. -->
 <script lang="ts">
 	import { onMount, type Snippet } from 'svelte';
-	import { goto } from '$app/navigation';
-	import { Button, Checkbox, ConfirmModal, Dropdown, Input } from '$lib/components/ui';
+	import { Button, Checkbox, Dropdown, Input } from '$lib/components/ui';
 	import Plate from '$lib/components/ui/Plate.svelte';
 	import { m } from '$lib/i18n';
-	import { notifyDeleteFailure, reasonText } from '$lib/utils/failure';
+	import { reasonText } from '$lib/utils/failure';
 	import { getOptions } from './api';
 	import { segmentsOf } from './changes';
 	import type { ServerDraft } from './draft.svelte';
+	import DeleteServerModal from './DeleteServerModal.svelte';
 	import RoutingRow from './RoutingRow.svelte';
+	import ServerField from './ServerField.svelte';
 	import { serverReason } from './serverState';
 	import type { ServerNat, ServerOptions, ServerView } from './types';
 
@@ -50,12 +51,8 @@
 		form.segments = (on ? [...chosen, id] : chosen.filter((s) => s !== id)).join(' ');
 	}
 
-	async function remove() {
-		const removed = await draft.remove();
-		deleting = false;
-		if (removed) await goto('/servers/wireguard');
-		else notifyDeleteFailure(server.name, draft.removing.error);
-	}
+	/** Без сервера на роутере правится только то, что роутера не касается (B14). */
+	const missing = $derived(server.state === 'missing');
 </script>
 
 {#snippet line(label: string, field: Snippet)}
@@ -86,12 +83,10 @@
 {/snippet}
 
 {#snippet endpoint()}
-	<Input
-		label={m.m_awgserver_address()}
+	<ServerField
+		field="endpoint"
 		hint={options?.endpointHost && !form.endpointHost ? m.m_awgserver_endpoint_auto({ host: options.endpointHost }) : undefined}
 		bind:value={form.endpointHost}
-		spellcheck={false}
-		fullWidth
 	/>
 {/snippet}
 
@@ -116,19 +111,17 @@
 {/snippet}
 
 {#snippet net()}
-	<Input
-		label={m.m_awgserver_net_field()}
+	<ServerField
+		field="net"
 		hint={m.m_awgserver_net_hint()}
 		error={draft.outside ?? (draft.ready ? undefined : m.m_awgserver_net_invalid())}
 		bind:value={form.net}
 		oninput={() => (draft.saving.error = null)}
-		spellcheck={false}
-		fullWidth
 	/>
 {/snippet}
 
 {#snippet port()}
-	<Input label={m.m_awgserver_port()} type="number" min="1" max="65535" bind:value={form.port} fullWidth />
+	<ServerField field="port" bind:value={form.port} />
 {/snippet}
 
 {#snippet mtu()}
@@ -146,13 +139,14 @@
 		{@render line(m.m_awgserver_dns_clients(), dns)}
 		{@render line(m.m_awgserver_endpoint(), endpoint)}
 	</section>
-	<section>
+	{#if missing}<Plate tone="warn">{m.m_awgserver_missing_fields()}</Plate>{/if}
+	<section class="router" inert={missing}>
 		<h2>{m.m_awgserver_access()}</h2>
 		{@render line(m.m_awgserver_nat(), nat)}
 		{@render line(m.m_awgserver_segments(), lan)}
 		{@render line(m.m_awgserver_policy_line(), policy)}
 	</section>
-	<section>
+	<section class="router" inert={missing}>
 		<h2>{m.m_awgserver_col_server()}</h2>
 		{@render line(m.m_awgserver_name(), name)}
 		{@render line(m.m_awgserver_net_line(), net)}
@@ -163,14 +157,7 @@
 {#if refused}<Plate tone="warn">{m.m_awgserver_options_failed({ reason: refused })}</Plate>{/if}
 <Button variant="danger" size="md" onclick={() => (deleting = true)}>{m.m_awgserver_delete_server()}</Button>
 
-<ConfirmModal
-	open={deleting}
-	title={m.m_awgserver_delete_server_title({ name: server.name })}
-	message={m.m_awgserver_delete_server_text({ count: server.peers.length })}
-	busy={draft.removing.busy}
-	onConfirm={remove}
-	onClose={() => (deleting = false)}
-/>
+<DeleteServerModal open={deleting} {server} {draft} onclose={() => (deleting = false)} />
 
 <style>
 	section {
@@ -181,6 +168,10 @@
 		margin: 0 0 8px;
 		font-size: 14px;
 		font-weight: 500;
+	}
+
+	.router[inert] {
+		opacity: 0.6;
 	}
 
 	.routing :global(.ui-plate) {

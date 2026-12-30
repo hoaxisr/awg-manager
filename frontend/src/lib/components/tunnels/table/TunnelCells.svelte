@@ -45,7 +45,7 @@
 		<td class="col-node sub" class:col-phone={col.phone}>{row.node ?? ''}</td>
 	{:else if col.id === 'state'}
 		<td class="col-state row-line1" class:wide-only-cell={row.state?.wide} title={row.state?.title ?? row.state?.label}>
-			{#if row.state}{#if row.state.badge}<Badge state={row.state.badge}>{row.state.label}</Badge>{:else if row.state.dot}<span class="dotted"><StatusDot variant={DOT[row.state.tone]} /> {glueUnits(row.state.label)}</span>{:else}<span class="state tone-{row.state.tone}">{glueUnits(row.state.label)}</span>{/if}{#if row.state.sub}<span class="sub sub-line"><span class="sub-dot">{' '}·{'\u00a0'}</span>{glueUnits(row.state.sub)}</span>{/if}{/if}
+			{#if row.state}{#if row.state.badge}<Badge state={row.state.badge}>{row.state.label}</Badge>{:else if row.state.dot}<span class="dotted"><StatusDot variant={DOT[row.state.tone]} /> {glueUnits(row.state.label)}</span>{:else}<span class="state tone-{row.state.tone}">{glueUnits(row.state.label)}</span>{/if}{#if row.state.sub}<span class="sub sub-line"><span class="sub-dot">{' '}·{'\u00a0'}</span>{glueUnits(row.state.sub)}</span>{/if}{#if row.state.action}<a class="sub sub-line" href={row.state.action.href}>{row.state.action.label}</a>{/if}{/if}
 		</td>
 	{:else if col.id === 'ping'}
 		<td class="col-ping">
