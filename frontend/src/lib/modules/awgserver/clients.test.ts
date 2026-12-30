@@ -66,11 +66,12 @@ describe('окно клиента', () => {
 		await type('Название', 'Дача');
 		await type('Сети за клиентом', '192.168.1.0/24');
 		const message = '192.168.1.0/24 пересекается с 192.168.1.0/24 (сеть «Home»)';
+		const second = 'Сети по обе стороны должны быть разными.';
 		refuse({ code: 'awgserver.subnet_occupied', message });
 		await fireEvent.click(button('Добавить'));
 		await vi.waitFor(() => expect(field('Сети за клиентом').getAttribute('aria-invalid')).toBe('true'));
 		const hint = field('Сети за клиентом').getAttribute('aria-describedby')!;
-		expect(document.getElementById(hint)!.textContent).toContain(message);
+		expect(document.getElementById(hint)!.textContent).toContain(`${message}. ${second}`);
 		expect(screen.queryByRole('alert', { name: /не сохранён/ })).toBeNull();
 		expect(screen.queryByText(/Клиент не сохранён/)).toBeNull();
 		expect(field('Название').value).toBe('Дача');

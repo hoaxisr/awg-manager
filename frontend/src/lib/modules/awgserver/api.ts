@@ -1,6 +1,6 @@
 // Запросы модуля awgserver — через общий транспорт ядра: 401 обрабатывает оболочка (MODULES.md §6).
 import { apiFor } from '$lib/api/core';
-import type { NewPeer, PeerPatch, PeersEvent, ServerRow, ServerView } from './types';
+import type { NewPeer, PeerOptions, PeerPatch, PeersEvent, ServerRow, ServerView } from './types';
 
 const api = apiFor('awgserver');
 const path = (id: string) => `/servers/${encodeURIComponent(id)}`;
@@ -12,6 +12,9 @@ export const getServers = (fresh: boolean) => api.get<ServerRow[]>(`/servers${qu
 export const getServer = (id: string, fresh: boolean) => api.get<ServerView>(path(id) + query(fresh));
 export const setServerOn = (id: string, on: boolean) => api.post<void>(`${path(id)}/${on ? 'start' : 'stop'}`);
 const peerPath = (id: string, peer: string) => `${path(id)}/peers/${encodeURIComponent(peer)}`;
+/** Подсказки окна клиента: свободный адрес и готовые `AllowedIPs`; `/32` DNS зависит от `dns`. */
+export const getPeerOptions = (id: string, dns: string[]) =>
+	api.get<PeerOptions>(`${path(id)}/peer-options${dns.length ? `?dns=${dns.map(encodeURIComponent).join(',')}` : ''}`);
 export const addPeer = (id: string, peer: NewPeer) => api.post<{ id: string }>(`${path(id)}/peers`, peer);
 export const editPeer = (id: string, peer: string, patch: PeerPatch) => api.put<void>(peerPath(id, peer), patch);
 export const setPeerEnabled = (id: string, peer: string, enabled: boolean) => editPeer(id, peer, { enabled });

@@ -76,6 +76,14 @@ export interface PeerSignature {
 	i5: string;
 }
 
+/** `GET …/peer-options`. */
+export interface PeerOptions {
+	/** Нет — свободных не осталось. */
+	address?: string;
+	homeOnly: string[];
+	allButHome: string[];
+}
+
 /** `POST …/peers` (B17). `address` нет — модуль берёт первый свободный. */
 export interface NewPeer {
 	name: string;
