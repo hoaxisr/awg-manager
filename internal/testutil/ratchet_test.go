@@ -264,10 +264,6 @@ var recycledPortAllowed = map[string]bool{}
 
 // Сколько снов лежало на момент появления проверки. Число только уменьшать.
 var sleepBaseline = map[string]int{
-	"awgmautolist/internal/awgm":         1,
-	"awgmautolist/internal/capture":      1,
-	"awgmautolist/internal/engine":       12,
-	"awgmautolist/internal/probe":        1,
 	"internal/api":                       8,
 	"internal/auth":                      1,
 	"internal/autolistdetect":            2,
