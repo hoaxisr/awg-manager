@@ -14,6 +14,7 @@ const mocks = vi.hoisted(() => ({
 	post: vi.fn(),
 	put: vi.fn(),
 	patch: vi.fn(),
+	del: vi.fn(),
 	sse: vi.fn(),
 	goto: vi.fn(),
 	close: vi.fn(),
@@ -25,7 +26,7 @@ export const h = mocks as Omit<typeof mocks, 'server'> & { server: Group[] };
 vi.mock('$lib/modules/firc/api', async (orig) => ({
 	...(await orig<typeof import('./api')>()),
 	getStatus: mocks.status,
-	v1: { get: mocks.get, post: mocks.post, put: mocks.put, patch: mocks.patch, sse: mocks.sse },
+	v1: { get: mocks.get, post: mocks.post, put: mocks.put, patch: mocks.patch, del: mocks.del, sse: mocks.sse },
 }));
 vi.mock('$lib/api/tunnels', () => ({ list: async () => [{ name: 'Нидерланды', link: { kernel: 'nwg0', ndms: 'Wireguard0' } }] }));
 vi.mock('$app/navigation', () => ({ goto: mocks.goto, beforeNavigate: (fn: (nav: unknown) => void) => (mocks.leave = fn), afterNavigate: vi.fn() }));

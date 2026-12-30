@@ -53,6 +53,8 @@ export const addTunnel = (list: string[], id: string): string[] =>
 /** Последний не убирают: группе некуда было бы идти. */
 export const removeTunnel = (list: string[], id: string): string[] => (list.length > 1 ? list.filter((x) => x !== id) : list);
 
+export const replaceTunnel = (list: string[], id: string, next: string): string[] => list.map((x) => (x === id ? next : x));
+
 export function moveTunnel(list: string[], from: number, by: -1 | 1): string[] {
 	const to = from + by;
 	return to < 0 || to >= list.length ? list : list.toSpliced(from, 1).toSpliced(to, 0, list[from]);

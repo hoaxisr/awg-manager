@@ -13,18 +13,20 @@
 		/** Без него название — не ссылка. */
 		onopen?: () => void;
 		lead?: Snippet;
+		/** На месте названия: выбор другого. */
+		name?: Snippet;
 		/** Под подписями: полоса расхода и подобное. */
 		below?: Snippet;
 		children?: Snippet;
 	}
 
-	let { title, note, warn, bad, off = false, onopen, lead, below, children }: Props = $props();
+	let { title, note, warn, bad, off = false, onopen, lead, name, below, children }: Props = $props();
 </script>
 
 <div class="row">
 	{@render lead?.()}
 	<div class="text" class:off>
-		{#if onopen}<Button variant="link" onclick={onopen}>{title}</Button>{:else}<span>{title}</span>{/if}
+		{#if name}{@render name()}{:else if onopen}<Button variant="link" onclick={onopen}>{title}</Button>{:else}<span>{title}</span>{/if}
 		{#if note}<small>{note}</small>{/if}
 		{#if warn}<small class="warn">{warn}</small>{/if}
 		{#if bad}<small class="bad">{bad}</small>{/if}

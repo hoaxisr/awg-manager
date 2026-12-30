@@ -125,6 +125,24 @@ describe('страница группы FIRC', () => {
 		expect(h.put.mock.calls[0][1].interface).toEqual(['nwg2', 'nwg1']);
 	});
 
+	// Мутации: добавить вместо замены; потерять место; предложить уже выбранный; потерять фокус.
+	it('the only tunnel is changed in its row, a backup keeps its place', async () => {
+		const change = (name: string) => button(`${m.m_firc_tunnel_change()}: ${name}`);
+		await open({ interface: 'nwg0' });
+		await press(change('Нидерланды'));
+		await press(screen.getByRole('option', { name: /^nwg2/ }));
+		expect(change('nwg2')).toHaveFocus();
+		await save();
+		expect(h.put.mock.calls[0][1].interface).toBe('nwg2');
+		cleanup();
+		await open();
+		await press(change('Нидерланды'));
+		expect(screen.queryByRole('option', { name: /^nwg1/ })).toBeNull();
+		await press(screen.getByRole('option', { name: /^nwg2/ }));
+		await save();
+		expect(h.put.mock.calls[1][1].interface).toEqual(['nwg2', 'nwg1']);
+	});
+
 	// Мутации: открывать поток без скачивания; не закрывать; открывать заново после обрыва.
 	it('follows the download while it lasts, over one stream', async () => {
 		await open();
@@ -177,6 +195,26 @@ describe('страница группы FIRC', () => {
 		expect(h.goto).toHaveBeenCalledWith('/engine/firc/groups/copy');
 		await press(screen.getByRole('checkbox', { name: m.m_firc_dns_cloudflare() }));
 		expect((await menu(m.m_firc_group_actions()))(m.m_firc_copy())).toBeDisabled();
+	});
+
+	// Мутации: удалить без вопроса; уйти при отказе; спросить о правках удалённой.
+	it('deletes the group after a question and goes back to the list', async () => {
+		await open();
+		const ask = async () => press((await menu(m.m_firc_group_actions()))(m.common_delete()));
+		const agree = () => press(within(screen.getByRole('dialog')).getByRole('button', { name: m.common_delete() }));
+		await ask();
+		expect(screen.getByRole('dialog')).toHaveTextContent('Видео');
+		expect(h.del).not.toHaveBeenCalled();
+		h.del.mockRejectedValueOnce(new ApiError('firc.daemon', 'нет', 400));
+		await agree();
+		expect(h.goto).not.toHaveBeenCalled();
+		expect(screen.getByRole('alert')).toHaveTextContent(m.m_firc_group_delete_failed());
+		await press(screen.getByRole('checkbox', { name: m.m_firc_dns_cloudflare() }));
+		await ask();
+		await agree();
+		expect(h.del).toHaveBeenLastCalledWith('/groups/a?save=true');
+		expect(h.goto).toHaveBeenCalledExactlyOnceWith('/engine/firc');
+		expect(button(m.common_save())).toBeNull();
 	});
 
 	// Мутации: предлагать на основном; предлагать, когда основной мёртв.

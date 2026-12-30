@@ -10,7 +10,7 @@
 	import type { GroupEdit } from './groupsApi';
 	import type { Group } from './groupTypes';
 	import PageCard from '$lib/components/routing/PageCard.svelte';
-	import { addTunnel, canAddTunnel, KINDS, kindOf, moveTunnel, removeTunnel, tunnelLines, tunnelOptions, tunnelsOf, withKind, type Kind } from './targetChoice';
+	import { addTunnel, canAddTunnel, KINDS, kindOf, moveTunnel, removeTunnel, replaceTunnel, tunnelLines, tunnelOptions, tunnelsOf, withKind, type Kind } from './targetChoice';
 	import { BLOCK_NOTES, type TargetContext } from './targets';
 
 	interface Props {
@@ -55,6 +55,13 @@
 		await tick();
 		focusMoved(rows?.children[i + by], by);
 	}
+
+	async function replace(i: number, next: string) {
+		edit(replaceTunnel(ids, ids[i], next));
+		await tick();
+		// Строка новая, а фокус был в прежней.
+		rows?.children[i]?.querySelector('button')?.focus();
+	}
 </script>
 
 <PageCard id="target" title={m.m_firc_card_target()} help={ids.length > 1 ? m.m_firc_target_backup_help() : undefined} {problem}>
@@ -83,7 +90,18 @@
 	{:else if kind === 'tunnels'}
 		<div bind:this={rows}>
 			{#each lines as line, i (line.id)}
-				<CardRow title={line.title} note={line.note}>
+				{#snippet change()}
+					<Dropdown
+						plain
+						ariaLabel={m.m_firc_tunnel_change()}
+						value={line.id}
+						actionLabel={line.title}
+						placeholder={line.title}
+						options={tunnelOptions(names, ids.filter((id) => id !== line.id))}
+						onchange={(next) => void replace(i, next)}
+					/>
+				{/snippet}
+				<CardRow title={line.title} note={line.note} name={readonly ? undefined : change}>
 					{#snippet lead()}<StatusDot variant={line.dot} />{/snippet}
 					{#if !readonly && lines.length > 1}
 						<span class="tools">
