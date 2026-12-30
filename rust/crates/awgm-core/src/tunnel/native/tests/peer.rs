@@ -171,19 +171,19 @@ async fn tunnels_disable_cuts_address_wait_short() {
 #[tokio::test]
 async fn tunnels_edit_waits_for_new_peer_address_before_nets() {
     type Edit = fn(&mut TunnelEdit, &mut PeerEdit);
-    let cases: [(Edit, &str, &[&str]); 3] = [
-        (|_, p| p.endpoint = "192.0.2.7:2408".into(), "192.0.2.7", &["write"]),
-        (|_, p| p.public_key = NEW_KEY.into(), "192.0.2.1", &["write"]),
-        (|e, _| e.wan = Some(WanRef::Iface("PPPoE0".into())), "192.0.2.1", &[]),
+    let cases: [(Edit, &str); 3] = [
+        (|_, p| p.endpoint = "192.0.2.7:2408".into(), "192.0.2.7"),
+        (|_, p| p.public_key = NEW_KEY.into(), "192.0.2.1"),
+        (|e, _| e.wan = Some(WanRef::Iface("PPPoE0".into())), "192.0.2.1"),
     ];
-    for (n, (f, ep, down)) in cases.into_iter().enumerate() {
+    for (n, (f, ep)) in cases.into_iter().enumerate() {
         for conf in ["running", "disabled"] {
             let x = linked(tun_with(|_| {}), LABEL, conf).await;
             x.f.set_peer(N, "чужой", ep);
             x.f.peer_lag(2);
             let old = x.edit_with(f).await;
             assert!(apply_edit(&x.w, &x.id, &old).await.result.is_ok());
-            let want: &[&str] = if conf == "running" { &["write", "read", "read", "read", "write"] } else { down };
+            let want: &[&str] = if conf == "running" { &["write", "read", "read", "read", "write"] } else { &["write"] };
             assert_eq!(peer_reqs(&x.f), want, "{n} {conf}");
         }
     }

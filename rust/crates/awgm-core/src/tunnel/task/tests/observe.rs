@@ -112,7 +112,7 @@ async fn tunnels_observe_up_since_only_while_ours_is_up() {
 async fn tunnels_observe_active_wan_from_route_after_restart() {
     let x = fx(Be::K, "running", Some("amneziawg"), |_| {}).await;
     x.owned(|d, id| {
-        let r = EndpointRoute { ip: "192.0.2.1".parse().unwrap(), dev: "ppp0".into(), wan: Some("PPPoE0".into()), guard: false };
+        let r = EndpointRoute { ip: "192.0.2.1".parse().unwrap(), dev: "ppp0".into(), wan: Some("PPPoE0".into()), guard: false, parent: None };
         record::set_endpoint_route(d, id, Some(r))
     })
     .await;

@@ -35,7 +35,7 @@ async fn tunnels_r24_delete_of_renamed_record_forgets_without_ndms() {
     x.add(A, Backend::Kernel, 3, "running", Some("tun"), |_| {}).await;
     x.iface("OpkgTun3", "Home VPN", "running");
     x.owned(A, |d, id| {
-        let r = EndpointRoute { ip: "192.0.2.1".parse().unwrap(), dev: "ppp0".into(), wan: Some("PPPoE0".into()), guard: false };
+        let r = EndpointRoute { ip: "192.0.2.1".parse().unwrap(), dev: "ppp0".into(), wan: Some("PPPoE0".into()), guard: false, parent: None };
         record::set_endpoint_route(d, id, Some(r))?;
         record::set_dns(d, id, vec!["192.0.2.53".parse().unwrap()])
     })

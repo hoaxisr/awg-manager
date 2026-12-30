@@ -287,14 +287,25 @@ describe('карточка туннеля', () => {
 		expect(options).toEqual(['Автоматически', 'Gone0 — сейчас нет на роутере', 'Провайдер (ISP)', 'Модем (UsbLte0) — нет подключения', 'Сосед']);
 	});
 
-	it('NativeWG: туннелей в подключениях нет, маршрут по умолчанию не переключить', async () => {
-		set([tunnel({ backend: 'nativewg', defaultRoute: false }), tunnel({ id: 't-dddddd', name: 'Сосед' })]);
+	// Мутации: не смотреть на тип родителя / прятать все туннели / не отсеивать потомков.
+	it('NativeWG: идёт только через NativeWG, маршрут по умолчанию не переключить', async () => {
+		const nativewg = (over: Partial<Tunnel>) => tunnel({ backend: 'nativewg', defaultRoute: false, ...over });
+		set([
+			nativewg({}),
+			nativewg({ id: 't-bbbbbb', name: 'Дочерний', wan: { tunnel: 't-aaaaaa' } }),
+			nativewg({ id: 't-cccccc', name: 'WARP' }),
+			tunnel({ id: 't-dddddd', name: 'Сосед' }),
+		]);
 		render(Page);
 		await tab('Маршруты');
 		await waitFor(() => expect(h.wan).toHaveBeenCalled());
 		await fireEvent.click(screen.getByLabelText('Через что подключаться к серверу'));
-		expect(screen.queryByRole('option', { name: /Сосед/ })).toBeNull();
+		const options = screen.getAllByRole('option').map((o) => o.textContent!.trim());
+		expect(options).toEqual(['Автоматически', 'Провайдер (ISP)', 'Модем (UsbLte0) — нет подключения', 'WARP']);
 		expect(screen.getByRole<HTMLInputElement>('checkbox', { name: 'Показывать среди интернет-выходов роутера' }).disabled).toBe(true);
 		expect(screen.getByText(m.tunnel_card_default_route_nativewg())).toBeTruthy();
+		await fireEvent.click(screen.getByRole('option', { name: 'WARP' }));
+		await save();
+		expect(sentBody()).toEqual({ wan: { tunnel: 't-cccccc' } });
 	});
 });

@@ -1911,7 +1911,6 @@
 	"tunnel_card_default_route": "Показывать среди интернет-выходов роутера",
 	"tunnel_card_default_route_help": "Туннель можно будет выбрать в политиках доступа Keenetic, а роутер сможет сделать его основным выходом. Выключите — в политиках туннеля не будет.",
 	"tunnel_card_wan_gone": "{name} — сейчас нет на роутере",
-	"tunnel_card_wan_nativewg": "Туннель средствами Keenetic не может идти через другой туннель.",
 	"tunnel_card_default_route_nativewg": "У туннеля средствами Keenetic этой настройки нет.",
 	"tunnel_card_tab_check": "Проверка",
 	"tunnel_card_check_section": "Проверка связи",

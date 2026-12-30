@@ -140,7 +140,7 @@ impl Task {
             let picked = self.wan.lock().unwrap_or_else(PoisonError::into_inner).pick(t.wan());
             match picked {
                 Ok(_) => return true,
-                Err(WanWait::ViaTunnel(p)) if self.parent_dev(&p, &map, false).is_some() && self.w.checks.healthy(&p) => {
+                Err(WanWait::ViaTunnel(p)) if self.parent_dev(&p, &map).is_some() && self.w.checks.healthy(&p) => {
                     next = snap.tunnels.get(&p);
                 }
                 Err(_) => return false,

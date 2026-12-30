@@ -5,7 +5,7 @@ use super::*;
 impl Task {
     /// Старт; `up` — интерфейс уже поднят (повтор причины у работающего, ревью T6): kernel —
     /// `start(Adopt)` без POST, nativewg — `retarget`. `cold` — повод требует холодного
-    /// старта kernel (`Enable`, правка, модуль); `parent_proven` — повод `ParentUp`.
+    /// старта kernel (`Enable`, правка, модуль).
     pub(super) async fn start(
         &mut self,
         t: &Tunnel,
@@ -13,38 +13,46 @@ impl Task {
         dev: DevKind,
         up: bool,
         cold: bool,
-        parent_proven: bool,
     ) {
-        let tg = match self.target(t, map, parent_proven) {
+        let tg = match self.ready(t, map) {
             Ok(tg) => tg,
             Err(r) => return self.set_reason(Some(r)),
         };
-        if let Some(r) = self.address_taken(t, map) {
-            return self.set_reason(Some(r));
-        }
+        let via = match via_of(&self.w.store.get(), t) {
+            Ok(v) => v,
+            Err(r) => return self.set_reason(Some(r)),
+        };
         let report = match t.backend() {
             Backend::Kernel => {
                 let cold = cold || dev != DevKind::Amneziawg;
                 // Ревью I3: подъём WAN, повтор по причине, `Boot` не рвут сессию.
                 let mode = if up || !cold { StartMode::Adopt } else { StartMode::Cold };
-                kernel::start(&self.w, &self.id, tg.wan(), tg.parent.as_deref(), None, mode).await
+                kernel::start(&self.w, &self.id, tg.wan(), tg.parent(), None, mode).await
             }
             Backend::NativeWg if up => {
-                let ep = match route::resolve_endpoint(&*self.w.dns, &t.peer().endpoint).await {
+                let ep = match peer::server(&self.w, t).await {
                     Ok(ep) => ep,
-                    Err(e) => return self.set_reason(Some(Reason::Dns(e))),
+                    Err(r) => return self.set_reason(Some(r)),
                 };
-                let r = native::retarget(&self.w, &self.id, ep, via_of(t)).await;
+                let r = native::retarget(&self.w, &self.id, ep, via.as_deref()).await;
                 Report { result: r.result.map(|()| Started::Up(Some(ep))), sent: r.sent }
             }
-            Backend::NativeWg => native::start(&self.w, &self.id, via_of(t), &mut self.applied).await,
+            Backend::NativeWg => native::start(&self.w, &self.id, via.as_deref(), &mut self.applied).await,
         };
+        if matches!(report.result, Ok(Started::Up(_))) {
+            self.bound = via;
+        }
         self.started(t, report, tg.wan_id).await;
     }
 
+    /// Предпроверка старта: есть куда вести (`target`) и адрес свободен (B24).
+    pub(super) fn ready(&self, t: &Tunnel, map: &BTreeMap<String, Iface>) -> Result<Target, Reason> {
+        let tg = self.target(t, map)?;
+        self.address_taken(t, map).map_or(Ok(tg), Err)
+    }
+
     /// WAN (B27) или родитель туннеля; у kernel — и имя ядра WAN в момент действия (Q12).
-    /// `parent_proven` — `ParentUp` сам доказывает подъём родителя.
-    pub(super) fn target(&self, t: &Tunnel, map: &BTreeMap<String, Iface>, parent_proven: bool) -> Result<Target, Reason> {
+    pub(super) fn target(&self, t: &Tunnel, map: &BTreeMap<String, Iface>) -> Result<Target, Reason> {
         let picked = self.wan.lock().unwrap_or_else(PoisonError::into_inner).pick(t.wan());
         match picked {
             Ok(id) => {
@@ -59,8 +67,14 @@ impl Task {
                 Ok(Target { wan_id: Some(id), dev, parent: None })
             }
             Err(WanWait::NoneUp | WanWait::BoundDown(_)) => Err(Reason::WanDown),
-            Err(WanWait::ViaTunnel(p)) => match self.parent_dev(&p, map, parent_proven) {
-                Some(d) => Ok(Target { wan_id: None, dev: None, parent: Some(d) }),
+            // Поднят ли родитель, прошивке всё равно: путь через него она вернёт сама. Нет его записи — повела бы
+            // напрямую.
+            Err(WanWait::ViaTunnel(p)) if t.backend() == Backend::NativeWg => {
+                let there = listed(&self.w.store.get(), &p, map);
+                if there { Ok(Target { wan_id: None, dev: None, parent: None }) } else { Err(Reason::ParentGone) }
+            }
+            Err(WanWait::ViaTunnel(p)) => match self.parent_dev(&p, map) {
+                Some(d) => Ok(Target { wan_id: None, dev: None, parent: Some((p, d)) }),
                 None => Err(Reason::ParentDown),
             },
         }
@@ -105,17 +119,17 @@ impl Task {
 
     /// Имя устройства родителя, если он поднят (`admin_up` по его записи, карте и
     /// устройству — рукопожатие и причина родителя не нужны, ревью I1).
-    pub(super) fn parent_dev(&self, p: &TunnelId, map: &BTreeMap<String, Iface>, proven: bool) -> Option<String> {
+    pub(super) fn parent_dev(&self, p: &TunnelId, map: &BTreeMap<String, Iface>) -> Option<String> {
         let snap = self.w.store.get();
         let pt = snap.tunnels.get(p)?;
         let l = pt.link()?;
-        let up = proven || admin_up(pt, map.get(l.ndms()), &netdev::kind(&self.w.sysfs, l.kernel()));
+        let up = admin_up(pt, map.get(l.ndms()), &netdev::kind(&self.w.sysfs, l.kernel()));
         up.then(|| l.kernel().to_owned())
     }
 
     /// B24: адрес туннеля у поднятого интерфейса карты — отказ без команд; у опущенного —
     /// W, старт идёт.
-    pub(super) fn address_taken(&self, t: &Tunnel, map: &BTreeMap<String, Iface>) -> Option<Reason> {
+    fn address_taken(&self, t: &Tunnel, map: &BTreeMap<String, Iface>) -> Option<Reason> {
         let own = t.link().map(|l| l.ndms());
         let ips = t.interface().addresses.iter().filter_map(|a| a.split_once('/')?.0.parse::<IpAddr>().ok());
         for ip in ips {

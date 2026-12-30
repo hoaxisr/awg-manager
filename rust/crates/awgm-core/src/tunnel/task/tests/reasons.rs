@@ -103,7 +103,7 @@ fn sample_events() -> Vec<(&'static str, Event)> {
         ("WanUp", Event::Wan(WanChange::Up("PPPoE0".into()))),
         ("WanDown", Event::Wan(WanChange::Down("PPPoE0".into()))),
         ("WanAddr", Event::Wan(WanChange::Addr("PPPoE0".into()))),
-        ("ParentUp", Event::ParentUp),
+        ("ParentUp", parent_up()),
         ("KmodLoaded", Event::KmodLoaded),
         ("Suspend", Event::Suspend(oneshot::channel().0)),
         ("Settle", Event::Settle(1)),
@@ -122,15 +122,16 @@ fn sample_tunnel() -> Tunnel {
 #[test]
 fn tunnels_q3_retry_table() {
     // Таблица брифа дословно; `World`/`Hook` — только вне своего окна.
-    let table: [(Reason, &[&str]); 12] = [
+    let table: [(Reason, &[&str]); 13] = [
         (Reason::NoModule(String::new()), &["KmodLoaded", "Enable"]),
         (Reason::Dns(String::new()), &["World", "Hook", "WanUp", "WanAddr", "Enable", "Edited"]),
-        (Reason::Ndms(String::new()), &["World", "Hook", "WanUp", "WanDown", "WanAddr", "Boot", "Enable", "Disable", "Edited", "KmodLoaded"]),
-        (Reason::NdmsSilent, &["World", "Hook", "WanUp", "WanDown", "WanAddr", "Boot", "Enable", "Disable", "Edited", "KmodLoaded"]),
+        (Reason::Ndms(String::new()), &["World", "Hook", "WanUp", "WanDown", "WanAddr", "ParentUp", "Boot", "Enable", "Disable", "Edited", "KmodLoaded"]),
+        (Reason::NdmsSilent, &["World", "Hook", "WanUp", "WanDown", "WanAddr", "ParentUp", "Boot", "Enable", "Disable", "Edited", "KmodLoaded"]),
         (Reason::Rejected(String::new()), &["Enable", "Disable", "Edited"]),
         (Reason::WanDown, &["WanUp", "Boot", "Edited"]),
         (Reason::ParentDown, &["ParentUp", "Edited"]),
-        (Reason::Kernel(String::new()), &["WanUp", "WanDown", "WanAddr", "Enable", "Disable", "Edited"]),
+        (Reason::ParentGone, &["World", "ParentUp", "Enable", "Edited"]),
+        (Reason::Kernel(String::new()), &["WanUp", "WanDown", "WanAddr", "ParentUp", "Enable", "Disable", "Edited"]),
         (Reason::AddressConflict(String::new()), &["Enable", "Edited"]),
         (Reason::Foreign(String::new()), &["Enable", "Edited"]),
         (Reason::RemovedExternally, &["Enable", "Edited"]),
@@ -139,7 +140,7 @@ fn tunnels_q3_retry_table() {
     for (r, on) in &table {
         for (name, ev) in sample_events() {
             for busy in [false, true] {
-                let want = on.contains(&name) && !(busy && matches!(name, "World" | "Hook"));
+                let want = on.contains(&name) && !(busy && matches!(name, "World" | "Hook") && *r != Reason::ParentGone);
                 assert_eq!(r.retry_on(&ev, busy), want, "{r:?} × {name} busy={busy}");
             }
         }
@@ -211,7 +212,7 @@ async fn tunnels_t6_reason_on_up_tunnel_retried_by_table() {
     let o = other.clone();
     x.owned(move |d, _| {
         record::create(d, o.clone(), sample("other"), None, 1)?;
-        let r = EndpointRoute { ip: "192.0.2.1".parse().unwrap(), dev: "eth9".into(), wan: None, guard: false };
+        let r = EndpointRoute { ip: "192.0.2.1".parse().unwrap(), dev: "eth9".into(), wan: None, guard: false, parent: None };
         record::set_endpoint_route(d, &o, Some(r))
     })
     .await;

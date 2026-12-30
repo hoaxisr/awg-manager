@@ -114,7 +114,7 @@ async fn tunnels_b21_forget_checks_link_still_destroyed_id() {
 }
 
 fn own_route() -> EndpointRoute {
-    EndpointRoute { ip: "192.0.2.1".parse().unwrap(), dev: "ppp0".into(), wan: Some("PPPoE0".into()), guard: false }
+    EndpointRoute { ip: "192.0.2.1".parse().unwrap(), dev: "ppp0".into(), wan: Some("PPPoE0".into()), guard: false, parent: None }
 }
 
 async fn leftovers(x: &Fx) {

@@ -428,9 +428,9 @@ async fn tunnels_r092_failed_return_is_finished_by_next_event() {
     }
 }
 
-// Прежний не возвращён, а «Стоп» шлёт только остановку: полное применение поставило бы ключ интерфейса
-// отвергнутой правки. DNS нового сервера замолчал — следующий повод возвращает прежний. Мутация: полное
-// применение, пока правка ждёт / без посланного не возвращать и тогда → красный.
+// Прежний не возвращён, а «Стоп» поднятому шлёт только остановку: полное применение поставило бы ключ интерфейса
+// отвергнутой правки; её ставит следующий повод, уже лежащему. DNS нового сервера замолчал — следующий повод
+// возвращает прежний. Мутация: полное применение, пока правка ждёт / без посланного не возвращать и тогда → красный.
 #[tokio::test(start_paused = true)]
 async fn tunnels_r092_after_failed_return_stop_is_bare_and_silent_dns_brings_old_back() {
     for stop in [true, false] {
@@ -451,13 +451,18 @@ async fn tunnels_r092_after_failed_return_stop_is_bare_and_silent_dns_brings_old
             x.intent(false).await;
             x.on(Event::Disable).await;
             assert_eq!((x.posts(), x.reason()), (vec![up_b("Wireguard2", false)], None));
-            // Записи, которая лежит, тоже ничего: полное применение поставило бы новый ключ рядом с прежним.
+            // Записи, которая лежит, правку ставит следующий повод — включат её и в веб-морде: прежний сервер
+            // снят, рядом с новым его нет.
             x.f.clear();
             x.after_window().await;
             x.conf("disabled");
             x.w.ndms.ifaces().mark_dirty();
             x.on(Event::Boot).await;
-            assert_eq!((x.posts(), x.t().stale()), (vec![], true));
+            let mut now = old.clone();
+            assert!(x.ups().is_empty(), "{:?}", x.posts());
+            now.take(&x, "");
+            assert_eq!(now.server(), (KEY2.into(), NEW.into()));
+            assert_eq!((x.t().stale(), x.t().on_router().is_some()), (false, false));
         } else {
             dns.set(Err("SERVFAIL"));
             x.on(Event::World).await;

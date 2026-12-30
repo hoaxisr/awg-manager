@@ -3,6 +3,26 @@
 use super::*;
 
 impl Task {
+    /// Маршрут до `ip` по пути `tg` никто другой не держит. У nativewg маршрута нет.
+    fn path_free(&self, t: &Tunnel, tg: &Target, ip: IpAddr) -> Result<(), Reason> {
+        match t.backend() {
+            Backend::Kernel => kernel::path_free(&self.w, &self.id, ip, tg.wan(), tg.parent()),
+            Backend::NativeWg => Ok(()),
+        }
+    }
+
+    /// «Перезапустить»: после остановки есть с чем подняться. DNS отказом не служит: он бывает и за самим
+    /// туннелем, а перезапуском чинят как раз его.
+    pub(super) async fn restartable(&self, t: &Tunnel) -> Result<(), Reason> {
+        let map = self.w.ndms.ifaces().snapshot(Duration::MAX).await.map_err(|e| Reason::Ndms(e.to_string()))?;
+        let tg = self.ready(t, &map)?;
+        match peer::server(&self.w, t).await {
+            Ok(ep) => self.path_free(t, &tg, ep.ip()),
+            Err(Reason::Dns(_)) => Ok(()),
+            Err(r) => Err(r),
+        }
+    }
+
     /// Правка (Р14). `Ok(true)` — шаг сделан здесь; `Ok(false)` — дальше обычный шаг.
     pub(super) async fn edit(&mut self, old: &Tunnel, t: &Tunnel) -> Result<bool, Reason> {
         match t.backend() {
@@ -15,15 +35,18 @@ impl Task {
 
     /// Смена WAN у поднятого nativewg применена: в память — новый, иначе состояние показывало бы
     /// прежний, а в авто-режиме первое событие WAN дало бы лишнее перенацеливание (I4). `Auto` — выбор
-    /// модели, как у старта; поднятых нет — прежний, как у `retarget`: `Wan(Up)` его заменит.
+    /// модели, как у старта; поднятых нет — прежний, как у `retarget`: `Wan(Up)` его заменит. Через
+    /// родителя — никакого.
     pub(super) fn rebound(&mut self, t: &Tunnel) {
         let wan = match t.wan() {
+            WanRef::Tunnel(_) => None,
             WanRef::Iface(w) => Some(w.clone()),
-            auto => self.wan.lock().unwrap_or_else(PoisonError::into_inner).pick(auto).ok(),
+            auto => match self.wan.lock().unwrap_or_else(PoisonError::into_inner).pick(auto) {
+                Ok(w) => Some(w),
+                Err(_) => return,
+            },
         };
-        if let Some(w) = wan {
-            self.change_mem(|m| m.active_wan.replace(w.clone()) != Some(w));
-        }
+        self.change_mem(|m| std::mem::replace(&mut m.active_wan, wan.clone()) != wan);
     }
 
     /// Запись kernel по `link`, доказанно наша, и поднят ли интерфейс. Ревью I4: до любой
@@ -71,17 +94,24 @@ impl Task {
         let dr = t.default_route() != old.default_route() && (t.enabled() || !t.default_route());
         let wan = t.wan() != old.wan();
         let Some(l) = t.link() else { return Ok(false) };
-        if !(name || dr || (t.enabled() && wan)) {
+        // Выключен в веб-морде: устройство и маршрут живы, и включение там же пошло бы прежним путём, пока
+        // его не примет задача. Своё снимается, как «Стоп»; повтор отказа — таблица причин.
+        let off = wan && !t.enabled() && self.dev(t) == DevKind::Amneziawg;
+        if !(name || dr || off || (t.enabled() && wan)) {
             return Ok(false);
         }
         let (own, up) = self.kernel_own(t, l).await?;
         self.kernel_record(t, &own, up, name, dr).await?;
+        // Поднятого не нами не трогаем (Р5).
+        if off && !up {
+            self.stop(t).await.result?;
+        }
         if t.enabled() && wan && up {
             let ep = self.endpoint(t).await.map_err(Reason::Dns)?;
             let map = self.w.ndms.ifaces().snapshot(Duration::MAX).await.map_err(|e| Reason::Ndms(e.to_string()))?;
             // Отказ перенацеливания ставит причину пути сам и правку неприменённой не делает:
             // запись NDMS правка не трогает, путь повторит таблица причин (`start(Adopt)`).
-            self.retarget(t, &map, ep, false).await;
+            self.retarget(t, &map, ep).await;
             return Ok(true);
         }
         Ok(false)
@@ -107,27 +137,30 @@ impl Task {
         Err(Reason::Dns(e))
     }
 
-    /// Стоп и холодный старт kernel. Отказ старта — причина, как у любого старта; `Err` — не
-    /// прошла остановка.
-    async fn kernel_restart(&mut self, t: &Tunnel, ep: Option<SocketAddr>, parent_proven: bool) -> Result<(), Reason> {
+    /// Стоп и холодный старт kernel; `ep` есть у работающего. Отказ старта — причина, как у любого старта; `Err` —
+    /// работающему не готов новый путь, адрес или маршрут (он остаётся на прежнем) или не прошла остановка.
+    async fn kernel_restart(&mut self, t: &Tunnel, ep: Option<SocketAddr>) -> Result<(), Reason> {
+        if let Some(ep) = ep {
+            let map = self.w.ndms.ifaces().snapshot(Duration::MAX).await.map_err(|e| Reason::Ndms(e.to_string()))?;
+            let tg = self.ready(t, &map)?;
+            self.path_free(t, &tg, ep.ip())?;
+        }
         let r = self.stop(t).await;
         // Отвергнутый `down` не применился: интерфейс выключит уже не он.
         self.restarting |= r.sent.updown == Some(false);
         r.result?;
         let map = self.w.ndms.ifaces().snapshot(Duration::MAX).await.map_err(|e| Reason::Ndms(e.to_string()))?;
-        let tg = match self.target(t, &map, parent_proven) {
+        // Адрес работавшего уже проверен, а путь за время остановки мог пропасть.
+        let tg = if ep.is_some() { self.target(t, &map) } else { self.ready(t, &map) };
+        let tg = match tg {
             Ok(tg) => tg,
             Err(r) => {
                 self.set_reason(Some(r));
                 return Ok(());
             }
         };
-        if let Some(r) = self.address_taken(t, &map) {
-            self.set_reason(Some(r));
-            return Ok(());
-        }
         let ep = ep.map(|ep| (t.peer().endpoint.as_str(), ep));
-        let report = kernel::start(&self.w, &self.id, tg.wan(), tg.parent.as_deref(), ep, StartMode::Cold).await;
+        let report = kernel::start(&self.w, &self.id, tg.wan(), tg.parent(), ep, StartMode::Cold).await;
         self.started(t, report, tg.wan_id).await;
         Ok(())
     }
@@ -138,7 +171,6 @@ impl Task {
     /// обычный шаг.
     async fn kernel_catch_up(&mut self, ev: &Event, t: &Tunnel) -> Result<bool, Reason> {
         let Some(l) = t.link() else { return Ok(false) };
-        let proven = matches!(ev, Event::ParentUp);
         let asked = matches!(ev, Event::Enable | Event::Boot | Event::Edited(_) | Event::KmodLoaded);
         let up = match self.kernel_own(t, l).await {
             Ok((_, up)) => up,
@@ -161,7 +193,7 @@ impl Task {
             // действие пользователя или старт ядра.
             if self.restarting || asked {
                 self.restarting = true;
-                self.kernel_restart(t, None, proven).await?;
+                self.kernel_restart(t, None).await?;
             }
             return Ok(true);
         }
@@ -170,7 +202,7 @@ impl Task {
         // оно в очереди.
         let same = |n: &Tunnel| n.enabled() && n.interface() == t.interface() && n.peer() == t.peer();
         if self.w.store.get().tunnels.get(&self.id).is_some_and(same) && self.kernel_own(t, l).await?.1 {
-            self.kernel_restart(t, Some(ep), proven).await?;
+            self.kernel_restart(t, Some(ep)).await?;
         }
         Ok(true)
     }
@@ -199,13 +231,13 @@ impl Task {
             self.set_reason(Some(r));
         }
         // Работает на прежнем: его маршрут событие касается как обычно.
-        if dns && let Ok(map) = self.w.ndms.ifaces().snapshot(Duration::MAX).await {
+        if (dns || matches!(self.refusal, Some(Reason::AddressConflict(_) | Reason::Kernel(_)))) && let Ok(map) = self.w.ndms.ifaces().snapshot(Duration::MAX).await {
             self.running(ev, t, &map).await;
             if !self.routed
                 && (no_route || self.off_route(t, &map))
                 && let Some(ep) = self.working_endpoint(t).await
             {
-                self.retarget(t, &map, ep, false).await;
+                self.retarget(t, &map, ep).await;
             }
         }
         true
