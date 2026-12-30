@@ -323,13 +323,17 @@ impl SnapshotDir {
         Ok(tun.clone())
     }
 
-    /// Свои туннели WARP — те, что ведёт автоподмена.
-    pub(crate) fn own_warp(&self) -> impl Iterator<Item = &Tunnel> {
+    /// Свои туннели WARP и ProtonVPN — те, что ведёт автоподмена.
+    pub(crate) fn own_auto(&self) -> impl Iterator<Item = &Tunnel> {
         self.raw
             .iter()
             .zip(&self.tunnels)
-            .filter(|(_, t)| t.owned && t.is_warp)
+            .filter(|(_, t)| t.owned && (t.is_warp || t.is_proton))
             .map(|(raw, _)| raw)
+    }
+
+    pub(crate) fn is_proton(&self, id: &TunnelId) -> bool {
+        self.raw.iter().zip(&self.tunnels).any(|(raw, t)| raw.id == *id && t.is_proton)
     }
 
     pub fn raw_tunnel(&self, mode: TargetMode, id: &str) -> Option<Tunnel> {

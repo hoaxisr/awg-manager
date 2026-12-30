@@ -138,6 +138,7 @@ pub(super) async fn load_and_save_servers(
     .await
     .map_err(AuthedError::Domain)?;
     st.proton_rt.set_servers_refresh_pending(false);
+    st.auto().book.servers_renewed();
     Ok(())
 }
 

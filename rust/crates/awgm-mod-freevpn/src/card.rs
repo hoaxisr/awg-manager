@@ -20,7 +20,7 @@ pub(crate) const RESOURCE: &str = "freevpn.card";
 pub(crate) struct Shown {
     /// Свои туннели и ищется ли каждому сервер.
     own: Vec<(String, bool)>,
-    /// Строка замены, когда есть туннели WARP: включена ли и сколько замен за сутки; `None` вместо
+    /// Строка замены, когда есть туннели с автоподменой: включена ли и сколько замен за сутки; `None` вместо
     /// числа — часы отстают от истории, считать «сутки» не по чему.
     swap: Option<(bool, Option<String>)>,
 }
@@ -32,19 +32,19 @@ fn shown(st: &St) -> Shown {
     let data = st.data();
     let auto = st.auto();
     let own = data.owned.iter().map(|id| (id.clone(), auto.book.searching(id))).collect();
-    let warp: Vec<&String> = data.owned.iter().filter(|id| auto.own.contains_key(*id)).collect();
-    let swap = (!warp.is_empty()).then(|| {
-        let on = warp.iter().any(|id| !data.autoswap_off.contains(*id));
+    let led: Vec<&String> = data.owned.iter().filter(|id| auto.own.contains_key(*id)).collect();
+    let swap = (!led.is_empty()).then(|| {
+        let on = led.iter().any(|id| !data.autoswap_off.contains(*id));
         let now = u64::try_from(unix_now()).unwrap_or(0);
-        (on, swaps_a_day(&data, &warp, now))
+        (on, swaps_a_day(&data, &led, now))
     });
     Shown { own, swap }
 }
 
 /// Замены за сутки по истории (B69); неподтверждённая (`unsure`) не в счёт. Истории хранится не
 /// больше предела: упёрлась в него одними свежими записями — замен могло быть больше, `+`.
-fn swaps_a_day(data: &ModuleData, warp: &[&String], now: u64) -> Option<String> {
-    let logs = || warp.iter().filter_map(|id| data.swaps.get(*id));
+fn swaps_a_day(data: &ModuleData, led: &[&String], now: u64) -> Option<String> {
+    let logs = || led.iter().filter_map(|id| data.swaps.get(*id));
     if logs().flat_map(|l| &l.items).any(|r| r.at > now.saturating_add(CLOCK_SLACK)) {
         return None;
     }

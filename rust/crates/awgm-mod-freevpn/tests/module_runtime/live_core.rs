@@ -183,7 +183,9 @@ pub(super) fn live_core(
                 if t["peer"]["endpoint"] != r.body["peer"]["endpoint"] {
                     set_check(t, "waiting", None);
                 }
-                t["peer"]["endpoint"] = r.body["peer"]["endpoint"].clone();
+                for k in ["endpoint", "publicKey"] {
+                    t["peer"][k] = r.body["peer"][k].clone();
+                }
                 if r.body["name"].is_string() {
                     t["name"] = r.body["name"].clone();
                 }

@@ -11,7 +11,7 @@ use crate::data::{HISTORY_MAX, ModuleData, SwapRecord};
 use crate::get_warp::GetWarpStatus;
 use crate::proton::PublicProtonAccount;
 use crate::proton_http::{PROTON_CLOCK_HINT, PROTON_ERR_CLOCK_SKEW, PROTON_ERR_NEED_KEY};
-use crate::scanner::{FindJunkStatus, ScanStatus};
+use crate::scanner::{FindJunkStatus, ScanStatus, is_false};
 use crate::warp::{FreeVpnConfig, PublicWarpAccount, TargetMode, TargetsSnapshot, WarpAccount};
 use super::require_ready;
 use super::st::St;
@@ -51,7 +51,7 @@ pub(super) struct StateOut {
     autoswap: Vec<AutoswapOut>,
 }
 
-/// Автоподмена одного своего туннеля WARP.
+/// Автоподмена одного своего туннеля.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct AutoswapOut {
@@ -62,6 +62,9 @@ pub(super) struct AutoswapOut {
     /// нечем.
     #[serde(skip_serializing_if = "Option::is_none")]
     next_in: Option<u32>,
+    /// Попытки обрыва кончились (B82): автоподмена ждёт нового повода.
+    #[serde(skip_serializing_if = "is_false")]
+    exhausted: bool,
     /// Когда поставлен нынешний сервер, секунды Unix.
     #[serde(skip_serializing_if = "Option::is_none")]
     since: Option<u64>,
@@ -73,7 +76,7 @@ pub(super) struct AutoswapOut {
     last_attempt: Option<LastAttempt>,
 }
 
-/// `None` — у туннеля автоподмены нет: он чужой либо не WARP.
+/// `None` — у туннеля автоподмены нет: он чужой либо не WARP и не ProtonVPN.
 pub(super) fn autoswap_out(data: &ModuleData, auto: &Auto, id: &str) -> Option<AutoswapOut> {
     let server = auto.own.get(id)?;
     let log = data.swaps.get(id);
@@ -82,6 +85,7 @@ pub(super) fn autoswap_out(data: &ModuleData, auto: &Auto, id: &str) -> Option<A
         enabled: !data.autoswap_off.contains(id),
         phase: auto.book.phase(id),
         next_in: auto.book.next_in(id),
+        exhausted: auto.book.is_exhausted(id),
         since: data.server_since(id, server),
         total: log.map_or(0, |l| l.total),
         // `unsure` — внутреннее: следующее чтение туннеля решит, есть ли запись.

@@ -364,22 +364,12 @@ async fn auto_module_with_proton(name: &str, own_proton: bool) -> H {
     h
 }
 
-// B67, B70, B78: лежащий туннель ProtonVPN автоподмена не ищет и не правит, выключателя у него нет.
-// Мутация: `own_warp` без `is_warp` → красный.
+// B65, B78: проверку WARP модуль туннелю ProtonVPN не ставит — пропускаемые города уходят только в WARP.
+// Мутация: слать всем своим туннелям → красный.
 #[tokio::test]
-async fn auto_leaves_proton_tunnel_alone() {
+async fn excluded_cities_skip_proton_tunnel() {
     let h = auto_module_with_proton("fv-auto-proton", true).await;
-    let log = install_scout_lines(&h, &[scout_done(400)]);
     let m = h.started().await;
-    let rows = autoswap_rows(&h).await;
-    assert_eq!(rows.iter().map(|r| &r["tunnelId"]).collect::<Vec<_>>(), [SWAP_ID]);
-    assert_eq!(switch(&h, PROTON_ID, false).await.0, 400);
-
-    let (mut events, mut reads) = (h.hits("POST", "/events"), h.hits("GET", "/tunnels"));
-    goes_down(&h, PROTON_ID);
-    settled(&h, &mut reads, 1).await;
-    assert_eq!((searches(&mut events), log.exists()), (0, false));
-
     let (s, v) = h.post("/api/m/freevpn/config", &json!({"excludeColos": ["KJA"]})).await;
     assert_eq!(s, 200, "{v}");
     assert_eq!(count(&h, "PUT", &format!("/tunnels/{SWAP_ID}")), 1);

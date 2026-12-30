@@ -53,7 +53,7 @@ pub(super) async fn config_post(
 }
 
 fn no_autoswap() -> FreeVpnError {
-    FreeVpnError::InvalidInput("автоподмена есть только у туннелей WARP, созданных здесь".to_owned())
+    FreeVpnError::InvalidInput("автоподмена есть только у туннелей WARP и ProtonVPN, созданных здесь".to_owned())
 }
 
 /// Включает и выключает автоподмену у своего туннеля WARP.

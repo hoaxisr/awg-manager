@@ -70,6 +70,7 @@ mod autoswap_rekey_fate;
 mod autoswap_rekey_restart;
 mod autoswap_rekey_user;
 mod autoswap_order;
+mod autoswap_proton;
 use autoswap_rekey::{Fates, NEW, OLD_KEY, deaf_module, fates, ids, key_puts, nudged, old_account, reg_calls, registrar, search_after_sparse};
 use autoswap_runs::logged;
 use retire_recovery::delete_recorder;

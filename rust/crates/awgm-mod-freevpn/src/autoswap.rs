@@ -1,10 +1,10 @@
-//! Автоподмена сервера WARP: когда искать новый и каким поиском (B66).
+//! Автоподмена сервера своих туннелей: когда нужен новый и каким поиском (B66, B82).
 
 use std::collections::{BTreeMap, VecDeque};
 
 use awgm_proto::check::{CheckCause, CheckState};
 use awgm_proto::log;
-use awgm_proto::tunnel::{Tunnel, TunnelState};
+use awgm_proto::tunnel::{Tunnel, TunnelState, WanRef};
 use serde::Serialize;
 use tokio::sync::{mpsc, oneshot};
 
@@ -15,8 +15,10 @@ use crate::runtime::SnapshotDir;
 use crate::scanner_exec::unix_now;
 
 mod book;
+mod limit;
 mod rekey;
 pub use book::{Book, Ended, Search};
+pub(crate) use limit::TRIES_MAX;
 pub(crate) use rekey::has_link;
 #[cfg(test)]
 use book::{BAD_SWAPS_MAX, SPARSE_EVERY};
@@ -53,7 +55,7 @@ pub(crate) struct LastAttempt {
 pub(crate) struct Auto {
     pub book: Book,
     pub last: BTreeMap<String, LastAttempt>,
-    /// Свои туннели WARP и адреса их серверов — по последнему сведению с ядром.
+    /// Свои туннели WARP и ProtonVPN и адреса их серверов — по последнему сведению с ядром.
     pub own: BTreeMap<String, String>,
     /// Списки городов, которые ядро не приняло; `true` — отвергло, а не промолчало: повторять незачем.
     pub refused: BTreeMap<String, (Vec<String>, bool)>,
@@ -70,6 +72,8 @@ pub(crate) struct AutoRun {
     pub cause: Option<CheckCause>,
     /// Город, куда сервер переехал, — при `SkippedPlace`.
     pub moved_to: Option<String>,
+    /// Туннель ProtonVPN: серверы — из списка учётной записи.
+    pub proton: bool,
 }
 
 /// Итог операции автоподмены.
@@ -100,10 +104,16 @@ impl AutoEnd {
 
 /// Нужна ли туннелю автоподмена: он включён, она не выключена, и туннель лежит. `down` с удачной
 /// последней пробой — первая удача из двух: сервер отвечает, менять его незачем. Дальше первой записи
-/// (`placed`) проверка говорит уже о новом сервере, и её состояние не спрашивается.
-pub(crate) fn wanted(d: &ModuleData, t: &Tunnel, placed: bool) -> bool {
-    let down = t.check.state == CheckState::Down && t.check.last.as_ref().is_none_or(|l| !l.ok);
-    t.enabled && !d.autoswap_off.contains(&t.id.to_string()) && (placed || down)
+/// (`placed`) проверка говорит уже о новом сервере, и её состояние не спрашивается. Дело в дороге — не нужна
+/// никогда; у ProtonVPN — и когда сервер отвечает, а не нравится проверке, которую выбрал человек.
+pub(crate) fn wanted(d: &ModuleData, s: &SnapshotDir, t: &Tunnel, placed: bool) -> bool {
+    let last = t.check.last.as_ref();
+    let down = t.check.state == CheckState::Down
+        && last.is_none_or(|l| !l.ok && !(has_link(l.cause) && s.is_proton(&t.id)));
+    t.enabled
+        && !d.autoswap_off.contains(&t.id.to_string())
+        && limit::path_ok(s, t, placed)
+        && (placed || down)
 }
 
 /// Подменяет серверы по одному туннелю; кончается вместе с `Auto::tx`.
@@ -116,9 +126,12 @@ pub(crate) async fn run_worker(st: St, mut rx: mpsc::UnboundedReceiver<Signal>) 
                 break;
             };
             // Пока туннель ждал очереди, его проверка могла встать на паузу: упал WAN, сменили сервер.
-            let now = seen.iter().flat_map(|s| s.own_warp()).find(|t| t.id.to_string() == id);
-            if let Some(now) = now.filter(|t| wanted(&st.data(), t, false)) {
-                swap(&st, &mut rx, &id, search, tried, now).await;
+            let now = seen.as_ref().and_then(|s| {
+                let t = s.own_auto().find(|t| t.id.to_string() == id)?;
+                wanted(&st.data(), s, t, false).then(|| (t, s.is_proton(&t.id)))
+            });
+            if let Some((now, proton)) = now {
+                swap(&st, &mut rx, &id, search, tried, now, proton).await;
             } else {
                 st.auto().book.ended(&id, Ended::Cancelled);
                 st.publish("autoswap").await;
@@ -158,9 +171,11 @@ async fn look(st: &St, sig: &Signal) -> Option<SnapshotDir> {
         let mut auto = st.auto();
         auto.unread = false;
         let before = auto.book.clone();
-        let own: Vec<&Tunnel> = snapshot.own_warp().collect();
+        let own: Vec<&Tunnel> = snapshot.own_auto().collect();
         let alive = |id: &str| own.iter().any(|t| t.id.to_string() == id);
         auto.book.retain(alive);
+        let limited = own.iter().filter(|t| snapshot.is_proton(&t.id));
+        auto.book.limit(limited.map(|t| (t.id.to_string(), t.public_key.clone().unwrap_or_default())).collect());
         auto.last.retain(|id, _| alive(id));
         for t in own {
             let id = t.id.to_string();
@@ -175,6 +190,9 @@ async fn look(st: &St, sig: &Signal) -> Option<SnapshotDir> {
                 // Сервер сменил пользователь: прежний обрыв о новом ничего не говорит.
                 auto.book.forget(&id);
                 auto.last.remove(&id);
+            }
+            if state == CheckState::Paused && idle {
+                auto.book.path_was_down(&id);
             }
             let awaits = data.awaits_verdict_of(&id, server);
             let off = !t.enabled || data.autoswap_off.contains(&id) || state == CheckState::Off;
@@ -256,13 +274,14 @@ async fn swap(
     search: Search,
     tried: Vec<String>,
     now: &Tunnel,
+    proton: bool,
 ) {
     let last = now.check.last.as_ref();
     let cause = last.and_then(|l| l.cause);
     let moved_to = last
         .filter(|l| l.cause == Some(CheckCause::SkippedPlace) && !l.colo.is_empty())
         .map(|l| l.colo.clone());
-    let run = AutoRun { search, tried, cause, moved_to };
+    let run = AutoRun { search, tried, cause, moved_to, proton };
     let end = match st.scanner.start_auto_swap(st.clone(), id, run, unix_now()).await {
         Ok(done) => watch_over(st, rx, id, done).await,
         Err(e) => {
@@ -317,8 +336,8 @@ async fn watch_over(
                 };
                 let still = active
                     && snapshot
-                        .own_warp()
-                        .any(|t| t.id.to_string() == id && wanted(&data, t, placed));
+                        .own_auto()
+                        .any(|t| t.id.to_string() == id && wanted(&data, &snapshot, t, placed));
                 if !still {
                     st.scanner.stop_auto().await;
                 }

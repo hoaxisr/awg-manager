@@ -45,6 +45,7 @@ mod account;
 mod move_keys;
 mod address;
 mod apply;
+mod next;
 mod path;
 mod worker;
 mod clock;
@@ -60,6 +61,7 @@ pub(crate) use session::refresh_proton;
 pub(crate) use account::{connect_or_rotate, delete_proton, import_proton};
 pub(crate) use move_keys::move_proton_tunnels;
 pub(crate) use apply::{proton_create, proton_swap};
+pub(crate) use next::{next_servers, server_for_auto};
 pub(crate) use worker::{is_proton_retry_iface, is_proton_retry_tunnel, run_proton_worker};
 pub use clock::{arm_realtime_timerfd, wait_realtime_timespec, watch_clock_set_target};
 

@@ -203,7 +203,7 @@ async fn converge(st: &St) -> Result<(bool, Arc<SnapshotDir>), FreeVpnError> {
     let snapshot = st.snapshot(&data).await?;
     let alive: BTreeSet<String> = snapshot.tunnels().iter().map(|t| t.id.clone()).collect();
     let core_owned = snapshot.owned_by_core_ids();
-    st.auto().own = snapshot.own_warp().map(|t| (t.id.to_string(), t.peer.endpoint.clone())).collect();
+    st.auto().own = snapshot.own_auto().map(|t| (t.id.to_string(), t.peer.endpoint.clone())).collect();
     let snapshot = Arc::new(snapshot);
 
     let skip_pending_create = st.scanner.is_create_in_flight();

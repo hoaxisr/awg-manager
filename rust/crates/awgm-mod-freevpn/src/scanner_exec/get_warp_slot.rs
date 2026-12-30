@@ -104,11 +104,13 @@ impl ScannerRuntime {
         auto: Option<AutoTask>,
     ) -> Result<GetWarpStatus, FreeVpnError> {
         let explicit_api_route = validate_get_warp_request(&req)?;
-        let Some(binary) = self.binary_path() else {
+        // Туннелю ProtonVPN поиск не нужен: серверы дал Proton.
+        let binary = self.binary_path();
+        if binary.is_none() && !auto.as_ref().is_some_and(|a| a.run.proton) {
             return Err(FreeVpnError::ScannerUnavailable(
                 ERR_SCANNER_UNAVAILABLE.to_owned(),
             ));
-        };
+        }
 
         // Короткий `op_lock` для взаимоисключения с `account/*` и `/apply` (без удержания поверх сети).
         let (initial_status, started_tx) = {

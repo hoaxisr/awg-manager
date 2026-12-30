@@ -33,7 +33,7 @@ pub(super) async fn await_connection(
                 Seen::Connected => return Ok(Connection::Up),
                 Seen::Taken => {
                     log::warn(format_args!(
-                        "туннель {} изменён или выключен во время «Получить WARP»: операция закончена",
+                        "туннель {} изменён или выключен, пока ему меняли сервер: операция закончена",
                         written.tunnel_id
                     ));
                     return Ok(Connection::Cancelled);
@@ -360,7 +360,7 @@ pub(super) async fn write_tunnel_stage(
             Err(err) => {
                 let msg = scrubber.redact(&err.to_string());
                 log::warn(format_args!(
-                    "операция «Получить WARP» отменена на этапе {stage:?}, запись туннеля кончилась ошибкой: {msg}"
+                    "операция отменена на этапе {stage:?}, запись туннеля кончилась ошибкой: {msg}"
                 ));
                 if !matches!(err, FreeVpnError::OutcomeUnknown(_)) {
                     return;

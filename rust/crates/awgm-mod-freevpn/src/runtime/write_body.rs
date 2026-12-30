@@ -269,6 +269,11 @@ pub fn build_proton_edit_body(
 pub fn build_return_body(now: &Tunnel, before: &Tunnel, own_mask: bool) -> EditSwapBody {
     let colos = before.check.settings.exclude_colos.clone();
     let mut body = build_swap_body(now, &before.peer.endpoint, None, &SwapOptions::default(), colos, None);
+    // Ключ сервера — часть его адреса: у серверов ProtonVPN они разные. Туннелю дали новый ключ — его сервер
+    // принимает и под прежним.
+    if now.public_key == before.public_key {
+        body.peer.public_key.clone_from(&before.peer.public_key);
+    }
     let awg = &before.interface.awg;
     body.interface = (own_mask && now.interface.awg != *awg).then(|| EditInterface::with_awg(now, awg.clone()));
     body

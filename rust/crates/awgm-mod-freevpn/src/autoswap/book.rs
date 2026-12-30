@@ -59,13 +59,13 @@ pub enum Ended {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(super) struct Episode {
     /// Пустых поисков.
-    empty: u32,
+    pub(super) empty: u32,
     /// Поставленных серверов, которые не заработали.
     bad_swaps: u32,
     /// Серий с последнего поиска — для редкого.
     skipped: u32,
     /// Последний из `servers` поставлен автоподменой, итога ещё нет.
-    awaiting: bool,
+    pub(super) awaiting: bool,
     /// Сервер, о котором обрыв, и те, что операция ставит вместо него. Другого адреса у туннеля быть не
     /// может: его вписал человек.
     pub(super) servers: Vec<String>,
@@ -125,10 +125,12 @@ pub struct Book {
     pub(super) episodes: BTreeMap<String, Episode>,
     queue: VecDeque<String>,
     active: Option<Active>,
+    /// Туннели с пределом попыток и их ключи ([`Book::limit`]).
+    pub(super) limited: BTreeMap<String, String>,
 }
 
 impl Book {
-    fn is_busy(&self, id: &str) -> bool {
+    pub(super) fn is_busy(&self, id: &str) -> bool {
         self.is_active(id) || self.is_queued(id)
     }
 
@@ -207,13 +209,15 @@ impl Book {
         if self.is_busy(id) {
             return None;
         }
+        let limited = self.limited.contains_key(id);
         let ep = self.episodes.entry(id.to_owned()).or_insert_with(|| Episode::at(server));
         let verdict = std::mem::take(&mut ep.awaiting).then_some(Verdict::NotWorking);
         if verdict.is_some() {
             ep.bad_swaps += 1;
         }
         ep.skipped = (ep.skipped + 1).min(SPARSE_EVERY);
-        if !ep.sparse(ep.bad_swaps) || ep.skipped == SPARSE_EVERY {
+        let due = if limited { !ep.is_spent() } else { !ep.sparse(ep.bad_swaps) || ep.skipped == SPARSE_EVERY };
+        if due {
             self.queue.push_back(id.to_owned());
         }
         verdict
@@ -320,9 +324,9 @@ impl Book {
     }
 
     /// Через сколько серий провалов начнётся следующий поиск; `None` — обрыва нет, поиск уже идёт или
-    /// ждёт очереди либо искать нечем (`key_turn`).
+    /// ждёт очереди либо искать нечем (`key_turn`, `is_spent`).
     pub fn next_in(&self, id: &str) -> Option<u32> {
-        if self.is_busy(id) {
+        if self.is_busy(id) || self.is_spent(id) {
             return None;
         }
         let ep = self.episodes.get(id).filter(|ep| !ep.halted)?;
