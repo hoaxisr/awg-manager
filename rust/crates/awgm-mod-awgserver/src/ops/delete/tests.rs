@@ -1,5 +1,6 @@
 //! Удаление через ручку модуля.
 
+use awgm_devkit::soon;
 use awgm_proto::core::Core;
 use awgm_proto::exit;
 use awgm_proto::log::take_lines;
@@ -209,7 +210,7 @@ async fn delete_b4_finishes_without_its_client() {
     let mut client = tokio::net::UnixStream::connect(h.rig.sock()).await.unwrap();
     let head = format!("DELETE {FIRST} HTTP/1.1\r\nhost: localhost\r\n{}: {}\r\n\r\n", awgm_proto::HEADER_CORE_VERSION, awgm_proto::VERSION);
     client.write_all(head.as_bytes()).await.unwrap();
-    unbinding.recv().await.unwrap();
+    soon(unbinding.recv()).await.unwrap();
     drop(client);
     assert_eq!(m.stop().await, exit::OK);
     assert_eq!(h.file(), only_second());

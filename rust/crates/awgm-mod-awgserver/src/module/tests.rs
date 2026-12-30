@@ -4,6 +4,7 @@ use super::*;
 use crate::fixtures::{ours, owned, second, server};
 use crate::testrig::Keenetic;
 use awgm_devkit::rig::Rig;
+use awgm_devkit::soon;
 use awgm_devkit::wired::{foreign_core, manifest, refuses_bad_data, wired};
 use awgm_proto::manifest::Capability;
 use serde_json::{Value, json};
@@ -79,20 +80,20 @@ async fn awgserver_b27_orphans_wait_for_the_router() {
     let mut told = h.rig.hits("POST", "/events");
     let changed = |id: &str| CoreEvent::IfaceChanged { id: id.into(), hook: awgm_proto::events::HookName::IfLayerChanged };
     h.rig.fake.emit(changed("PPPoE0"));
-    assert_eq!(told.recv().await.unwrap().body["reason"], "router");
+    assert_eq!(soon(told.recv()).await.unwrap().body["reason"], "router");
     assert_eq!(h.writes().last().unwrap(), ORPHAN_GONE);
 
     h.stand().ifaces.push(orphan());
     let (before, lists) = (h.writes().len(), h.rig.count("GET /ndms/interfaces"));
     h.rig.fake.emit(changed("Wireguard2"));
-    assert_eq!(told.recv().await.unwrap().body["reason"], "iface");
+    assert_eq!(soon(told.recv()).await.unwrap().body["reason"], "iface");
     h.idle().await;
     assert_eq!((h.writes().len(), h.rig.count("GET /ndms/interfaces")), (before, lists));
 
     let mut gone = h.rig.hits("DELETE", "/ndms/interfaces/Wireguard3");
     h.rig.fake.drop_events();
-    gone.recv().await.unwrap();
-    assert_eq!(told.recv().await.unwrap().body["reason"], "connected");
+    soon(gone.recv()).await.unwrap();
+    assert_eq!(soon(told.recv()).await.unwrap().body["reason"], "connected");
     assert_eq!(m.stop().await, awgm_proto::exit::OK);
 }
 
@@ -119,9 +120,9 @@ async fn awgserver_b25_tells_the_panel_about_its_interfaces() {
     for id in ["Wireguard9", "Wireguard2"] {
         h.rig.fake.emit(CoreEvent::IfaceChanged { id: id.into(), hook: awgm_proto::events::HookName::IfLayerChanged });
     }
-    assert_eq!(told.recv().await.unwrap().body, json!({"resource": "awgserver.servers", "reason": "iface"}));
+    assert_eq!(soon(told.recv()).await.unwrap().body, json!({"resource": "awgserver.servers", "reason": "iface"}));
     h.rig.fake.drop_events();
-    assert_eq!(told.recv().await.unwrap().body["reason"], "connected");
+    assert_eq!(soon(told.recv()).await.unwrap().body["reason"], "connected");
     assert_eq!(m.stop().await, awgm_proto::exit::OK);
 }
 
