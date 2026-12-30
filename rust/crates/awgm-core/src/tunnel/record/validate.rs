@@ -80,7 +80,7 @@ pub(super) fn check(t: &Tunnel) -> Result<(), RecordError> {
     if !c.exclude_colos.iter().all(|k| is_colo(k)) {
         return bad("check.excludeColos: код города [A-Z0-9]{1,7}");
     }
-    Ok(())
+    relay::check(t)
 }
 
 /// Родитель `t` существует, не сам туннель, цепочка родителей — записанных и действующих — не

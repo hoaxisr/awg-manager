@@ -160,9 +160,9 @@ pub(super) fn v6_via_tunnel(t: &Tunnel, ep: SocketAddr) -> bool {
     ep.is_ipv6() && t.backend() == Backend::NativeWg && matches!(t.wan(), WanRef::Tunnel(_))
 }
 
-/// Адрес сервера записи `t` — до любой команды.
+/// Адрес, на который ставится пир записи `t`, — до любой команды.
 pub(super) async fn server(w: &World, t: &Tunnel) -> Result<SocketAddr, Reason> {
-    let ep = route::resolve_endpoint(&*w.dns, &t.peer().endpoint).await.map_err(Reason::Dns)?;
+    let ep = route::resolve_endpoint(&*w.dns, &t.peer_endpoint()).await.map_err(Reason::Dns)?;
     if v6_via_tunnel(t, ep) { Err(Reason::Unsupported(record::V6_VIA_TUNNEL.into())) } else { Ok(ep) }
 }
 

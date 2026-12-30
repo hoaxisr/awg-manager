@@ -55,6 +55,7 @@ mod reapply;
 mod swap;
 mod parent;
 mod orphan;
+mod relay;
 
 use orphan::listed;
 
@@ -225,6 +226,8 @@ pub(in crate::tunnel) fn spawn(
         applied: None,
         fallen: BTreeSet::new(),
         bound: None,
+        nudge: false,
+        resolved: None,
     };
     let abort = tokio::spawn(task.run(rx)).abort_handle();
     TaskHandle { events, load, mem, abort }
@@ -274,6 +277,10 @@ struct Task {
     /// К какому интерфейсу NDMS привязан пир nativewg, удачной последней привязкой; старт ядра верит роутеру.
     /// `None` — неизвестно либо привязку стёр снос. Остановка не меняет: погашенного включат и в веб-морде.
     bound: Option<String>,
+    /// Туннель через реле: выход сменился, а пир был на связи — пропадёт она, повторить ему адрес и привязку (B35).
+    nudge: bool,
+    /// Имя сервера за реле и его адрес, до которого маршрут не встал: в записи его нет, а DNS может лежать.
+    resolved: Option<(String, IpAddr)>,
     /// Старт ядра застал запись поднятой, а пира в устройстве не видно: его смотрит хук (`bare`), пока
     /// намерение — этой ревизии.
     unseen: Option<u64>,
@@ -303,7 +310,7 @@ impl Drop for Prober {
     }
 }
 
-/// Куда ведёт маршрут до endpoint: WAN (у kernel — его устройство и адрес) или родитель.
+/// Куда ведёт маршрут до endpoint: WAN (где маршрут ставим мы — его устройство и адрес) или родитель.
 struct Target {
     wan_id: Option<String>,
     dev: Option<(String, Option<IpAddr>)>,
@@ -356,6 +363,7 @@ mod tests {
     mod check;
     mod restart;
     mod threshold;
+    mod relay;
 
     use harness::*;
     use super::*;

@@ -122,7 +122,12 @@ pub async fn observe_on(w: &World, t: &Tunnel, mem: &Mem, map: Option<&BTreeMap<
     };
     // Ждущая правка видна и у выключенного: следующее включение начнётся с неё.
     let stale = t.stale() || t.working_peer().is_some();
-    Observed { state, active_wan: active_wan(t, mem), endpoint: mem.endpoint, handshake, up_since, rx, tx, stale }
+    // У пира через реле — адрес реле: о сервере говорит только маршрут (B38).
+    let (active_wan, endpoint) = match t.relay_port() {
+        Some(_) => (t.endpoint_route().and_then(|r| r.wan.clone()), t.relayed_server()),
+        None => (active_wan(t, mem), mem.endpoint),
+    };
+    Observed { state, active_wan, endpoint, handshake, up_since, rx, tx, stale }
 }
 
 /// Туннель через лежащего родителя (B18). У nativewg памяти задачи об этом нет: пира из устройства сняла прошивка

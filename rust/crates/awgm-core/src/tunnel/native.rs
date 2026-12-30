@@ -9,7 +9,7 @@ use std::net::{IpAddr, SocketAddr};
 use serde_json::Value;
 
 use super::conf;
-use super::kernel::{self, Op, Started, confirm, drop_dns, drop_iface, failed, may_apply, remove_labelled, tunnel};
+use super::kernel::{self, Op, Started, WanDev, confirm, drop_dns, drop_iface, failed, may_apply, remove_labelled, tunnel};
 use super::link::{self, Link};
 use super::own::{self, Claim, OwnedIface, Psk};
 use super::peer::{self, allowed_ips, ndms_net, via_of, wg_endpoint};
@@ -23,8 +23,10 @@ use crate::ndms::write::{WriteError, tolerate_none};
 use awgm_net::wgnl::Family;
 
 mod edit;
+mod relay;
 
 pub use edit::reapply;
+pub use relay::{reroute, server_ip};
 use edit::Pass;
 use edit::edit_steps;
 use edit::retarget_steps;
@@ -43,10 +45,10 @@ pub async fn ensure_record(w: &World, id: &TunnelId, applied: &mut Option<Tunnel
 
 /// Старт. `via` — id WAN или записи родителя (`via_of`); `None` — через любой (`connect: true`). `applied` — как у
 /// `ensure_record`: у лежащей записи старт пира с прежним ключом не снимает, и помнить новую нельзя —
-/// его снимет правка.
-pub async fn start(w: &World, id: &TunnelId, via: Option<&str>, applied: &mut Option<Tunnel>) -> Report<Started> {
+/// его снимет правка. `wan` — выход маршрута до сервера за реле; без реле — `None`.
+pub async fn start(w: &World, id: &TunnelId, via: Option<&str>, wan: Option<WanDev<'_>>, applied: &mut Option<Tunnel>) -> Report<Started> {
     let mut op = Op::new(w, id);
-    let r = start_steps(&mut op, via, applied).await;
+    let r = start_steps(&mut op, via, wan, applied).await;
     op.report(r)
 }
 
@@ -73,6 +75,7 @@ pub async fn forget_link(w: &World, id: &TunnelId, ndms: &str) -> Report<()> {
             return Ok(());
         }
         drop_dns(&op, None).await?;
+        kernel::release_route(&op).await?;
         op.save(|d, id| record::set_link(d, id, None)).await
     }
     .await;
@@ -82,7 +85,10 @@ pub async fn forget_link(w: &World, id: &TunnelId, ndms: &str) -> Report<()> {
 /// Снос записи. Отчёт — и при отказе: упавший снос уже мог послать `down`.
 pub async fn remove(w: &World, id: &TunnelId) -> Report<()> {
     let mut op = Op::new(w, id);
-    let r = remove_steps(&mut op).await;
+    let r = match remove_steps(&mut op).await {
+        Ok(()) => kernel::release_route(&op).await,
+        e => e,
+    };
     op.report(r)
 }
 
@@ -195,7 +201,7 @@ async fn ensure_steps(op: &mut Op<'_>, ep: Option<SocketAddr>, resume: bool, app
     let via = via_of(&snap, t)?;
     let ep = match ep {
         Some(ep) => Some(ep),
-        None => route::resolve_endpoint(&*w.dns, &t.peer().endpoint).await.ok(),
+        None => route::resolve_endpoint(&*w.dns, &t.peer_endpoint()).await.ok(),
     };
     // Имя хоста в NDMS не идёт (B12): не разрешилось или IPv6 — заглушка, адрес ставит старт.
     let ep = ep.filter(SocketAddr::is_ipv4).unwrap_or_else(peer::placeholder);
@@ -283,12 +289,13 @@ async fn discard(op: &Op<'_>, name: &str) {
     }
 }
 
-async fn start_steps(op: &mut Op<'_>, via: Option<&str>, applied: &mut Option<Tunnel>) -> Result<Started, Reason> {
+async fn start_steps(op: &mut Op<'_>, via: Option<&str>, wan: Option<WanDev<'_>>, applied: &mut Option<Tunnel>) -> Result<Started, Reason> {
     let w = op.w;
     let snap = w.store.get();
     let t = tunnel(&snap, op.id)?;
     // Адрес — до любой команды: отказ `Dns` не создаёт запись.
     let ep = peer::server(w, t).await?;
+    let relayed = if t.relay_port().is_some() { Some(relay::server_ip(w, t, t.endpoint_route().map(|r| r.ip)).await?) } else { None };
     // Намерение снято, пока ждали резолв, — не создавать запись под отменённый старт.
     if record::enabled_proof(&w.store.get(), op.id).is_none() {
         return Ok(Started::Withdrawn);
@@ -303,6 +310,10 @@ async fn start_steps(op: &mut Op<'_>, via: Option<&str>, applied: &mut Option<Tu
         op.save(|d, id| record::set_link(d, id, None)).await?;
         return Err(Reason::RemovedExternally);
     };
+    // До `up`: пакеты реле ушли бы в туннель, ставший основным подключением (B32). Старт отменён — снимет «Стоп».
+    if let Some(ip) = relayed {
+        kernel::through_wan(op, ip, wan, l.kernel()).await?;
+    }
     // Пир ставится заново, как при смене сервера: иначе первое рукопожатие ушло бы на `0.0.0.0`
     // (R062, `peer`). Прежним порядком — поднятая не нами (сеанс живой) и IPv6 (сети и keepalive пишут
     // ядру заглушку, и рукопожатие ушло бы на неё).
@@ -362,16 +373,20 @@ fn addresses(own: &OwnedIface, t: &Tunnel) -> Vec<Value> {
 async fn stop_steps(op: &mut Op<'_>, listed: Option<&BTreeMap<String, Iface>>) -> Result<(), Reason> {
     let snap = op.w.store.get();
     // Записи нет — серверы имён ушли вместе с ней; набор — забыть.
-    let Some(l) = tunnel(&snap, op.id)?.link() else { return drop_dns(op, None).await };
+    let Some(l) = tunnel(&snap, op.id)?.link() else {
+        drop_dns(op, None).await?;
+        return kernel::release_route(op).await;
+    };
     let own = match listed {
         Some(map) => map.get(l.ndms()).cloned().map(|i| prove(op, i, l)).transpose()?,
         None => claim(op, l).await?,
     };
     match own {
-        Some(own) => teardown(op, &own, listed.is_some(), true).await,
+        Some(own) => teardown(op, &own, listed.is_some(), true).await?,
         // Записи нет — её серверы имён ушли вместе с ней.
-        None => drop_dns(op, None).await,
+        None => drop_dns(op, None).await?,
     }
+    kernel::release_route(op).await
 }
 
 /// Поднятой (в том числе не нами, ревью N6) — `down`, параметр `down` — и не поднятой; отказ возвращается (F1020).
@@ -380,7 +395,9 @@ async fn stop_steps(op: &mut Op<'_>, listed: Option<&BTreeMap<String, Iface>>) -
 async fn teardown(op: &mut Op<'_>, own: &OwnedIface, down: bool, last: bool) -> Result<(), Reason> {
     if down || own.iface().conf == "running" {
         // `down` — последняя команда, если снимать нечего (`Sent::lost`, ревью I1).
-        let last = last && tunnel(&op.w.store.get(), op.id)?.dns_set().is_empty();
+        let snap = op.w.store.get();
+        let t = tunnel(&snap, op.id)?;
+        let last = last && t.dns_set().is_empty() && t.endpoint_route().is_none();
         if let Err(e) = op.updown(&own.down(), false).await {
             op.lost = last && op.updown == Some(false);
             return Err(e);
@@ -411,6 +428,7 @@ async fn remove_steps(op: &mut Op<'_>) -> Result<(), Reason> {
 #[cfg(test)]
 mod tests {
     mod peer;
+    mod relay;
 
     mod harness;
     mod start;
@@ -426,7 +444,7 @@ mod tests {
     use crate::ndms::firmware::Release;
     use crate::ndms::hooks::SPOOL_FILE;
     use crate::ndms::save::{SAVE_FALLBACK, SAVE_MAX_WAIT, SAVE_WINDOW};
-    use crate::sys::exec::{Recorder, Reply as Run, WG};
+    use crate::sys::exec::{IP, Recorder, Reply as Run, WG};
     use awgm_net::wgnl::{FakeWg, PeerStat};
     use crate::testutil::{FakeNdms, Reply, TmpDir};
     use crate::tunnel::link::Link;
