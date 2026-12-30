@@ -3,7 +3,6 @@
 use serde_json::{Value, json};
 
 use crate::fixtures::{SHOW_IP_POLICY, SHOW_IP_ROUTE, iface, ours, owned, server};
-use crate::module::run;
 use crate::testrig::Keenetic;
 
 const OPTIONS: &str = "/api/m/awgserver/options";
@@ -27,7 +26,7 @@ async fn options_b13_for_the_second_server() {
     policies["Policy7"] = json!({"description": ""});
     let statics = json!([{"network": "10.20.0.0", "mask": "255.255.255.0", "interface": "Wireguard9"}]);
     h.stand().rci.extend([("show/ip/route", json(SHOW_IP_ROUTE)), ("show/ip/policy", policies), ("ip/route", statics)]);
-    let m = h.rig.started(run).await;
+    let m = h.started().await;
     let before = h.rig.requests().len();
     let want = json!({
         "subnet": "10.30.0.0/24", "port": 51821, "segments": [{"id": "Bridge0", "name": "Home", "subnet": "192.168.0.0/24"}],

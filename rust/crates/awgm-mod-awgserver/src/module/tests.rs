@@ -26,7 +26,7 @@ async fn awgserver_is_wired() {
 #[tokio::test]
 async fn awgserver_refuses_a_foreign_core() {
     let h = Keenetic::new("version", vec![ours("Wireguard2", "Дом", "s-0a1b2c3d", "10.8.0.1")]).await;
-    let h = h.with(json!([server()]), json!({"s-0a1b2c3d": owned("Wireguard2", "nwg3")}));
+    let h = h.with(json!([server()]), first());
     let new = json!({"name": "Дача", "mode": "2.0", "address": "10.10.0.1", "prefix": 24, "port": 51821}).to_string();
     let writes = [
         ("POST", api::SERVERS_PATH, new.as_str()),
@@ -34,43 +34,78 @@ async fn awgserver_refuses_a_foreign_core() {
         ("POST", "/api/m/awgserver/servers/s-0a1b2c3d/start", ""),
         ("POST", "/api/m/awgserver/servers/s-0a1b2c3d/stop", ""),
     ];
-    foreign_core(&h.rig, h.rig.started(run).await, api::SERVERS_PATH, &writes).await;
+    foreign_core(&h.rig, h.started().await, api::SERVERS_PATH, &writes).await;
 }
 
-// B27, L1: сирота снята вместе с привязками до `ready`; сервер с записью и чужой интерфейс не тронуты.
-// Мутации: `sweep` после `ready`; сиротой считается любой наш интерфейс; привязки сироты не снимаются: красный.
+fn first() -> Value {
+    json!({"s-0a1b2c3d": owned("Wireguard2", "nwg3")})
+}
+
+fn orphan() -> awgm_proto::ndms::IfaceOut {
+    ours("Wireguard3", "Старый", "s-00000009", "10.7.0.1")
+}
+
+const ORPHAN_GONE: &str = "DELETE /ndms/interfaces/Wireguard3";
+
+// B27, L1: сирота снята вместе с привязками; сервер с записью и чужой интерфейс не тронуты; роутер читается
+// после `ready`. Мутации: уборка до `ready`; сиротой считается любой наш интерфейс; привязки сироты не снимаются:
+// красный.
 #[tokio::test]
-async fn awgserver_b27_removes_orphans_before_ready() {
-    let ifaces = vec![
-        ours("Wireguard2", "Дом", "s-0a1b2c3d", "10.8.0.1"),
-        ours("Wireguard3", "Старый", "s-00000009", "10.7.0.1"),
-        crate::fixtures::iface("Wireguard4", "Wireguard", "VPN", "10.6.0.1", "255.255.255.0"),
-    ];
-    let h = Keenetic::new("orphan", ifaces).await.with(json!([server()]), json!({"s-0a1b2c3d": owned("Wireguard2", "nwg3")}));
-    let m = h.rig.started(run).await;
+async fn awgserver_b27_removes_orphans_after_ready() {
+    let foreign = crate::fixtures::iface("Wireguard4", "Wireguard", "VPN", "10.6.0.1", "255.255.255.0");
+    let h = Keenetic::new("orphan", vec![ours("Wireguard2", "Дом", "s-0a1b2c3d", "10.8.0.1"), orphan(), foreign]).await;
+    let h = h.with(json!([server()]), first());
+    let m = h.started().await;
     let writes = h.writes();
-    assert!(writes.len() == 2 && writes[0].contains("Wireguard3") && writes[1] == "DELETE /ndms/interfaces/Wireguard3", "{writes:?}");
+    assert!(writes.len() == 2 && writes[0].contains("Wireguard3") && writes[1] == ORPHAN_GONE, "{writes:?}");
+    assert!(h.lists_are_fresh());
     let requests = h.rig.requests();
     let at = |r: &str| requests.iter().position(|q| q == r).unwrap();
-    assert!(at("DELETE /ndms/interfaces/Wireguard3") < at("POST /ready"), "{requests:?}");
+    assert!(at("POST /ready") < at("GET /ndms/interfaces"), "{requests:?}");
     assert_eq!(m.stop().await, awgm_proto::exit::OK);
 }
 
-// B3, L7: сервера из файла на роутере нет — старт его не создаёт. Отказ снять сироту или прочитать список
-// старту не мешает. Мутации: сервер создаётся; отказ чтения — выход модуля: красный.
+// B27: список не прочитан — уборка повторяется по событию ядра, и панель узнаёт, что роутер ожил; прочитан —
+// событие об интерфейсе её не повторяет, а новое подключение повторяет. Мутации: неудача не запомнена; будит
+// только свой интерфейс; панели не сказано; уборка на каждое событие; `connected` не ставит уборку: красный.
+#[tokio::test]
+async fn awgserver_b27_orphans_wait_for_the_router() {
+    let h = Keenetic::new("later", vec![orphan()]).await.with(json!([server()]), first());
+    h.stand().refuse = vec![("GET /ndms/interfaces", 503)];
+    let m = h.started().await;
+    assert_eq!(h.writes(), Vec::<String>::new());
+
+    h.stand().refuse.clear();
+    let mut told = h.rig.hits("POST", "/events");
+    let changed = |id: &str| CoreEvent::IfaceChanged { id: id.into(), hook: awgm_proto::events::HookName::IfLayerChanged };
+    h.rig.fake.emit(changed("PPPoE0"));
+    assert_eq!(told.recv().await.unwrap().body["reason"], "router");
+    assert_eq!(h.writes().last().unwrap(), ORPHAN_GONE);
+
+    h.stand().ifaces.push(orphan());
+    let (before, lists) = (h.writes().len(), h.rig.count("GET /ndms/interfaces"));
+    h.rig.fake.emit(changed("Wireguard2"));
+    assert_eq!(told.recv().await.unwrap().body["reason"], "iface");
+    h.idle().await;
+    assert_eq!((h.writes().len(), h.rig.count("GET /ndms/interfaces")), (before, lists));
+
+    let mut gone = h.rig.hits("DELETE", "/ndms/interfaces/Wireguard3");
+    h.rig.fake.drop_events();
+    gone.recv().await.unwrap();
+    assert_eq!(told.recv().await.unwrap().body["reason"], "connected");
+    assert_eq!(m.stop().await, awgm_proto::exit::OK);
+}
+
+// B3, L7: сервера из файла на роутере нет — старт его не создаёт; отказ снять сироту старту не мешает.
+// Мутация: сервер создаётся → красный.
 #[tokio::test]
 async fn awgserver_b3_start_creates_nothing() {
-    let h = Keenetic::new("absent", vec![ours("Wireguard3", "Старый", "s-00000009", "10.7.0.1")]).await;
-    let h = h.with(json!([server()]), json!({"s-0a1b2c3d": owned("Wireguard2", "nwg3")}));
-    h.stand().refuse = Some(("DELETE", 502));
-    let m = h.rig.started(run).await;
+    let h = Keenetic::new("absent", vec![orphan()]).await.with(json!([server()]), first());
+    h.stand().refuse = vec![("DELETE", 502)];
+    let m = h.started().await;
     assert!(h.writes().iter().all(|w| w.contains("Wireguard3")), "{:?}", h.writes());
     let (_, rows) = h.rig.call("GET", api::SERVERS_PATH, "").await;
     assert_eq!(rows[0]["state"], "missing");
-    assert_eq!(m.stop().await, awgm_proto::exit::OK);
-
-    h.stand().refuse = Some(("GET /ndms/interfaces", 503));
-    let m = h.rig.started(run).await;
     assert_eq!(m.stop().await, awgm_proto::exit::OK);
 }
 
@@ -78,8 +113,8 @@ async fn awgserver_b3_start_creates_nothing() {
 // Мутации: любой `iface.changed`; `connected` пропущен: красный.
 #[tokio::test]
 async fn awgserver_b25_tells_the_panel_about_its_interfaces() {
-    let h = Keenetic::new("events", vec![]).await.with(json!([server()]), json!({"s-0a1b2c3d": owned("Wireguard2", "nwg3")}));
-    let m = h.rig.started(run).await;
+    let h = Keenetic::new("events", vec![]).await.with(json!([server()]), first());
+    let m = h.started().await;
     let mut told = h.rig.hits("POST", "/events");
     for id in ["Wireguard9", "Wireguard2"] {
         h.rig.fake.emit(CoreEvent::IfaceChanged { id: id.into(), hook: awgm_proto::events::HookName::IfLayerChanged });
@@ -95,13 +130,13 @@ async fn awgserver_b25_tells_the_panel_about_its_interfaces() {
 #[tokio::test]
 async fn awgserver_b44_lists_servers_without_secrets() {
     let h = Keenetic::new("list", vec![]).await;
-    let m = h.rig.started(run).await;
+    let m = h.started().await;
     assert_eq!(h.rig.call("GET", api::SERVERS_PATH, "").await, (200, json!([])));
     assert_eq!(m.stop().await, awgm_proto::exit::OK);
 
     h.stand().ifaces.push(ours("Wireguard2", "Дом", "s-0a1b2c3d", "10.8.0.1"));
     let h = h.with(json!([server(), second()]), json!({"s-0a1b2c3d": owned("Wireguard2", "nwg3"), "s-00000002": owned("Wireguard3", "nwg4")}));
-    let m = h.rig.started(run).await;
+    let m = h.started().await;
     let rows = json!([
         {"id": "s-0a1b2c3d", "name": "Дом", "port": 51820, "address": "10.8.0.1", "prefix": 24, "peers": 1, "state": "running"},
         {"id": "s-00000002", "name": "Офис", "port": 51821, "address": "10.9.0.1", "prefix": 24, "peers": 1, "state": "missing"},

@@ -4,7 +4,6 @@ use serde_json::json;
 
 use crate::api::SERVERS_PATH;
 use crate::fixtures::{ours, owned, server};
-use crate::module::run;
 use crate::testrig::Keenetic;
 
 const START: &str = "/api/m/awgserver/servers/s-0a1b2c3d/start";
@@ -16,7 +15,7 @@ const STOP: &str = "/api/m/awgserver/servers/s-0a1b2c3d/stop";
 async fn toggle_b25_start_and_stop() {
     let h = Keenetic::new("toggle", vec![ours("Wireguard2", "Дом", "s-0a1b2c3d", "10.8.0.1")]).await;
     let h = h.with(json!([server()]), json!({"s-0a1b2c3d": owned("Wireguard2", "nwg3")}));
-    let m = h.rig.started(run).await;
+    let m = h.started().await;
     let before = awgm_devkit::rig::mtime(&h.rig.data());
     assert_eq!(h.rig.call("POST", START, "").await.0, 204);
     assert!(h.lists_are_fresh());

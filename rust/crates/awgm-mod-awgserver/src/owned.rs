@@ -23,7 +23,7 @@ impl OwnedIface {
 }
 
 /// Сервер, чья метка стоит на интерфейсе.
-fn server_of(iface: &IfaceOut) -> Option<OwnId> {
+pub fn server_of(iface: &IfaceOut) -> Option<OwnId> {
     owner_of(&iface.description).filter(|(module, _)| module.as_str() == NAME).map(|(_, id)| id)
 }
 
@@ -36,6 +36,12 @@ pub fn entry<'a>(list: &'a [IfaceOut], data: &Data, server: &OwnId) -> Option<&'
 /// Доказательство по свежему списку: `None` — интерфейса нет или он не наш, команд о нём быть не может.
 pub fn prove(list: &[IfaceOut], data: &Data, server: &OwnId) -> Option<OwnedIface> {
     entry(list, data, server).map(|i| OwnedIface { id: i.id.clone() })
+}
+
+/// Все интерфейсы с меткой сервера, что бы ни было в записи.
+pub fn labeled(list: &[IfaceOut], server: &OwnId) -> Vec<OwnedIface> {
+    let ours = list.iter().filter(|i| server_of(i).as_ref() == Some(server));
+    ours.map(|i| OwnedIface { id: i.id.clone() }).collect()
 }
 
 /// Интерфейсы с меткой модуля и сервером, которого нет в записях (B27).

@@ -1,16 +1,18 @@
-//! Жизнь модуля (MODULES.md §4). Желаемое состояние на старте — «на роутере нет нашего без записи» (B27):
+//! Жизнь модуля (MODULES.md §4). Желаемое состояние — «на роутере нет нашего без записи» (B27):
 //! серверу из записи модуль ничего не досылает и сам его не создаёт (B3).
 
 use std::convert::Infallible;
 use std::future::Future;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
+use awgm_proto::core::Events;
 use awgm_proto::env::Env;
 use awgm_proto::events::CoreEvent;
-use awgm_proto::invalidate::invalidate;
 use awgm_proto::{log, module, start};
+use tokio::sync::Notify;
 
-use crate::ops::{RESOURCE, St, sweep};
+use crate::ops::St;
 use crate::{api, data};
 
 pub const NAME: &str = "awgserver";
@@ -32,16 +34,61 @@ pub async fn run(get: impl Fn(&str) -> Option<String>, stop: impl Future<Output 
 
 async fn life(st: St) -> Result<Infallible, u8> {
     let mut events = start::connected(&st.core).await?;
-    sweep(&st.core, &st.store.get()).await;
+    // Готовность — до чтения роутера: молчащий держал бы её дольше срока, а серверы работают и без модуля.
     start::ready(&st.core).await?;
+    let due = Due { sweep: AtomicBool::new(true), event: Notify::new() };
+    tokio::select! {
+        ended = follow(&st, &mut events, &due) => ended,
+        never = clean(&st, &due) => match never {},
+    }
+}
+
+/// Уборка сирот (B27): нужна ли она и повод попробовать.
+struct Due {
+    sweep: AtomicBool,
+    event: Notify,
+}
+
+async fn follow(st: &St, events: &mut Events, due: &Due) -> Result<Infallible, u8> {
     loop {
-        let reason = match start::next(&mut events).await? {
+        let event = start::next(events).await?;
+        let reason = match event {
             // Пропущенное за время обрыва не повторяется.
-            CoreEvent::Connected { .. } => "connected",
-            CoreEvent::IfaceChanged { id, .. } if st.store.get().owned.values().any(|o| o.link.ndms == id) => "iface",
+            CoreEvent::Connected { .. } => {
+                due.sweep.store(true, Ordering::Relaxed);
+                due.event.notify_one();
+                "connected"
+            }
+            CoreEvent::IfaceChanged { id, .. } => {
+                // Роутер ожил: непрочитанный список теперь может прочитаться.
+                due.event.notify_one();
+                if !st.store.get().owned.values().any(|o| o.link.ndms == id) {
+                    continue;
+                }
+                "iface"
+            }
             _ => continue,
         };
-        invalidate(&st.core, RESOURCE, reason).await;
+        st.changed(reason).await;
+    }
+}
+
+/// Снимает сирот, как только прочитан список роутера; не прочитан — ждёт события, а не срока.
+async fn clean(st: &St, due: &Due) -> Infallible {
+    let mut unread = false;
+    loop {
+        if due.sweep.swap(false, Ordering::Relaxed) {
+            if st.sweep().await {
+                if std::mem::take(&mut unread) {
+                    // Состояния были неизвестны.
+                    st.changed("router").await;
+                }
+            } else {
+                unread = true;
+                due.sweep.store(true, Ordering::Relaxed);
+            }
+        }
+        due.event.notified().await;
     }
 }
 

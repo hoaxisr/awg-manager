@@ -4,13 +4,15 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use awgm_devkit::rig::Rig;
+use awgm_devkit::rig::{Rig, Running};
+use awgm_devkit::within;
 use awgm_proto::ndms::IfaceOut;
 use awgm_proto::testkit::Recorded;
 use serde_json::{Value, json};
 
 use crate::fixtures::iface;
-use crate::module::NAME;
+use crate::module::{NAME, run};
+use crate::owned::server_of;
 
 pub struct Keenetic {
     pub rig: Rig,
@@ -25,23 +27,59 @@ pub struct Stand {
     pub deaf_to_asc: bool,
     /// Ответы на чтения `/ndms/rci/…`.
     pub rci: BTreeMap<&'static str, Value>,
+    /// Привязки любого нашего интерфейса.
+    pub egress: Value,
+    /// Выход из `ip static`, которого на роутере больше нет.
+    pub gone: Option<&'static str>,
+    /// Список, известный ядру: роутер молчит и свежего не отдаёт.
+    pub stale: Option<Vec<IfaceOut>>,
     /// Запрос со строкой `.0` (метод, путь и тело) получает отказ `.1`, который цитирует тело, как NDMS.
-    pub refuse: Option<(&'static str, u16)>,
+    pub refuse: Vec<(&'static str, u16)>,
 }
 
 impl Keenetic {
     pub async fn new(name: &str, ifaces: Vec<IfaceOut>) -> Keenetic {
         let rig = Rig::new(name, NAME).await;
         let rci = BTreeMap::from([("show/ip/route", json!([])), ("ip/route", json!([])), ("show/ip/policy", json!({}))]);
-        let stand = Arc::new(Mutex::new(Stand { ifaces, asc: BTreeMap::new(), deaf_to_asc: false, rci, refuse: None }));
+        let stand = Arc::new(Mutex::new(Stand {
+            ifaces,
+            asc: BTreeMap::new(),
+            deaf_to_asc: false,
+            rci,
+            egress: json!({"nat": true, "static": []}),
+            gone: None,
+            stale: None,
+            refuse: Vec::new(),
+        }));
+        let h = Keenetic { rig, stand };
+        h.answers();
+        h
+    }
+
+    /// Ответы стенда. Хуки идут по очереди: хук теста, который меняет стенд, ставится раньше — потом ответы
+    /// подключаются ещё раз.
+    pub fn answers(&self) {
         for method in ["GET", "POST", "DELETE"] {
-            let (stand, fake) = (stand.clone(), rig.fake.clone());
-            rig.fake.on(method, "/ndms/", move |r| {
+            let (stand, fake) = (self.stand.clone(), self.rig.fake.clone());
+            self.rig.fake.on(method, "/ndms/", move |r| {
                 let (status, body) = stand.lock().unwrap().answer(r);
                 fake.rule(&r.method, &r.path, status, body);
             });
         }
-        Keenetic { rig, stand }
+    }
+
+    /// Модуль после `ready` и первой уборки сирот: её запросы не перемешаны с запросами теста.
+    pub async fn started(&self) -> Running {
+        let mut sweep = self.rig.hits("GET", "/ndms/interfaces");
+        let m = self.rig.started(run).await;
+        within("уборка сирот", sweep.recv()).await.unwrap();
+        self.idle().await;
+        m
+    }
+
+    /// Начатые операции кончились: удаление несуществующего сервера ждёт ту же очередь.
+    pub async fn idle(&self) {
+        assert_eq!(self.rig.call("DELETE", "/api/m/awgserver/servers/s-ffffffff", "").await.0, 404);
     }
 
     pub fn stand(&self) -> MutexGuard<'_, Stand> {
@@ -86,14 +124,14 @@ fn line(r: &Recorded) -> String {
 impl Stand {
     fn answer(&mut self, r: &Recorded) -> (u16, Value) {
         let line = line(r);
-        if let Some((_, status)) = self.refuse.filter(|(part, _)| line.contains(part)) {
+        if let Some((_, status)) = self.refuse.iter().find(|(part, _)| line.contains(part)) {
             let text = format!("отказ: {line}");
-            return (status, json!({"code": "ndms_rejected", "message": text, "details": {"cmds": text}}));
+            return (*status, json!({"code": "ndms_rejected", "message": text, "details": {"cmds": text}}));
         }
         let path = r.path.strip_prefix("/ndms/").unwrap();
         match r.method.as_str() {
-            "GET" if path == "interfaces" => (200, json!(self.ifaces)),
-            "GET" if path.ends_with("/egress") => (200, json!({"nat": true, "static": ["PPPoE0", "LTE0"], "policy": "Policy0"})),
+            "GET" if path == "interfaces" => (200, json!(self.stale.as_ref().unwrap_or(&self.ifaces))),
+            "GET" if path.ends_with("/egress") => self.bound(path.trim_start_matches("interfaces/").trim_end_matches("/egress")),
             "GET" => match path.strip_prefix("rci/show/rc/interface/") {
                 Some(id) => (200, self.asc.get(id).map_or(json!({"wireguard": {}}), |asc| json!({"wireguard": {"asc": asc}}))),
                 None => self.rci.get(path.strip_prefix("rci/").unwrap()).map_or((404, json!({"code": "not_found", "message": "нет"})), |v| (200, v.clone())),
@@ -104,18 +142,48 @@ impl Stand {
             }
             _ if path == "interfaces" => self.create(&r.body),
             _ => {
+                if let Some(refusal) = self.unwritable(&r.body) {
+                    return refusal;
+                }
                 for (id, settings) in r.body["cmds"].as_array().unwrap().iter().filter_map(|c| c["interface"].as_object()).flatten() {
                     if let Some(asc) = settings.pointer("/wireguard/asc").filter(|_| !self.deaf_to_asc) {
                         self.asc.insert(id.clone(), asc.clone());
                     }
+                    let iface = self.ifaces.iter_mut().find(|i| i.id == *id).unwrap();
+                    if let Some(address) = settings.pointer("/ip/address") {
+                        (iface.address, iface.mask) = (address["address"].as_str().unwrap().into(), address["mask"].as_str().unwrap().into());
+                    }
                     if let Some(on) = settings["up"].as_bool() {
-                        let iface = self.ifaces.iter_mut().find(|i| i.id == *id).unwrap();
                         iface.conf = if on { "running" } else { "disabled" }.into();
                     }
                 }
                 (200, json!({"replies": []}))
             }
         }
+    }
+
+    /// Привязки ядро отдаёт по настоящему свежему списку и только владельцу.
+    fn bound(&self, id: &str) -> (u16, Value) {
+        let refusal = |status, code| (status, json!({"code": code, "message": id}));
+        match self.ifaces.iter().find(|i| i.id == id) {
+            _ if self.stale.is_some() => refusal(503, "unavailable"),
+            None => refusal(404, "not_found"),
+            Some(i) if server_of(i).is_none() => refusal(403, "not_owned"),
+            Some(_) => (200, self.egress.clone()),
+        }
+    }
+
+    /// Отказы ядра и прошивки на саму запись: пустой набор, исчезнувший выход без `tolerate`.
+    fn unwritable(&self, body: &Value) -> Option<(u16, Value)> {
+        let cmds = body["cmds"].as_array().unwrap();
+        if cmds.is_empty() {
+            return Some((400, json!({"code": "invalid_body", "message": "cmds: пусто"})));
+        }
+        let gone = self.gone?;
+        let text = format!("unknown interface \"{gone}\"");
+        let tolerated = body["tolerate"].as_array().into_iter().flatten().any(|t| text.contains(t.as_str().unwrap()));
+        let named = cmds.iter().any(|c| c.pointer("/ip/static/0/to-interface").is_some_and(|to| to == gone));
+        (named && !tolerated).then(|| (502, json!({"code": "ndms_rejected", "message": text})))
     }
 
     /// Номер у NDMS и у Linux разный: одно из другого не вычислить.

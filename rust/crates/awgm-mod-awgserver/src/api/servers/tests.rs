@@ -3,7 +3,6 @@
 use serde_json::{Value, json};
 
 use crate::fixtures::{iface, ours, owned, server};
-use crate::module::run;
 use crate::testrig::Keenetic;
 
 // B7, B21, B25: всё из записи, кроме ключей; состояние, `link` и адрес для клиентов. Мутации: `Masking` отдаёт
@@ -21,7 +20,7 @@ async fn servers_b7_card_has_no_secrets() {
     let ifaces = vec![ours("Wireguard2", "Дом", "s-0a1b2c3d", "10.8.0.1"), iface("PPPoE0", "PPPoE", "", "93.184.216.34", "255.255.255.255")];
     let h = Keenetic::new("card", ifaces).await.with(json!([record]), json!({"s-0a1b2c3d": owned("Wireguard2", "nwg3")}));
     h.stand().rci.insert("show/ip/route", json!([{"destination": "0.0.0.0/0", "interface": "PPPoE0"}]));
-    let m = h.rig.started(run).await;
+    let m = h.started().await;
     let (status, card) = h.rig.call("GET", "/api/m/awgserver/servers/s-0a1b2c3d", "").await;
     assert_eq!(status, 200, "{card}");
     let text = card.to_string();
@@ -61,7 +60,7 @@ async fn servers_b21_endpoint_of_the_card() {
             record["endpointHost"] = stored.clone();
         }
         let h = Keenetic::new("host", vec![]).await.with(json!([record]), json!({}));
-        let m = h.rig.started(run).await;
+        let m = h.started().await;
         let (status, card) = h.rig.call("GET", "/api/m/awgserver/servers/s-0a1b2c3d", "").await;
         assert_eq!((status, &card["endpoint"], &card["state"]), (200, &want, &json!("missing")));
         assert_eq!(h.rig.count("GET /ndms/rci/show/ndns"), usize::from(stored.is_null()));

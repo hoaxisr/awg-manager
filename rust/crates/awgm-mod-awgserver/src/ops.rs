@@ -17,14 +17,16 @@ use awgm_store::{StoreHandle, UpdateError};
 use serde_json::{Map, Value};
 
 use crate::data::Data;
-use crate::forms;
-use crate::owned::{OwnedIface, orphans};
+use crate::owned::orphans;
 
 pub mod create;
 pub mod delete;
+mod discard;
 pub mod toggle;
 
-pub const RESOURCE: &str = "awgserver.servers";
+use discard::discard;
+
+const RESOURCE: &str = "awgserver.servers";
 
 #[derive(Clone)]
 pub struct St {
@@ -32,7 +34,7 @@ pub struct St {
     pub core: Core,
     /// Один замок на модуль, а не на сервер: проверка пересечений читает записи всех.
     turn: Arc<tokio::sync::Mutex<()>>,
-    /// Серверы, у которых правка прошла частично (B25). Живёт до перезапуска модуля.
+    /// Серверы, у которых правка прошла частично (B25). Живёт до удаления сервера или перезапуска модуля.
     mismatched: Arc<Mutex<BTreeSet<OwnId>>>,
 }
 
@@ -51,6 +53,22 @@ impl St {
         .await
     }
 
+    /// Снять сирот (B27); `false` — список роутера не прочитан.
+    pub async fn sweep(&self) -> bool {
+        let _turn = self.turn.lock().await;
+        let list = match self.core.ndms_interfaces(true).await {
+            Ok(list) => list,
+            Err(e) => {
+                log::warn(format_args!("серверы без записи не искались: {e}"));
+                return false;
+            }
+        };
+        for iface in orphans(&list, &self.store.get()) {
+            discard(&self.core, &iface).await;
+        }
+        true
+    }
+
     pub fn is_mismatched(&self, server: &OwnId) -> bool {
         self.marks().contains(server)
     }
@@ -61,7 +79,7 @@ impl St {
         self.changed("mismatch").await;
     }
 
-    async fn changed(&self, reason: &str) {
+    pub async fn changed(&self, reason: &str) {
         invalidate(&self.core, RESOURCE, reason).await;
     }
 
@@ -97,33 +115,4 @@ fn at(step: &str, fail: impl Into<Fail>) -> Fail {
 async fn write(core: &Core, step: &str, cmds: Vec<Value>) -> Result<(), Fail> {
     core.ndms_write(&WriteReq { cmds, tolerate: Vec::new() }).await.map_err(|e| at(step, e))?;
     Ok(())
-}
-
-/// Снять сирот (B27); `true` — было что снимать.
-pub async fn sweep(core: &Core, data: &Data) -> bool {
-    let list = core.ndms_interfaces(true).await.unwrap_or_else(|e| {
-        log::warn(format_args!("серверы без записи не искались: {e}"));
-        Vec::new()
-    });
-    let left = orphans(&list, data);
-    for iface in &left {
-        discard(core, iface).await;
-    }
-    !left.is_empty()
-}
-
-/// Снять сервер с роутера без записи о нём: откат создания и сироты (B8, B27). Привязки, которые не
-/// снялись, интерфейс не держат: сервер без записи хуже строки `ip nat` без интерфейса. Отказы — в журнал.
-async fn discard(core: &Core, iface: &OwnedIface) {
-    let unbound = async {
-        let cmds = forms::unbind(iface, &core.ndms_egress(iface.id()).await?);
-        if cmds.is_empty() { Ok(()) } else { write(core, "unbind", cmds).await }
-    };
-    if let Err(e) = unbound.await {
-        log::warn(format_args!("{}: привязки не сняты: {}", iface.id(), e.1.message));
-    }
-    match core.ndms_delete_iface(iface.id()).await {
-        Ok(()) => log::info(format_args!("{} снят: сервера нет в записях", iface.id())),
-        Err(e) => log::warn(format_args!("{} не снят: {e}", iface.id())),
-    }
 }
