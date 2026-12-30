@@ -1,6 +1,7 @@
 use std::os::unix::fs::PermissionsExt;
 
 use awgm_devkit::fetch::{FakeReply, FetchServer};
+use awgm_devkit::within;
 use serde_json::{Value, json};
 
 use crate::api::IMPORT_PATH;
@@ -122,7 +123,7 @@ async fn phobos_b34_certificate_waits_for_consent_and_pin_goes_as_is() {
     awgm_proto::log::take_lines();
     let (status, answer) = import(&p, json!({"installLink": link()})).await;
     assert_eq!((status, answer["code"].as_str()), (409, Some("phobos.cert_unverified")), "{answer}");
-    assert_eq!(answer["details"], json!({"host": "panel.example", "reason": "unknown_issuer", "sha256": SHA}));
+    assert_eq!(answer["details"], json!({"host": "panel.example", "port": 51821, "reason": "unknown_issuer", "sha256": SHA}));
     assert_eq!(posts(&p), Vec::<Value>::new());
     assert!(std::fs::read(p.h.rig.data()).map_or(true, |b| !String::from_utf8_lossy(&b).contains(ID)));
     let log = format!("{:?}", awgm_proto::log::take_lines());
@@ -169,5 +170,62 @@ async fn phobos_b33_bad_package_texts_are_refused_like_conf() {
     let (status, answer) = import(&p, json!({"installLink": link()})).await;
     assert_eq!((status, answer["code"].as_str(), answer["details"]["field"].as_str()), (400, Some("phobos.config_invalid"), Some("key")), "{answer}");
     assert_eq!(posts(&p), Vec::<Value>::new());
+    assert_eq!(m.stop().await, awgm_proto::exit::OK);
+}
+
+// B11, B69: идёт загрузка движка — отказ и туннель по ссылке всё равно приходят сразу. Мутация: общий замок
+// загрузчика с движком → срок вышел, красный.
+#[tokio::test]
+async fn phobos_b69_link_import_does_not_wait_for_the_engine_download() {
+    let p = panel("pkg69", |req| if req["token"] == TOKEN { ok() } else { FakeReply::refused(17, "нет") }).await;
+    let mut h = p.h;
+    std::fs::remove_file(h.rig.d.join("engine/wg-obfuscator-9.9")).unwrap();
+    // Движок качается без конца; пакет — через поддельный загрузчик.
+    let wrapper = h.rig.d.script(
+        "hang",
+        &format!("[ \"$1\" = file ] && {{ cat >/dev/null; echo 'download 1 6'; exec sleep 1000; }}; exec '{}' \"$@\"", p.fetch.script.display()),
+    );
+    h.rig.env.insert(awgm_proto::env::FETCH, wrapper.to_string_lossy().into_owned());
+    let mut step = h.rig.hits_where("POST", "/events", |r| r.body["stream"] == "phobos.download");
+    let m = h.started(pin()).await;
+    assert_eq!(h.rig.call("POST", crate::api::DOWNLOAD_PATH, "").await.0, 202);
+    within("загрузка движка идёт", step.recv()).await.unwrap();
+    let gone = json!({"installLink": format!("https://panel.example/api/install/{}", "f".repeat(32))}).to_string();
+    let (status, answer) = within("отказ", h.rig.call("POST", IMPORT_PATH, &gone)).await;
+    assert_eq!((status, answer["code"].as_str()), (410, Some("phobos.link_expired")), "{answer}");
+    let (status, answer) = within("импорт", h.rig.call("POST", IMPORT_PATH, &json!({"installLink": link()}).to_string())).await;
+    assert_eq!(status, 201, "{answer}");
+    assert_eq!(m.stop().await, awgm_proto::exit::OK);
+}
+
+// B69: два импорта разом — два туннеля, у каждого свои параметры и свой порт. Мутация: не повторять создание на
+// 409 → второму отказ, красный.
+#[tokio::test]
+async fn phobos_b69_two_imports_at_once_do_not_mix() {
+    let other = "e".repeat(32);
+    let p = panel("pkg69two", |req| {
+        let name = if req["token"] == TOKEN { "a" } else { "b" };
+        let instance = format!("[instance]\ntarget = h.example:1\nkey = ключ-{name}\n");
+        let client = AUTHOR.split_once("[instance]").unwrap().0;
+        let body = json!({"name": format!("phobos-{name}"), "client": client, "instance": instance});
+        FakeReply { code: 0, stdout: format!("{body}\n"), stderr: String::new() }
+    })
+    .await;
+    // Ядро: занятый порт — 409, номер туннеля — по имени.
+    let (fake, taken) = (p.h.rig.fake.clone(), std::sync::Mutex::new(Vec::new()));
+    p.h.rig.fake.on("POST", "/tunnels", move |r| {
+        let mut taken = taken.lock().unwrap();
+        if taken.contains(&r.body["relayPort"]) {
+            return fake.rule("POST", "/tunnels", 409, json!({"code": "conflict", "message": "порт занят"}));
+        }
+        taken.push(r.body["relayPort"].clone());
+        let id = if r.body["name"] == "a" { "t-aaaaaa" } else { "t-bbbbbb" };
+        fake.rule("POST", "/tunnels", 201, json!({"id": id}));
+    });
+    let m = p.h.started(pin()).await;
+    let second = json!({"installLink": format!("https://panel.example/api/install/{other}")});
+    let (a, b) = tokio::join!(import(&p, json!({"installLink": link()})), import(&p, second));
+    assert_eq!((a.0, a.1["id"].as_str(), b.0, b.1["id"].as_str()), (201, Some("t-aaaaaa"), 201, Some("t-bbbbbb")), "{a:?} {b:?}");
+    assert_eq!((p.h.saved("t-aaaaaa")["key"].as_str(), p.h.saved("t-bbbbbb")["key"].as_str()), (Some("ключ-a"), Some("ключ-b")));
     assert_eq!(m.stop().await, awgm_proto::exit::OK);
 }

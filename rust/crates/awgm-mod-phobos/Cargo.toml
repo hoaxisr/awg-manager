@@ -13,6 +13,7 @@ tokio = { version = "1", default-features = false, features = ["rt", "net", "syn
 serde = { version = "1", default-features = false, features = ["std", "derive"] }
 serde_json = { version = "1", default-features = false, features = ["std"] }
 sha2 = "0.11"
+libc = "0.2"
 base64 = "0.22"
 awgm-proto = { path = "../awgm-proto", features = ["start", "client", "child"] }
 awgm-store = { path = "../awgm-store" }
@@ -20,4 +21,4 @@ awgm-store = { path = "../awgm-store" }
 [dev-dependencies]
 awgm-proto = { path = "../awgm-proto", features = ["testkit"] }
 awgm-devkit = { path = "../awgm-devkit", features = ["rig"] }
-tokio = { version = "1", features = ["macros", "test-util"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "test-util"] }

@@ -28,7 +28,7 @@ async fn phobos_b65_state_has_the_params_but_not_the_key() {
     let want = json!({"engine": {"version": "9.9", "state": "ready"}, "tunnels": [{
         "id": MINE, "name": "Work", "server": "vpn.example:51820", "endpoint": "203.0.113.5:51820", "relayPort": 13255,
         "hasKey": true, "masking": null, "idleTimeout": null, "inTimeout": null, "maxDummy": null, "obfuscateBytes": null,
-        "mediaPt": null, "mediaSsrc": null, "mediaClock": null, "state": "running", "reason": null,
+        "mediaPt": null, "mediaSsrc": null, "mediaClock": null, "state": "running", "reason": null, "reasonCode": null,
     }]});
     assert_eq!(state, want);
     f.stop().await;
@@ -74,6 +74,7 @@ async fn phobos_b55_bad_values_reach_neither_the_core_nor_the_file() {
         ("masking", json!("чужой")),
         ("idleTimeout", json!(0)),
         ("inTimeout", json!(-1)),
+        ("inTimeout", json!(5)),
         ("maxDummy", json!(1025)),
         ("obfuscateBytes", json!(1501)),
         ("mediaPt", json!(128)),

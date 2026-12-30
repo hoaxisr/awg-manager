@@ -197,6 +197,7 @@ async fn phobos_b2_missing_file_is_asked_with_own_pin() {
     let state = h.engine().await;
     assert_eq!((state["state"].as_str(), state["version"].as_str()), (Some("missing"), Some("1.5.0")), "{state}");
     assert!(state["reason"].as_str().unwrap().starts_with("загрузка не удалась: h: отказ"), "{state}");
+    assert_eq!(state["reasonCode"], "phobos.download_failed", "{state}");
     assert_eq!(m.stop().await, exit::OK);
 }
 
@@ -218,7 +219,7 @@ async fn phobos_b2_fetched_file_is_executable_owned_and_reports_progress() {
     assert_eq!(m.stop().await, exit::OK);
 }
 
-// B4. Мутации: не сверять сумму (`ready`); качать повреждённый без кнопки → красный.
+// B4, B66. Мутации: не сверять сумму (`ready`); качать повреждённый без кнопки; у `damaged` нет кода → красный.
 #[tokio::test]
 async fn phobos_b4_wrong_sum_is_damaged_until_the_button() {
     let mut h = Stand::new("b4").await;
@@ -230,6 +231,7 @@ async fn phobos_b4_wrong_sum_is_damaged_until_the_button() {
     let m = h.started(pin()).await;
     let state = h.state().await;
     assert_eq!((state["engine"]["state"].as_str(), state["tunnels"][0]["state"].as_str()), (Some("damaged"), Some("no_engine")), "{state}");
+    assert_eq!(state["engine"]["reasonCode"], "phobos.engine_damaged", "{state}");
     h.changed();
     h.quiet(&fetch, "damaged", 0).await;
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "подменён");
@@ -239,7 +241,8 @@ async fn phobos_b4_wrong_sum_is_damaged_until_the_button() {
     assert_eq!(m.stop().await, exit::OK);
 }
 
-// B7. Мутации: прежний движок не признан (`missing`); убрать его до сверки нового → красный.
+// B7, B66, B68. Мутации: прежний движок не признан (`missing`); убрать его до сверки нового; код причины не
+// из кода загрузчика; не назвать версию, на которой работают → красный.
 #[tokio::test]
 async fn phobos_b7_old_version_stays_while_the_new_one_fails() {
     let mut h = Stand::new("b7").await;
@@ -252,6 +255,7 @@ async fn phobos_b7_old_version_stays_while_the_new_one_fails() {
     let state = h.engine().await;
     assert_eq!(state["state"], "outdated", "{state}");
     assert!(state["reason"].as_str().unwrap().starts_with("сумма не сошлась"), "{state}");
+    assert_eq!((state["reasonCode"].as_str(), state["activeVersion"].as_str()), (Some("phobos.hash_mismatch"), Some("1.0")), "{state}");
     assert_eq!(h.owned(), before);
     assert_eq!(h.files(), ["wg-obfuscator-1.0"]);
     assert_eq!(m.stop().await, exit::OK);
@@ -269,7 +273,8 @@ async fn phobos_b4_spoiled_old_version_is_damaged() {
     assert_eq!(m.stop().await, exit::OK);
 }
 
-// B8. Мутации: не удалять прежний файл и его `.part`; `owned` остался прежним → красный.
+// B8, B68. Мутации: не удалять прежний файл и его `.part`; `owned` остался прежним; `activeVersion` после смены
+// не убран → красный.
 #[tokio::test]
 async fn phobos_b8_new_version_replaces_the_old_file() {
     let mut h = Stand::new("b8").await;
@@ -281,6 +286,7 @@ async fn phobos_b8_new_version_replaces_the_old_file() {
     finish(&mut done).await;
     assert_eq!(h.files(), ["wg-obfuscator-9.9"]);
     assert_eq!(h.owned()["version"], "9.9");
+    assert_eq!(h.engine().await, json!({"version": "9.9", "state": "ready"}));
     assert_eq!(m.stop().await, exit::OK);
 }
 
@@ -313,6 +319,7 @@ async fn phobos_b5_certificate_refusal_waits_for_the_clock() {
     let mut done = h.finished();
     let m = h.started(pin()).await;
     finish(&mut done).await;
+    assert_eq!(h.engine().await["reasonCode"], "phobos.download_cert");
     h.changed();
     h.rig.fake.emit(CoreEvent::IfaceChanged { id: "Wireguard2".into(), hook: HookName::IfCreated });
     h.rig.fake.emit(CoreEvent::TunnelDeleted { id: MINE.parse().unwrap() });
@@ -351,7 +358,8 @@ async fn phobos_b5_clock_set_during_the_download_is_not_lost() {
     assert_eq!(m.stop().await, exit::OK);
 }
 
-// B10. Мутации: срок не ставить (тест не кончится); убрать `.part` после отказа → красный.
+// B10, B66. Мутации: срок не ставить (тест не кончится); убрать `.part` после отказа; код сети вместо срока
+// → красный.
 #[tokio::test]
 async fn phobos_b10_overdue_download_is_cut_and_keeps_the_part() {
     let mut h = Stand::new("b10").await;
@@ -365,7 +373,24 @@ async fn phobos_b10_overdue_download_is_cut_and_keeps_the_part() {
     finish(&mut done).await;
     let state = h.engine().await;
     assert_eq!((state["state"].as_str(), state["reason"].as_str()), (Some("missing"), Some("загрузка не уложилась в срок")));
+    assert_eq!(state["reasonCode"], "phobos.download_timeout");
     assert!(part.exists());
+    assert_eq!(m.stop().await, exit::OK);
+}
+
+// B67, B68: открывший страницу посреди загрузки видит ход и версию, на которой пока работают. Мутации: ход не
+// писать в состояние; `activeVersion` на время загрузки стирать → красный.
+#[tokio::test]
+async fn phobos_b67_state_shows_the_running_download() {
+    let mut h = Stand::new("b67").await;
+    h.data(Some(OLD));
+    let script = h.rig.d.script("half", "cat >/dev/null; echo 'download 3 6'; exec sleep 1000");
+    h.rig.env.insert(awgm_proto::env::FETCH, script.to_string_lossy().into_owned());
+    let mut step = h.rig.hits_where("POST", "/events", |r| r.body["stream"] == "phobos.download");
+    let m = h.started(pin()).await;
+    within("ход загрузки", step.recv()).await.unwrap();
+    let want = json!({"version": "9.9", "state": "downloading", "progress": {"done": 3, "total": 6}, "activeVersion": "1.0"});
+    assert_eq!(h.engine().await, want);
     assert_eq!(m.stop().await, exit::OK);
 }
 
