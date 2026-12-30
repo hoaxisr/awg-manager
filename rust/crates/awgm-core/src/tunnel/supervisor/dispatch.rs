@@ -156,11 +156,18 @@ impl Inner {
         self.w.store.get().tunnels.get(id).is_some_and(|t| t.working_peer().is_some())
     }
 
+    /// Туннель `by` снял свой маршрут до сервера: кому такой мешал (`Reason::Kernel`, в том числе отказ ждущей
+    /// правки), пробуют снова.
+    pub(super) fn route_freed(&self, by: &TunnelId) {
+        self.send_where(|id, m| id != by && (matches!(m.reason, Some(Reason::Kernel(_))) || self.waits(id)), || Event::RouteFreed);
+    }
+
     /// B18: родитель поднялся — детям `ParentUp`. Наблюдаемое туннеля сменилось (П2) —
     /// `tunnel.changed`.
     pub(super) fn notice(&self, n: Notice) {
         match n {
             Notice::Up(parent) => self.send_children(&parent, || Event::ParentUp(parent.clone())),
+            Notice::RouteFreed(by) => self.route_freed(&by),
             Notice::Changed(id) => self.w.bus.publish(BusEvent::Core(CoreEvent::TunnelChanged { id })),
             Notice::Check(id, state) => self.w.bus.publish(BusEvent::Core(CoreEvent::TunnelCheck { id, state })),
         }

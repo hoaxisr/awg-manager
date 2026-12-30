@@ -3,6 +3,25 @@
 use super::*;
 
 impl Task {
+    /// Маршрут до `ip` по пути `tg` никто другой не держит. У nativewg маршрута нет.
+    fn path_free(&self, t: &Tunnel, tg: &Target, ip: IpAddr) -> Result<(), Reason> {
+        match t.backend() {
+            Backend::Kernel => kernel::path_free(&self.w, &self.id, ip, tg.wan(), tg.parent()),
+            Backend::NativeWg => Ok(()),
+        }
+    }
+
+    /// «Перезапустить»: после остановки есть с чем подняться. DNS отказом не служит: он бывает и за самим
+    /// туннелем, а перезапуском чинят как раз его.
+    pub(super) async fn restartable(&self, t: &Tunnel) -> Result<(), Reason> {
+        let map = self.w.ndms.ifaces().snapshot(Duration::MAX).await.map_err(|e| Reason::Ndms(e.to_string()))?;
+        let tg = self.ready(t, &map)?;
+        match route::resolve_endpoint(&*self.w.dns, &t.peer().endpoint).await {
+            Ok(ep) => self.path_free(t, &tg, ep.ip()),
+            Err(_) => Ok(()),
+        }
+    }
+
     /// Правка (Р14). `Ok(true)` — шаг сделан здесь; `Ok(false)` — дальше обычный шаг.
     pub(super) async fn edit(&mut self, old: &Tunnel, t: &Tunnel) -> Result<bool, Reason> {
         match t.backend() {
@@ -111,11 +130,12 @@ impl Task {
     }
 
     /// Стоп и холодный старт kernel; `ep` есть у работающего. Отказ старта — причина, как у любого старта; `Err` —
-    /// работающему не готов новый путь или адрес (он остаётся на прежнем) или не прошла остановка.
+    /// работающему не готов новый путь, адрес или маршрут (он остаётся на прежнем) или не прошла остановка.
     async fn kernel_restart(&mut self, t: &Tunnel, ep: Option<SocketAddr>) -> Result<(), Reason> {
-        if ep.is_some() {
+        if let Some(ep) = ep {
             let map = self.w.ndms.ifaces().snapshot(Duration::MAX).await.map_err(|e| Reason::Ndms(e.to_string()))?;
-            self.ready(t, &map)?;
+            let tg = self.ready(t, &map)?;
+            self.path_free(t, &tg, ep.ip())?;
         }
         let r = self.stop(t).await;
         // Отвергнутый `down` не применился: интерфейс выключит уже не он.
@@ -203,7 +223,7 @@ impl Task {
             self.set_reason(Some(r));
         }
         // Работает на прежнем: его маршрут событие касается как обычно.
-        if (dns || matches!(self.refusal, Some(Reason::AddressConflict(_)))) && let Ok(map) = self.w.ndms.ifaces().snapshot(Duration::MAX).await {
+        if (dns || matches!(self.refusal, Some(Reason::AddressConflict(_) | Reason::Kernel(_)))) && let Ok(map) = self.w.ndms.ifaces().snapshot(Duration::MAX).await {
             self.running(ev, t, &map).await;
             if !self.routed
                 && (no_route || self.off_route(t, &map))

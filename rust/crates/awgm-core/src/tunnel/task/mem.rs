@@ -34,6 +34,16 @@ impl Task {
         }
     }
 
+    /// `was` — запись до события: своего маршрута, что был в ней, больше нет — сказать тем, кому он мешал.
+    pub(super) fn route_freed(&self, was: &Tunnel) {
+        let Some(old) = was.endpoint_route() else { return };
+        let snap = self.w.store.get();
+        let now = snap.tunnels.get(&self.id).and_then(Tunnel::endpoint_route);
+        if now.is_none_or(|n| (n.ip, &n.dev) != (old.ip, &old.dev)) {
+            let _ = self.notify.send(Notice::RouteFreed(self.id.clone()));
+        }
+    }
+
     /// Неподтверждённая наша команда — в память для наблюдения (приёмка задачи 17).
     pub(super) fn show_unconfirmed(&mut self) {
         let (u, raising) = (self.window.unconfirmed(), self.window.raising());

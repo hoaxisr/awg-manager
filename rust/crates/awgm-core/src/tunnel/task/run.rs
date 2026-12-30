@@ -86,6 +86,7 @@ impl Task {
             let Some(t) = self.w.store.get().tunnels.get(&self.id).cloned() else { return };
             let counted = counted(&ev);
             let flow = self.handle(ev, &t).await;
+            self.route_freed(&t);
             let drained = counted && self.load.leave();
             if flow.is_break() {
                 return;
@@ -141,6 +142,11 @@ impl Task {
             // Выключили раньше, чем дошла очередь: поднятый не нами не роняем (Р5).
             Event::Restart if !t.enabled() => {}
             Event::Restart => {
+                // Подняться не с чем — работающего не гасим.
+                if let Err(r) = self.restartable(t).await {
+                    self.set_reason(Some(r));
+                    return ControlFlow::Continue(());
+                }
                 let r = self.stop(t).await;
                 self.restarting |= r.sent.updown == Some(false);
                 self.step_failed(r.result.err(), r.sent);

@@ -7,6 +7,13 @@ fn others<'d>(d: &'d CoreData, id: &TunnelId) -> Vec<&'d EndpointRoute> {
     d.tunnels.iter().filter(|(i, _)| *i != id).filter_map(|(_, t)| t.endpoint_route()).collect()
 }
 
+/// Не держит ли маршрут до `ip` другой туннель: спросить до остановки работающего.
+pub(in crate::tunnel) fn free(w: &World, id: &TunnelId, ip: IpAddr, wan: Option<WanDev<'_>>, parent: Option<ParentDev<'_>>) -> Result<(), Reason> {
+    let snap = w.store.get();
+    let dev = parent.map(|p| p.dev).or(wan.map(|w| w.dev)).ok_or(Reason::WanDown)?;
+    route::check_shared(ip, dev, parent.map(|p| p.id), &others(&snap, id)).map_err(no_route)
+}
+
 /// Через WAN. Прежний свой в другое место снимается до нового. Тот же по записи всё равно ставится
 /// (`replace`): устройство WAN могло пересоздаться и унести строку с собой (PPPoE, финальное ревью C1), а
 /// запись `owned` об этом не знает.

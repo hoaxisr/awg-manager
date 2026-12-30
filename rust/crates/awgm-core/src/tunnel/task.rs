@@ -83,6 +83,8 @@ pub(in crate::tunnel) enum Event {
     Settle(u64),
     /// Внеочередная проба туннеля (pingcheck B20).
     CheckNow,
+    /// Другой туннель снял свой маршрут до сервера: адрес, может быть, свободен.
+    RouteFreed,
     /// Стоп и старт включённого; намерение прежнее.
     Restart,
     Delete(oneshot::Sender<Result<(), Reason>>),
@@ -95,6 +97,8 @@ pub(in crate::tunnel) enum Event {
 pub(in crate::tunnel) enum Notice {
     /// Туннель поднят: он сам или, в конце своего окна, сверка со списком.
     Up(TunnelId),
+    /// Туннель снял свой маршрут до сервера.
+    RouteFreed(TunnelId),
     /// Наблюдаемое туннеля могло смениться (П2): память задачи изменилась, задача начала
     /// работу из простоя или очередь опустела после разбора — `tunnel.changed`.
     Changed(TunnelId),
