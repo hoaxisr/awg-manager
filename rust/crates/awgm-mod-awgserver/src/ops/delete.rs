@@ -1,5 +1,5 @@
-//! Удаление сервера (B16а): привязки → интерфейс → запись. Пиры, список доступа и маршруты через интерфейс
-//! уходят вместе с ним.
+//! Удаление сервера (B16а): маршруты сетей за клиентами (B41) → привязки → интерфейс → запись. Пиры и список
+//! доступа уходят вместе с интерфейсом.
 
 use awgm_proto::error::Code;
 use awgm_proto::fail::Fail;
@@ -9,6 +9,7 @@ use awgm_proto::ndms::IfaceOut;
 
 use crate::data::Data;
 use crate::ops::discard::{has_code, reached, unbind};
+use crate::ops::peernets::{ours, unroute};
 use crate::ops::{St, at};
 use crate::owned::{OwnedIface, labeled, server_of};
 
@@ -39,6 +40,10 @@ pub async fn delete(st: St, id: OwnId) -> Result<(), Fail> {
 async fn remove(st: &St, id: &OwnId, own: &OwnedIface) -> Result<(), Fail> {
     let core = &st.core;
     let bound = core.ndms_egress(own.id()).await.map_err(|e| at("egress", e))?;
+    let unrouted = match unroute(core, own, ours).await {
+        Ok(unrouted) => unrouted,
+        Err(broken) => return Err(st.broken(id, broken).await),
+    };
     let (step, refusal, touched) = match unbind(core, own, &bound).await {
         Err(e) => {
             let touched = reached(&e);
@@ -50,7 +55,7 @@ async fn remove(st: &St, id: &OwnId, own: &OwnedIface) -> Result<(), Fail> {
             Err(e) => ("interface", e, unbound),
         },
     };
-    if touched {
+    if touched || unrouted {
         st.mismatch(id).await;
     }
     Err(at(step, refusal))

@@ -9,13 +9,16 @@ workspace = true
 # Компонент в разработке: в выпуск не входит, пока не готов (build-rust.sh его не собирает).
 [dependencies]
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
-tokio = { version = "1", default-features = false, features = ["rt", "net", "sync", "io-util", "macros"] }
+tokio = { version = "1", default-features = false, features = ["rt", "net", "sync", "time", "io-util", "macros"] }
+futures-util = { version = "0.3", default-features = false }
 serde = { version = "1", default-features = false, features = ["std", "derive"] }
 awgm-proto = { path = "../awgm-proto", features = ["start", "keys"] }
 serde_json = { version = "1", default-features = false, features = ["std"] }
 awgm-store = { path = "../awgm-store" }
+awgm-net = { path = "../awgm-net" }
 
 [dev-dependencies]
 awgm-proto = { path = "../awgm-proto", features = ["testkit"] }
 awgm-devkit = { path = "../awgm-devkit", features = ["rig"] }
+awgm-net = { path = "../awgm-net", features = ["testkit"] }
 tokio = { version = "1", features = ["macros", "test-util"] }

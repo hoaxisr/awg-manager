@@ -6,19 +6,8 @@ use serde_json::{Value, json};
 
 use crate::api::SERVERS_PATH;
 use crate::fixtures::server;
-use crate::testrig::Keenetic;
+use crate::testrig::{Keenetic, ONE, PEERS};
 
-const PEERS: &str = "/api/m/awgserver/servers/s-0a1b2c3d/peers";
-const ONE: &str = "/api/m/awgserver/servers/s-0a1b2c3d/peers/p-1";
-
-/// [`Keenetic::two`]: на обоих стоит пир из записи.
-async fn two(name: &str) -> Keenetic {
-    let h = Keenetic::two(name).await;
-    for id in ["Wireguard2", "Wireguard3"] {
-        h.stand().peers.insert(id.into(), vec!["PEER-PUBLIC".into()]);
-    }
-    h
-}
 
 /// Команда `/ndms/write` о пирах интерфейса `Wireguard2`: по объекту на пира.
 fn sent(peers: &[Value]) -> String {
@@ -40,7 +29,7 @@ fn no_secrets(text: &str, secrets: &[&str]) {
 // Мутации: нет PSK, комментария или `connect`; адрес не свободный; ключ в строке журнала или в ответе: красный.
 #[tokio::test]
 async fn peers_b17_add_is_one_command() {
-    let h = two("add").await;
+    let h = Keenetic::with_peers("add").await;
     let m = h.started().await;
     take_lines();
     let body = json!({"name": " Телефон ", "dns": ["1.1.1.1"], "allowedIps": ["10.0.0.1/8"]}).to_string();
@@ -70,7 +59,7 @@ async fn peers_b17_add_is_one_command() {
 // запись до команды; `without_secrets` снят: красный.
 #[tokio::test]
 async fn peers_b17_a_refusal_removes_the_peer_by_key() {
-    let h = two("refused").await;
+    let h = Keenetic::with_peers("refused").await;
     h.stand().refuse = vec![(r#""connect":true"#, 502)];
     let m = h.started().await;
     let before = h.file();
@@ -92,7 +81,7 @@ async fn peers_b17_a_refusal_removes_the_peer_by_key() {
 // Мутации: любая проверка снята: красный.
 #[tokio::test]
 async fn peers_b17_bad_input_sends_nothing() {
-    let h = two("bad").await;
+    let h = Keenetic::with_peers("bad").await;
     let m = h.started().await;
     let signature = |i1: &str| json!({"profile": "x", "i1": i1, "i2": "", "i3": "", "i4": "", "i5": ""});
     let cases = [
@@ -118,7 +107,7 @@ async fn peers_b17_bad_input_sends_nothing() {
 // снимается; имя не попадает в запись; присутствующие поля затираются пустыми: красный.
 #[tokio::test]
 async fn peers_b18_partial_commands_carry_the_name() {
-    let h = two("edit").await;
+    let h = Keenetic::with_peers("edit").await;
     let m = h.started().await;
     let key = "PEER-PUBLIC";
     let before = record(&h)[0].clone();
@@ -156,7 +145,7 @@ async fn peers_b18_partial_commands_carry_the_name() {
 // «не совпадает с записью». Мутации: `connect` перепутан; имя не шлётся; запись не меняется; нет отметки: красный.
 #[tokio::test]
 async fn peers_b19_enable_only_flips_the_flag() {
-    let h = two("toggle").await;
+    let h = Keenetic::with_peers("toggle").await;
     let m = h.started().await;
     let before = record(&h)[0].clone();
     for (on, flip) in [(false, json!(false)), (true, json!(true))] {
@@ -177,7 +166,7 @@ async fn peers_b19_enable_only_flips_the_flag() {
 // присутствия снята; незнакомая форма принята за «пира нет»; `prove` пропущен: красный.
 #[tokio::test]
 async fn peers_b19_a_missing_peer_is_not_created() {
-    let h = two("absent").await;
+    let h = Keenetic::with_peers("absent").await;
     h.stand().peers.clear();
     let m = h.started().await;
     for body in [r#"{"enabled":true}"#, r#"{"enabled":false}"#, r#"{"name":"a"}"#, r#"{"address":"10.8.0.7"}"#] {
@@ -198,7 +187,7 @@ async fn peers_b19_a_missing_peer_is_not_created() {
 #[tokio::test]
 async fn peers_b19_delete() {
     for case in ["present", "gone", "iface", "refused"] {
-        let h = two("del").await;
+        let h = Keenetic::with_peers("del").await;
         match case {
             "gone" => h.stand().peers.clear(),
             "iface" => h.stand().ifaces.retain(|i| i.id != "Wireguard2"),

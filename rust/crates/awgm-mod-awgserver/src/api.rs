@@ -9,6 +9,7 @@ use axum::routing::{get, post, put};
 
 use crate::ops::St;
 
+mod live;
 mod options;
 mod peers;
 mod servers;
@@ -25,6 +26,8 @@ pub fn router(st: St) -> Router {
         .route("/api/m/awgserver/servers/{id}/peers", post(peers::add))
         .route("/api/m/awgserver/servers/{id}/peers/{pid}", put(peers::edit).delete(peers::delete))
         .route("/api/m/awgserver/servers/{id}/peers/{pid}/conf", get(peers::conf))
+        .route("/api/m/awgserver/servers/{id}/peers/{pid}/traffic/reset", post(live::reset))
+        .route("/api/m/awgserver/servers/{id}/live", get(live::stream))
         .route("/api/m/awgserver/options", get(options::get));
     same_version(refusals(app)).with_state(st)
 }
