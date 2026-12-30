@@ -44,6 +44,7 @@ pub mod start;
 #[cfg(feature = "testkit")]
 pub mod testkit;
 pub mod tunnel;
+pub mod uri;
 pub mod whole;
 
 use std::path::Path;

@@ -3,8 +3,15 @@
 mod api;
 mod data;
 mod engine;
+mod import;
+mod install_link;
+mod instance;
+mod link;
 mod module;
+mod package;
+mod params;
 mod pins;
+mod refusal;
 mod uninstall;
 
 use std::path::Path;

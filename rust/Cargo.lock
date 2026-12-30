@@ -255,6 +255,7 @@ dependencies = [
  "awgm-proto",
  "awgm-store",
  "axum",
+ "base64",
  "serde",
  "serde_json",
  "sha2",
