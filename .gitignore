@@ -96,13 +96,6 @@ scripts/diag/
 /internal/presets/decompiled/
 /build/tools/.design/
 
-# awgmautolist generated package artifacts; package sources remain visible
-awgmautolist/*.ipk
-awgmautolist/ipk/data.tar.gz
-awgmautolist/ipk/control.tar.gz
-awgmautolist/ipk/debian-binary
-awgmautolist/ipk/opt/
-
 # Private local backlog; never publish to the public fork
 /BACKLOG.local.md
 
