@@ -1,5 +1,5 @@
 use super::*;
-use crate::config::{Apply, EngineConfig, GroupKind, ProxyGroup, Secret, Target, apply_kind, render};
+use crate::config::{Apply, EngineConfig, GroupKind, ProxyGroup, Secret, apply_kind, render};
 use serde_json::{Value, json};
 
 mod engine;

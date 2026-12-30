@@ -85,7 +85,6 @@ describe('router connections among targets', () => {
 				{ tag: 'fast', kind: 'urlTest', members: [iface('PPPoE0')] },
 				{ tag: 'own', kind: 'selector', members: [iface('SSTP0')] },
 			],
-			fallback: iface('PPPoE0'),
 		});
 		expect(delayTargets(own)).toEqual(['iface:Wireguard0', 'iface:SSTP0']);
 	});

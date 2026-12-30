@@ -20,7 +20,6 @@ pub struct Model {
     /// empty.
     #[serde(default)]
     pub suppress_https: bool,
-    pub fallback: TargetModel,
     /// Where shoes keeps copies of the rule lists (B56): a path, one relative
     /// to the directory of the data file, or `null`, the default, for none.
     #[serde(default)]
@@ -48,7 +47,6 @@ impl Default for Model {
                 ipv6_range: Some("fc00::/18".to_owned()),
             },
             suppress_https: false,
-            fallback: TargetModel::Direct,
             rule_cache_dir: None,
         }
     }
@@ -325,7 +323,7 @@ impl Model {
         let mut named = Vec::new();
         let targets = self.rules.iter().enumerate();
         let targets = targets.map(|(index, rule)| (format!("rules[{index}].target"), &rule.target));
-        for (place, target) in targets.chain([("fallback".to_owned(), &self.fallback)]) {
+        for (place, target) in targets {
             named.extend(target.member().map(|member| (place, member)));
         }
         for (index, group) in self.groups.iter().enumerate() {

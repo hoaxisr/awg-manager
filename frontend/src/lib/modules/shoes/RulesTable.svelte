@@ -1,5 +1,5 @@
 <script lang="ts">
-	// Правила «что → куда»; последней строкой — «Всё остальное».
+	// Правила «что → куда»; последней строкой — «Всё остальное»: оно идёт как обычно, выбирать тут нечего.
 	import { onMount } from 'svelte';
 	import { m } from '$lib/i18n';
 	import { Button } from '$lib/components/ui';
@@ -7,10 +7,9 @@
 	import type { RouteRow, RouteWords } from '$lib/components/routing/routeRows';
 	import RouteTable from '$lib/components/routing/RouteTable.svelte';
 	import SectionBar from '$lib/components/routing/SectionBar.svelte';
-	import type { CoreTunnel, Rule, ShoesState, Target } from './api';
+	import type { Rule, ShoesState } from './api';
 	import type { Draft } from './model';
-	import { emptyText, targetNote, targetNow, targetText, whatNote, whatText } from './ruleWords';
-	import TargetSelect from './TargetSelect.svelte';
+	import { targetNote, targetNow, targetText, whatNote, whatText } from './ruleWords';
 	import Unrouted from './Unrouted.svelte';
 	import type { RuleRow, TargetView } from './view';
 	import { USE_DOTS } from './words';
@@ -18,32 +17,23 @@
 	interface Props {
 		draft: Draft;
 		rows: RuleRow[];
-		fallback: TargetView;
-		state: ShoesState | null;
-		tunnels: CoreTunnel[] | null;
 		/** Движок отвечает: точки и «сейчас …» — о том, что есть, а не о прошлом. */
 		live: boolean;
 		/** Строка черновика → её адреса, которые идут мимо туннеля. */
 		unrouted: Map<number, ShoesState['unrouted']>;
 		listTitle: (tag: string) => string;
-		/** Отказ сохранения: `row` — строка правила, `null` — «Всё остальное». */
-		error?: { row: number | null; text: string } | null;
+		/** Отказ сохранения строки правила. */
+		error?: { index: number; text: string } | null;
 		/** Вернулись из правила: фокус — на его строке, `new` — на «Добавить правило». */
 		focus?: number | 'new' | null;
 		/** `to` — новое место правила. */
 		onmove: (i: number, to: number) => void;
 		onopen: (i: number | 'new') => void;
-		onfallback: (t: Target) => void;
-		/** Новая группа для «Всего остального». */
-		onnewgroup: () => void;
 	}
 
 	let {
 		draft,
 		rows,
-		fallback,
-		state: s,
-		tunnels,
 		live,
 		unrouted,
 		listTitle,
@@ -51,8 +41,6 @@
 		focus = null,
 		onmove,
 		onopen,
-		onfallback,
-		onnewgroup,
 	}: Props = $props();
 
 	let root = $state<HTMLDivElement>();
@@ -92,7 +80,7 @@
 			icons: row.icons,
 			title: whatText(row),
 			note: whatNote(row),
-			bad: error?.row === i ? error.text : undefined,
+			bad: error?.index === i ? error.text : undefined,
 			target: { ...placeOf(row.target), title: targetText(row.target) },
 		})),
 	);
@@ -103,20 +91,6 @@
 	{#if missed}<Unrouted {missed} {listTitle} />{/if}
 {/snippet}
 
-{#snippet choice()}
-	<TargetSelect
-		plain
-		ariaLabel={m.m_shoes_rule_rest()}
-		target={draft.model.fallback}
-		model={draft.model}
-		state={s}
-		{tunnels}
-		error={error && error.row === null ? error.text : undefined}
-		onchange={onfallback}
-		{onnewgroup}
-	/>
-{/snippet}
-
 <div bind:this={root}>
 	<SectionBar text={m.m_shoes_rules_desc()}>
 		{#if rows.length > 0}
@@ -125,18 +99,17 @@
 	</SectionBar>
 	{#if rows.length === 0}
 		<div class="kv-plate empty">
-			<b>{emptyText(fallback)}</b>
+			<b>{m.m_shoes_rules_empty()}</b>
 			<Button size="md" variant="primary" onclick={() => onopen('new')}>{m.m_shoes_rule_add()}</Button>
 		</div>
 	{/if}
-	<!-- «Всё остальное» меняется и без правил: иначе весь трафик нельзя ни пустить в туннель, ни вернуть. -->
 	<RouteTable
 		rows={lines}
 		{words}
 		onopen={(rule) => onopen(indexOf(rule))}
 		onmove={(rule, to) => onmove(indexOf(rule), to)}
 		extra={missing}
-		rest={{ icons: ['globe'], title: m.m_shoes_rule_rest(), target: placeOf(fallback), choice }}
+		rest={{ icons: ['globe'], title: m.m_shoes_rule_rest(), text: m.m_shoes_rule_rest_usual() }}
 	/>
 </div>
 

@@ -87,7 +87,7 @@ export function tunnelIds(m: Model, tunnels: CoreTunnel[] | null, own: string[])
 }
 
 const namedTunnels = (m: Model) =>
-	[...m.rules.map((r) => r.target), m.fallback].flatMap((t) => {
+	m.rules.map((r) => r.target).flatMap((t) => {
 		if (typeof t !== 'object' || 'group' in t || 'proxy' in t || noTarget(t)) return [];
 		return [memberKey(t)];
 	});

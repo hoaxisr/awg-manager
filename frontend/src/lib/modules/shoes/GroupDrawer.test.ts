@@ -79,11 +79,11 @@ describe('shoes group drawer', () => {
 	it('a group with users cannot be deleted and the users are named', async () => {
 		const to = { group: 'g' };
 		const { ondelete } = show(G, {
-			model: model({ groups: [G], rules: [rule({ target: to }), rule(), rule({ target: to })], fallback: to }),
+			model: model({ groups: [G], rules: [rule({ target: to }), rule(), rule({ target: to })] }),
 		});
 		await press('Удалить');
 		expect(ondelete).not.toHaveBeenCalled();
-		expect(screen.getByRole('status')).toHaveTextContent('Группа выбрана направлением: правила 1, 3, «Всё остальное». Сначала выберите там другое.');
+		expect(screen.getByRole('status')).toHaveTextContent('Группа выбрана направлением: правила 1, 3. Сначала выберите там другое.');
 	});
 
 	it('an unused group is deleted at once', async () => {

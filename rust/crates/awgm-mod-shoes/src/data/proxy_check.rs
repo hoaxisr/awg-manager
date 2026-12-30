@@ -102,7 +102,6 @@ pub struct UsedIn {
     pub rules: Vec<usize>,
     /// Groups by tag.
     pub groups: Vec<String>,
-    pub fallback: bool,
 }
 
 /// What holds the proxy `id`. For a removal ask it in the mutator that removes:
@@ -115,6 +114,5 @@ pub fn used_in(model: &Model, id: &str) -> UsedIn {
     UsedIn {
         rules: rules.filter(|(_, r)| target(&r.target)).map(|(index, _)| index).collect(),
         groups: groups.filter(|g| g.members.iter().any(member)).map(|g| g.tag.clone()).collect(),
-        fallback: target(&model.fallback),
     }
 }

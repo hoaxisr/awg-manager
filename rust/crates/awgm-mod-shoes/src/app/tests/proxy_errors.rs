@@ -4,10 +4,10 @@
 use super::reload::tunnels_down;
 use super::*;
 
-/// shoes serving a model that sends the rest to the proxy `p1`.
+/// shoes serving a model that sends a name to the proxy `p1`.
 async fn served() -> (H, Running) {
     let mut h = H::holder().await;
-    h.store_proxies(&model(json!({"fallback": {"proxy": "p1"}})), &[proxy("p1", "manual", &["a"])], json!({}));
+    h.store_proxies(&sending(json!({"proxy": "p1"})), &[proxy("p1", "manual", &["a"])], json!({}));
     let m = h.started().await;
     h.served().await;
     (h, m)

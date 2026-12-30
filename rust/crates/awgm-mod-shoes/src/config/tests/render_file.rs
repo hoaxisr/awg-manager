@@ -117,31 +117,11 @@ fn b14_b17_full_file() {
     assert_eq!(render(&config).expect("renders"), expected);
 }
 
-// B15: the fallback target is the last policy, whatever it is.
-#[test]
-fn b15_fallback_block_and_tunnel() {
-    let mut config = minimal();
-    config.fallback = Target::Block;
-    let yaml = render(&config).expect("renders");
-    assert!(yaml.ends_with("    - conditions: {any_destination: true}\n      action: block\n"));
-
-    config.tunnels = vec![Tunnel {
-        tag: "t1".to_owned(),
-        interface: "nwg0".to_owned(),
-    }];
-    config.fallback = Target::Tunnel("t1".to_owned());
-    let yaml = render(&config).expect("renders");
-    assert!(yaml.ends_with(
-        "    - conditions: {any_destination: true}\n      client_chain: \"via.t1\"\n"
-    ));
-}
-
 // B32: private destinations go direct before any rule of the user, even
 // one that blocks everything they match, and without resolving names.
 #[test]
 fn b32_private_destinations_go_direct_first() {
     let mut config = minimal();
-    config.fallback = Target::Block;
     config.rules = vec![Rule {
         ip_cidrs: strings(&["0.0.0.0/0"]),
         target: Target::Block,

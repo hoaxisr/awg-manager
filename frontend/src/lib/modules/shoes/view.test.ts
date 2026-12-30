@@ -115,9 +115,8 @@ describe('shoes view: tunnels', () => {
 				{ tag: 'i', kind: 'fallback', members: members('t-spare') },
 			],
 			ruleSets: [{ ...list('a'), via: 't-via' }, list('b')],
-			fallback: { tunnel: 't-rest' },
 		});
-		expect(delayTargets(m)).toEqual(['t-rule', 't-rest', 't-hand', 't-via']);
+		expect(delayTargets(m)).toEqual(['t-rule', 't-hand', 't-via']);
 	});
 });
 

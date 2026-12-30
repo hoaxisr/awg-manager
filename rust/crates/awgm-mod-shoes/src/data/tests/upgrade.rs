@@ -1,4 +1,4 @@
-//! The data file of schema 1, which routers have.
+//! The data files of the earlier schemas, which routers have.
 
 use super::*;
 use awgm_devkit::TmpDir;
@@ -37,7 +37,8 @@ async fn b41_a_file_of_schema_1_loses_nothing() {
     let data = Data::clone(&open(path.clone()).expect("opens").get());
 
     let mut want = first();
-    want["schema"] = json!(2);
+    want["schema"] = json!(3);
+    want["model"].as_object_mut().expect("model").remove("fallback");
     want["model"]["groups"][0]["members"] = json!([{"tunnel": "t-bbbbbb"}, {"tunnel": "t-aaaaaa"}]);
     want["model"]["groups"][1]["members"] = json!([{"tunnel": "t-aaaaaa"}]);
     want["choices"] = json!({"auto": {"tunnel": "t-aaaaaa"}, "gone": {"tunnel": "t-dddddd"}});
@@ -81,5 +82,32 @@ async fn b41_a_file_that_cannot_be_upgraded_stays() {
         assert!(refused.contains("schema 1"), "{refused}");
         assert!(says == "groups" || refused.contains(says), "{refused}");
         assert_eq!(std::fs::read_to_string(&path).expect("a file"), bad.to_string());
+    }
+}
+
+// B15, B41: a file of schema 2 chose where the rest goes; whatever it chose, the
+// choice is dropped, nothing else is, and shoes sends the rest direct.
+// Mutations: the step not listed; the field kept: red.
+#[tokio::test]
+async fn b15_b41_the_choice_for_the_rest_is_dropped() {
+    let d = TmpDir::new("shoes-up");
+    let path = d.join("shoes.json");
+    for rest in [
+        json!("direct"),
+        json!("block"),
+        json!({"tunnel": "t-aaaaaa"}),
+        json!({"iface": "PPPoE0"}),
+        json!({"group": "gone"}),
+        json!({"proxy": "gone"}),
+    ] {
+        let mut old = serde_json::to_value(Data { model: rich(), ..Data::default() }).expect("serializes");
+        let mut want = old.clone();
+        (old["schema"], old["model"]["fallback"]) = (json!(2), rest.clone());
+        std::fs::write(&path, old.to_string()).expect("written");
+        let data = Data::clone(&open(path.clone()).expect("opens").get());
+        want["schema"] = json!(3);
+        assert_eq!(serde_json::to_value(&data).expect("serializes"), want, "{rest}");
+        let yaml = render(&build(&data.model, &[]).expect("builds")).expect("renders");
+        assert!(yaml.ends_with("{any_destination: true}\n      client_chain: {protocol: {type: direct}}\n"), "{yaml}");
     }
 }

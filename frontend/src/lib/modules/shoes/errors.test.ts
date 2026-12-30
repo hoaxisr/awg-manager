@@ -93,7 +93,7 @@ describe('shoes errors: a refused request', () => {
 			...['', '.target', '.domains', '.domainSuffixes', '.ipCidrs', '.sources', '.ruleSets'].map((x) => `rules[1]${x}`),
 			...['', '.members', '.title', '.icon'].map((x) => `groups[0]${x}`),
 			...['', '.title', '.via', '.updateInterval'].map((x) => `ruleSets[0]${x}`),
-			...['fallback', 'dnsServers', 'fakeIp.ipv4Range', 'fakeIp.ipv6Range', 'rewrites[1]', 'rewrites[1].addresses', 'ruleCacheDir'],
+			...['dnsServers', 'fakeIp.ipv4Range', 'fakeIp.ipv6Range', 'rewrites[1]', 'rewrites[1].addresses', 'ruleCacheDir'],
 		];
 		for (const field of fields) {
 			expect(text({ field }), field).not.toMatch(/^$|Настройки не сохранены|server words/);

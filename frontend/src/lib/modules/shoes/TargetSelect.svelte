@@ -15,16 +15,12 @@
 		/** `null` — список не получен: выбор — из туннелей, которые уже есть в настройках. */
 		tunnels: CoreTunnel[] | null;
 		label?: string;
-		ariaLabel?: string;
-		/** Без рамки — в строке таблицы. */
-		plain?: boolean;
-		error?: string;
 		onchange: (t: Target) => void;
 		/** «Новая группа…» — действие, а не направление: в `onchange` не приходит. */
 		onnewgroup: () => void;
 	}
 
-	let { target, model, state: s, tunnels, label, ariaLabel, plain = false, error, onchange, onnewgroup }: Props = $props();
+	let { target, model, state: s, tunnels, label, onchange, onnewgroup }: Props = $props();
 
 	const own = $derived(typeof target === 'object' && !('group' in target) && !noTarget(target) ? memberKey(target) : null);
 	const gone = $derived(own !== null && proxyOf(own) !== null && tunnelUse(own, s, tunnels) === 'deleted');
@@ -51,10 +47,7 @@
 	value={targetKey(target)}
 	{options}
 	{label}
-	{ariaLabel}
-	{plain}
-	{error}
-	hint={gone && !plain ? m.m_shoes_proxy_target_gone() : undefined}
+	hint={gone ? m.m_shoes_proxy_target_gone() : undefined}
 	placeholder={m.m_shoes_target_none()}
 	fullWidth
 	onchange={choose}

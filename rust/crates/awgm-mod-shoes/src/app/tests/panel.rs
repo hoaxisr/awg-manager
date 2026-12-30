@@ -67,7 +67,7 @@ pub(super) fn kept(h: &H, changes: Value) {
     let nodes = ["a", "b"].map(|name| json!({"name": name, "item": {"link": list(&[name]).trim()}}));
     let mut proxy = proxy("p1", "manual", &[]);
     proxy["sources"][0] = json!({"id": "s1", "nodes": nodes, "subscription": with(subscription, changes)});
-    h.store_proxies(&model(json!({"fallback": {"proxy": "p1"}})), &[proxy], json!({}));
+    h.store_proxies(&sending(json!({"proxy": "p1"})), &[proxy], json!({}));
 }
 
 /// The source of [`kept`].

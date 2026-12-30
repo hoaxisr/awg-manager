@@ -393,7 +393,7 @@ describe('shoes page: delays', () => {
 		const early = deferred<unknown>();
 		h.testDelay.mockReturnValueOnce(early.promise);
 		as('starting');
-		await open(ON, model({ fallback: { tunnel: 't-1' } }));
+		await open(ON, model({ rules: [rule({ target: { tunnel: 't-1' } })] }));
 		as('running');
 		await event('tunnels');
 		return { as, early };
@@ -403,7 +403,7 @@ describe('shoes page: delays', () => {
 	it('a connection of the router is read anew by its event and tested by its own id', async () => {
 		const as = (state: CoreTunnel['state']) => h.listTunnels.mockResolvedValue([{ ...TUNNELS[0], id: 'iface:PPPoE0', state }]);
 		as('stopped');
-		await open(ON, model({ fallback: { iface: 'PPPoE0' } }));
+		await open(ON, model({ rules: [rule({ target: { iface: 'PPPoE0' } })] }));
 		expect(h.testDelay.mock.calls).toEqual([[{ iface: 'PPPoE0' }]]);
 		as('running');
 		await event('shoes.ifaces');
@@ -498,7 +498,7 @@ describe('shoes page: delays', () => {
 		const as = (state: CoreTunnel['state']) => h.listTunnels.mockResolvedValue([{ ...TUNNELS[0], state }]);
 		const nodes = (delayMs: number | null) => ({ tunnels: [{ id: 't-1', name: 't-1', delayMs }], proxies: [], groups: [] });
 		h.getNodes.mockResolvedValue(nodes(248));
-		await open(ON, model({ fallback: { tunnel: 't-1' } }));
+		await open(ON, model({ rules: [rule({ target: { tunnel: 't-1' } })] }));
 		expect(page.tunnels![0].state).toBe('running');
 
 		const answers = holdDelays();
@@ -537,7 +537,7 @@ describe('shoes page: delays', () => {
 	});
 
 	it.each<[string, Model]>([
-		['named by a rule', model({ fallback: { tunnel: 't-1' } })],
+		['named by a rule', model({ rules: [rule({ target: { tunnel: 't-1' } })] })],
 		['in a group the engine checks', model({ groups: [{ tag: 'fast', kind: 'urlTest', members: members('t-1', 't-2') }] })],
 	])('a tunnel that came up without a delay is tested once more: %s', async (_, saved) => {
 		const as = (state: CoreTunnel['state']) => h.listTunnels.mockResolvedValue([{ ...TUNNELS[0], state }]);
@@ -592,7 +592,7 @@ describe('shoes page: delays', () => {
 	it('the first list of tunnels is not a change: what is being tested is not tested twice', async () => {
 		const first = deferred<CoreTunnel[]>();
 		h.listTunnels.mockReturnValue(first.promise);
-		await open(ON, model({ fallback: { tunnel: 't-1' } }));
+		await open(ON, model({ rules: [rule({ target: { tunnel: 't-1' } })] }));
 		expect(h.testDelay).toHaveBeenCalledTimes(1);
 		first.resolve([{ ...TUNNELS[0], state: 'starting' }]);
 		await flush();
@@ -621,7 +621,7 @@ describe('shoes page: delays', () => {
 	it('a tunnel that comes with the model later is tested too', async () => {
 		await open(ON, many);
 		h.testDelay.mockClear();
-		h.getModel.mockResolvedValue({ ...many, fallback: { tunnel: 't-new' } });
+		h.getModel.mockResolvedValue({ ...many, rules: [...many.rules, rule({ target: { tunnel: 't-new' } })] });
 		await event('shoes.model');
 		expect(h.testDelay.mock.calls).toEqual([[{ tunnel: 't-new' }]]);
 	});
