@@ -132,7 +132,7 @@ pub async fn hold(core: Core) -> Result<Infallible, u8> {
 mod tests {
     use super::*;
     use crate::testkit::FakeCore;
-    use awgm_devkit::TmpDir;
+    use awgm_devkit::{TmpDir, by_itself};
     use std::future::poll_fn;
     use std::pin::pin;
     use std::sync::Arc;
@@ -169,7 +169,7 @@ mod tests {
         let mut got = String::new();
         c.read_to_string(&mut got).await.unwrap();
         assert!(got.ends_with("дошло"), "{got}");
-        assert!(UnixStream::connect(&sock).await.is_err());
+        by_itself(|| std::os::unix::net::UnixStream::connect(&sock).is_err());
     }
 
     // Мутация: не писать «готов» → красный.
