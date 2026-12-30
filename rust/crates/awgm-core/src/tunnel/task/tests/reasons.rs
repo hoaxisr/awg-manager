@@ -130,7 +130,7 @@ fn tunnels_q3_retry_table() {
         (Reason::Rejected(String::new()), &["Enable", "Disable", "Edited"]),
         (Reason::WanDown, &["WanUp", "Boot", "Edited"]),
         (Reason::ParentDown, &["ParentUp", "Edited"]),
-        (Reason::Kernel(String::new()), &["WanUp", "WanDown", "WanAddr", "Enable", "Disable", "Edited"]),
+        (Reason::Kernel(String::new()), &["WanUp", "WanDown", "WanAddr", "ParentUp", "Enable", "Disable", "Edited"]),
         (Reason::AddressConflict(String::new()), &["Enable", "Edited"]),
         (Reason::Foreign(String::new()), &["Enable", "Edited"]),
         (Reason::RemovedExternally, &["Enable", "Edited"]),

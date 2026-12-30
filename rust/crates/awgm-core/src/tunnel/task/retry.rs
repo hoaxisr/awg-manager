@@ -20,7 +20,8 @@ impl Reason {
             Reason::Rejected(_) => matches!(ev, E::Enable | E::Disable | E::Edited(_)),
             Reason::WanDown => matches!(ev, E::Wan(WanChange::Up(_)) | E::Boot | E::Edited(_)),
             Reason::ParentDown => matches!(ev, E::ParentUp(_) | E::Edited(_)),
-            Reason::Kernel(_) => matches!(ev, E::Wan(_) | E::Enable | E::Disable | E::Edited(_)),
+            // `ParentUp`: путь в родителя не встал — ребёнок kernel не поднят (B18).
+            Reason::Kernel(_) => matches!(ev, E::Wan(_) | E::ParentUp(_) | E::Enable | E::Disable | E::Edited(_)),
             Reason::AddressConflict(_) | Reason::Foreign(_) | Reason::RemovedExternally | Reason::Unsupported(_) => {
                 matches!(ev, E::Enable | E::Edited(_))
             }

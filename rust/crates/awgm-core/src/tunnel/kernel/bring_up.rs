@@ -9,9 +9,9 @@ use super::teardown::v4;
 pub(super) async fn bring_up(
     op: &mut Op<'_>,
     t: &Tunnel,
-    own: &OwnedIface,
-    k: &str,
+    Claimed { own, dev: k, .. }: &Claimed,
     ep: SocketAddr,
+    parent: Option<ParentDev<'_>>,
     mode: StartMode,
     global: &mut bool,
 ) -> Result<bool, Reason> {
@@ -88,6 +88,11 @@ pub(super) async fn bring_up(
     };
     syncconf(op, t, k, verb, ep).await?;
     replace_addresses(op, t, k).await?;
+    // Через родителя (B18) путь — раньше подъёма: без него сервер ушёл бы по маршруту по умолчанию, мимо
+    // родителя, а рукопожатие поднятое устройство шлёт и само. Не встал — туннель не поднимается.
+    if parent.is_some() {
+        place_route(op, ep.ip(), None, parent, k).await?;
+    }
     op.ip(&["link", "set", "up", "dev", k]).await?;
     // 9. Намерение — заново прямо перед `up` (ревью C2): «Стоп» во время старта.
     let Some(proof) = record::enabled_proof(&w.store.get(), op.id) else { return Ok(false) };
@@ -128,7 +133,8 @@ pub(super) async fn adopt_running(
 }
 
 /// Маршрут до endpoint (B16, B18) в `owned`. Прежний свой в другое место снимается до
-/// нового. Тот же по записи всё равно ставится (`replace`): устройство WAN или родителя
+/// нового; от родителя к родителю на том же адресе — нет: строку заменит `replace`, страховка та же, а
+/// снятые они открыли бы путь мимо родителя. Тот же по записи всё равно ставится (`replace`): устройство WAN или родителя
 /// могло пересоздаться и унести строку с собой (PPPoE, финальное ревью C1), а запись
 /// `owned` об этом не знает.
 pub(super) async fn place_route(op: &Op<'_>, ip: IpAddr, wan: Option<WanDev<'_>>, parent: Option<ParentDev<'_>>, k: &str) -> Result<(), Reason> {
@@ -141,7 +147,7 @@ pub(super) async fn place_route(op: &Op<'_>, ip: IpAddr, wan: Option<WanDev<'_>>
         (None, None) => return Err(Reason::WanDown),
     };
     if let Some(old) = tunnel(&snap, op.id)?.endpoint_route()
-        && !(old.ip == ip && old.dev == dev && old.wan.as_deref() == wan_id)
+        && !(old.ip == ip && (old.dev == dev && old.wan.as_deref() == wan_id || old.guard && parent.is_some()))
     {
         route::unset(op, old, &others).await.map_err(|e| Reason::Kernel(e.to_string()))?;
         op.save(|d, id| record::set_endpoint_route(d, id, None)).await?;
@@ -152,7 +158,12 @@ pub(super) async fn place_route(op: &Op<'_>, ip: IpAddr, wan: Option<WanDev<'_>>
         (None, None) => unreachable!("разобрано выше"),
     }
     .map_err(no_route)?;
-    op.save(move |d, id| record::set_endpoint_route(d, id, Some(r))).await
+    op.save(move |d, id| record::set_endpoint_route(d, id, Some(r))).await?;
+    // После записи: не встанет — строку в родителя снимет её хозяин.
+    if parent.is_some() {
+        route::guard(op, ip).await.map_err(no_route)?;
+    }
+    Ok(())
 }
 
 /// Откат шагов 3–9. `down` не шлём: запись поднимает только шаг 9, а его оборванный `up`

@@ -246,6 +246,7 @@ mod tests {
     mod bring_up;
     mod remove;
     mod resume;
+    mod parent;
     mod flight;
 
     use harness::*;

@@ -2,7 +2,7 @@
 
 use super::*;
 use super::parent_order::{child, waits_dns};
-use super::refusals::via;
+use super::refusals::{child_with, via};
 use super::stale::peer_edit;
 
 /// Карта одним разом: `None` — NDMS списка не отдаёт.
@@ -123,6 +123,26 @@ async fn tunnels_b18_route_remembers_parent_not_device_owner() {
     x.parent_restarted().await;
     assert_eq!(x.paths(4), 1, "{:?}", x.lines());
     assert_eq!(x.t().endpoint_route().unwrap().parent, Some(PARENT.parse().unwrap()));
+}
+
+// kernel не поднят: путь в родителя не встал. Причина видна, а следующий подъём родителя старт повторяет.
+// Мутация: `ParentUp` — не повод причине `Kernel` → красный.
+#[tokio::test(start_paused = true)]
+async fn tunnels_b18_kernel_start_without_path_retried_on_parent_up() {
+    const REPLACE: &str = "route replace 192.0.2.1/32 dev";
+    let x = child_with(&PARENT.parse().unwrap(), "running", "disabled", None).await;
+    x.rec.rule(REPLACE, Run::FailWith("RTNETLINK answers: Network is down"));
+    x.on(Event::Enable).await;
+    assert!(matches!(x.reason(), Some(Reason::Kernel(_))), "{:?}", x.reason());
+    assert_eq!(x.ups(), Vec::<bool>::new());
+    x.rec.unrule(REPLACE);
+    // Перезапуск родителя, чьего `disabled` ребёнок не застал: карта ещё без него.
+    map_is(&x, Some("disabled"));
+    x.on(parent_up()).await;
+    assert!(matches!(x.reason(), Some(Reason::Kernel(_))), "{:?}", x.reason());
+    map_is(&x, Some("running"));
+    x.on(parent_hook(true)).await;
+    assert_eq!((x.reason(), x.ups()), (None, vec![true]), "{:?}", x.lines());
 }
 
 // Поднялись оба, прежний и новый, а список молчал: первый же хук применяет правку, и путь через прежнего уже не

@@ -122,9 +122,7 @@ pub async fn set(
     Ok(EndpointRoute { ip, dev: wan_dev.to_owned(), wan: Some(wan_id.to_owned()), guard: false, parent: None })
 }
 
-/// Маршрут до endpoint в интерфейс родителя (B18) и страховочный `unreachable`: лёг
-/// родитель — пакеты к endpoint не уходят мимо него в main.
-/// `others` — как у `set`.
+/// Маршрут до endpoint в интерфейс родителя (B18); `guard` — следом. `others` — как у `set`.
 pub async fn set_via_parent(
     run: &dyn Runner,
     ip: IpAddr,
@@ -137,8 +135,14 @@ pub async fn set_via_parent(
     check_target(ip)?;
     check_shared(ip, parent_dev, others)?;
     run.run(&ip_cmd(ip, args(&["route", "replace", &host(ip), "dev", parent_dev]))).await?;
-    run.run(&ip_cmd(ip, args(&["route", "replace", "unreachable", &host(ip), "metric", GUARD_METRIC]))).await?;
     Ok(EndpointRoute { ip, dev: parent_dev.to_owned(), wan: None, guard: true, parent: Some(parent.clone()) })
+}
+
+/// Страховочный `unreachable` к маршруту в родителя (B18): лёг родитель — пакеты к endpoint не уходят мимо
+/// него в main.
+pub async fn guard(run: &dyn Runner, ip: IpAddr) -> Result<(), RouteError> {
+    run.run(&ip_cmd(ip, args(&["route", "replace", "unreachable", &host(ip), "metric", GUARD_METRIC]))).await?;
+    Ok(())
 }
 
 /// Снимает свою строку (B17). Тот же адрес держит другой туннель — строка общая и
@@ -374,6 +378,7 @@ mod tests {
     async fn tunnels_b18_parent_route_with_unreachable_guard() {
         let rec = Recorder::default();
         let r = set_via_parent(&rec, ip("203.0.113.5"), &parent(), "opkgtun1", &[]).await.unwrap();
+        guard(&rec, ip("203.0.113.5")).await.unwrap();
         assert_eq!(r, EndpointRoute { ip: ip("203.0.113.5"), dev: "opkgtun1".into(), wan: None, guard: true, parent: Some(parent()) });
         assert_eq!(
             rec.lines(),

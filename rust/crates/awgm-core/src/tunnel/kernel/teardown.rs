@@ -30,7 +30,7 @@ async fn release(op: &Op<'_>, own: Option<&OwnedIface>) -> Result<(), Reason> {
     drop_dns(op, own).await
 }
 
-async fn release_route(op: &Op<'_>) -> Result<(), Reason> {
+pub(super) async fn release_route(op: &Op<'_>) -> Result<(), Reason> {
     let snap = op.w.store.get();
     let Some(r) = tunnel(&snap, op.id)?.endpoint_route() else { return Ok(()) };
     let others: Vec<&EndpointRoute> =
