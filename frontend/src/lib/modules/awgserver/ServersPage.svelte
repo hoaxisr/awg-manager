@@ -1,0 +1,44 @@
+<!-- Список серверов: `/servers/wireguard`. -->
+<script lang="ts">
+	import { onMount } from 'svelte';
+	import { EmptyState, LoadError, PageContainer, PageHeader } from '$lib/components/layout';
+	import TunnelTable from '$lib/components/tunnels/table/TunnelTable.svelte';
+	import type { TunnelColumn } from '$lib/components/tunnels/table/types';
+	import { Button } from '$lib/components/ui';
+	import { m } from '$lib/i18n';
+	import ListBar from './ListBar.svelte';
+	import { serverRows } from './serverRows';
+	import { ServerList } from './state.svelte';
+
+	const store = new ServerList();
+	onMount(() => store.start());
+
+	const list = $derived(store.read.data);
+	const rows = $derived(serverRows(list ?? [], store.switches.busy, (row, on) => void store.toggle(row, on)));
+	const columns: TunnelColumn[] = $derived([
+		{ id: 'state', label: m.m_awgserver_col_state() },
+		{ id: 'text', key: 'clients', label: m.m_awgserver_col_clients() },
+		// Адреса модуль пока не отдаёт: пустая колонка из прочерков не нужна.
+		...(list?.some((s) => s.endpoint) ? [{ id: 'text' as const, key: 'endpoint', label: m.m_awgserver_endpoint() }] : []),
+	]);
+</script>
+
+<PageContainer width="full">
+	<PageHeader description={m.m_awgserver_desc()} />
+	{#if store.read.error}
+		<LoadError title={m.m_awgserver_load_failed()} error={store.read.error} onretry={() => store.read.reload()} />
+	{/if}
+	{#if list?.length === 0}
+		<EmptyState title={m.m_awgserver_empty()}>
+			{#snippet action()}
+				<Button variant="primary" size="md" disabled>{m.m_awgserver_add_server()}</Button>
+			{/snippet}
+		</EmptyState>
+	{:else if list}
+		<ListBar
+			summary={m.m_awgserver_summary({ total: list.length, running: list.filter((s) => s.state === 'running').length })}
+			add={m.m_awgserver_add_server()}
+		/>
+		<TunnelTable {columns} {rows} nameLabel={m.m_awgserver_col_server()} ariaLabel={m.m_awgserver_list()} />
+	{/if}
+</PageContainer>

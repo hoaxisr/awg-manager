@@ -39,11 +39,11 @@ export interface ServerView {
 	link?: { ndms: string; kernel: string };
 	state: ServerState;
 	endpoint?: string;
-	foreignAcl: string[];
+	foreignAcl?: string[];
 	peers: PeerView[];
 }
 
-/** Строка списка `GET /servers`; состояния и «на связи» модуль пока не отдаёт. */
+/** Строка списка `GET /servers`. «На связи», версию и адрес для клиентов модуль пока не отдаёт. */
 export interface ServerRow {
 	id: string;
 	name: string;
@@ -51,8 +51,18 @@ export interface ServerRow {
 	address: string;
 	prefix: number;
 	peers: number;
-	state?: ServerState;
+	state: ServerState;
 	online?: number;
+	mode?: ServerMode;
+	endpoint?: string;
+}
+
+/** Живые данные пира из потока `awgserver.peers` (B29). */
+export type PeerLive = Pick<PeerView, 'id' | 'online' | 'handshake' | 'endpoint' | 'rx' | 'tx'>;
+
+export interface PeersEvent {
+	server: string;
+	peers: PeerLive[];
 }
 
 export interface ServerOptions {

@@ -1,0 +1,123 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/svelte';
+import { flushSync } from 'svelte';
+
+vi.mock('$app/stores', async () => (await import('$lib/test-utils/kitStores')).pageAt('http://router/servers/wireguard/s-1'));
+vi.mock('$app/navigation', () => ({ goto: vi.fn() }));
+vi.mock('$lib/api/events', () => import('$lib/test-utils/coreStream'));
+
+import { event, stream } from '$lib/test-utils/coreStream';
+import { peer, router, view } from './pages.test-helper';
+import ServerPage from './ServerPage.svelte';
+
+const NOW = new Date('2026-12-30T12:00:00Z');
+const AT = NOW.getTime() / 1000;
+const FOUR = [
+	peer('p2', 'Телефон', { online: true, handshake: AT - 12, endpoint: '203.0.113.14:5000', rx: 4096, tx: 1024 }),
+	peer('p3', 'Ноутбук', { online: true, handshake: AT - 70, rx: 1, tx: 1 }),
+	peer('p4', 'Дача', { online: false, remoteSubnets: ['192.168.5.0/24', '192.168.6.0/24'], rx: 0, tx: 0 }),
+	peer('p5', 'Гость', { enabled: false, rx: 9, tx: 9 }),
+];
+
+beforeEach(() => {
+	vi.useFakeTimers();
+	vi.setSystemTime(NOW);
+	stream.clear();
+});
+afterEach(() => {
+	cleanup();
+	vi.useRealTimers();
+	vi.unstubAllGlobals();
+});
+
+async function open(server = view({ peers: FOUR, endpoint: 'home.example.net:51820' })) {
+	const fake = router({ '/servers/s-1': server });
+	render(ServerPage, { id: 's-1' });
+	await vi.advanceTimersByTimeAsync(0);
+	return fake;
+}
+const line = (name: string) => screen.getByText(name, { selector: '.name-text' }).closest('tr')!;
+const text = (name: string) => line(name).textContent!.replace(/\s+/g, ' ');
+const live = (data: unknown) => {
+	for (const fn of stream.get('awgserver.peers') ?? []) fn(data);
+	flushSync();
+};
+
+describe('страница сервера', () => {
+	it('шапка и строки клиентов', async () => {
+		await open();
+		expect(screen.getByRole('link', { name: /Все серверы/ }).getAttribute('href')).toBe('/servers/wireguard');
+		expect(screen.getByText('home.example.net:51820')).toBeTruthy();
+		expect(screen.getByText('На связи 2 из 4.')).toBeTruthy();
+		expect(text('Телефон')).toContain('12 сек. назад · 203.0.113.14');
+		expect(text('Телефон')).toContain('↓ 4 КБ ↑ 1 КБ');
+		expect(text('Дача')).toContain('сети 192.168.5.0/24 и ещё 1');
+		expect(text('Дача')).toContain('не подключался · сеть за клиентом недоступна');
+		// Выключенный: прочерк в трафике, даже если счётчики пришли.
+		expect(text('Гость')).toContain('Выключен');
+		expect(text('Гость')).toContain('—');
+		expect(text('Гость')).not.toContain('↓');
+	});
+
+	it('выключатель клиента шлёт PUT с enabled (B19)', async () => {
+		const { sent } = await open();
+		await fireEvent.input(within(line('Гость')).getByRole('checkbox'), { target: { checked: true } });
+		await vi.advanceTimersByTimeAsync(0);
+		await fireEvent.input(within(line('Телефон')).getByRole('checkbox'), { target: { checked: false } });
+		await vi.advanceTimersByTimeAsync(0);
+		expect(sent).toEqual([
+			['PUT', '/servers/s-1/peers/p5', { enabled: true }],
+			['PUT', '/servers/s-1/peers/p2', { enabled: false }],
+		]);
+	});
+
+	it('выключатель сервера в шапке шлёт stop', async () => {
+		const { sent } = await open();
+		await fireEvent.input(screen.getByRole('checkbox', { name: 'Дом' }), { target: { checked: false } });
+		await vi.advanceTimersByTimeAsync(0);
+		expect(sent).toEqual([['POST', '/servers/s-1/stop', undefined]]);
+	});
+
+	it('поток своего сервера меняет связь, чужого — нет (B44)', async () => {
+		await open();
+		live({ server: 's-2', peers: [{ id: 'p2', online: false }] });
+		expect(screen.getByText('На связи 2 из 4.')).toBeTruthy();
+		live({ server: 's-1', peers: [{ id: 'p4', online: true, handshake: AT, rx: 2048, tx: 2048 }] });
+		expect(screen.getByText('На связи 3 из 4.')).toBeTruthy();
+		expect(text('Дача')).toContain('↓ 2 КБ ↑ 2 КБ');
+	});
+
+	it('перечитывание не монтирует страницу заново и не роняет живые данные', async () => {
+		const fake = await open(view());
+		live({ server: 's-1', peers: [{ id: 'p2', online: true }] });
+		const before = line('Телефон');
+		fake.gets['/servers/s-1'] = view({ name: 'Дача', peers: [peer('p2', 'Телефон'), peer('p3', 'Планшет')] });
+		await event('awgserver.servers');
+		expect(screen.getByText('Планшет')).toBeTruthy();
+		expect(line('Телефон')).toBe(before);
+		expect(text('Телефон')).toContain('На связи');
+	});
+
+	it('без online и foreignAcl — прочерк, а не «не на связи»', async () => {
+		await open(view());
+		expect(screen.getByText('Клиентов: 2.')).toBeTruthy();
+		expect(text('Телефон')).not.toContain('связи');
+		expect(text('Телефон')).toContain('—');
+	});
+
+	it('сервера нет на роутере: переключатель заперт, счётчиков нет', async () => {
+		await open(view({ state: 'missing', peers: FOUR }));
+		expect(screen.getByRole<HTMLInputElement>('checkbox', { name: 'Дом' }).disabled).toBe(true);
+		expect(screen.getByText('Клиентов: 4.')).toBeTruthy();
+		expect(text('Телефон')).toContain('сервера нет');
+		expect(text('Телефон')).not.toContain('↓');
+	});
+
+	it('удалённый сервер не показывается по прежним данным', async () => {
+		const fake = await open();
+		delete fake.gets['/servers/s-1'];
+		await event('awgserver.servers');
+		expect(screen.getByText('Такого сервера нет: возможно, его удалили.')).toBeTruthy();
+		expect(screen.queryByText('Телефон')).toBeNull();
+	});
+});

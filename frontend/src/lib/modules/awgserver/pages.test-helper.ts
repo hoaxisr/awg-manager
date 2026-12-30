@@ -1,0 +1,64 @@
+// Ответы роутера для тестов страниц: подменён только `fetch`.
+import { vi } from 'vitest';
+import type { PeerView, ServerRow, ServerView } from './types';
+
+export const row = (over: Partial<ServerRow> = {}): ServerRow => ({
+	id: 's-1',
+	name: 'Дом',
+	port: 51820,
+	address: '10.8.0.1',
+	prefix: 24,
+	peers: 4,
+	state: 'running',
+	...over,
+});
+
+export const peer = (id: string, name: string, over: Partial<PeerView> = {}): PeerView => ({
+	id,
+	name,
+	publicKey: 'k',
+	address: `10.8.0.${id.slice(1)}`,
+	enabled: true,
+	hasSecret: true,
+	dns: [],
+	allowedIps: [],
+	remoteSubnets: [],
+	...over,
+});
+
+export const view = (over: Partial<ServerView> = {}): ServerView => ({
+	id: 's-1',
+	name: 'Дом',
+	mode: '3.1',
+	address: '10.8.0.1',
+	prefix: 24,
+	port: 51820,
+	mtu: 1376,
+	publicKey: 'k',
+	asc: {},
+	dns: [],
+	nat: 'full',
+	lanSegments: [],
+	state: 'running',
+	peers: [peer('p2', 'Телефон'), peer('p3', 'Ноутбук')],
+	...over,
+});
+
+/** `gets` — ответы по пути от `/api/m/awgserver`, тест их меняет; `sent` — изменяющие запросы. */
+export function router(gets: Record<string, unknown>) {
+	const sent: [string, string, unknown][] = [];
+	vi.stubGlobal(
+		'fetch',
+		vi.fn(async (url: string, init: RequestInit = {}) => {
+			const path = url.replace('/api/m/awgserver', '');
+			if (init.method && init.method !== 'GET') {
+				sent.push([init.method, path, init.body ? JSON.parse(init.body as string) : undefined]);
+				return new Response(null, { status: 204 });
+			}
+			return path in gets
+				? new Response(JSON.stringify(gets[path]))
+				: new Response(JSON.stringify({ code: 'not_found', message: 'нет' }), { status: 404 });
+		}),
+	);
+	return { gets, sent };
+}
