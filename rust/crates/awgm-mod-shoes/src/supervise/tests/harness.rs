@@ -5,7 +5,7 @@ use super::*;
 pub(super) struct Fixture {
     dir: TmpDir,
     pub(super) supervisor: Supervisor<TestHost>,
-    events: Receiver<Event>,
+    pub(super) events: Receiver<Event>,
 }
 
 impl Fixture {

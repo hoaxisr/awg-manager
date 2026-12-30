@@ -1503,6 +1503,8 @@ tunnel interfaces that already exist, and never passes through the module itself
   shoes hands some queries to its resolver without looking at the rules, and the answer would be the real address. The
   module answers these `NOTIMP` itself: `ANY`, a class other than `IN`, a query with `TC`, with a non-zero RCODE (that
   of EDNS too), or with any record besides the question and `OPT`.
+  Before every start of shoes the module removes both sockets an earlier run left: shoes retires one only with an
+  answer of `unix_diag`, which KeeneticOS does not have, and would refuse to start.
 
 - **B94 - The rules outlive a restart of shoes.** Source: R106, B12. They are set when shoes is ready for the first
   time (B58) with Fake DNS on, and stay through a crash and its restart (B12), a reload and a stop-and-start of B10.
