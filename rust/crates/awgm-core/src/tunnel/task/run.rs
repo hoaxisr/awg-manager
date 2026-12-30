@@ -156,8 +156,7 @@ impl Task {
             }
             Event::Created => {}
             Event::Settle(g) => self.settle(g, t).await,
-            Event::ParentUp(p) => self.parent_up(p, t, true).await,
-            Event::Parent(p, true) => self.parent_up(p, t, false).await,
+            Event::ParentUp(p) | Event::Parent(p, true) => drop(self.parent_up(p, t).await),
             Event::Parent(p, false) => self.parent_fell(p, t).await,
             Event::Hook(h) if h.kind == HookKind::IfDestroyed && t.link().is_some_and(|l| l.ndms() == h.id) => {
                 self.destroyed(t, &h.id).await;
@@ -169,7 +168,17 @@ impl Task {
                 if matches!(ev, Event::Boot) {
                     self.boot_fallen(t).await;
                 }
-                self.step(&ev, t).await;
+                // Попытка на хук — одна.
+                if self.reread(&ev).await && matches!(ev, Event::World | Event::Hook(_)) {
+                    return ControlFlow::Continue(());
+                }
+                // Подъём мог поставить и ждущую правку.
+                let Some(t) = self.w.store.get().tunnels.get(&self.id).cloned() else { return ControlFlow::Break(()) };
+                self.step(&ev, &t).await;
+                // Ушёл от упавшего родителя — тот ему больше не путь.
+                if let Some(t) = self.w.store.get().tunnels.get(&self.id) {
+                    self.fallen.retain(|p| record::goes_via(t, p));
+                }
             }
         }
         ControlFlow::Continue(())

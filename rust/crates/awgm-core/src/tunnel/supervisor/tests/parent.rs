@@ -124,7 +124,7 @@ async fn tunnels_b18_parent_fall_shown_on_running_child() {
             assert!(x.rec_of(A).unwrap().enabled(), "{case}");
             if by_us {
                 x.turn(B, true).await;
-                assert_eq!((x.reason(), x.routed(be)), (None, 1), "{case}");
+                assert_eq!((x.reason(), x.routed(be)), (Some(Reason::ParentDown), 0), "{case}: роутер ещё не ответил");
             }
             x.conf(be, PARENT, true).await;
             x.conf(be, PARENT, true).await;
@@ -173,7 +173,7 @@ async fn tunnels_b18_old_parent_restart_rejoins_waiting_child() {
             x.reset();
             if by_us {
                 x.turn(B, true).await;
-                assert_eq!(x.routed(be), 1, "{case}");
+                assert_eq!(x.routed(be), 0, "{case}: роутер ещё не ответил");
             }
             x.conf(be, PARENT, true).await;
             x.conf(be, PARENT, true).await;
@@ -217,6 +217,29 @@ async fn tunnels_b18_parent_start_and_restart_place_path_once() {
         assert_eq!(x.routed(be), 0, "{be:?}: хуков ещё нет");
         x.conf(be, PARENT, false).await;
         assert_eq!(x.reason(), Some(Reason::ParentDown), "{be:?}");
+        x.conf(be, PARENT, true).await;
+        assert_eq!((x.routed(be), x.reason()), (1, None), "{be:?}");
+    }
+}
+
+// «Перезапустить» родителя, а конец его шага попал между хуками `disabled` и `running`: путь ставит подъём, а
+// не сообщение задачи, — один раз. Мутация: `ParentUp` принят без карты → красный.
+#[tokio::test(start_paused = true)]
+async fn tunnels_b18_restart_step_ends_between_hooks() {
+    for be in [Backend::Kernel, Backend::NativeWg] {
+        let mut x = family(be).await;
+        x.both_up(be).await;
+        x.f.rule("\"up\":true", Reply::Delay(Duration::from_secs(1), Box::new(Reply::Ok)));
+        assert!(x.t().restart(&id(B)).unwrap());
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let (ndms, kernel) = names(be, PARENT);
+        x.iface(&ndms, &format!("tun [awgm:{B}]"), "disabled");
+        x.hook(layer(&ndms, &kernel, "conf", "disabled")).await;
+        assert!(x.t().x.mem(&id(B)).busy, "{be:?}: хук раньше конца шага");
+        x.sync().await;
+        x.sync().await;
+        assert_eq!((x.routed(be), x.reason()), (0, Some(Reason::ParentDown)), "{be:?}");
+        x.f.clear_rules();
         x.conf(be, PARENT, true).await;
         assert_eq!((x.routed(be), x.reason()), (1, None), "{be:?}");
     }

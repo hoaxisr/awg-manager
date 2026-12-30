@@ -61,6 +61,13 @@ pub struct WanDev<'a> {
     pub src: Option<IpAddr>,
 }
 
+/// Родитель (B18): чей интерфейс — помнится в маршруте, устройство бывает пересоздано под другим именем.
+#[derive(Debug, Clone, Copy)]
+pub struct ParentDev<'a> {
+    pub id: &'a TunnelId,
+    pub dev: &'a str,
+}
+
 /// Старт (B8). Запись туннеля читается здесь же (`w.store.get()`). Ни `WAN`, ни родителя —
 /// отказ `WanDown` до любой команды. `ep` — уже разрешённый адрес с именем, чей он:
 /// имя в записи успели сменить — резолв здесь, как и без него.
@@ -72,12 +79,12 @@ pub async fn start(
     w: &World,
     id: &TunnelId,
     wan: Option<WanDev<'_>>,
-    parent_dev: Option<&str>,
+    parent: Option<ParentDev<'_>>,
     ep: Option<(&str, SocketAddr)>,
     mode: StartMode,
 ) -> Report<Started> {
     let mut op = Op::new(w, id);
-    let r = start_steps(&mut op, wan, parent_dev, ep, mode).await;
+    let r = start_steps(&mut op, wan, parent, ep, mode).await;
     op.report(r)
 }
 
@@ -103,10 +110,10 @@ pub async fn retarget(
     id: &TunnelId,
     endpoint: SocketAddr,
     wan: Option<WanDev<'_>>,
-    parent_dev: Option<&str>,
+    parent: Option<ParentDev<'_>>,
 ) -> Report<()> {
     let mut op = Op::new(w, id);
-    let r = retarget_steps(&mut op, endpoint, wan, parent_dev).await;
+    let r = retarget_steps(&mut op, endpoint, wan, parent).await;
     op.report(r)
 }
 

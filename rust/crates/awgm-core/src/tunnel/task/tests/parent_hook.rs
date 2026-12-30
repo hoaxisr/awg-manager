@@ -161,10 +161,12 @@ async fn tunnels_b18_rejoin_keeps_waiting_edit() {
     x.on(Event::Parent(parent(), true)).await;
     assert_eq!((x.posts().len(), x.reason()), (1, Some(Reason::ParentDown)));
 
-    // Карта подъёма ещё не видит: его доказала задача родителя.
-    x.iface("Wireguard4", "par [awgm:t-bbbbbb]", "disabled");
-    x.w.ndms.ifaces().mark_dirty();
+    // Карта подъёма ещё не видит: путь ставит его хук, а не слово задачи родителя.
+    x.parent_conf_is("disabled");
     x.parent_restarted().await;
+    assert_eq!(x.posts().len(), 1);
+    x.parent_conf_is("running");
+    x.on(Event::Parent(parent(), true)).await;
     assert_eq!(x.posts().len(), 2);
     x.f.clear();
     x.owned(|d, id| record::set_stale(d, id, true)).await;

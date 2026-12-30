@@ -122,7 +122,7 @@ impl Task {
         let map = match map {
             Ok(m) => m,
             // Наблюдению поднятого карта не досталась — он работает как работал.
-            Err(_) if !trigger => return,
+            Err(_) if !trigger && !matches!(ev, Event::ParentUp(_)) => return,
             Err(e) => return self.set_reason(Some(Reason::Ndms(e.to_string()))),
         };
         // Запись NDMS по `link` пропала, пока ядро не работало: как снос не нами (B21) —
@@ -156,7 +156,7 @@ impl Task {
             crate::log::info(format_args!("туннель {}: намерение «включён», интерфейс выключен — поднимаю", self.id));
         }
         let cold = matches!(ev, Event::Enable | Event::Edited(_) | Event::KmodLoaded) || reapplied;
-        self.start(t, &map, dev, up, cold, ev.proves(t)).await;
+        self.start(t, &map, dev, up, cold, matches!(ev, Event::ParentUp(_))).await;
     }
 
     /// Повод повторить ждущую правку — её собственный отказ, а не показанная причина: ту могла поставить

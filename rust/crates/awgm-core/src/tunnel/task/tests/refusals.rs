@@ -108,11 +108,12 @@ async fn tunnels_b27_bound_wan_down_waits() {
 #[tokio::test(start_paused = true)]
 async fn tunnels_b18_child_starts_after_parent_up_without_handshake() {
     let parent: TunnelId = PARENT.parse().unwrap();
-    // Родитель лежал — `ParentDown`; `ParentUp` сам доказывает подъём (список не смотрится).
+    // Родитель лежал — `ParentDown`; поднялся, и карта это видит.
     let x = child(&parent, "disabled").await;
     x.ev(Event::Enable);
     x.sync().await;
     assert_eq!((x.reason(), x.sent()), (Some(Reason::ParentDown), (0, 0)));
+    x.parent_conf_is("running");
     x.ev(parent_up());
     x.sync().await;
     assert_child_started(&x);

@@ -187,7 +187,7 @@ pub(super) async fn retarget_steps(
     op: &mut Op<'_>,
     endpoint: SocketAddr,
     wan: Option<WanDev<'_>>,
-    parent: Option<&str>,
+    parent: Option<ParentDev<'_>>,
 ) -> Result<(), Reason> {
     if wan.is_none() && parent.is_none() {
         return Err(Reason::WanDown);

@@ -108,7 +108,7 @@ pub(super) async fn fx(be: Be, conf: &str, dev: Option<&str>, edit: impl FnOnce(
 stored!(Fx);
 
 impl Fx {
-    /// Родитель упал, и задача подняла его снова: хук подъёма ещё в пути.
+    /// Родитель упал, и задача подняла его снова: конец её шага раньше хука подъёма. Виден ли он — по карте.
     pub(super) async fn parent_restarted(&self) {
         self.ev(parent_hook(false));
         self.ev(parent_up());

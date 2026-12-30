@@ -6,7 +6,7 @@ use std::net::{IpAddr, SocketAddr, ToSocketAddrs};
 use std::pin::Pin;
 use std::time::Duration;
 
-use super::record::EndpointRoute;
+use super::record::{EndpointRoute, TunnelId};
 use crate::sys::exec::{Cmd, ExecError, IP, Runner};
 
 /// Срок одного запроса имени (global-constraints): одиночное ожидание, не повтор.
@@ -128,6 +128,7 @@ pub async fn set(
 pub async fn set_via_parent(
     run: &dyn Runner,
     ip: IpAddr,
+    parent: &TunnelId,
     parent_dev: &str,
     others: &[&EndpointRoute],
 ) -> Result<EndpointRoute, RouteError> {
@@ -137,7 +138,7 @@ pub async fn set_via_parent(
     check_shared(ip, parent_dev, others)?;
     run.run(&ip_cmd(ip, args(&["route", "replace", &host(ip), "dev", parent_dev]))).await?;
     run.run(&ip_cmd(ip, args(&["route", "replace", "unreachable", &host(ip), "metric", GUARD_METRIC]))).await?;
-    Ok(EndpointRoute { ip, dev: parent_dev.to_owned(), wan: None, guard: true, parent: None })
+    Ok(EndpointRoute { ip, dev: parent_dev.to_owned(), wan: None, guard: true, parent: Some(parent.clone()) })
 }
 
 /// Снимает свою строку (B17). Тот же адрес держит другой туннель — строка общая и
@@ -245,6 +246,10 @@ mod tests {
         s.parse().unwrap()
     }
 
+    fn parent() -> TunnelId {
+        "t-bbbbbb".parse().unwrap()
+    }
+
     #[tokio::test]
     async fn tunnels_b16_route_argv_exact() {
         let rec = Recorder::default();
@@ -301,7 +306,7 @@ mod tests {
             let rec = Recorder::default();
             let e = set(&rec, ip(t), "PPPoE0", "ppp0", None, "opkgtun3", &[]).await.unwrap_err();
             assert!(matches!(e, RouteError::BadTarget(a) if a == ip(t)), "{t}: {e:?}");
-            let e = set_via_parent(&rec, ip(t), "opkgtun1", &[]).await.unwrap_err();
+            let e = set_via_parent(&rec, ip(t), &parent(), "opkgtun1", &[]).await.unwrap_err();
             assert!(matches!(e, RouteError::BadTarget(_)), "{t}: {e:?}");
             assert!(rec.lines().is_empty(), "{t}: {:?}", rec.lines());
         }
@@ -360,7 +365,7 @@ mod tests {
         rec.rule("route get", Reply::Ok("203.0.113.5 via 10.0.0.1 dev eth3"));
         let e = set(&rec, ip("203.0.113.5"), "ISP", "eth3", None, "opkgtun3", &[&other]).await.unwrap_err();
         assert!(matches!(&e, RouteError::Conflict { dev, .. } if dev == "ppp0"), "{e:?}");
-        let e = set_via_parent(&rec, ip("203.0.113.5"), "opkgtun1", &[&other]).await.unwrap_err();
+        let e = set_via_parent(&rec, ip("203.0.113.5"), &parent(), "opkgtun1", &[&other]).await.unwrap_err();
         assert!(matches!(e, RouteError::Conflict { .. }), "{e:?}");
         assert!(rec.lines().is_empty(), "{:?}", rec.lines());
     }
@@ -368,8 +373,8 @@ mod tests {
     #[tokio::test]
     async fn tunnels_b18_parent_route_with_unreachable_guard() {
         let rec = Recorder::default();
-        let r = set_via_parent(&rec, ip("203.0.113.5"), "opkgtun1", &[]).await.unwrap();
-        assert_eq!(r, EndpointRoute { ip: ip("203.0.113.5"), dev: "opkgtun1".into(), wan: None, guard: true, parent: None });
+        let r = set_via_parent(&rec, ip("203.0.113.5"), &parent(), "opkgtun1", &[]).await.unwrap();
+        assert_eq!(r, EndpointRoute { ip: ip("203.0.113.5"), dev: "opkgtun1".into(), wan: None, guard: true, parent: Some(parent()) });
         assert_eq!(
             rec.lines(),
             [

@@ -65,20 +65,20 @@ fn waiting(be: Backend) -> CoreData {
         set_link(&mut d, &id(i), Some(Link::from_system(be, ndms, kernel))).unwrap();
     }
     if be == Backend::Kernel {
-        through(&mut d, "opkgtun3");
+        through(&mut d, "opkgtun3", OLD);
     }
     edit(&mut d, &id(KID), via(NEXT), None).unwrap();
     d
 }
 
-fn through(d: &mut CoreData, dev: &str) {
-    set_endpoint_route(d, &id(KID), Some(EndpointRoute { dev: dev.into(), wan: None, ..route() })).unwrap();
+fn through(d: &mut CoreData, dev: &str, parent: &str) {
+    set_endpoint_route(d, &id(KID), Some(EndpointRoute { dev: dev.into(), wan: None, parent: Some(id(parent)), ..route() })).unwrap();
 }
 
 /// Правка `KID` применена.
 fn settle(d: &mut CoreData) {
     if d.tunnels.get(&id(KID)).unwrap().backend() == Backend::Kernel {
-        through(d, "opkgtun4");
+        through(d, "opkgtun4", NEXT);
     }
     let now = d.tunnels.get(&id(KID)).unwrap().config();
     set_working(d, &id(KID), Some(now)).unwrap();

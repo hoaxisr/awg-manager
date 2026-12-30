@@ -84,7 +84,7 @@ impl Task {
             let map = self.w.ndms.ifaces().snapshot(Duration::MAX).await.map_err(|e| Reason::Ndms(e.to_string()))?;
             // Отказ перенацеливания ставит причину пути сам и правку неприменённой не делает:
             // запись NDMS правка не трогает, путь повторит таблица причин (`start(Adopt)`).
-            self.retarget(t, &map, ep, false).await;
+            self.retarget(t, &map, ep).await;
             return Ok(true);
         }
         Ok(false)
@@ -112,10 +112,10 @@ impl Task {
 
     /// Стоп и холодный старт kernel; `ep` есть у работающего. Отказ старта — причина, как у любого старта; `Err` —
     /// работающему не готов новый путь или адрес (он остаётся на прежнем) или не прошла остановка.
-    async fn kernel_restart(&mut self, t: &Tunnel, ep: Option<SocketAddr>, parent_proven: bool) -> Result<(), Reason> {
+    async fn kernel_restart(&mut self, t: &Tunnel, ep: Option<SocketAddr>) -> Result<(), Reason> {
         if ep.is_some() {
             let map = self.w.ndms.ifaces().snapshot(Duration::MAX).await.map_err(|e| Reason::Ndms(e.to_string()))?;
-            self.ready(t, &map, parent_proven)?;
+            self.ready(t, &map)?;
         }
         let r = self.stop(t).await;
         // Отвергнутый `down` не применился: интерфейс выключит уже не он.
@@ -123,7 +123,7 @@ impl Task {
         r.result?;
         let map = self.w.ndms.ifaces().snapshot(Duration::MAX).await.map_err(|e| Reason::Ndms(e.to_string()))?;
         // Адрес работавшего уже проверен, а путь за время остановки мог пропасть.
-        let tg = if ep.is_some() { self.target(t, &map, parent_proven) } else { self.ready(t, &map, parent_proven) };
+        let tg = if ep.is_some() { self.target(t, &map) } else { self.ready(t, &map) };
         let tg = match tg {
             Ok(tg) => tg,
             Err(r) => {
@@ -132,7 +132,7 @@ impl Task {
             }
         };
         let ep = ep.map(|ep| (t.peer().endpoint.as_str(), ep));
-        let report = kernel::start(&self.w, &self.id, tg.wan(), tg.parent.as_deref(), ep, StartMode::Cold).await;
+        let report = kernel::start(&self.w, &self.id, tg.wan(), tg.parent(), ep, StartMode::Cold).await;
         self.started(t, report, tg.wan_id).await;
         Ok(())
     }
@@ -143,7 +143,6 @@ impl Task {
     /// обычный шаг.
     async fn kernel_catch_up(&mut self, ev: &Event, t: &Tunnel) -> Result<bool, Reason> {
         let Some(l) = t.link() else { return Ok(false) };
-        let proven = ev.proves(t);
         let asked = matches!(ev, Event::Enable | Event::Boot | Event::Edited(_) | Event::KmodLoaded);
         let up = match self.kernel_own(t, l).await {
             Ok((_, up)) => up,
@@ -166,7 +165,7 @@ impl Task {
             // действие пользователя или старт ядра.
             if self.restarting || asked {
                 self.restarting = true;
-                self.kernel_restart(t, None, proven).await?;
+                self.kernel_restart(t, None).await?;
             }
             return Ok(true);
         }
@@ -175,7 +174,7 @@ impl Task {
         // оно в очереди.
         let same = |n: &Tunnel| n.enabled() && n.interface() == t.interface() && n.peer() == t.peer();
         if self.w.store.get().tunnels.get(&self.id).is_some_and(same) && self.kernel_own(t, l).await?.1 {
-            self.kernel_restart(t, Some(ep), proven).await?;
+            self.kernel_restart(t, Some(ep)).await?;
         }
         Ok(true)
     }
@@ -210,7 +209,7 @@ impl Task {
                 && (no_route || self.off_route(t, &map))
                 && let Some(ep) = self.working_endpoint(t).await
             {
-                self.retarget(t, &map, ep, false).await;
+                self.retarget(t, &map, ep).await;
             }
         }
         true

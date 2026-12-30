@@ -11,7 +11,7 @@ use super::bring_up::adopt_running;
 pub(super) async fn start_steps(
     op: &mut Op<'_>,
     wan: Option<WanDev<'_>>,
-    parent: Option<&str>,
+    parent: Option<ParentDev<'_>>,
     ep: Option<(&str, SocketAddr)>,
     mode: StartMode,
 ) -> Result<Started, Reason> {

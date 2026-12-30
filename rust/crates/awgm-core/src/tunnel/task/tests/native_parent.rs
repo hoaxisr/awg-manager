@@ -40,8 +40,8 @@ impl Fx {
     }
 }
 
-// Родитель лежит, а WAN поднят или нет — «ждёт родителя», команд нет; WAN поводом не служит. Поднялся —
-// старт с привязкой к его записи, WAN у туннеля нет. Мутация: `via_of` отдаёт «любой» / ожидание не
+// Родитель лежит, а WAN поднят или нет — «ждёт родителя», команд нет; WAN поводом не служит, и слово
+// его задачи без карты — тоже. Поднялся — старт с привязкой к его записи, WAN у туннеля нет. Мутация: `via_of` отдаёт «любой» / ожидание не
 // смотрится → красный.
 #[tokio::test(start_paused = true)]
 async fn tunnels_b18_native_child_starts_after_parent_up() {
@@ -55,6 +55,9 @@ async fn tunnels_b18_native_child_starts_after_parent_up() {
         x.assert_awaits();
         x.on(Event::Wan(WanChange::Up("PPPoE0".into()))).await;
         x.assert_awaits();
+        x.on(parent_up()).await;
+        x.assert_awaits();
+        x.parent_conf("running").await;
         x.on(parent_up()).await;
         assert_eq!((x.reason(), x.ups(), x.mem().active_wan), (None, vec![true], None), "{wan}");
         assert!(x.batch_text().contains(VIA), "{}", x.batch_text());
@@ -71,6 +74,8 @@ async fn tunnels_b18_native_running_rebinds_on_parent_up() {
     x.adopted().await;
     x.parent_restarted().await;
     x.parent_link(Some(7)).await;
+    x.iface("Wireguard7", "par [awgm:t-bbbbbb]", "running");
+    x.w.ndms.ifaces().mark_dirty();
     x.parent_restarted().await;
     let peer = |f: Value| {
         let mut p = json!({"key": KEY});
@@ -95,6 +100,7 @@ async fn tunnels_b18_native_boot_shows_parent_down() {
     let mut x = kid("disabled", "running").await;
     x.rebooted().await;
     x.assert_awaits();
+    x.parent_conf("running").await;
     x.on(parent_up()).await;
     assert_eq!((x.reason(), x.ups()), (None, vec![]));
     assert!(x.batch_text().contains(VIA), "{}", x.batch_text());
@@ -105,7 +111,7 @@ async fn tunnels_b18_native_boot_shows_parent_down() {
 
 // Правка ведёт работающий туннель к лежащему родителю: он остаётся на прежнем пути и ждёт, как kernel.
 // Поднялся — правка применена целиком, одним разом, и WAN в памяти больше нет. К поднятому — сразу.
-// Мутация: правка уходит, не дождавшись / повод сам подъёма не доказывает / перенацеливание вслед за правкой / прежний WAN остался показан →
+// Мутация: правка уходит, не дождавшись / перенацеливание вслед за правкой / прежний WAN остался показан →
 // красный.
 #[tokio::test(start_paused = true)]
 async fn tunnels_b18_native_edit_waits_for_parent() {
@@ -115,7 +121,7 @@ async fn tunnels_b18_native_edit_waits_for_parent() {
     x.assert_awaits();
     assert!(x.t().restart_pending() && !x.t().stale());
     assert_eq!(x.mem().active_wan.as_deref(), Some("PPPoE0"));
-    // Карта подъёма родителя ещё не видит: его доказывает сам повод.
+    x.parent_conf("running").await;
     x.on(parent_up()).await;
     assert_eq!((x.reason(), x.t().restart_pending(), x.mem().active_wan, x.posts().len()), (None, false, None, 2));
     assert!(x.batch_text().contains(VIA), "{}", x.batch_text());
@@ -170,6 +176,7 @@ async fn tunnels_b18_native_rebinds_at_device_address() {
         x.under(&parent(), "disabled").await;
         x.rebooted().await;
         x.assert_awaits();
+        x.parent_conf("running").await;
         x.on(parent_up()).await;
         let Some(want) = want else {
             assert!(matches!(x.reason(), Some(Reason::Dns(_))), "{:?}", x.reason());

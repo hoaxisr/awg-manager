@@ -48,8 +48,8 @@ impl Task {
                 }
             }
             // B18, F806: маршрут ребёнка (у nativewg — привязка пира) — в поднявшегося родителя.
-            Event::ParentUp(_) if !self.routed && ev.proves(t) => match self.endpoint(t).await {
-                Ok(ep) => self.retarget(t, map, ep, true).await,
+            Event::ParentUp(p) if !self.routed && *t.wan() == WanRef::Tunnel(p.clone()) => match self.endpoint(t).await {
+                Ok(ep) => self.retarget(t, map, ep).await,
                 Err(e) => crate::log::warn(format_args!("туннель {}: адрес endpoint: {e}", self.id)),
             },
             Event::Hook(_) if !kernel => self.v6_guard(t).await,
@@ -66,7 +66,7 @@ impl Task {
                     return;
                 }
                 match self.endpoint(t).await {
-                    Ok(ep) => self.retarget(t, map, ep, false).await,
+                    Ok(ep) => self.retarget(t, map, ep).await,
                     Err(e) => crate::log::warn(format_args!("туннель {}: адрес endpoint: {e}", self.id)),
                 }
             }
@@ -124,7 +124,7 @@ impl Task {
             }
         };
         if known != Some(ep.ip()) || kernel || failback {
-            self.retarget(t, map, ep, false).await;
+            self.retarget(t, map, ep).await;
         }
     }
 
@@ -191,20 +191,20 @@ impl Task {
     }
 
     /// Новый адрес и/или путь до endpoint без перезапуска.
-    pub(super) async fn retarget(&mut self, t: &Tunnel, map: &BTreeMap<String, Iface>, ep: SocketAddr, parent_proven: bool) {
+    pub(super) async fn retarget(&mut self, t: &Tunnel, map: &BTreeMap<String, Iface>, ep: SocketAddr) {
         self.routed = true;
         let (r, wan_id) = match t.backend() {
             Backend::Kernel => {
-                let tg = match self.target(t, map, parent_proven) {
+                let tg = match self.target(t, map) {
                     Ok(tg) => tg,
                     Err(r) => {
                         self.set_reason(Some(r));
                         return;
                     }
                 };
-                (kernel::retarget(&self.w, &self.id, ep, tg.wan(), tg.parent.as_deref()).await, tg.wan_id)
+                (kernel::retarget(&self.w, &self.id, ep, tg.wan(), tg.parent()).await, tg.wan_id)
             }
-            Backend::NativeWg => match self.native_path(t, map, parent_proven) {
+            Backend::NativeWg => match self.native_path(t, map) {
                 Ok((via, wan_id)) => (native::retarget(&self.w, &self.id, ep, via.as_deref()).await, wan_id),
                 Err(r) => return self.set_reason(Some(r)),
             },
@@ -260,8 +260,8 @@ impl Task {
     pub(super) fn off_route(&self, t: &Tunnel, map: &BTreeMap<String, Iface>) -> bool {
         let snap = self.w.store.get();
         let route = snap.tunnels.get(&self.id).and_then(Tunnel::endpoint_route);
-        match (route, self.target(t, map, false)) {
-            (route, Ok(tg)) => route.is_none_or(|r| r.wan != tg.wan_id || tg.parent.is_some_and(|p| p != r.dev)),
+        match (route, self.target(t, map)) {
+            (route, Ok(tg)) => route.is_none_or(|r| r.wan != tg.wan_id || tg.parent.as_ref().is_some_and(|(_, dev)| *dev != r.dev)),
             _ => false,
         }
     }

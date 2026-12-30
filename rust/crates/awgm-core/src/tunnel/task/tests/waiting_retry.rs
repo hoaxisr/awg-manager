@@ -92,6 +92,7 @@ async fn tunnels_b18_failed_route_in_place_is_retried() {
             x.swap_dns().set(Err("нет ответа"));
             x.adopted().await;
             x.edit(x.new_server()).await;
+            x.on(parent_hook(false)).await;
             (x, parent_up())
         } else {
             let (x, _) = waiting().await;

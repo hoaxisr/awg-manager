@@ -55,7 +55,7 @@ impl Task {
         // Одно на смену и возврат: между ними пир стоит без сетей.
         let _hold = self.w.ndms.saver().hold_for_edit().await;
         let was = self.old_endpoint(&from, t).await;
-        let r = if self.parent_first(ev, &from, t).await {
+        let r = if self.parent_first(&from, t).await {
             Report { result: Err(Reason::ParentDown), sent: Sent::default() }
         } else {
             let r = native::apply_edit(&self.w, &self.id, &from, t, was, !first).await;

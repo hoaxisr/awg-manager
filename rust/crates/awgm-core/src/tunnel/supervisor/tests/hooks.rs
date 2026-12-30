@@ -89,10 +89,12 @@ async fn tunnels_r27_world_only_to_tasks_with_dns_or_ndms_reason() {
 
 // --- Родитель (B18) ---
 
+// Запись родителя поднята, а устройства под ней нет: старт хуков не даёт, и детей будит только слово его задачи.
+// Мутация: `Notice::Up` детям не шлётся → красный.
 #[tokio::test(start_paused = true)]
 async fn tunnels_b18_children_rerouted_after_parent_up() {
     let mut x = sx().await;
-    x.add(B, Backend::Kernel, 4, "disabled", None, |_| {}).await;
+    x.add(B, Backend::Kernel, 4, "running", None, |_| {}).await;
     x.add(A, Backend::Kernel, 3, "running", Some("amneziawg"), |c| {
         c.wan = WanRef::Tunnel(id(B));
         c.peer.endpoint = "192.0.2.9:51820".into();
@@ -111,8 +113,8 @@ async fn tunnels_b18_children_rerouted_after_parent_up() {
     assert!(!matches!(x.state(A).await, State::Error(_)), "{:?}", x.state(A).await);
 }
 
-// То же у nativewg: подъём родителя из списка супервизора доходит до ребёнка, и тот привязан к его записи.
-// Мутация: `Notice::Up` детям nativewg не шлётся → красный.
+// nativewg: подъём родителя из списка супервизора доходит до ребёнка, и тот привязан к его записи. Мутация:
+// детей nativewg не будить → красный.
 #[tokio::test(start_paused = true)]
 async fn tunnels_b18_native_child_bound_after_parent_up() {
     let mut x = sx().await;
@@ -129,6 +131,8 @@ async fn tunnels_b18_native_child_bound_after_parent_up() {
     x.sync().await;
     tokio::time::sleep(GATEWAY_STABLE + Duration::from_secs(1)).await;
     x.sync().await;
+    x.iface("Wireguard4", &format!("tun [awgm:{B}]"), "running");
+    x.hook(layer("Wireguard4", "nwg4", "conf", "running")).await;
     x.sync().await;
     let bound = |p: &Value| p.to_string().contains(r#""connect":{"via":"Wireguard4"}"#) && p.to_string().contains("Wireguard3");
     assert!(x.posts().iter().any(bound), "{:?}", x.posts());

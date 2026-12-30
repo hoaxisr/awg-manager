@@ -120,7 +120,7 @@ pub(super) async fn adopt_running(
     k: &str,
     ep: SocketAddr,
     wan: Option<WanDev<'_>>,
-    parent: Option<&str>,
+    parent: Option<ParentDev<'_>>,
 ) -> Result<(), Reason> {
     syncconf(op, t, k, "syncconf", ep).await?;
     replace_addresses(op, t, k).await?;
@@ -131,12 +131,12 @@ pub(super) async fn adopt_running(
 /// нового. Тот же по записи всё равно ставится (`replace`): устройство WAN или родителя
 /// могло пересоздаться и унести строку с собой (PPPoE, финальное ревью C1), а запись
 /// `owned` об этом не знает.
-pub(super) async fn place_route(op: &Op<'_>, ip: IpAddr, wan: Option<WanDev<'_>>, parent: Option<&str>, k: &str) -> Result<(), Reason> {
+pub(super) async fn place_route(op: &Op<'_>, ip: IpAddr, wan: Option<WanDev<'_>>, parent: Option<ParentDev<'_>>, k: &str) -> Result<(), Reason> {
     let snap = op.w.store.get();
     let others: Vec<&EndpointRoute> =
         snap.tunnels.iter().filter(|(i, _)| *i != op.id).filter_map(|(_, t)| t.endpoint_route()).collect();
     let (dev, wan_id) = match (parent, wan) {
-        (Some(p), _) => (p, None),
+        (Some(p), _) => (p.dev, None),
         (None, Some(w)) => (w.dev, Some(w.id)),
         (None, None) => return Err(Reason::WanDown),
     };
@@ -147,7 +147,7 @@ pub(super) async fn place_route(op: &Op<'_>, ip: IpAddr, wan: Option<WanDev<'_>>
         op.save(|d, id| record::set_endpoint_route(d, id, None)).await?;
     }
     let r = match (parent, wan) {
-        (Some(p), _) => route::set_via_parent(op, ip, p, &others).await,
+        (Some(p), _) => route::set_via_parent(op, ip, p.id, p.dev, &others).await,
         (None, Some(w)) => route::set(op, ip, w.id, w.dev, w.src, k, &others).await,
         (None, None) => unreachable!("разобрано выше"),
     }

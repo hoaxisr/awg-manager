@@ -29,18 +29,24 @@ impl Fx {
         self.dev("opkgtun4", kind);
     }
 
-    fn parent_conf_is(&self, conf: &str) {
+    pub(super) fn parent_conf_is(&self, conf: &str) {
         self.iface(if self.be == Be::K { "OpkgTun4" } else { "Wireguard4" }, "par [awgm:t-bbbbbb]", conf);
         self.w.ndms.ifaces().mark_dirty();
     }
 
-    fn count_from_here(&mut self) {
+    /// `other` в карте — с `conf`.
+    pub(super) fn other_conf_is(&self, conf: &str) {
+        self.iface(if self.be == Be::K { "OpkgTun5" } else { "Wireguard5" }, "other [awgm:t-cccccc]", conf);
+        self.w.ndms.ifaces().mark_dirty();
+    }
+
+    pub(super) fn count_from_here(&mut self) {
         self.f.clear();
         self.lines_from = self.rec.lines().len();
     }
 
     /// Сколько раз путь ставили через запись `n`.
-    fn paths(&self, n: u8) -> usize {
+    pub(super) fn paths(&self, n: u8) -> usize {
         match self.be {
             Be::K => self.lines().iter().filter(|l| l.contains("route replace 192.0.2") && l.contains(&format!("dev opkgtun{n}"))).count(),
             Be::N => self.posts().iter().filter(|p| p.to_string().contains(&format!(r#""connect":{{"via":"Wireguard{n}"}}"#))).count(),
@@ -49,7 +55,7 @@ impl Fx {
 }
 
 /// Работающий через родителя; `edit` — правка новой записи.
-async fn child(be: Be, edit: impl FnOnce(&mut TunnelCreate)) -> Fx {
+pub(super) async fn child(be: Be, edit: impl FnOnce(&mut TunnelCreate)) -> Fx {
     let mut x = fx(be, "running", Some("amneziawg"), edit).await;
     x.dev("opkgtun4", "amneziawg");
     x.wg.set(be.kernel(), vec![live(OLD, true)]);
@@ -59,7 +65,7 @@ async fn child(be: Be, edit: impl FnOnce(&mut TunnelCreate)) -> Fx {
 }
 
 /// Работающий через родителя, чья правка сервера ждёт DNS.
-async fn waits_dns(be: Be) -> (Fx, Arc<super::reroute::SwapDns>) {
+pub(super) async fn waits_dns(be: Be) -> (Fx, Arc<super::reroute::SwapDns>) {
     let mut x = child(be, |_| {}).await;
     let dns = x.swap_dns();
     dns.set(Err("нет ответа"));
@@ -73,7 +79,8 @@ async fn waits_dns(be: Be) -> (Fx, Arc<super::reroute::SwapDns>) {
 }
 
 // Ребёнок ждал одного родителя, а пока его подъём стоял в очереди, запись увели к другому, лежащему: подъём
-// первого ничего о втором не доказывает — роутеру ничего, причина видна. Мутация: доказан любой → красный.
+// первого ничего о втором не говорит — роутеру ничего, причина видна. Мутация: карту родителя не смотреть →
+// красный.
 #[tokio::test(start_paused = true)]
 async fn tunnels_b18_parent_up_proves_only_its_parent() {
     for be in [Be::K, Be::N] {
@@ -87,6 +94,7 @@ async fn tunnels_b18_parent_up_proves_only_its_parent() {
         x.edit(via(&first)).await;
         assert_eq!(x.reason(), Some(Reason::ParentDown), "{be:?}");
         x.count_from_here();
+        x.parent_conf_is("running");
         let old = x.t();
         x.owned(move |d, id| record::edit(d, id, via(&second), None)).await;
         x.ev(parent_up());
@@ -97,30 +105,45 @@ async fn tunnels_b18_parent_up_proves_only_its_parent() {
 }
 
 // Правка ждёт DNS, а родитель упал и поднялся: путь ставится снова, один раз, — причина правки прежняя.
-// Мутация: падение забыто при чужой причине → красный.
+// Сообщили о подъёме и хук, и задача родителя — путь один. Мутация: падение забыто при чужой причине /
+// `ParentUp` — повод и отказу ждущей правки → красный.
 #[tokio::test(start_paused = true)]
 async fn tunnels_b18_parent_bounce_under_foreign_reason_restores_path() {
     for be in [Be::K, Be::N] {
         let (x, _) = waits_dns(be).await;
-        for up in [false, true, true] {
-            x.on(parent_hook(up)).await;
+        for ev in [parent_hook(false), parent_hook(true), parent_up(), parent_hook(true)] {
+            x.on(ev).await;
         }
         assert_eq!(x.paths(4), 1, "{be:?}: {:?} {:?}", x.posts(), x.lines());
         assert!(matches!(x.reason(), Some(Reason::Dns(_))) && x.t().restart_pending(), "{be:?}: {:?}", x.reason());
     }
 }
 
-// nativewg идёт через одного родителя, а правка к другому, поднятому, ждёт DNS. Подъём другого о прежнем пути
-// ничего не говорит: роутеру ничего. Мутация: доказан любой / `running` не сверяет родителя → красный.
+// nativewg идёт через одного родителя, правку к другому, поднятому, роутер отверг, а потом отверг и новый адрес
+// сервера на прежнем пути. Подъём другого о прежнем пути ничего не говорит: роутеру ничего. Мутация: `running`
+// не сверяет родителя → красный.
 #[tokio::test(start_paused = true)]
 async fn tunnels_b18_next_parent_up_leaves_old_path() {
-    let (mut x, _) = waits_dns(Be::N).await;
+    let mut x = fx(Be::N, "running", None, |c| c.peer.endpoint = format!("{HOST}:51820")).await;
+    x.wg.set("nwg2", vec![live(OLD, true)]);
+    x.under(&PARENT.parse().unwrap(), "running").await;
+    let dns = x.swap_dns();
+    dns.set(Ok("192.0.2.1"));
+    x.adopted().await;
     let next = x.other("running").await;
+    x.f.rule("Wireguard5", Reply::Status("нет такого"));
     x.edit(via(&next)).await;
+    let refused = x.reason();
+    x.f.clear_rules();
+    x.f.rule("192.0.2.9", Reply::Status("плохой адрес"));
+    dns.set(Ok("192.0.2.9"));
+    x.on(Event::Wan(WanChange::Up("PPPoE0".into()))).await;
+    let failed = x.reason();
+    assert!(matches!((&refused, &failed), (Some(Reason::Rejected(a)), Some(Reason::Rejected(b))) if a != b), "{refused:?} {failed:?}");
+    x.f.clear_rules();
     x.count_from_here();
     x.on(Event::ParentUp(next)).await;
-    assert_eq!(x.sent(), (0, 0), "{:?}", x.posts());
-    assert!(matches!(x.reason(), Some(Reason::Dns(_))) && x.t().restart_pending(), "{:?}", x.reason());
+    assert_eq!((x.sent(), x.reason(), x.t().restart_pending()), ((0, 0), failed, true), "{:?}", x.posts());
 }
 
 // Правка ждёт DNS, родитель упал, а DNS вернулся раньше него: nativewg правку ставит, kernel с ней ждёт, не останавливаясь, — и
@@ -159,6 +182,7 @@ async fn tunnels_r14_kernel_works_until_new_path_exists() {
         assert_eq!((x.ups(), x.reason(), x.t().restart_pending()), (vec![], Some(want), true));
         assert_eq!(x.t().endpoint_route().unwrap().dev, "ppp0");
         let ev = if to_parent {
+            x.other_conf_is("running");
             Event::ParentUp("t-cccccc".parse().unwrap())
         } else {
             x.isp2(true);
@@ -182,10 +206,9 @@ async fn tunnels_b18_withdrawn_edit_forgets_refusal() {
     x.edit(record::TunnelEdit { wan: via(&other).wan, ..x.new_mtu() }).await;
     x.edit(was).await;
     assert_eq!((x.reason(), x.t().restart_pending()), (Some(Reason::ParentDown), false));
+    x.other_conf_is("running");
     x.on(Event::ParentUp(other.clone())).await;
     assert_eq!((x.reason(), x.paths(5)), (None, 1));
-    x.iface("OpkgTun5", "other [awgm:t-cccccc]", "running");
-    x.w.ndms.ifaces().mark_dirty();
     x.on(Event::Parent(other, true)).await;
     assert_eq!(x.paths(5), 1, "{:?}", x.lines());
 }

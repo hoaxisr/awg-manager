@@ -226,8 +226,6 @@ pub(in crate::tunnel) fn set_endpoint_route(
     id: &TunnelId,
     r: Option<EndpointRoute>,
 ) -> Result<(), RecordError> {
-    let whose = |dev: &str| d.tunnels.iter().find(|(_, t)| t.link().is_some_and(|l| l.kernel() == dev)).map(|(i, _)| i.clone());
-    let r = r.map(|r| EndpointRoute { parent: whose(&r.dev), ..r });
     record_mut(d, id)?.owned.endpoint_route = r;
     Ok(())
 }

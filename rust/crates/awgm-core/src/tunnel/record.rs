@@ -84,7 +84,7 @@ pub struct EndpointRoute {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wan: Option<String>,
     pub guard: bool,
-    /// Чьё устройство `dev` — ставит `set_endpoint_route`: родитель бывает пересоздан под другим именем.
+    /// Чьё устройство `dev`: родитель бывает пересоздан под другим именем.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent: Option<TunnelId>,
 }

@@ -19,7 +19,7 @@ use tokio::time::Instant;
 use super::check::Checker;
 use super::check_words::tell;
 use super::checks::{LogEntry, shown};
-use super::kernel::{self, StartMode, Started, WanDev};
+use super::kernel::{self, ParentDev, StartMode, Started, WanDev};
 use super::link;
 use super::native;
 use super::observe::{Mem, admin_up};
@@ -89,13 +89,6 @@ pub(in crate::tunnel) enum Event {
     /// Тестовая точка синхронизации: ответ — все события до неё разобраны.
     #[cfg(test)]
     Probe(oneshot::Sender<()>),
-}
-
-impl Event {
-    /// Подъём родителя, записанного у `t`, доказан поводом: карта могла его ещё не видеть.
-    fn proves(&self, t: &Tunnel) -> bool {
-        matches!((self, t.wan()), (Event::ParentUp(p), WanRef::Tunnel(w)) if p == w)
-    }
 }
 
 /// Уведомление супервизору.
@@ -300,13 +293,17 @@ impl Drop for Prober {
 struct Target {
     wan_id: Option<String>,
     dev: Option<(String, Option<IpAddr>)>,
-    parent: Option<String>,
+    parent: Option<(TunnelId, String)>,
 }
 
 impl Target {
     fn wan(&self) -> Option<WanDev<'_>> {
         let (id, (dev, src)) = (self.wan_id.as_deref()?, self.dev.as_ref()?);
         Some(WanDev { id, dev, src: *src })
+    }
+
+    fn parent(&self) -> Option<ParentDev<'_>> {
+        self.parent.as_ref().map(|(id, dev)| ParentDev { id, dev })
     }
 }
 
@@ -315,6 +312,7 @@ mod tests {
     mod bare_peer;
     mod native_parent;
     mod parent_hook;
+    mod parent_map;
     mod parent_order;
     mod reapply;
     mod swap;
