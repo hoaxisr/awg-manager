@@ -4,6 +4,8 @@ use std::error::Error;
 use std::fmt;
 use std::path::PathBuf;
 
+use crate::dnsproxy::wire::{JUDGE_POOL_V4, JUDGE_POOL_V6};
+
 /// Why a configuration cannot be rendered. `rule` is a zero-based index.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ConfigError {
@@ -116,7 +118,7 @@ impl fmt::Display for ConfigError {
             Self::InvalidFakeRange { value } => write!(f, "{value:?} is not a Fake DNS range"),
             Self::InJudgingPool { value } => write!(
                 f,
-                "{value:?}: 240.0.0.0/8 and 100::/64 are the module's own, for DNS"
+                "{value:?}: {JUDGE_POOL_V4} and {JUDGE_POOL_V6} are the module's own, for DNS"
             ),
             Self::SocketPathTooLong { path } => {
                 write!(f, "{} is too long for a unix socket", path.display())

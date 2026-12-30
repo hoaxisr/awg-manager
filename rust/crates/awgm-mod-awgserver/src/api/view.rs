@@ -2,19 +2,14 @@
 
 use std::net::Ipv4Addr;
 
-use awgm_proto::error::ErrorBody;
 use awgm_proto::name::OwnId;
-use awgm_proto::ndms::IfaceOut;
 use awgm_proto::tunnel::{AwgParams, TunnelLink};
 use serde::Serialize;
 
 use crate::data::{Data, Mode, Nat, Peer, Server};
 use crate::live::{Stat, Stats};
-use crate::observe::{Status, status};
+use crate::observe::{Listed, Status, status};
 use crate::ops::St;
-
-/// Интерфейсы роутера или почему их нет.
-pub type Listed = Result<Vec<IfaceOut>, ErrorBody>;
 
 /// Строка списка (B44): без пиров.
 #[derive(Serialize)]

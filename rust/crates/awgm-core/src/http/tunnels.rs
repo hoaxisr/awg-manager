@@ -33,6 +33,7 @@ pub(crate) fn out(v: &TunnelView) -> proto::Tunnel {
             allowed_ips: p.allowed_ips.clone(),
             persistent_keepalive: p.persistent_keepalive.clone(),
         },
+        relay_port: t.relay_port(),
         link: t.link().map(|l| proto::TunnelLink { ndms: l.ndms().to_owned(), kernel: l.kernel().to_owned() }),
         state,
         reason,
@@ -61,7 +62,7 @@ pub(super) async fn view(State(t): State<Tunnels>, Path(s): Path<String>) -> Res
 
 /// Тело туннеля; вместо `interface` и `peer` может быть `conf` — текст `.conf` (panel В2). Ни
 /// текст, ни ключи из него в отказ не попадают.
-fn tunnel_body<T: DeserializeOwned>(b: &Bytes, edit: bool) -> Result<T, ApiError> {
+pub(crate) fn tunnel_body<T: DeserializeOwned>(b: &Bytes, edit: bool) -> Result<T, ApiError> {
     let mut v: Value = tunnel_json(b)?;
     let Some(o) = v.as_object_mut() else { return tunnel_json(b) };
     let Some(conf) = o.remove("conf") else { return tunnel_json(b) };
@@ -83,7 +84,7 @@ fn tunnel_body<T: DeserializeOwned>(b: &Bytes, edit: bool) -> Result<T, ApiError
 }
 
 /// [`body`] для тела туннеля.
-pub(crate) fn tunnel_json<T: DeserializeOwned>(b: &Bytes) -> Result<T, ApiError> {
+pub(super) fn tunnel_json<T: DeserializeOwned>(b: &Bytes) -> Result<T, ApiError> {
     serde_json::from_slice(b).map_err(|e| tunnel_error(e, true))
 }
 
@@ -103,8 +104,14 @@ fn tunnel_error(e: serde_json::Error, placed: bool) -> ApiError {
     ApiError::new(Code::InvalidBody, m)
 }
 
+/// Реле ведёт модуль, и порт его задаёт он же (tunnels B40).
+fn no_relay(port: Option<u16>) -> Result<(), ApiError> {
+    port.map_or(Ok(()), |_| Err(ApiError::new(Code::InvalidBody, "relayPort задаёт только компонент")))
+}
+
 pub(super) async fn create(State(t): State<Tunnels>, Raw(b): Raw) -> Result<Response, ApiError> {
     let c: TunnelCreate = tunnel_body(&b, false)?;
+    no_relay(c.relay_port)?;
     let id = t.create(c).await?;
     Ok((StatusCode::CREATED, Json(serde_json::json!({ "id": id }))).into_response())
 }
@@ -112,6 +119,7 @@ pub(super) async fn create(State(t): State<Tunnels>, Raw(b): Raw) -> Result<Resp
 pub(super) async fn edit(State(t): State<Tunnels>, Path(s): Path<String>, Raw(b): Raw) -> Result<StatusCode, ApiError> {
     let id = id(&s)?;
     let e: TunnelEdit = tunnel_body(&b, true)?;
+    no_relay(e.relay_port)?;
     t.edit(&id, e).await?;
     Ok(StatusCode::NO_CONTENT)
 }

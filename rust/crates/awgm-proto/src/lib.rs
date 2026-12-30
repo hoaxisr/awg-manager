@@ -17,6 +17,7 @@ pub mod exit;
 pub mod fail;
 pub mod fetch;
 pub mod flock;
+pub mod hookfile;
 pub mod hop;
 #[cfg(feature = "start")]
 pub mod invalidate;
@@ -43,6 +44,7 @@ pub mod start;
 #[cfg(feature = "testkit")]
 pub mod testkit;
 pub mod tunnel;
+pub mod uri;
 pub mod whole;
 
 use std::path::Path;

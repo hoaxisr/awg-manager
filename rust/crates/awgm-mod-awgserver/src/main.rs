@@ -3,9 +3,11 @@
 mod acl;
 mod api;
 mod ascgen;
+mod card;
 mod check;
 mod conf;
 mod data;
+mod diag;
 mod endpoint;
 #[cfg(test)]
 mod fixtures;
@@ -29,5 +31,6 @@ mod uninstall;
 
 fn main() {
     let wg = std::sync::Arc::new(awgm_net::wgnl::Netlink);
-    awgm_proto::start::main(uninstall::run(), |get, stop| module::run(get, stop, wg))
+    let hook = uninstall::run(|k| std::env::var(k).ok());
+    awgm_proto::start::main(hook, |get, stop| module::run(get, stop, wg))
 }

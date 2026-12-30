@@ -2,8 +2,8 @@
 
 use super::*;
 
-/// Serves until SIGTERM, says so on a start and a SIGHUP, and notes both. On
-/// SIGUSR1 it says what the file `say` has. A file `fail` makes a start print it
+/// Serves until SIGTERM, says so on a start and a SIGHUP, and notes both; the
+/// SIGTERM is noted among the calls of `iptables`. On SIGUSR1 it says what the file `say` has. A file `fail` makes a start print it
 /// and exit, but not the tenth: a module that starts shoes on and on ends up with
 /// one that serves, which no such test wants. `refuse` makes `check` fail and
 /// `pause` stops the next one until `paused`, its new name, is removed.
@@ -40,6 +40,7 @@ impl H {
         let (d, fake) = (&rig.d, &rig.fake);
         std::fs::create_dir(d.join("run")).expect("a directory");
         d.script("mod/bin/shoes", SHOES);
+        iptables(d);
         let (tx, published) = mpsc::unbounded_channel();
         fake.on("POST", "/events", move |r| {
             let _ = r.body["resource"].as_str().filter(|r| *r != manager::CARD).map(|r| tx.send(r.to_owned()));
@@ -107,6 +108,16 @@ impl H {
         while self.starts().len() < count {
             self.changed().await;
         }
+    }
+
+    /// Waits until a shoes has begun that does not answer for as long as `slow` is there.
+    pub(super) async fn slowed(&self) {
+        within("a slow shoes", async {
+            while !self.path("slowed").exists() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await;
     }
 
     /// Sends the event of a set clock and one of a tunnel, and waits until both
@@ -248,9 +259,14 @@ impl H {
 
     /// The module after its `POST /ready`.
     pub(super) async fn started(&self) -> Running {
+        self.rig.started(self.module()).await
+    }
+
+    /// The module of this rig, not started yet.
+    pub(super) fn module(&self) -> impl FnOnce(Vars, Stop) -> Pin<Box<dyn Future<Output = u8> + Send>> + use<> {
         let (firc, net, clock) = (self.firc(), self.path("net"), Arc::clone(&self.clock));
-        let now = move || clock.lock().expect("no panic")();
-        self.rig.started(|get, stop| run(get, firc, net, now, stop)).await
+        let (netfilter, now) = (netfilter(&self.d), move || clock.lock().expect("no panic")());
+        move |get, stop| Box::pin(run(get, firc, netfilter, net, now, stop))
     }
 
     /// Every command of every `POST /ndms/write` so far.
@@ -432,7 +448,7 @@ pub(super) fn give_the_right(h: &H) {
 
 /// Runs `bin uninstall` with the environment of the module.
 pub(super) async fn uninstall(h: &H) -> u8 {
-    crate::uninstall(|k| h.env.get(k).cloned()).await
+    crate::uninstall(|k| h.env.get(k).cloned(), netfilter(&h.d)).await
 }
 
 /// A model with one list, the file of that list, and what the module made.

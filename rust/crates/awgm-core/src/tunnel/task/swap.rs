@@ -59,10 +59,10 @@ impl Task {
         // Одно на смену и возврат: между ними пир стоит без сетей.
         let _hold = self.w.ndms.saver().hold_for_edit().await;
         let was = self.old_endpoint(&from, t).await;
-        let r = if self.leads_nowhere(t).await {
-            Report { result: Err(Reason::ParentGone), sent: Sent::default() }
-        } else {
-            native::apply_edit(&self.w, &self.id, &from, t, was, !first).await
+        let ready = if self.leads_nowhere(t).await { Err(Reason::ParentGone) } else { self.relay_ready(ev, &from, t).await };
+        let (r, ip) = match ready {
+            Ok(ip) => (native::apply_edit(&self.w, &self.id, &from, t, was, !first).await, ip),
+            Err(e) => (Report { result: Err(e), sent: Sent::default() }, None),
         };
         let r = self.put(&from, t, r).await;
         let refused = match r.result {
@@ -73,6 +73,7 @@ impl Task {
                 if self.refusal.take().is_some() {
                     self.set_reason(None);
                 }
+                self.relay_edited(t, ip).await;
                 return Some(true);
             }
             Err(Reason::RemovedExternally) => return None,
@@ -114,7 +115,7 @@ impl Task {
     /// ключом могла уже поставить ему адрес нового сервера.
     async fn old_endpoint(&self, from: &Tunnel, t: &Tunnel) -> Option<SocketAddr> {
         let (p, now) = (from.peer(), t.peer());
-        if t.stale() && p.public_key == now.public_key && p.endpoint != now.endpoint {
+        if t.stale() && p.public_key == now.public_key && from.peer_endpoint() != t.peer_endpoint() {
             return self.remembered_endpoint(from);
         }
         self.known_endpoint(from).await

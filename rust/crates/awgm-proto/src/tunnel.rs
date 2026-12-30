@@ -158,6 +158,9 @@ pub struct Tunnel {
     pub has_preshared_key: bool,
     pub interface: TunnelInterface,
     pub peer: TunnelPeer,
+    /// Порт локального реле: пир ходит на `127.0.0.1:<порт>`, `peer.endpoint` — сервер за реле.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relay_port: Option<u16>,
     /// `null`, пока объекта в системе нет.
     pub link: Option<TunnelLink>,
     pub state: TunnelState,
@@ -259,6 +262,7 @@ mod tests {
             has_preshared_key: false,
             interface: TunnelInterface { addresses: vec![], mtu: 1420, dns: vec![], awg: AwgParams::default() },
             peer: TunnelPeer { public_key: "k".into(), endpoint: "e:1".into(), allowed_ips: vec![], persistent_keepalive: None },
+            relay_port: None,
             link: None,
             state: TunnelState::Stopped,
             reason: None,
@@ -285,6 +289,11 @@ mod tests {
         // Создатель-модуль (задача 8а) — последним ключом; без него форма прежняя.
         let t = Tunnel { created_by: Some("hello".parse().unwrap()), ..t };
         let want = format!("{}{}", want.strip_suffix('}').unwrap(), r#","createdBy":"hello"}"#);
+        assert_eq!(serde_json::to_string(&t).unwrap(), want);
+        assert_eq!(serde_json::from_str::<Tunnel>(&want).unwrap(), t);
+        // Порт реле (tunnels B40) — ключ `relayPort`; без него ключа нет.
+        let t = Tunnel { relay_port: Some(13255), ..t };
+        let want = want.replace(r#""link":null"#, r#""relayPort":13255,"link":null"#);
         assert_eq!(serde_json::to_string(&t).unwrap(), want);
         assert_eq!(serde_json::from_str::<Tunnel>(&want).unwrap(), t);
     }

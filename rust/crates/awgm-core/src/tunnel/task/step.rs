@@ -96,11 +96,13 @@ impl Task {
                 Some(_) => retry,
                 None => matches!(ev, Event::Enable | Event::Boot | Event::Edited(_) | Event::KmodLoaded),
             };
-        // События поднятого (задача 14); хук — только страж endpoint nativewg вне своего окна.
+        // События поднятого (задача 14); хук — страж endpoint nativewg вне своего окна и пир за реле, которому
+        // обещан повтор: второго хука о пропавшей связи не будет, а повторённому обещания уже нет.
         let watch = match ev {
-            Event::Wan(WanChange::Down(_)) | Event::ParentUp(_) => kernel,
+            Event::Wan(WanChange::Down(_)) => kernel || t.relay_port().is_some(),
+            Event::ParentUp(_) => kernel,
             Event::Wan(_) => true,
-            Event::Hook(h) => !kernel && !self.busy() && t.link().is_some_and(|l| l.ndms() == h.id),
+            Event::Hook(h) => !kernel && (!self.busy() || self.nudge) && t.link().is_some_and(|l| l.ndms() == h.id),
             _ => false,
         };
         if !trigger && !watch {
@@ -144,7 +146,7 @@ impl Task {
         // Поднят и запись применена заново — приём (`syncconf`; причину снимет факт старта,
         // ревью I3); повтор причины — старт (ревью T6); иначе — события поднятого.
         if up && reapplied {
-            return self.start(t, &map, dev, true, false).await;
+            return self.start(t, &map, dev, true, false, relay::moving(ev)).await;
         }
         if up && (rejoined || !(trigger && reason.is_some())) {
             return self.running(ev, t, &map).await;
@@ -156,7 +158,7 @@ impl Task {
             crate::log::info(format_args!("туннель {}: намерение «включён», интерфейс выключен — поднимаю", self.id));
         }
         let cold = matches!(ev, Event::Enable | Event::Edited(_) | Event::KmodLoaded) || reapplied;
-        self.start(t, &map, dev, up, cold).await;
+        self.start(t, &map, dev, up, cold, relay::moving(ev)).await;
     }
 
     /// Повод повторить ждущую правку — её собственный отказ, а не показанная причина: ту могла поставить
