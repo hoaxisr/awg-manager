@@ -1,5 +1,6 @@
 //! The DNS settings of shoes: servers, hosts and Fake DNS.
 
+use crate::rulelist::shown_origin;
 use std::fmt::Write as _;
 use std::path::Path;
 
@@ -82,7 +83,7 @@ pub(super) fn dns(dns: &Dns, run_dir: &Path) -> Result<Rendered, Refused> {
             });
         if !valid {
             return Err(at("dnsServers")(ConfigError::InvalidDnsServer {
-                value: server.clone(),
+                value: shown_origin(server),
             }));
         }
         let encrypted = ["tls://", "https://", "h3://"]
@@ -91,7 +92,7 @@ pub(super) fn dns(dns: &Dns, run_dir: &Path) -> Result<Rendered, Refused> {
         let authority = encrypted.and_then(|rest| rest.split(['/', '?', '#']).next());
         if authority.is_some_and(|authority| authority.contains('[')) {
             return Err(at("dnsServers")(ConfigError::EncryptedDnsByIpv6 {
-                value: server.clone(),
+                value: shown_origin(server),
             }));
         }
         servers.push(quoted(server));

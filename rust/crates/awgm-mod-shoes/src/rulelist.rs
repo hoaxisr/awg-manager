@@ -143,13 +143,21 @@ fn remove_files(dir: &Path, gone: impl Fn(&str) -> bool) -> io::Result<()> {
 pub fn shown_url(url: &str) -> String {
     let url = url.split(['?', '#']).next().unwrap_or_default();
     match url.split_once("://") {
-        Some((scheme, rest)) => {
-            let (host, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
-            let host = host.rsplit('@').next().unwrap_or_default();
-            format!("{scheme}://{host}{path}")
+        Some((_, rest)) => {
+            let path = rest.find('/').map_or("", |at| &rest[at..]);
+            format!("{}{path}", shown_origin(url))
         }
         None => url.to_owned(),
     }
+}
+
+/// The scheme and the server alone: the path of a DoH server can be personal.
+pub fn shown_origin(url: &str) -> String {
+    let (scheme, rest) = url.split_at(url.find("://").map_or(0, |at| at + 3));
+    let host = rest.split('/').next().unwrap_or_default();
+    let host = host.rsplit('@').next().unwrap_or_default();
+    let host = host.split(['?', '#']).next().unwrap_or_default();
+    format!("{scheme}{host}")
 }
 
 #[cfg(test)]
