@@ -214,6 +214,8 @@ async fn phobos_b28_core_refusal_saves_nothing() {
     let (status, answer) = import(&h, json!({"text": AUTHOR})).await;
     assert_eq!((status, answer["message"].as_str()), (400, Some("нет Address в [Interface]")), "{answer}");
     assert_eq!(saved(&h, ID), Value::Null);
+    // Заказ загрузки виден в состоянии сразу, раньше запуска загрузчика.
+    assert_eq!(h.rig.call("GET", crate::api::STATE_PATH, "").await.1["engine"]["state"], "missing");
     assert_eq!(fetch.calls(), Vec::<Value>::new());
     assert_eq!(m.stop().await, awgm_proto::exit::OK);
 }
