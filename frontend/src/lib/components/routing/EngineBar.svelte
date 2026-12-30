@@ -13,19 +13,21 @@
 		/** Включается или выключается. */
 		busy?: boolean;
 		locked?: boolean;
+		/** Включено ли — неизвестно. */
+		mixed?: boolean;
 		ontoggle: (on: boolean) => void;
 		/** Перед выключателем: значок того, что включают. */
 		lead?: Snippet;
 		children?: Snippet;
 	}
 
-	let { on, title, label, badge, busy = false, locked = false, ontoggle, lead, children }: Props = $props();
+	let { on, title, label, badge, busy = false, locked = false, mixed = false, ontoggle, lead, children }: Props = $props();
 </script>
 
 <div class="bar">
 	<div class="state" role="status">
 		{@render lead?.()}
-		<Toggle size="sm" spinner="overlay" controlled checked={on} loading={busy} disabled={locked} ariaLabel={label} onchange={ontoggle} />
+		<Toggle size="sm" spinner="overlay" controlled checked={on} {mixed} loading={busy} disabled={locked} ariaLabel={label} onchange={ontoggle} />
 		<b>{title}</b>
 		{#if badge}<Badge state={badge.state}>{badge.text}</Badge>{/if}
 	</div>

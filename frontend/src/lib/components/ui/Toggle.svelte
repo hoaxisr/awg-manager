@@ -8,6 +8,8 @@
 
     interface Props {
         checked: boolean;
+        /** Положение неизвестно: ручка посередине, для диктора — «смешанное». */
+        mixed?: boolean;
         onchange: (checked: boolean) => void;
         loading?: boolean;
         disabled?: boolean;
@@ -31,6 +33,7 @@
 
     let {
         checked = $bindable(),
+        mixed = false,
         onchange,
         loading = false,
         disabled = false,
@@ -75,7 +78,7 @@
         class:loading
         class:sm={size === 'sm'}
     >
-        <input type="checkbox" {id} checked={checked} {disabled} aria-label={ariaLabel || undefined} oninput={handleInput} />
+        <input type="checkbox" {id} checked={checked} indeterminate={mixed} {disabled} aria-label={ariaLabel || undefined} oninput={handleInput} />
         {#if spinner === 'overlay'}
             <span class="toggle-slider"></span>
             {#if loading}<span class="toggle-spinner-slot overlay" aria-hidden="true"><span class="toggle-spinner"></span></span>{/if}
@@ -210,6 +213,15 @@
 
     .toggle-container.sm input:checked ~ .toggle-slider::before {
         transform: translateX(16px);
+    }
+
+    /* Ни включено, ни выключено. */
+    .toggle-container input:indeterminate ~ .toggle-slider::before {
+        transform: translateX(10px);
+    }
+
+    .toggle-container.sm input:indeterminate ~ .toggle-slider::before {
+        transform: translateX(8px);
     }
 
     /* ===== Loading state ===== */
