@@ -170,7 +170,7 @@ fn without_secrets(fail: Fail, secrets: &[&str]) -> Fail {
 }
 
 /// Отказ с названием шага (B5); остальное в `details` — от ядра.
-fn at(step: &str, fail: impl Into<Fail>) -> Fail {
+pub fn at(step: &str, fail: impl Into<Fail>) -> Fail {
     let mut fail = fail.into();
     let mut details = match fail.1.details.take() {
         Some(Value::Object(details)) => details,

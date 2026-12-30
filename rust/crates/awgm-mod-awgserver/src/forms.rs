@@ -90,6 +90,14 @@ pub fn no_static_nat(i: &OwnedIface, to: &str) -> Value {
     json!({"ip": {"static": [{"no": true, "interface": i.id(), "to-interface": to}]}})
 }
 
+pub fn policy(i: &OwnedIface, id: &str) -> Value {
+    json!({"ip": {"hotspot": {"policy": {"interface": i.id(), "policy": id}}}})
+}
+
+pub fn no_policy(i: &OwnedIface) -> Value {
+    json!({"ip": {"hotspot": {"policy": {"no": true, "interface": i.id()}}}})
+}
+
 /// Снятие привязок, стоящих у интерфейса (B16а). Только стоящих: повтор снятия `ip static` прошивка
 /// отвергает.
 pub fn unbind(i: &OwnedIface, bound: &Egress) -> Vec<Value> {
@@ -98,7 +106,7 @@ pub fn unbind(i: &OwnedIface, bound: &Egress) -> Vec<Value> {
         all.push(no_nat(i));
     }
     if bound.policy.is_some() {
-        all.push(json!({"ip": {"hotspot": {"policy": {"no": true, "interface": i.id()}}}}));
+        all.push(no_policy(i));
     }
     all
 }

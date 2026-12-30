@@ -6,13 +6,13 @@ use awgm_proto::ndms::IfaceOut;
 use axum::extract::State;
 use axum::response::Json;
 use serde::Serialize;
-use serde_json::Value;
 
-use crate::acl;
+use crate::{acl, policy};
 use crate::data::Mode;
 use crate::endpoint::{resolve, wan};
 use crate::occupied::{Editing, iface_name, occupied};
 use crate::ops::St;
+use crate::policy::Policy;
 use crate::subnet::{free_port, free_subnet};
 
 #[derive(Serialize)]
@@ -41,18 +41,12 @@ struct Segment {
     subnet: String,
 }
 
-#[derive(Serialize)]
-struct Policy {
-    id: String,
-    name: String,
-}
-
 pub async fn get(State(st): State<St>) -> Result<Json<Options>, Fail> {
     let (core, data) = (&st.core, st.store.get());
     let list = core.ndms_interfaces(true).await?;
     let routes = core.ndms_rci("show/ip/route").await?;
     let (policies, policies_reason) = match core.ndms_rci("show/ip/policy").await {
-        Ok(answer) => (policies(&answer), None),
+        Ok(answer) => (policy::all(&answer), None),
         Err(e) => (Vec::new(), Some(Fail::from(e).1)),
     };
     // KeenDNS может и не быть; без него адрес берётся с WAN.
@@ -72,13 +66,6 @@ pub async fn get(State(st): State<St>) -> Result<Json<Options>, Fail> {
 
 fn segment(i: &IfaceOut) -> Option<Segment> {
     Some(Segment { id: i.id.clone(), name: iface_name(i).to_owned(), subnet: acl::segment(i)?.to_string() })
-}
-
-/// `show/ip/policy` — объект по id политики; политик нет — пусто.
-fn policies(answer: &Value) -> Vec<Policy> {
-    let name = |p: &Value| p["description"].as_str().map(str::trim).filter(|d| !d.is_empty()).map(str::to_owned);
-    let all = answer.as_object().into_iter().flatten();
-    all.map(|(id, p)| Policy { id: id.clone(), name: name(p).unwrap_or_else(|| id.clone()) }).collect()
 }
 
 #[cfg(test)]

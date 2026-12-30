@@ -12,7 +12,7 @@ use awgm_proto::tunnel::AwgParams;
 use serde::Deserialize;
 use serde_json::json;
 
-use crate::{acl, check};
+use crate::{acl, check, policy};
 use crate::data::{Data, Mode, Nat, Server, same};
 use crate::forms::{self, Stands};
 use crate::nat::{self, Shift};
@@ -37,6 +37,8 @@ pub struct Settings {
     dns: Vec<String>,
     nat: Nat,
     lan_segments: Vec<String>,
+    #[serde(default)]
+    policy: Option<String>,
     /// Человек предупреждён, что выданные файлы перестанут работать (B15).
     #[serde(default)]
     reissue: bool,
@@ -56,6 +58,7 @@ impl Settings {
         new.dns = check::ips(&self.dns)?;
         new.nat = self.nat;
         new.lan_segments = self.lan_segments;
+        new.policy = self.policy.filter(|p| !p.is_empty());
         Ok(new)
     }
 }
@@ -110,16 +113,26 @@ async fn tell(st: &St, data: &Data, old: &Server, new: &Server, trail: &mut Trai
     }
     let access = access(old, new, &list)?;
     let mut shift = Shift { exits, ..Shift::default() };
-    if old.nat != new.nat {
-        nat::reachable(new.nat, &list)?;
+    let mut policy = None;
+    if old.nat != new.nat || old.policy != new.policy {
         let bound = core.ndms_egress(own.id()).await.map_err(|e| at("egress", e))?;
-        shift = nat::shift(&own, new.nat, &list, &bound, &st.placed(data, id));
+        if old.nat != new.nat {
+            nat::reachable(new.nat, &list)?;
+            shift = nat::shift(&own, new.nat, &list, &bound, &st.placed(data, id));
+        }
+        if old.policy != new.policy {
+            if let Some(id) = &new.policy {
+                policy::known(core, id).await?;
+            }
+            policy = policy::shift(&own, new.policy.as_deref(), bound.policy.as_deref());
+        }
     }
 
     if let Some(set) = access {
         trail.note(ACL, core.set_acl(own.id(), &set).await)?;
     }
     trail.nat(core, &shift).await?;
+    trail.write(core, "policy", policy.into_iter().collect()).await?;
     if old.name != new.name {
         trail.note("name", core.ndms_describe_iface(own.id(), &new.name).await)?;
     }
