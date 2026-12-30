@@ -39,7 +39,7 @@ pub use proxy_view::{NodeShown, NodeView, ProxyView, Seen, SourceSeen, SourceVie
 pub use unrouted::{ListRanges, ListState, OverLimit, Unrouted, UnroutedCode};
 
 /// `STEPS[n - 1]` takes a file of schema n to n + 1.
-const STEPS: [Step; 1] = [upgrade::members];
+const STEPS: [Step; 2] = [upgrade::members, upgrade::fallback];
 
 /// Version of the data file; the `schema` of the manifest.
 pub const SCHEMA: u32 = STEPS.len() as u32 + 1;

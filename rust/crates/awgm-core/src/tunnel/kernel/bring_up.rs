@@ -99,7 +99,7 @@ pub(super) async fn bring_up(
 async fn syncconf(op: &Op<'_>, t: &Tunnel, k: &str, verb: &str, ep: SocketAddr) -> Result<(), Reason> {
     let cmd = Cmd {
         program: AWG,
-        args: vec![verb.to_owned(), k.to_owned(), "/dev/stdin".to_owned()],
+        args: vec![verb.to_owned(), k.to_owned(), crate::sys::exec::STDIN_PATH.to_owned()],
         stdin: Some(conf::setconf(t, Some(ep)).into_bytes()),
     };
     op.run(&cmd).await.map(drop).map_err(kernel)

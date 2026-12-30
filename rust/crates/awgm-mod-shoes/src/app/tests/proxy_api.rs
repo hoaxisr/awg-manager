@@ -32,7 +32,7 @@ async fn b74_a_proxy_is_made_edited_and_removed() {
     assert_eq!(status, 201, "{made}");
     let want = json!({"id": made["id"], "title": "One", "icon": "globe", "enabled": true,
         "pick": "manual", "uplink": null, "chosen": null, "sources": [], "nodes": [], "nodeOrder": [],
-        "usedIn": {"rules": [], "groups": [], "fallback": false}});
+        "usedIn": {"rules": [], "groups": []}});
     assert_eq!(made, want);
     assert_eq!(h.published.recv().await.expect("published"), manager::PROXIES);
     let one = made["id"].as_str().expect("an id");
@@ -142,11 +142,10 @@ async fn b74_what_is_refused_is_not_written() {
     for (at, target) in [
         ("rules", json!({"rules": [{"ipCidrs": ["203.0.113.0/24"], "target": {"proxy": p}}]})),
         ("groups", json!({"groups": [{"tag": "g", "kind": "selector", "members": [{"tunnel": "t-aaaaaa"}, {"proxy": p}]}]})),
-        ("fallback", json!({"fallback": {"proxy": p}})),
     ] {
         assert_eq!(h.put_model(&model(target)).await.0, 204);
         let used = h.refused("DELETE", &path, Value::Null, 409, "shoes.proxy_in_use").await;
-        let empty = json!({"rules": [], "groups": [], "fallback": false});
+        let empty = json!({"rules": [], "groups": []});
         assert_ne!(used[at], empty[at], "{used}");
     }
     h.put_model(&model(json!({}))).await;
@@ -162,7 +161,7 @@ async fn b74_a_proxy_removed_under_a_model() {
     let m = h.started().await;
     let p = h.proxy("One").await;
     std::fs::write(h.path("pause"), "").expect("written");
-    let body = model(json!({"fallback": {"proxy": p}}));
+    let body = sending(json!({"proxy": p}));
     let client = h.ask("PUT", "model", &body);
     while !h.path("paused").exists() {
         tokio::task::yield_now().await;
@@ -172,7 +171,7 @@ async fn b74_a_proxy_removed_under_a_model() {
     std::fs::remove_file(h.path("paused")).expect("removed");
     let answer = answer_of(client).await;
     assert!(answer.contains(" 400 "), "{answer}");
-    assert_eq!(h.data()["model"]["fallback"], "direct");
+    assert_eq!(h.data()["model"]["rules"], json!([]));
     assert_eq!(m.stop().await, exit::OK);
 }
 

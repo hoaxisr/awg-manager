@@ -7,14 +7,17 @@
 		disabled?: boolean;
 		main: Snippet;
 		side: Snippet;
+		/** Под колонками во всю ширину: карточки поровну. Без них боковая колонка была бы выше главной. */
+		below?: Snippet;
 	}
 
-	let { disabled = false, main, side }: Props = $props();
+	let { disabled = false, main, side, below }: Props = $props();
 </script>
 
 <fieldset {disabled}>
 	<div>{@render main()}</div>
 	<div>{@render side()}</div>
+	{#if below}<div class="below">{@render below()}</div>{/if}
 </fieldset>
 
 <style>
@@ -33,6 +36,17 @@
 		display: grid;
 		gap: 12px;
 		min-width: 0;
+	}
+
+	/* Рядом с длинным списком короткая боковая колонка остаётся на виду. */
+	div:has(+ .below) {
+		position: sticky;
+		top: calc(var(--app-header-height) + 12px);
+	}
+
+	.below {
+		grid-column: 1 / -1;
+		grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
 	}
 
 	@media (max-width: 760px) {

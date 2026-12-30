@@ -86,9 +86,9 @@ describe('proxy words', () => {
 	// Мутация: не называть группы → красный.
 	it('a proxy in use says where', () => {
 		const m = model({ groups: [{ tag: 'g', title: 'Быстрые', kind: 'selector', members: [] }] });
-		const used = { rules: [0, 2], groups: ['g'], fallback: true };
+		const used = { rules: [0, 2], groups: ['g'] };
 		const text = proxyErrorText(new ApiError('shoes.proxy_in_use', 'm', 409, used), m);
-		expect(text).toBe('Прокси используется: правила 1, 3, «Быстрые», «Всё остальное». Сначала выберите там другой выход');
+		expect(text).toBe('Прокси используется: правила 1, 3, «Быстрые». Сначала выберите там другой выход');
 	});
 
 	it('skipped lines are counted and numbered', () => {

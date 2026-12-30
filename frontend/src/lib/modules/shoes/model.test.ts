@@ -266,19 +266,19 @@ describe('shoes model: lists and groups', () => {
 	});
 
 	// Мутация: удалить и поставить direct → красный.
-	it('removeGroup refuses while a rule or the fallback points to it', () => {
+	it('removeGroup refuses while a rule points to it', () => {
 		const groups: Model['groups'] = [
 			{ tag: 'a', kind: 'selector', members: members('t-a') },
 			{ tag: 'b', kind: 'urlTest', members: members('t-a') },
 			// Тег группы — не id туннеля.
 			{ tag: 'c', kind: 'urlTest', members: members('t-a') },
 		];
-		const m = model({ groups, rules: [rule(), rule({ target: { group: 'a' } }), rule({ target: { tunnel: 'c' } })], fallback: { group: 'b' } });
+		const m = model({ groups, rules: [rule(), rule({ target: { group: 'a' } }), rule({ target: { tunnel: 'c' } }), rule({ target: { group: 'b' } })] });
 		const d = draftOf(m);
 		expect([groupUsers(m, 'a'), groupUsers(m, 'b'), groupUsers(m, 'c')]).toEqual([
-			{ rules: [1], fallback: false },
-			{ rules: [], fallback: true },
-			{ rules: [], fallback: false },
+			{ rules: [1] },
+			{ rules: [3] },
+			{ rules: [] },
 		]);
 		expect([removeGroup(d, 'a'), removeGroup(d, 'b')]).toEqual([null, null]);
 		expect(removeGroup(d, 'c')).toEqual({ ...d, model: { ...m, groups: groups.slice(0, 2) } });
@@ -371,14 +371,12 @@ describe('shoes model: hints and places', () => {
 			rules: [rule({ quic: true, target: 'block' }), rule(), rule({ domains: ['a.example'], target: { tunnel: '' } })],
 			groups: [{ tag: 'g', kind: 'fallback', members: [] }],
 			ruleSets: [set('a', { url: ' ' })],
-			fallback: { group: '' },
 			dnsServers: [],
 			fakeIp: { enabled: true, ipv4Range: '', ipv6Range: null },
 		});
 		expect(problems(m)).toEqual([
 			{ place: { section: 'rules', index: 1 }, kind: 'emptyRule' },
 			{ place: { section: 'rules', index: 2, field: 'target' }, kind: 'noTarget' },
-			{ place: { section: 'rules', field: 'fallback' }, kind: 'noTarget' },
 			{ place: { section: 'groups', index: 0, field: 'members' }, kind: 'noMembers' },
 			{ place: { section: 'lists', index: 0, field: 'url' }, kind: 'noUrl' },
 			{ place: { section: 'settings', field: 'dnsServers' }, kind: 'noDns' },
@@ -406,7 +404,6 @@ describe('shoes model: hints and places', () => {
 			'rules[1].ipCidrs': { section: 'rules', index: 1, field: 'ipCidrs' },
 			'rules[1].sources': { section: 'rules', index: 1, field: 'sources' },
 			'rules[12].ruleSets': { section: 'rules', index: 12, field: 'ruleSets' },
-			fallback: { section: 'rules', field: 'fallback' },
 			'groups[1]': { section: 'groups', index: 1 },
 			'groups[1].members': { section: 'groups', index: 1, field: 'members' },
 			'groups[0].title': { section: 'groups', index: 0, field: 'title' },

@@ -13,7 +13,7 @@
 	import { isComment, readAnswer, readPorts, readRule } from './ruleInput';
 	import { isSubnet, TYPE_WORDS } from './ruleWords';
 	import { AUTO, wayOptions, withWay, type Proto } from './strategyWords';
-	import { kindOf } from './targetChoice';
+	import { kindOf, takesDscp } from './targetChoice';
 
 	interface Props {
 		rule: Rule;
@@ -38,14 +38,22 @@
 
 	const kind = $derived(kindOf(group));
 	const subnet = $derived(isSubnet(type));
+	const dscp = $derived(type === 'dscp');
+	/** Только у имени бывают ответ и способ обхода. */
+	const named = $derived(!subnet && !dscp);
+	const types = $derived(
+		(Object.keys(TYPE_WORDS) as RuleType[])
+			.filter((t) => t !== 'dscp' || takesDscp(kind) || start.type === t)
+			.map((value) => ({ value, label: TYPE_WORDS[value]() })),
+	);
 	/** Лишнее показано, пока его не уберут: `fircd` с ним откажет. */
-	const answers = $derived(!subnet && (kind === 'hosts' || kind === 'tunnels' || start.answer));
-	const ways = $derived(!subnet && (desync || start.strategy));
+	const answers = $derived(named && (kind === 'hosts' || kind === 'tunnels' || start.answer));
+	const ways = $derived(named && (desync || start.strategy));
 
 	const read = $derived(readRule(type, text));
-	const readyPorts = $derived(proto ? readPorts(ports) : '');
+	const readyPorts = $derived(subnet && proto ? readPorts(ports) : '');
 	const readyAnswer = $derived(!answers || answer.trim() === '' ? '' : readAnswer(answer, kind === 'hosts'));
-	const answerMissing = $derived(kind === 'hosts' && !subnet && answer.trim() === '');
+	const answerMissing = $derived(kind === 'hosts' && named && answer.trim() === '');
 	const ready = $derived(read !== null && readyPorts !== null && readyAnswer !== null && !answerMissing && isComment(comment));
 
 	const next = $derived<Rule>({
@@ -56,7 +64,7 @@
 		proto: subnet && proto ? proto : undefined,
 		ports: (subnet && readyPorts) || undefined,
 		answer: readyAnswer || undefined,
-		strategy: subnet ? undefined : strategy,
+		strategy: named ? strategy : undefined,
 	});
 	const touched = $derived(!same('rules', [next], [start]));
 
@@ -67,6 +75,7 @@
 		wildcard: m.m_firc_rule_bad_mask,
 		subnet: m.m_firc_rule_bad_subnet,
 		subnet6: m.m_firc_rule_bad_subnet6,
+		dscp: m.m_firc_rule_bad_dscp,
 	};
 	const PROTOS: [Proto, () => string][] = [
 		['tcp', m.m_firc_rule_way],
@@ -83,12 +92,14 @@
 	<Dropdown
 		label={m.m_firc_rule_type()}
 		value={type}
-		options={(Object.keys(TYPE_WORDS) as RuleType[]).map((value) => ({ value, label: TYPE_WORDS[value]() }))}
+		options={types}
 		onchange={(v) => (type = v)}
 		fullWidth
 	/>
 	<Input
-		label={m.m_firc_rule_value()}
+		label={dscp ? m.m_firc_rule_dscp() : m.m_firc_rule_value()}
+		help={dscp ? m.m_firc_rule_dscp_help() : undefined}
+		inputmode={dscp ? 'numeric' : undefined}
 		value={text}
 		error={read === null && text.trim() !== '' ? BAD[type]?.() : undefined}
 		spellcheck={false}

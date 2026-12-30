@@ -117,13 +117,8 @@ pub(crate) fn render_placed(config: &EngineConfig) -> Result<String, Refused> {
             }
         }
     }
-    policy(
-        &mut rules,
-        "{any_destination: true}",
-        &config.fallback,
-        &known,
-    )
-    .map_err(at("fallback"))?;
+    // What no rule matches goes as usual (B15).
+    policy(&mut rules, "{any_destination: true}", &Target::Direct, &known)?;
 
     let dns = dns(&config.dns)?;
 

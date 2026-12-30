@@ -64,8 +64,12 @@ async fn b42_a_bad_model_is_not_written() {
     unknown["colour"] = json!(1);
     let (status, body) = h.put_model(&unknown).await;
     assert_eq!((status, &body["code"]), (400, &json!("invalid_body")));
-    let stranger = model(json!({"fallback": {"tunnel": "t-zzzzzz"}}));
-    let no_group = model(json!({"fallback": {"group": "none"}}));
+    let mut chosen = one_rule();
+    chosen["fallback"] = json!("direct");
+    let (status, body) = h.put_model(&chosen).await;
+    assert_eq!((status, &body["code"]), (400, &json!("invalid_body")));
+    let stranger = sending(json!({"tunnel": "t-zzzzzz"}));
+    let no_group = sending(json!({"group": "none"}));
     let no_set = model(json!({"rules": [{"ruleSets": ["x"], "target": "block"}]}));
     for bad in [&stranger, &no_group, &no_set] {
         let (status, body) = h.put_model(bad).await;
@@ -230,8 +234,6 @@ async fn b42_refusals_name_the_field() {
     let refused = [
         (rule(json!({"target": {"group": "none"}})), "rules[1].target"),
         (rule(json!({"target": stranger})), "rules[1].target"),
-        (json!({"fallback": {"group": "none"}}), "fallback"),
-        (json!({"fallback": stranger}), "fallback"),
         (rule(json!({"domains": []})), "rules[1]"),
         (rule(json!({"domains": ["a b"]})), "rules[1].domains"),
         (rule(json!({"domainSuffixes": ["a b"]})), "rules[1].domainSuffixes"),
@@ -240,7 +242,6 @@ async fn b42_refusals_name_the_field() {
         (rule(json!({"ruleSets": ["none"]})), "rules[1].ruleSets"),
         (group("second", &["t-aaaaaa", "t-zzzzzz"]), "groups[1].members"),
         (rule(json!({"target": {"proxy": "p1"}})), "rules[1].target"),
-        (json!({"fallback": {"proxy": "p1"}}), "fallback"),
         (
             json!({"groups": [{"tag": "one", "kind": "fallback",
                                "members": [{"tunnel": "t-aaaaaa"}, {"proxy": "p1"}]}]}),

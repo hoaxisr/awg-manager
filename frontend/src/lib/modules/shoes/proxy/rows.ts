@@ -114,14 +114,13 @@ export function sourceRows(sources: Source[], nowMs: number): SourceRow[] {
 }
 
 export function usedByOf(p: Proxy, model: Model | null): ProxyUse[] {
-	const { rules, groups, fallback } = p.usedIn;
+	const { rules, groups } = p.usedIn;
 	return [
 		...rules.map((i) => ({ title: m.m_shoes_place_rule({ rule: i + 1 }), href: `/engine/shoes?rule=${i}`, icon: 'globe' })),
 		...groups.map((tag) => {
 			const group = model?.groups.find((g) => g.tag === tag);
 			return { title: titleOf(group ?? { tag }), href: `/engine/shoes?tab=groups&group=${tag}`, icon: group?.icon ?? 'layers' };
 		}),
-		...(fallback ? [{ title: m.m_shoes_rule_rest(), href: '/engine/shoes', icon: 'globe' }] : []),
 	];
 }
 

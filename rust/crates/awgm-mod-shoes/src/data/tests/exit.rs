@@ -13,8 +13,7 @@ fn everywhere() -> Model {
         "groups": [{"tag": "auto", "kind": "selector",
                     "members": [{"iface": WIFI}, {"tunnel": "t-aaaaaa"}, {"iface": WG}]}],
         "ruleSets": [{"tag": "ads", "url": "https://e.example/a.srs", "format": "srs",
-                      "updateInterval": null, "via": format!("iface:{WG}")}],
-        "fallback": {"iface": WIFI}
+                      "updateInterval": null, "via": format!("iface:{WG}")}]
     }))
 }
 
@@ -38,12 +37,11 @@ fn b89_the_form_of_an_id() {
 }
 
 // B41, B89: a tunnel is written as before the connections of the router were
-// there. Mutations: another form of a tunnel in `via` or `uplink`; the schema
-// raised: red.
+// there. Mutation: another form of a tunnel in `via` or `uplink`: red.
 #[test]
 fn b89_what_was_there_keeps_its_form() {
     let old = json!({
-        "schema": 2,
+        "schema": 3,
         "model": serde_json::to_value(rich()).expect("serializes"),
         "proxies": [proxy()],
         "owned": {"tun": "OpkgTun0", "routes": [], "ntp": []},
@@ -56,11 +54,10 @@ fn b89_what_was_there_keeps_its_form() {
     assert_eq!(written["proxies"][0]["uplink"], "t-aaaaaa");
     written["proxies"] = old["proxies"].clone();
     assert_eq!(written, old);
-    assert_eq!(SCHEMA, 2);
+    assert_eq!(SCHEMA, 3);
 
     let new = serde_json::to_value(everywhere()).expect("serializes");
     assert_eq!(new["ruleSets"][0]["via"], "iface:Wireguard0");
-    assert_eq!(new["fallback"], json!({"iface": WIFI}));
 }
 
 // B47, B89: the one mechanism for both kinds: with a device it is bound to it,
@@ -80,7 +77,6 @@ fn b47_b89_a_connection_is_bound_as_a_tunnel_is() {
         assert!(bound.contains(&client(tag, device)), "{bound}");
     }
     assert!(bound.contains("client_chain: {bind_interface: \"nwg0\", protocol"), "{bound}");
-    assert!(bound.contains("{any_destination: true}\n      client_chain: \"via.iface:WifiMaster0/WifiStation0\""), "{bound}");
 
     // Without devices nothing but the devices changes.
     let mut lost = bound;

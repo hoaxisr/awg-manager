@@ -56,7 +56,6 @@ export interface Model {
 	dnsServers: string[];
 	fakeIp: { enabled: boolean; ipv4Range: string; ipv6Range: string | null };
 	suppressHttps: boolean;
-	fallback: Target;
 	/** Где хранить копии списков; `null` — не хранить. */
 	ruleCacheDir: string | null;
 }

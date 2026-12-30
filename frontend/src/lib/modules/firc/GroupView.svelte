@@ -6,7 +6,7 @@
 	import Columns from '$lib/components/routing/Columns.svelte';
 	import EngineBar from '$lib/components/routing/EngineBar.svelte';
 	import Notice from '$lib/components/routing/Notice.svelte';
-	import { Button, LeaveGuard, RowMenu, RowMenuItem, SaveBar } from '$lib/components/ui';
+	import { Button, ConfirmModal, LeaveGuard, RowMenu, RowMenuItem, SaveBar } from '$lib/components/ui';
 	import EntityIcon from '$lib/components/ui/EntityIcon.svelte';
 	import { m } from '$lib/i18n';
 	import { Loaded } from '$lib/utils/loaded.svelte';
@@ -21,7 +21,7 @@
 	import { headOf } from './groupHead';
 	import { fieldCard, fieldRule, problemsOf, type CardId } from './groupProblems';
 	import type { GroupsStore } from './groups.svelte';
-	import { listHosts, listPolicies, moveUp, postGroup } from './groupsApi';
+	import { deleteGroup, listHosts, listPolicies, moveUp, postGroup } from './groupsApi';
 	import type { Group, GroupList } from './groupTypes';
 	import ListsCard from './ListsCard.svelte';
 	import { iconsOf } from './listIcons';
@@ -62,12 +62,15 @@
 
 	const move = new Request();
 	const copy = new Request();
+	const removal = new Request();
+	let removing = $state(false);
 	const refusals = $derived(
 		(
 			[
 				[store.actionError, null],
 				[move.error, m.m_firc_move_up_failed()],
 				[copy.error, m.m_firc_copy_failed()],
+				[removal.error, m.m_firc_group_delete_failed()],
 			] as const
 		).flatMap(([error, title]) => {
 			const view = error === null ? null : errorView(error);
@@ -112,6 +115,14 @@
 		if (done) void goto(`/engine/firc/groups/${created!.id}`);
 	}
 
+	async function remove() {
+		removing = false;
+		if (!(await removal.run(() => deleteGroup(id)))) return;
+		// Правки удалённой группы не держат на странице.
+		draft.cancel();
+		void goto('/engine/firc');
+	}
+
 	async function goBack() {
 		await move.run(() => moveUp(id));
 		await store.load();
@@ -145,6 +156,7 @@
 							>
 								{m.m_firc_copy()}
 							</RowMenuItem>
+							<RowMenuItem {close} danger divider disabled={removal.busy} onclick={() => (removing = true)}>{m.common_delete()}</RowMenuItem>
 						{/snippet}
 					</RowMenu>
 				</span>
@@ -183,6 +195,8 @@
 				onreturn={() => void goBack()}
 			/>
 			<AudienceCard {group} hosts={hosts.data} policies={policies.data} {readonly} problem={problemAt('devices')} onchange={() => (open = 'devices')} />
+		{/snippet}
+		{#snippet below()}
 			{#if kind === 'tunnels'}
 				<ServiceCheckCard
 					{group}
@@ -229,6 +243,15 @@
 {:else if store.groups}
 	<Notice>{m.m_firc_group_missing()}</Notice>
 {/if}
+
+<ConfirmModal
+	open={removing}
+	title={m.m_firc_group_delete_title({ name: saved?.name || m.m_firc_group_unnamed() })}
+	message={m.m_firc_group_delete_text()}
+	confirmLabel={m.common_delete()}
+	onConfirm={() => void remove()}
+	onClose={() => (removing = false)}
+/>
 
 <LeaveGuard dirty={draft.dirty} text={m.m_firc_leave_text()} ondiscard={draft.cancel} />
 

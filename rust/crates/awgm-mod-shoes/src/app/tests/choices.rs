@@ -42,7 +42,7 @@ async fn b34_a_choice_survives_a_restart_of_the_module() {
     let mut h = H::holder().await;
     let grouped = model(json!({
         "groups": [{"tag": "auto", "kind": "selector", "members": members(&["t-aaaaaa", "t-bbbbbb"])}],
-        "fallback": {"group": "auto"}
+        "rules": [{"domains": ["a.example"], "target": {"group": "auto"}}]
     }));
     h.store(&grouped);
     let m = h.started().await;
@@ -78,7 +78,7 @@ async fn b53_nodes_delay_and_select() {
     h.store(&model(json!({
         "groups": [{"tag": "auto", "kind": "selector", "members": members(&["t-aaaaaa", "t-bbbbbb"])},
                    {"tag": "best", "kind": "urlTest", "members": members(&["t-aaaaaa"])}],
-        "fallback": {"group": "auto"}
+        "rules": [{"domains": ["a.example"], "target": {"group": "auto"}}]
     })));
     let m = h.started().await;
     h.serving().await;

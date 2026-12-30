@@ -79,18 +79,6 @@ describe('a group made from the choice of a direction', () => {
 		expect(button('Изменить группу «Быстрые»')).toBeNull();
 	});
 
-	// Мутация: «Всё остальное» не получает созданную, или она уходит вместе с окном → красный.
-	it('from «Всё остальное» it is chosen there and stays an ordinary unsaved edit', async () => {
-		await start();
-		const rest = () => screen.getByRole('button', { name: new RegExp(`^${m.m_shoes_rule_rest()}:`) });
-		await fireEvent.click(rest());
-		await fireEvent.click(screen.getByRole('option', { name: new RegExp(NEW) }));
-		await fill();
-		expect(rest()).toHaveTextContent('Быстрые');
-		const sent = await saved();
-		expect(sent.fallback).toEqual({ group: sent.groups[0].tag });
-	});
-
 	const fromSets = async () => {
 		const view = await start();
 		await tab('Списки');

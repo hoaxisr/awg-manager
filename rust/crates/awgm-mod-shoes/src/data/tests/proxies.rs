@@ -33,7 +33,7 @@ fn b72_a_proxy_is_kept_whole() {
 // that is gone; `hasHeaders` whatever the headers: red.
 #[test]
 fn b73_the_answer_has_no_secret() {
-    let model = model(json!({"fallback": {"proxy": "p1"}}));
+    let model = model(json!({"rules": [{"domains": ["a.example"], "target": {"proxy": "p1"}}]}));
     let usage = Usage { used: 5, total: Some(10), expire: None };
     let mut proxy = read(proxy());
     let ids = |source: &str| ("p1".to_owned(), source.to_owned());
@@ -68,7 +68,7 @@ fn b73_the_answer_has_no_secret() {
                 node("s2", "ss", "ss", json!({"unsupported": "bad_link"}))
             ],
             "nodeOrder": [],
-            "usedIn": {"rules": [], "groups": [], "fallback": true}
+            "usedIn": {"rules": [0], "groups": []}
         })
     );
     for secret in SECRETS {

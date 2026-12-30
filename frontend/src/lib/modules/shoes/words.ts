@@ -88,13 +88,12 @@ export function rulesText(rows: number[]): string {
 	return m.m_shoes_rules_numbered({ count: rows.length, rules: rows.map((i) => i + 1).join(', ') });
 }
 
-/** Где используют группу или прокси: «правила 1, 3, «Быстрые», «Всё остальное»». */
-export function placesText(model: Model, used: { rules: number[]; groups?: string[]; fallback: boolean }): string {
+/** Где используют группу или прокси: «правила 1, 3, «Быстрые»». */
+export function placesText(model: Model, used: { rules: number[]; groups?: string[] }): string {
 	const quoted = (name: string) => m.m_shoes_quoted({ name });
 	return [
 		...(used.rules.length > 0 ? [rulesText(used.rules)] : []),
 		...(used.groups ?? []).map((tag) => quoted(titleOf(model.groups.find((g) => g.tag === tag) ?? { tag }))),
-		...(used.fallback ? [quoted(m.m_shoes_rule_rest())] : []),
 	].join(', ');
 }
 
@@ -102,7 +101,7 @@ export function placesText(model: Model, used: { rules: number[]; groups?: strin
 export function placeText({ section, index = -1 }: Place, model: Model): string {
 	if (section === 'model') return '';
 	if (section === 'settings') return m.m_shoes_settings_title();
-	if (section === 'rules') return index < 0 ? m.m_shoes_rule_rest() : m.m_shoes_place_rule({ rule: index + 1 });
+	if (section === 'rules') return m.m_shoes_place_rule({ rule: index + 1 });
 	const item = (section === 'groups' ? model.groups : model.ruleSets)[index];
 	if (!item) return '';
 	return section === 'groups' ? m.m_shoes_place_group({ title: titleOf(item) }) : m.m_shoes_place_list({ title: titleOf(item) });

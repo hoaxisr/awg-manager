@@ -141,7 +141,10 @@ tunnel interfaces that already exist, and never passes through the module itself
   address may not match a LAN client**: by default the router masquerades
   clients into the TUN, so they arrive as `172.18.0.1` (Q26). Inside the
   destination, names, suffixes, addresses and rule sets are alternatives. A
-  suffix covers the name itself. The fallback is the last rule. A rule that
+  suffix covers the name itself. The last rule is the module's own: what no rule
+  matches goes direct, and the model does not choose it (2026-12-30): a site
+  outside the rules gets its real address and never reaches the TUN (B16), so a
+  choice there acted only on what the other rules had already brought in. A rule that
   looks at addresses does not make shoes resolve the name (`no_resolve`):
   sing-box does not either, and in shoes a failed lookup drops the flow. The one
   rule the module adds itself is B32.
@@ -287,7 +290,7 @@ tunnel interfaces that already exist, and never passes through the module itself
 - **B34 - Groups.** Source: Q14, `internal/singbox/subscription/types.go`
   (`DefaultURLTestConfig`) and `materialize.go` (`BuildSelector`, `BuildURLTest`,
   `BuildFallback`). Selector, url-test and fallback groups of tunnels and proxies
-  in one order, the user's (B72); a rule or the fallback target may name one. The
+  in one order, the user's (B72); a rule may name one. The
   members are the `via.<tag>` groups of B14 and the `px.<id>` groups of B71, so
   the controller lists those names in `all` and `now`, and selecting takes one of
   them (checked live with `via.`). url-test and fallback check
@@ -406,7 +409,7 @@ tunnel interfaces that already exist, and never passes through the module itself
   `shoes` at `bin/shoes`, exclusion group `routing` with the lock
   `/tmp/firc/fircd.lock` titled `FIRC`, capabilities `tunnels.read`, `ndms.read`
   and `ndms.write`, resources `shoes.model`, `shoes.state`, `shoes.proxies`, `shoes.ifaces` (B91) and `shoes.card` with a `card`, no streams, no
-  public paths, schema 2. Two menu items: `engine` in the section `rules` and `proxy` in
+  public paths, schema 3. Two menu items: `engine` in the section `rules` and `proxy` in
   the section `internet` (`/engine/shoes/proxy`). One UI route prefix,
   `/engine/shoes`: another engine gets `/engine/<name>`. The title of the
   module is the label of the item with the engine in brackets, "Маршрутизация
@@ -427,9 +430,9 @@ tunnel interfaces that already exist, and never passes through the module itself
 - **B40 - Journal.** Source: `MODULES.md` §1. Lines of the module and of shoes go
   through `awgm_proto::log`; a line of shoes reads `I shoes: <text>` (B9).
 
-- **B41 - Data file.** Source: `MODULES.md` §5, Q2. Schema 2: `model`, which
+- **B41 - Data file.** Source: `MODULES.md` §5, Q2. Schema 3: `model`, which
   has `rules`, `groups`, `ruleSets` (remote lists, B35), `rewrites`,
-  `dnsServers`, `fakeIp`, `suppressHttps`, `fallback` and `ruleCacheDir` (B56),
+  `dnsServers`, `fakeIp`, `suppressHttps` and `ruleCacheDir` (B56),
   `proxies` (B72), `owned` (the interface, the routes and the time servers, B50,
   B51, B68) and `choices` (the selectors, B34). A group and a rule set may have a `title`, the name the user reads: 1-64
   characters, none of them a control one, and no key when there is none; the
@@ -443,14 +446,16 @@ tunnel interfaces that already exist, and never passes through the module itself
   group and a choice are a tunnel, a connection or a proxy: `{"tunnel": id}`,
   `{"iface": id}`, `{"proxy": id}`; a
   rule set names the tunnel or the connection its list is downloaded through, or none. Defaults: no
-  rules, groups, sets or rewrites, everything direct, the upstreams
+  rules, groups, sets or rewrites, the upstreams
   `https://1.1.1.1/dns-query` and `https://8.8.8.8/dns-query` (B67)
   and Fake DNS on with the pools `198.18.0.0/15` and `fc00::/18`
   (`DefaultFakeIPTunParams`, `singbox/router/fakeip_provision.go`), and no rule
   list cache. No file is
   written before the first change. A file of schema 1, where a
-  member and a choice were the id of a tunnel, is upgraded at the start and
-  written once; nothing else of it changes. An unknown field, a broken file, a
+  member and a choice were the id of a tunnel, and one of schema 2, where the model
+  had `fallback`, the chosen direction of what no rule matches (B15), are
+  upgraded at the start and written once: the choice is dropped, whatever it was,
+  and nothing else of the file changes. An unknown field, a broken file, a
   newer schema or a file that cannot be upgraded: exit 78 with the path, the file
   untouched. An upgraded file that cannot be written is a warning: the module
   works, and the next change writes it.
@@ -468,9 +473,9 @@ tunnel interfaces that already exist, and never passes through the module itself
 
   | Refused | `field` |
   |---|---|
-  | an unknown group | `rules[i].target`, `fallback` |
-  | an unknown proxy | `rules[i].target`, `fallback`, `groups[i].members` |
-  | an unknown tunnel, a connection of the router that cannot be used (B90) | `rules[i].target`, `fallback`, `groups[i].members`, `ruleSets[i].via` |
+  | an unknown group | `rules[i].target` |
+  | an unknown proxy | `rules[i].target`, `groups[i].members` |
+  | an unknown tunnel, a connection of the router that cannot be used (B90) | `rules[i].target`, `groups[i].members`, `ruleSets[i].via` |
   | a rule without a condition | `rules[i]` |
   | a wrong value or an unknown rule set in a condition | `rules[i].domains`, `.domainSuffixes`, `.ipCidrs`, `.sources`, `.ruleSets` |
   | a group without members, a member twice, a wrong or taken tag | `groups[i]`, of two with one tag the later |
@@ -1246,7 +1251,7 @@ tunnel interfaces that already exist, and never passes through the module itself
 
   The address, the values of the headers, `hwid`, the links and the Clash entries
   are secrets: they are in the data file (0600) and not in the journal, a refusal
-  or an answer. A proxy that a rule, the fallback target or a group names is in
+  or an answer. A proxy that a rule or a group names is in
   use (`usedIn`).
 
 - **B73 - What is answered of a proxy.** Source: R104. Another type than what is
@@ -1272,8 +1277,8 @@ tunnel interfaces that already exist, and never passes through the module itself
   does not know, or a connection of the router that B90 leaves out, is refused
   (`details.field` `uplink`), one that is stored and gone
   since holds no edit up, as in B42. A proxy in use (B72) is not removed: 409
-  `shoes.proxy_in_use` with `details.rules` (indices), `details.groups` (tags) and
-  `details.fallback`, asked in the mutator that removes, so that a model written
+  `shoes.proxy_in_use` with `details.rules` (indices) and `details.groups` (tags),
+  asked in the mutator that removes, so that a model written
   meanwhile is seen. Every change is checked whole (B72) in its mutator, then
   published as `shoes.proxies` and converged as a saved model is.
   Why a configuration failed (B45) is said of the model and the proxies it was
@@ -1434,7 +1439,7 @@ tunnel interfaces that already exist, and never passes through the module itself
   `unavailableTunnels`, the nodes) and in the configuration of shoes. An id is a
   letter, then letters, digits, `/`, `.`, `_` and `-`, 64 in all; no tag has a
   colon. The values of tunnels keep their form, so a file from before is read as it
-  is and the schema stays 2.
+  is and they did not change the schema.
 
   The device is the `kernel` of `GET /ndms/interfaces` and nothing else: it is not
   made from the id (`PPPoE0` is `ppp0`, `Wireguard0` is `nwg0`) and is not written

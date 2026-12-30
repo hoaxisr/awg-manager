@@ -232,7 +232,7 @@ async fn b53_b89_a_connection_is_tested_and_chosen() {
     let mut h = H::holder().await;
     h.store(&model(json!({
         "groups": [{"tag": "auto", "kind": "selector", "members": [{"tunnel": "t-aaaaaa"}, {"iface": WG}]}],
-        "fallback": {"group": "auto"}
+        "rules": [{"domains": ["a.example"], "target": {"group": "auto"}}]
     })));
     device(&h, "nwg0", "0x10d1");
     router(&h, &[conn(WG, Some("nwg0"), json!({"description": "Офис"}))]);

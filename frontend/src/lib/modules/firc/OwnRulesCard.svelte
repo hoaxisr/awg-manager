@@ -5,12 +5,13 @@
 	import { m } from '$lib/i18n';
 	import CardRow from '$lib/components/routing/CardRow.svelte';
 	import { withoutUrls } from './errors';
+	import { ownNote } from './groupRows';
 	import type { GroupEdit } from './groupsApi';
 	import type { Group, Rule } from './groupTypes';
 	import type { Overlap } from './overlap';
 	import PageCard from '$lib/components/routing/PageCard.svelte';
 	import RuleDrawer from './RuleDrawer.svelte';
-	import { ruleNote } from './ruleWords';
+	import { isKnown, ruleNote } from './ruleWords';
 
 	interface Props {
 		/** С правками. */
@@ -40,6 +41,18 @@
 	const rules = $derived(group.rules ?? []);
 	const movable = $derived(!readonly && rules.length > 1);
 
+	/** Длиннее — открываем свёрнутой: под ней ещё карточки. */
+	const LONG = 10;
+	// svelte-ignore state_referenced_locally
+	let open = $state(rules.length <= LONG);
+	const fold = $derived(rules.length ? { open, brief: ownNote(group, rules.length), ontoggle: () => (open = !open) } : undefined);
+
+	function add() {
+		// Добавленное должно быть видно.
+		open = true;
+		onadd();
+	}
+
 	function overlapText(rule: Rule): string | undefined {
 		const o = overlaps.get(rule.id);
 		if (!o || !rule.enable) return undefined;
@@ -64,9 +77,9 @@
 	<span class="awgm-dnd-handle handle" title={m.route_drag()} aria-hidden="true">⋮⋮</span>
 {/snippet}
 
-<PageCard id="rules" title={m.m_firc_card_rules()} {problem}>
+<PageCard id="rules" title={m.m_firc_card_rules()} {problem} {fold}>
 	{#snippet actions()}
-		{#if !readonly}<Button size="md" onclick={onadd}>{m.common_add()}</Button>{/if}
+		{#if !readonly}<Button size="md" onclick={add}>{m.common_add()}</Button>{/if}
 	{/snippet}
 	{#each rules.slice(0, shown) as rule, i (rule.id)}
 		<div
@@ -80,7 +93,7 @@
 				warn={overlapText(rule)}
 				bad={rule.strategyError ? m.m_firc_rule_way_broken({ reason: withoutUrls(rule.strategyError) }) : undefined}
 				off={!rule.enable}
-				onopen={readonly ? undefined : () => (opened = rule)}
+				onopen={readonly || !isKnown(rule.type) ? undefined : () => (opened = rule)}
 				lead={movable ? handle : undefined}
 			>
 				<Toggle
@@ -96,7 +109,9 @@
 				{#if !readonly}
 					<RowMenu ariaLabel={m.m_firc_rule_actions({ rule: rule.rule })}>
 						{#snippet menu(close: () => void)}
-							<RowMenuItem {close} onclick={() => (opened = rule)}>{m.common_edit()}</RowMenuItem>
+							{#if isKnown(rule.type)}
+								<RowMenuItem {close} onclick={() => (opened = rule)}>{m.common_edit()}</RowMenuItem>
+							{/if}
 							<!-- Клавиатуре и диктору порядок меняют пункты меню. -->
 							{#if movable}
 								<RowMenuItem {close} disabled={i === 0} onclick={() => move(i, i - 1)}>{m.m_firc_rule_up()}</RowMenuItem>

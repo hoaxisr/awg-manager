@@ -7,11 +7,11 @@ use super::*;
 fn b41_the_default_file() {
     assert_eq!(
         serde_json::to_value(Data::default()).expect("serializes"),
-        json!({"schema": 2, "owned": {"tun": null, "routes": [], "ntp": []}, "choices": {}, "proxies": [], "model": {
+        json!({"schema": 3, "owned": {"tun": null, "routes": [], "ntp": []}, "choices": {}, "proxies": [], "model": {
             "rules": [], "groups": [], "ruleSets": [], "rewrites": [],
             "dnsServers": ["https://1.1.1.1/dns-query", "https://8.8.8.8/dns-query"],
             "fakeIp": {"enabled": true, "ipv4Range": "198.18.0.0/15", "ipv6Range": "fc00::/18"},
-            "suppressHttps": false, "fallback": "direct", "ruleCacheDir": null}})
+            "suppressHttps": false, "ruleCacheDir": null}})
     );
 }
 

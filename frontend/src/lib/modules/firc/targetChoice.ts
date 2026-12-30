@@ -22,6 +22,8 @@ export function kindOf(group: Pick<Group, 'interface'>): Kind {
 /** Что из DNS и Cloudflare `fircd` принимает у этого вида. */
 export const takesFallback = (kind: Kind) => kind === 'tunnels' || kind === 'dns';
 export const takesCloudflare = (kind: Kind) => kind === 'tunnels';
+/** Правило по метке DSCP ведёт соединения в туннель или в никуда; прочим вести нечего. */
+export const takesDscp = (kind: Kind) => kind === 'tunnels' || kind === 'blackhole';
 
 /** Вместе с видом меняется то, чего у нового нет: `fircd` отказал бы. Возврат к туннелям возвращает и его. */
 export function withKind(draft: Group, saved: Group, kind: Kind): GroupEdit {
@@ -50,6 +52,8 @@ export const addTunnel = (list: string[], id: string): string[] =>
 
 /** Последний не убирают: группе некуда было бы идти. */
 export const removeTunnel = (list: string[], id: string): string[] => (list.length > 1 ? list.filter((x) => x !== id) : list);
+
+export const replaceTunnel = (list: string[], id: string, next: string): string[] => list.map((x) => (x === id ? next : x));
 
 export function moveTunnel(list: string[], from: number, by: -1 | 1): string[] {
 	const to = from + by;

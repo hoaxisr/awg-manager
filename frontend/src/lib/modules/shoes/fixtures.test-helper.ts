@@ -48,7 +48,6 @@ export function model(changes: Partial<Model> = {}): Model {
 		dnsServers: ['https://1.1.1.1/dns-query', 'https://8.8.8.8/dns-query'],
 		fakeIp: { enabled: true, ipv4Range: '198.18.0.0/15', ipv6Range: 'fc00::/18' },
 		suppressHttps: false,
-		fallback: 'direct',
 		ruleCacheDir: null,
 		...changes,
 	};
@@ -69,7 +68,7 @@ export function proxy(changes: Partial<Proxy> = {}): Proxy {
 		sources: [],
 		nodes: [],
 		nodeOrder: [],
-		usedIn: { rules: [], groups: [], fallback: false },
+		usedIn: { rules: [], groups: [] },
 		...changes,
 	};
 }

@@ -34,17 +34,17 @@
 	let rules = $state.raw<Rule[]>([]);
 	/** `null` — названия не трогали: оно из выбранного. */
 	let typed = $state<string | null>(null);
-	let picked = $state<string | null>(null);
+	/** Пусто — ещё не выбрано: первый попавшийся туннель человек не выбирал. */
+	let target = $state('');
 	let place = $state<'first' | 'last'>('first');
 
 	const targets = $derived(simpleTargets(store));
-	const target = $derived(picked ?? String(targets[0].value));
 	const name = $derived(typed ?? (chosen.length ? titleFor(chosen) : ''));
 	const draft = $derived({ id: '', name, interface: target, enable: true });
 
 	const create = new Request();
 	const refusal = $derived(create.error === null ? null : errorView(create.error));
-	const ready = $derived(!create.busy && urlReady && name.trim() !== '' && lists.length + rules.length > 0);
+	const ready = $derived(!create.busy && urlReady && target !== '' && name.trim() !== '' && lists.length + rules.length > 0);
 
 	async function save() {
 		let id = '';
@@ -62,7 +62,7 @@
 <EditDrawer
 	title={m.m_firc_new_title()}
 	{ready}
-	touched={listed || text.trim() !== '' || typed !== null}
+	touched={listed || text.trim() !== '' || typed !== null || target !== ''}
 	doneLabel={m.m_firc_new_create()}
 	ondone={() => void save()}
 	{onclose}
@@ -77,7 +77,7 @@
 		<RuleLinesFields group={draft} bind:text bind:rules />
 	{/if}
 	<Input label={m.m_proxy_new_name()} value={name} oninput={(v) => (typed = v)} fullWidth />
-	<Dropdown label={m.m_firc_card_target()} value={target} options={targets} onchange={(v) => (picked = String(v))} fullWidth />
+	<Dropdown label={m.m_firc_card_target()} value={target} options={targets} placeholder={m.m_firc_tunnel_pick()} onchange={(v) => (target = String(v))} fullWidth />
 	<Dropdown
 		label={m.m_firc_new_place()}
 		value={place}

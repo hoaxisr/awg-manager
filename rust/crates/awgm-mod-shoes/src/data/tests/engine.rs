@@ -36,7 +36,6 @@ fn b56_a_cached_list_has_a_shortest_interval() {
     let mut model = rich();
     model.groups.clear();
     model.rules.clear();
-    model.fallback = TargetModel::Direct;
     model.rule_sets[0].via = None;
     let mut at = |cache: Option<&str>, interval: &str| {
         model.rule_cache_dir = cache.map(str::to_owned);
@@ -90,7 +89,6 @@ fn b47_a_tunnel_without_a_link_never_means_direct() {
     );
     assert_eq!(bare.rules, linked.rules);
     assert_eq!(bare.groups, linked.groups);
-    assert_eq!(bare.fallback, Target::Tunnel("t-dddddd".to_owned()));
     let yaml = render(&bare).expect("renders");
     assert!(
         yaml.contains(
