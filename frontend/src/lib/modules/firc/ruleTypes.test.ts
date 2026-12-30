@@ -86,6 +86,13 @@ describe('виды правил', () => {
 		expect(whatNote(block([rule('a.example')], 'nwg0'))).toBe(m.m_firc_count_sites({ count: 1 }));
 	});
 
+	// Мутации: принять метку в группе без неё; принять любое число.
+	it('a pasted line dscp:46 is a mark where the group takes one', () => {
+		const read = (text: string, iface: string) => readLines(text, { interface: iface }).map((x) => (x.rule ? [x.rule.type, x.rule.rule] : x.problem));
+		expect(read('dscp:46\nDSCP: 8\ndscp:46\ndscp:64', 'nwg0')).toEqual([['dscp', '46'], ['dscp', '8'], m.m_firc_line_known(), m.m_firc_rule_bad_dscp()]);
+		expect(read('dscp:46', 'block')).toEqual([m.m_firc_line_dscp()]);
+	});
+
 	it('words and input', () => {
 		expect(ruleNote(dscp)).toBe(m.m_firc_type_dscp());
 		expect(ruleNote(rule('x', { type: 'toString' as RuleType }))).toBe('toString');

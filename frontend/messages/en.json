@@ -2645,6 +2645,8 @@
 	"m_firc_line_bad": "Not a site, an address or a mask",
 	"m_firc_line_known": "Already there",
 	"m_firc_line_subnet": "This group does not take addresses",
+	"m_firc_line_dscp": "This group does not take DSCP marks",
+	"m_firc_lines_help": "Besides sites and addresses, a DSCP mark works too: the number a program or a device marks its connections with. Write it as dscp:46",
 	"m_firc_line_hosts": "An address and a name separated by a space are needed",
 	"m_firc_new_title": "New group",
 	"m_firc_new_create": "Create",
