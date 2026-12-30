@@ -2,7 +2,7 @@
 //! читается только по запросу — без зрителя чтений нет.
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use awgm_net::wgnl::{Family, HANDSHAKE_FRESH, PeerStat, WgError, WgRead};
@@ -11,6 +11,7 @@ use awgm_proto::log;
 use awgm_proto::name::OwnId;
 use serde::Serialize;
 
+use crate::card;
 use crate::data::Server;
 use crate::ops::St;
 use crate::traffic::Traffic;
@@ -31,25 +32,44 @@ pub struct Stat {
 /// По id клиента.
 pub type Stats = BTreeMap<String, Stat>;
 
+/// Что показало последнее чтение: по id клиента — на связи ли он и когда было рукопожатие.
+pub type Last = BTreeMap<String, (bool, Option<u64>)>;
+
 pub struct Live {
     wg: Arc<dyn WgRead>,
     /// Замок держится и на чтении: ответ, применённый позже более свежего, сошёл бы за обнуление.
     traffic: Mutex<BTreeMap<(OwnId, String), Traffic>>,
+    /// Для тех, кто сам не читает: карточка и диагностика.
+    last: Mutex<BTreeMap<OwnId, Last>>,
 }
 
 impl Live {
     pub fn new(wg: Arc<dyn WgRead>) -> Live {
-        Live { wg, traffic: Mutex::default() }
+        Live { wg, traffic: Mutex::default(), last: Mutex::default() }
+    }
+
+    /// `None` — чтений не было, последнее не удалось или интерфейса не было.
+    pub fn last(&self, server: &OwnId) -> Option<Last> {
+        self.lasts().get(server).cloned()
+    }
+
+    fn lasts(&self) -> MutexGuard<'_, BTreeMap<OwnId, Last>> {
+        // Под замком только вставка, снятие и чтение: отравить его нечем.
+        self.last.lock().expect("чтения целы")
     }
 
     /// Блокирующий. `None` — прочитать не удалось: учёт не меняется. `reset` — клиент, чей итог начать с нуля.
     fn read(&self, server: &Server, dev: &str, now: u64, reset: Option<&str>) -> Option<Stats> {
         // Под замком только чтение netlink и арифметика: отравить его нечем.
         let mut traffic = self.traffic.lock().expect("учёт цел");
+        let mut present = true;
         let read = match self.wg.peers(Family::Wireguard, dev) {
             Ok(read) => Some(read),
             // Интерфейса нет или он погашен: на связи никого, счётчиков не видно.
-            Err(WgError::NoDevice) => Some(Vec::new()),
+            Err(WgError::NoDevice) => {
+                present = false;
+                Some(Vec::new())
+            }
             Err(e) => {
                 log::warn(format_args!("{dev}: клиенты сервера не прочитаны: {e}"));
                 None
@@ -75,6 +95,12 @@ impl Live {
                 tx: total.tx.total,
             });
         }
+        if present && read.is_some() {
+            let last = stats.iter().map(|(id, s)| (id.clone(), (s.online, s.handshake))).collect();
+            self.lasts().insert(server.id.clone(), last);
+        } else {
+            self.lasts().remove(&server.id);
+        }
         read.map(|_| stats)
     }
 }
@@ -93,6 +119,11 @@ pub async fn read(st: &St, id: &OwnId, now: u64, reset: Option<String>) -> Optio
     if server.peers.is_empty() {
         return Some(Stats::new());
     }
+    let before = st.live.last(id);
     let (live, server) = (st.live.clone(), server.clone());
-    tokio::task::spawn_blocking(move || live.read(&server, &dev, now, reset.as_deref())).await.ok()?
+    let stats = tokio::task::spawn_blocking(move || live.read(&server, &dev, now, reset.as_deref())).await.ok()?;
+    if st.live.last(id) != before {
+        card::refresh(st, "live").await;
+    }
+    stats
 }

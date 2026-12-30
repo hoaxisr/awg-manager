@@ -140,6 +140,8 @@ async fn watch_b5_an_unanswered_static_is_read_back() {
         assert_eq!(h.writes().len(), sent, "{refusal}");
         assert_eq!(h.stand().bound["Wireguard2"]["static"], json!(["PPPoE0", "LTE0"]));
         assert_eq!(h.rig.call("GET", SERVER, "").await.1["state"], state);
+        let report = h.rig.call("GET", awgm_proto::DIAGNOSTICS_PATH, "").await.1;
+        assert_eq!(report["servers"][0]["lastRefusal"]["step"], "nat");
         assert_eq!(m.stop().await, exit::OK);
     }
     let h = stand("foreign", "internet-only").await;

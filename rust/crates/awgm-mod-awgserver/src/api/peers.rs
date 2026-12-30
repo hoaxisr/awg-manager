@@ -22,18 +22,19 @@ pub struct Added {
 
 pub async fn add(State(st): State<St>, Path(id): Path<String>, body: Result<Bytes, BytesRejection>) -> Result<(StatusCode, Json<Added>), Fail> {
     let (id, new) = (server_id(&id)?, body::json(body)?);
-    let id = st.alone(peers::add(st.clone(), id, new)).await?;
+    let id = st.alone_on(&id, peers::add(st.clone(), id.clone(), new)).await?;
     Ok((StatusCode::CREATED, Json(Added { id })))
 }
 
 pub async fn edit(State(st): State<St>, Path((id, pid)): Path<(String, String)>, body: Result<Bytes, BytesRejection>) -> Result<StatusCode, Fail> {
     let (id, patch) = (server_id(&id)?, body::json(body)?);
-    st.alone(peers::edit(st.clone(), id, pid, patch)).await?;
+    st.alone_on(&id, peers::edit(st.clone(), id.clone(), pid, patch)).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
 pub async fn delete(State(st): State<St>, Path((id, pid)): Path<(String, String)>) -> Result<StatusCode, Fail> {
-    st.alone(peers::delete(st.clone(), server_id(&id)?, pid)).await?;
+    let id = server_id(&id)?;
+    st.alone_on(&id, peers::delete(st.clone(), id.clone(), pid)).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -52,7 +53,7 @@ pub async fn conf(State(st): State<St>, Path((id, pid)): Path<(String, String)>)
         Err(_) if stored.is_some() => Vec::new(),
         Err(e) => return Err(e.into()),
     };
-    let host = endpoint::find(&st.core, stored, &list).await?;
+    let host = st.endpoint(stored, &list).await?;
     let conf = conf::client(server, peer, &host, endpoint::lan(&list))?;
     if conf.no_dns {
         log::warn(format_args!("у клиента «{}» ({pid}) в .conf нет DNS: LAN-адрес роутера не определён", peer.name));
