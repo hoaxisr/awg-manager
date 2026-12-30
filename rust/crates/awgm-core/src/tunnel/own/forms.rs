@@ -4,7 +4,13 @@
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
+use awgm_proto::ndms::iface;
 use serde_json::{Value, json};
+
+/// Тело своей записи `n`: настройки общих форм (`awgm_proto::ndms::iface`) id не несут.
+fn own(n: &str, settings: Value) -> Value {
+    json!({"interface": {n: settings}})
+}
 
 pub(super) fn describe(n: &str, description: &str) -> Value {
     json!({"interface": {n: {"description": description, "security-level": {"public": true}}}})
@@ -15,7 +21,7 @@ pub(super) fn set_description(n: &str, description: &str) -> Value {
 }
 
 pub(super) fn address(n: &str, addr: Ipv4Addr, mask: Ipv4Addr) -> Value {
-    json!({"interface": {n: {"ip": {"address": {"address": addr.to_string(), "mask": mask.to_string()}}}}})
+    own(n, iface::address(addr, mask))
 }
 
 /// Замена, а не добавление: `{"no":true}` снимает прежние адреса (rci B10).
@@ -30,7 +36,7 @@ pub(super) fn clear_ipv6(n: &str) -> Value {
 }
 
 pub(super) fn mtu_mss(n: &str, mtu: u16) -> Value {
-    json!({"interface": {n: {"ip": {"mtu": mtu, "tcp": {"adjust-mss": {"pmtu": true}}}}}})
+    own(n, iface::mtu_mss(mtu))
 }
 
 pub(super) fn ip_global(n: &str) -> Value {
@@ -70,11 +76,11 @@ fn with_no(v: &mut Value, no: bool) {
 }
 
 pub(super) fn up(n: &str, on: bool) -> Value {
-    json!({"interface": {n: {"up": on}}})
+    own(n, iface::up(on))
 }
 
 pub(super) fn asc(n: &str, params: Value) -> Value {
-    json!({"interface": {n: {"wireguard": {"asc": params}}}})
+    own(n, iface::asc(params))
 }
 
 /// JSON-формы снятия нет — только `parse` (rci B10).
@@ -83,9 +89,9 @@ pub(super) fn no_asc(n: &str) -> Value {
 }
 
 pub(super) fn private_key(n: &str, key: &str) -> Value {
-    json!({"interface": {n: {"wireguard": {"private-key": key}}}})
+    own(n, iface::private_key(key))
 }
 
 pub(super) fn peer(n: &str, p: Value) -> Value {
-    json!({"interface": {n: {"wireguard": {"peer": [p]}}}})
+    own(n, iface::peer(p))
 }

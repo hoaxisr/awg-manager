@@ -70,6 +70,12 @@ pub enum Refusal {
     Internal(String),
 }
 
+impl From<Lost> for Refusal {
+    fn from(lost: Lost) -> Refusal {
+        Refusal::Internal(lost.to_string())
+    }
+}
+
 /// Данные страницы «Публикации» (B24).
 #[derive(Debug, PartialEq)]
 pub struct Overview {

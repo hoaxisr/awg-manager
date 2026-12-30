@@ -3,8 +3,7 @@
 use serde_json::json;
 
 use super::*;
-use crate::data::Server;
-use crate::fixtures::{SHOW_IP_POLICY, SHOW_IP_ROUTE, iface, parse, record, server};
+use crate::fixtures::{SHOW_IP_POLICY, SHOW_IP_ROUTE, iface, owned, parse, record, second, server};
 use crate::subnet::free_of;
 
 fn ifaces() -> Vec<IfaceOut> {
@@ -33,14 +32,10 @@ fn data() -> Data {
     let mut first = record(server());
     first.peers[0].name = "Дача".into();
     first.peers[0].remote_subnets = vec!["192.168.50.0/24".into()];
-    let mut second: Server = record(server());
-    second.id = "s-00000002".parse().expect("id");
-    second.name = "Офис".into();
-    second.address = [10, 9, 0, 1].into();
+    let mut second = record(second());
     second.peers[0].remote_subnets = vec!["192.168.60.0/24".into()];
     let mut data = Data::default();
-    let owned = json!({"link": {"ndms": "Wireguard2", "kernel": "nwg2"}, "staticNat": []});
-    data.owned.insert(first.id.clone(), parse(owned));
+    data.owned.insert(first.id.clone(), parse(owned("Wireguard2", "nwg3")));
     data.servers = vec![first, second];
     data
 }

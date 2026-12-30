@@ -112,7 +112,7 @@ async fn exclusive_two_takes_one_wins() {
 }
 
 // Соединение оборвалось, пока идёт запись: право и замок всё равно вместе. Мутация:
-// `detached` без своей задачи → держатель записан, замок отпущен — красный.
+// `whole` без своей задачи → держатель записан, замок отпущен — красный.
 #[tokio::test]
 async fn exclusive_take_survives_disconnect() {
     let d = TmpDir::new("excl");

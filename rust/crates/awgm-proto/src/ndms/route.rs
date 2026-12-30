@@ -1,10 +1,10 @@
 //! Маршруты: разбор `show/ip/route` и команды `ip route` / `ipv6 route` через интерфейс.
 
-use std::net::{IpAddr, Ipv4Addr};
+use std::net::IpAddr;
 
 use serde_json::{Value, json};
 
-use crate::net::Net;
+use crate::net::{Net, mask4};
 
 /// Записи ответа `show/ip/route`: массив, у части прошивок — под `route`. `None` — другая форма.
 pub fn entries(routes: &Value) -> Option<&Vec<Value>> {
@@ -58,8 +58,7 @@ pub fn route_no(iface: &str, net: Net) -> Value {
 fn command(iface: &str, net: Net, rest: impl FnOnce(&mut Value)) -> Value {
     let (family, mut route) = match net.address {
         IpAddr::V4(address) => {
-            let mask = u32::MAX.checked_shl(32 - u32::from(net.prefix)).unwrap_or(0);
-            ("ip", json!({"network": address, "mask": Ipv4Addr::from(mask)}))
+            ("ip", json!({"network": address, "mask": mask4(net.prefix)}))
         }
         IpAddr::V6(_) => ("ipv6", json!({"prefix": net.to_string()})),
     };

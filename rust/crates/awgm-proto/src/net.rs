@@ -79,12 +79,16 @@ impl std::fmt::Display for Net {
     }
 }
 
+/// The dotted mask of an IPv4 prefix.
+pub fn mask4(prefix: u8) -> Ipv4Addr {
+    u32::MAX.checked_shl(32 - u32::from(prefix)).unwrap_or(0).into()
+}
+
 /// `address` with everything after `prefix` bits cleared.
 pub fn masked(address: IpAddr, prefix: u8) -> IpAddr {
     match address {
         IpAddr::V4(a) => {
-            let mask = u32::MAX.checked_shl(32 - u32::from(prefix)).unwrap_or(0);
-            IpAddr::V4((u32::from(a) & mask).into())
+            IpAddr::V4(a & mask4(prefix))
         }
         IpAddr::V6(a) => {
             let mask = u128::MAX.checked_shl(128 - u32::from(prefix)).unwrap_or(0);
@@ -122,5 +126,6 @@ mod tests {
         assert_eq!(Net::parse("10.0.0.0/33"), None);
         assert_eq!(Net::with_mask("192.168.5.7", "255.255.255.0"), Some(net("192.168.5.0/24")));
         assert_eq!(Net::with_mask("192.168.5.7", ""), None);
+        assert_eq!([0, 22, 32].map(|p| mask4(p).to_string()), ["0.0.0.0", "255.255.252.0", "255.255.255.255"]);
     }
 }

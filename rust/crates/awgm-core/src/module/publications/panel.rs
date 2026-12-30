@@ -6,7 +6,7 @@ impl Publications {
     /// «Открыть доступ». `Ok` — имя сохранено, действует ли оно — в `overview` (B8).
     pub async fn open_panel(&self, name: Label) -> Result<(), Refusal> {
         let i = self.0.clone();
-        detached(async move { i.open_panel(name).await }).await
+        whole(async move { i.open_panel(name).await }).await
     }
 
     /// Адрес панели сменился: запись следует за ним.
