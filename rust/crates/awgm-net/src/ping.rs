@@ -31,7 +31,8 @@ pub async fn ping_v4(ips: &[Ipv4Addr], iface: Option<&str>, window: Duration) ->
     echo(&sock, ips, window).await.map_err(|e| NetError::Io(e.kind()))
 }
 
-/// Сокет ICMP; `kind` — `SOCK_RAW`, а в тестах `SOCK_DGRAM`: он прав не требует.
+/// Сокет ICMP; `kind` — `SOCK_RAW`, а в тестах `SOCK_DGRAM`: прав он не требует, если группа входит в
+/// `net.ipv4.ping_group_range`.
 fn open(kind: libc::c_int, iface: Option<&str>) -> Result<UdpSocket, NetError> {
     let io = |e: io::Error| NetError::Io(e.kind());
     // SAFETY: socket(AF_INET, …) не обращается к памяти процесса.

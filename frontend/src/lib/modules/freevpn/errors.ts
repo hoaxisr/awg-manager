@@ -30,6 +30,10 @@ const TEXTS: Record<string, () => string> = {
 	'freevpn.tunnels_unavailable': m.m_freevpn_err_tunnels_unavailable,
 	'freevpn.outcome_unknown': m.m_freevpn_err_outcome_unknown,
 	'freevpn.storage_error': m.m_freevpn_err_storage_error,
+	'freevpn.ping_failed': m.m_freevpn_err_ping_failed,
+	'freevpn.proton_rate_limited': m.m_freevpn_err_proton_rate_limited,
+	'freevpn.proton_upstream_error': m.m_freevpn_err_proton_upstream_error,
+	'freevpn.proton_spoofed': m.m_freevpn_err_proton_spoofed,
 	'freevpn.proton_no_session': m.m_freevpn_err_proton_no_session,
 	'freevpn.proton_key_expired': m.m_freevpn_err_proton_key_expired,
 	'freevpn.proton_need_key': m.m_freevpn_err_proton_need_key,
@@ -63,7 +67,7 @@ export function apiErrorMessage(e: unknown): string {
 /** Тот же текст после двоеточия: с маленькой буквы, если это не название. */
 export function errorReason(e: unknown): string {
 	const text = apiErrorMessage(e);
-	return /^(Cloudflare|\p{Lu}{2})/u.test(text) ? text : text.charAt(0).toLowerCase() + text.slice(1);
+	return /^(Cloudflare|Proton|\p{Lu}{2})/u.test(text) ? text : text.charAt(0).toLowerCase() + text.slice(1);
 }
 
 const WARNINGS: Record<LicenseWarning, () => string> = {

@@ -101,6 +101,10 @@ jobs:
         # новый clippy с -D warnings иначе красит чужие PR.
         run: rustup toolchain install 1.96.0 --profile minimal --component clippy
 
+      - name: ICMP without root
+        # Проверки `ping_v4` открывают ICMP-сокет без прав; образ раннера его запрещает.
+        run: sudo sysctl -w net.ipv4.ping_group_range='0 2147483647'
+
       - name: cargo test
         run: cargo +1.96.0 test --locked --manifest-path rust/Cargo.toml
 
