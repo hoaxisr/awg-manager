@@ -31,7 +31,7 @@
 		txRates={peaks(rates.tx)}
 		currentRx={now.rx}
 		currentTx={now.tx}
-		height={160}
+		height={106}
 		startLabel={data ? time(data.start) : ''}
 		endLabel={data ? time(endOf(data)) : ''}
 	/>
