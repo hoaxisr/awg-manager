@@ -869,6 +869,8 @@
 	"m_awgserver_to_clients": "Клиентам",
 	"m_awgserver_dns_clients": "DNS для клиентов",
 	"m_awgserver_dns_router": "Роутер",
+	"m_awgserver_dns_router_at": "Роутер ({address})",
+	"m_awgserver_dns_field": "Адрес DNS",
 	"m_awgserver_dns_own": "Свой адрес",
 	"m_awgserver_dns_router_hint": "Или свой адрес. С другим DNS правила по доменам на клиента не действуют.",
 	"m_awgserver_dns_own_hint": "Несколько — через запятую. Чтобы правила по доменам действовали, выберите «Роутер» и выдайте клиентам новые файлы.",

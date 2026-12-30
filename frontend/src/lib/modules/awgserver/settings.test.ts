@@ -71,6 +71,7 @@ const OPTIONS = {
 	segments: [{ id: 'Bridge0', name: 'Home', subnet: '192.168.1.0/24' }],
 	policies: [{ id: 'Policy0', name: 'Работа' }],
 	modes: ['2.0', '3.1'],
+	routerDns: '192.168.1.1',
 };
 
 const settle = async () => {
@@ -117,9 +118,15 @@ describe('настройки сервера', () => {
 		expect(settingsOf({ ...formOf(SERVER), dnsOwn: false })!.dns).toEqual([]);
 	});
 
+	it('пункт роутера называет его адрес', async () => {
+		await open();
+		await fireEvent.click(screen.getByRole('button', { name: /DNS/ }));
+		expect(screen.getByText('Роутер (192.168.1.1)')).toBeTruthy();
+	});
+
 	it('смена DNS — без подтверждения', async () => {
 		const { sent } = await open();
-		await type('Свой адрес', '9.9.9.9, 1.1.1.1');
+		await type('Адрес DNS', '9.9.9.9, 1.1.1.1');
 		await save();
 		expect(dialog()).toBeNull();
 		expect(sent).toEqual([['PUT', '/servers/s-1', { ...BODY, dns: ['9.9.9.9', '1.1.1.1'] }]]);

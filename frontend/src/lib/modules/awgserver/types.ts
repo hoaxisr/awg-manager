@@ -114,6 +114,8 @@ export interface ServerOptions {
 	policies: { id: string; name: string }[];
 	policiesReason?: Reason;
 	endpointHost?: string;
+	/** LAN-адрес роутера; нет — не определён. */
+	routerDns?: string;
 	modes: ServerMode[];
 }
 

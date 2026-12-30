@@ -70,7 +70,10 @@
 		label="DNS"
 		value={form.dnsOwn ? 'own' : 'router'}
 		options={[
-			{ value: 'router', label: m.m_awgserver_dns_router() },
+			{
+				value: 'router',
+				label: options?.routerDns ? m.m_awgserver_dns_router_at({ address: options.routerDns }) : m.m_awgserver_dns_router(),
+			},
 			{ value: 'own', label: m.m_awgserver_dns_own() },
 		]}
 		hint={form.dnsOwn ? undefined : m.m_awgserver_dns_router_hint()}
@@ -78,7 +81,7 @@
 		fullWidth
 	/>
 	{#if form.dnsOwn}
-		<Input ariaLabel={m.m_awgserver_dns_own()} hint={m.m_awgserver_dns_own_hint()} bind:value={form.dns} spellcheck={false} fullWidth />
+		<Input label={m.m_awgserver_dns_field()} hint={m.m_awgserver_dns_own_hint()} bind:value={form.dns} spellcheck={false} fullWidth />
 	{/if}
 {/snippet}
 
@@ -134,7 +137,7 @@
 
 <section>
 	<h2>{m.m_awgserver_routing()}</h2>
-	<div class="routing"><RoutingRow {server} /></div>
+	<div class="routing"><RoutingRow {server} routerDns={options?.routerDns} /></div>
 </section>
 <!-- Пока идёт сохранение, правки не принимаются. -->
 <div inert={draft.saving.busy}>

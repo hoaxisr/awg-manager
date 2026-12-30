@@ -1,7 +1,7 @@
 //! Адрес для клиентов (B21): заданный → имя KeenDNS при прямом доступе → публичный адрес WAN.
 //! Внешние сервисы не опрашиваются.
 
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv4Addr};
 
 use awgm_proto::core::Core;
 use awgm_proto::fail::Fail;
@@ -15,6 +15,13 @@ use serde_json::Value;
 pub fn wan(routes: &Value, ifaces: &[IfaceOut]) -> Option<IpAddr> {
     let id = default_iface(routes)?;
     ifaces.iter().find(|i| i.id == id)?.address.parse().ok()
+}
+
+/// LAN-адрес роутера: `Bridge0` (домашняя сеть), иначе первый мост с адресом.
+pub fn lan(list: &[IfaceOut]) -> Option<Ipv4Addr> {
+    let bridge = |i: &&IfaceOut| i.r#type == "Bridge" && i.address.parse::<Ipv4Addr>().is_ok();
+    let home = list.iter().filter(bridge).find(|i| i.id == "Bridge0").or_else(|| list.iter().find(bridge));
+    home?.address.parse().ok()
 }
 
 /// Хост без порта и скобок. `stored` проверен записью (`check::host`); `ndns` — `show/ndns`,

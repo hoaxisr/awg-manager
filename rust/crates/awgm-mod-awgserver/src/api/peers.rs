@@ -3,7 +3,6 @@
 use awgm_proto::body;
 use awgm_proto::fail::Fail;
 use awgm_proto::log;
-use awgm_proto::ndms::IfaceOut;
 use axum::body::Bytes;
 use axum::extract::rejection::BytesRejection;
 use axum::extract::{Path, State};
@@ -54,18 +53,11 @@ pub async fn conf(State(st): State<St>, Path((id, pid)): Path<(String, String)>)
         Err(e) => return Err(e.into()),
     };
     let host = endpoint::find(&st.core, stored, &list).await?;
-    let conf = conf::client(server, peer, &host, lan(&list))?;
+    let conf = conf::client(server, peer, &host, endpoint::lan(&list))?;
     if conf.no_dns {
         log::warn(format_args!("у клиента «{}» ({pid}) в .conf нет DNS: LAN-адрес роутера не определён", peer.name));
     }
     Ok(([(CONTENT_TYPE, "text/plain; charset=utf-8"), (CACHE_CONTROL, "no-store")], conf.text).into_response())
-}
-
-/// LAN-адрес роутера: `Bridge0` (домашняя сеть), иначе первый мост с адресом.
-pub fn lan(list: &[IfaceOut]) -> Option<std::net::Ipv4Addr> {
-    let bridge = |i: &&IfaceOut| i.r#type == "Bridge" && i.address.parse::<std::net::Ipv4Addr>().is_ok();
-    let home = list.iter().filter(bridge).find(|i| i.id == "Bridge0").or_else(|| list.iter().find(bridge));
-    home?.address.parse().ok()
 }
 
 #[cfg(test)]

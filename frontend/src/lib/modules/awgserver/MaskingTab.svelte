@@ -11,8 +11,8 @@
 	let { mode, draft }: { mode: ServerMode; draft: ServerDraft } = $props();
 </script>
 
-<div class="tab-form" inert={draft.saving.busy || draft.generating.busy}>
-	<div>
+<div inert={draft.saving.busy || draft.generating.busy}>
+	<div class="kv-section">
 		<KvRow label={m.m_awgserver_mode()} value={`AmneziaWG ${mode}`} />
 		<p class="kv-desc">{m.m_awgserver_mode_fixed()}</p>
 		<Button size="md" loading={draft.generating.busy} onclick={() => void draft.generate()}>{m.m_awgserver_generate()}</Button>

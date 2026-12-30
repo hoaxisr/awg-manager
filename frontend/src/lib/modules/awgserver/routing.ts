@@ -13,14 +13,17 @@ export type Routing =
 
 const rulesPage = (row: ModuleRow | undefined) => row?.menu.find((i) => i.section === 'rules')?.href;
 
-export function routingOf(modules: ModuleRow[] | null, server: Pick<ServerView, 'dns' | 'peers'>): Routing {
+/** `routerDns` — LAN-адрес роутера; нет — вписанный DNS всегда чужой. */
+export function routingOf(modules: ModuleRow[] | null, server: Pick<ServerView, 'dns' | 'peers'>, routerDns?: string): Routing {
 	if (!modules) return { kind: 'unknown' };
 	const engines = modules.filter((r) => r.exclusive?.group === 'routing');
-	const running = engines.find((r) => r.state === 'running');
+	// Право на группу держит только включённый движок (MODULES.md §2).
+	const running = engines.find((r) => r.state === 'running' && r.exclusive?.holder === r.name);
 	if (!running) return { kind: 'off', href: rulesPage(engines[0]) ?? '/updates' };
 	const href = rulesPage(running);
-	// Пустой список DNS — роутер (B20). Свой адрес роутера, вписанный руками, модуль не отличает:
-	// LAN-адреса в API нет.
-	const clients = server.peers.filter((p) => p.dns.length > 0).map((p) => p.name);
-	return server.dns.length || clients.length ? { kind: 'bypass', href, server: server.dns, clients } : { kind: 'rules', href };
+	// Пустой список DNS — роутер (B20), его вписанный адрес — тоже.
+	const foreign = (dns: string[]) => dns.some((a) => a !== routerDns);
+	const clients = server.peers.filter((p) => foreign(p.dns)).map((p) => p.name);
+	const own = foreign(server.dns) ? server.dns : [];
+	return own.length || clients.length ? { kind: 'bypass', href, server: own, clients } : { kind: 'rules', href };
 }

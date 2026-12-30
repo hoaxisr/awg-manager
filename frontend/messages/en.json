@@ -857,6 +857,8 @@
 	"m_awgserver_to_clients": "For clients",
 	"m_awgserver_dns_clients": "DNS for clients",
 	"m_awgserver_dns_router": "Router",
+	"m_awgserver_dns_router_at": "Router ({address})",
+	"m_awgserver_dns_field": "DNS address",
 	"m_awgserver_dns_own": "Own address",
 	"m_awgserver_dns_router_hint": "Or your own address. With another DNS, domain rules do not apply to the client.",
 	"m_awgserver_dns_own_hint": "Separate several with commas. For domain rules to work, choose “Router” and issue new files to clients.",

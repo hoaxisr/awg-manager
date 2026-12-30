@@ -7,9 +7,9 @@
 	import { routingOf } from './routing';
 	import type { ServerView } from './types';
 
-	let { server }: { server: ServerView } = $props();
+	let { server, routerDns }: { server: ServerView; routerDns?: string } = $props();
 
-	const routing = $derived(routingOf($modules.data, server));
+	const routing = $derived(routingOf($modules.data, server, routerDns));
 	const names = (list: string[]) => list.map((n) => `«${n}»`).join(', ');
 
 	const view = $derived.by((): { title: string; text?: string; action?: string } => {

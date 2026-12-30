@@ -1,5 +1,7 @@
 //! Подсказки формы нового сервера (B13): чтение роутера в момент запроса, без кэша.
 
+use std::net::Ipv4Addr;
+
 use awgm_proto::error::ErrorBody;
 use awgm_proto::fail::Fail;
 use awgm_proto::ndms::IfaceOut;
@@ -9,7 +11,7 @@ use serde::Serialize;
 
 use crate::{acl, policy};
 use crate::data::Mode;
-use crate::endpoint::{resolve, wan};
+use crate::endpoint::{lan, resolve, wan};
 use crate::occupied::{Editing, iface_name, occupied};
 use crate::ops::St;
 use crate::policy::Policy;
@@ -30,6 +32,9 @@ pub struct Options {
     policies_reason: Option<ErrorBody>,
     #[serde(skip_serializing_if = "Option::is_none")]
     endpoint_host: Option<String>,
+    /// LAN-адрес роутера: его получает клиент без своего DNS (B20); нет — не определён.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    router_dns: Option<Ipv4Addr>,
     /// Оба всегда: по версии прошивки модуль не судит, неподдержанный режим отвергнет сверка (B12).
     modes: [Mode; 2],
 }
@@ -60,6 +65,7 @@ pub async fn get(State(st): State<St>) -> Result<Json<Options>, Fail> {
         policies,
         policies_reason,
         endpoint_host,
+        router_dns: lan(&list),
         modes: [Mode::V2, Mode::V31],
     }))
 }
