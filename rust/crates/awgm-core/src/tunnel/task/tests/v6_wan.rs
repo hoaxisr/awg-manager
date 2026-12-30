@@ -69,3 +69,33 @@ async fn tunnels_r131_v6_address_kept_is_left_alone() {
     x.on(Event::Wan(WanChange::Up("ISP2".into()))).await;
     assert_eq!(x.sent(), (0, 0), "{:?} {:?}", x.posts(), x.lines());
 }
+
+// Упал WAN, через который туннель в «авто» шёл, а другой поднят: адрес возвращается сразу, без DNS и подъёма прежнего.
+// Прошивка могла ещё не дойти до пира — на месте и наш адрес. Мутации: `Down` nativewg не разбирается; повтор только
+// при потерянном адресе → красный.
+#[tokio::test(start_paused = true)]
+async fn tunnels_q4_v6_address_moves_to_other_wan() {
+    for now in [cut(), stub(), vec![live(V6_EP, true)]] {
+        let (x, dns) = bound(WanRef::Auto).await;
+        x.isp2(false);
+        x.wg.set("nwg2", now.clone());
+        dns.set(Err("SERVFAIL"));
+        x.on(Event::Wan(WanChange::Down("PPPoE0".into()))).await;
+        assert_eq!(x.lines(), [ours()], "{now:?}");
+        assert!(x.batch_text().contains("\"connect\""), "{}", x.batch_text());
+        assert_eq!((x.reason(), x.mem().active_wan.as_deref()), (None, Some("ISP2")));
+    }
+}
+
+// Упал чужой WAN или тот, к которому туннель привязан, — роутеру ничего. Мутации: без сверки с активным; привязка — как
+// «авто» → красный.
+#[tokio::test(start_paused = true)]
+async fn tunnels_q4_v6_other_or_bound_wan_down_is_left_alone() {
+    for (wan, fell) in [(WanRef::Auto, "ISP2"), (WanRef::Iface("PPPoE0".into()), "PPPoE0")] {
+        let (x, _dns) = bound(wan).await;
+        x.isp2(fell == "ISP2");
+        x.wg.set("nwg2", stub());
+        x.on(Event::Wan(WanChange::Down(fell.into()))).await;
+        assert_eq!((x.sent(), x.reason()), ((0, 0), None), "{fell}: {:?} {:?}", x.posts(), x.lines());
+    }
+}

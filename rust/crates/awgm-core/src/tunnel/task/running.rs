@@ -37,6 +37,7 @@ impl Task {
                 self.reresolve(t, map).await
             }
             Event::Wan(WanChange::Down(id)) if kernel => self.wan_down(id, t, map).await,
+            Event::Wan(WanChange::Down(id)) => self.v6_wan_down(id, t, map).await,
             // Q8, Р6: перерезолв по смене WAN; kernel — только авто-режим или привязка к этому
             // WAN (ре-ревью: маршрут туннеля на другом WAN событие не касается).
             Event::Wan(WanChange::Up(id) | WanChange::Addr(id)) => {
@@ -70,6 +71,23 @@ impl Task {
             WanRef::Iface(bound) if bound == id => self.set_reason(Some(Reason::WanDown)),
             WanRef::Iface(_) | WanRef::Tunnel(_) => {}
         }
+    }
+
+    /// Q4 у nativewg с сервером IPv6: на другой WAN пира уводит прошивка, но с заглушкой вместо адреса, а своего хука не
+    /// шлёт. Путь повторяется сразу, без сверки с устройством: к этому хуку прошивка могла до пира ещё не дойти. DNS не
+    /// ждём — с упавшим WAN лежит и он. Другого поднятого нет — адрес вернёт подъём (`v6_lost`).
+    async fn v6_wan_down(&mut self, id: &str, t: &Tunnel, map: &BTreeMap<String, Iface>) {
+        if *t.wan() != WanRef::Auto || self.active_wan(t).as_deref() != Some(id) || !self.wan_picked(t) {
+            return;
+        }
+        if let Some(ep) = self.known_endpoint(t).await.filter(SocketAddr::is_ipv6) {
+            self.retarget(t, map, ep).await;
+        }
+    }
+
+    /// Туннелю есть через что идти.
+    fn wan_picked(&self, t: &Tunnel) -> bool {
+        self.wan.lock().unwrap_or_else(PoisonError::into_inner).pick(t.wan()).is_ok()
     }
 
     /// Q8: адрес endpoint заново; сменился IP — перенацеливание, тот же — команд нет. Отказ
@@ -136,8 +154,7 @@ impl Task {
     /// Перерыв у WAN стёр в ядре адрес IPv6: у пира заглушка (B12) либо его там нет, а своего хука прошивка об этом не
     /// шлёт (R131). WAN лежит — ставить рано, поставит его подъём.
     async fn v6_lost(&self, t: &Tunnel, ep: SocketAddr) -> bool {
-        let wan = self.wan.lock().unwrap_or_else(PoisonError::into_inner).pick(t.wan()).is_ok();
-        ep.is_ipv6() && wan && self.live_endpoint(t).await.is_none()
+        ep.is_ipv6() && self.wan_picked(t) && self.live_endpoint(t).await.is_none()
     }
 
     /// WAN, на котором туннель работает: память шага; пуста (рестарт ядра) — WAN маршрута

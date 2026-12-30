@@ -99,7 +99,6 @@ impl Task {
         // События поднятого (задача 14); хук — страж endpoint nativewg вне своего окна и пир за реле, которому
         // обещан повтор: второго хука о пропавшей связи не будет, а повторённому обещания уже нет.
         let watch = match ev {
-            Event::Wan(WanChange::Down(_)) => kernel || t.relay_port().is_some(),
             Event::ParentUp(_) => kernel,
             Event::Wan(_) => true,
             Event::Hook(h) => !kernel && (!self.busy() || self.nudge) && t.link().is_some_and(|l| l.ndms() == h.id),
