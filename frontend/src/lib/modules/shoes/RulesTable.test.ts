@@ -7,6 +7,7 @@ import { clicksBack, dragRow } from '$lib/test-utils/pointer';
 import { members, model, rule, shoesState } from './fixtures.test-helper';
 import { draftOf, moveRule } from './model';
 import RulesTable from './RulesTable.svelte';
+import { m } from '$lib/i18n';
 import { ruleRow } from './view';
 
 const TUNNELS: CoreTunnel[] = [
