@@ -92,8 +92,8 @@ async fn nat_b23_a_missing_exit_gets_no_command() {
 }
 
 // B23, B5: роутер не взял новый `ip static` — `no ip nat` не посылается, клиенты остаются с выходом; то, что
-// успело встать, следующая правка снимает как своё, хотя в запись оно не попало. Мутации: снятие после отказа;
-// `tried` не помнится: красный.
+// успело встать, следующая правка снимает как своё: выходы записаны раньше команды. Мутации: снятие после отказа;
+// выходы до команды не записаны: красный.
 #[tokio::test]
 async fn nat_b23_a_refused_exit_keeps_the_old_nat() {
     let h = stand("refused", "full", &[], json!({"nat": true, "static": []})).await;
@@ -103,11 +103,23 @@ async fn nat_b23_a_refused_exit_keeps_the_old_nat() {
     let (status, answer) = choose(&h, "internet-only").await;
     assert_eq!((status, answer["details"]["step"].as_str()), (502, Some("nat")), "{answer}");
     assert_eq!(told(&h), "static PPPoE0, static OpkgTun0");
-    assert_eq!(h.file(), file);
+    assert_eq!((&h.file()["servers"], placed(&h)), (&file["servers"], json!(["PPPoE0", "OpkgTun0"])));
     assert_eq!(h.rig.call("GET", SERVER, "").await.1["state"], "mismatch");
     h.stand().refuse.clear();
     assert_eq!(choose(&h, "none").await.0, 204);
     assert_eq!(told(&h), "static PPPoE0, static OpkgTun0 | no static PPPoE0, no nat");
     assert_eq!(h.stand().bound["Wireguard2"], json!({"nat": false, "static": []}));
+    assert_eq!(m.stop().await, exit::OK);
+}
+
+// B23: выход исчез, пока шла команда о нём: снятие не подтверждено, и он остаётся за модулем. Мутация: ответы на
+// команды не смотрятся → красный.
+#[tokio::test]
+async fn nat_b23_an_unconfirmed_removal_is_remembered() {
+    let h = stand("vanished", "internet-only", &["PPPoE0", "OpkgTun0"], json!({"nat": false, "static": ["PPPoE0", "OpkgTun0"]})).await;
+    let m = h.started().await;
+    h.stand().gone = Some("OpkgTun0");
+    assert_eq!(choose(&h, "none").await.0, 204);
+    assert_eq!((told(&h).as_str(), placed(&h)), ("no static PPPoE0, no static OpkgTun0", json!(["OpkgTun0"])));
     assert_eq!(m.stop().await, exit::OK);
 }

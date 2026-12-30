@@ -15,7 +15,7 @@ use serde_json::json;
 use crate::{acl, check, policy};
 use crate::data::{Data, Mode, Nat, Server, same};
 use crate::forms::{self, Stands};
-use crate::nat::{self, Shift};
+use crate::nat;
 use crate::occupied::{self, Editing};
 use crate::ops::create::asc_applied;
 use crate::ops::peernets::ACL;
@@ -100,7 +100,7 @@ pub async fn edit(st: St, id: OwnId, wanted: Settings) -> Result<(), Fail> {
 /// рвёт связь с клиентами, — последним.
 async fn tell(st: &St, data: &Data, old: &Server, new: &Server, trail: &mut Trail) -> Result<Vec<String>, Fail> {
     let (core, id) = (&st.core, &new.id);
-    let exits = data.owned.get(id).map(|o| o.static_nat.clone()).unwrap_or_default();
+    let mut exits = data.owned.get(id).map(|o| o.static_nat.clone()).unwrap_or_default();
     // Роутера не касаются: адрес для клиентов и DNS действуют на следующие выдачи (B15).
     if same(&Server { endpoint_host: new.endpoint_host.clone(), dns: new.dns.clone(), ..old.clone() }, new) {
         return Ok(exits);
@@ -112,13 +112,13 @@ async fn tell(st: &St, data: &Data, old: &Server, new: &Server, trail: &mut Trai
         free_of(net, &occupied::read(core, &list, data, Editing::Server(id)).await?)?;
     }
     let access = access(old, new, &list)?;
-    let mut shift = Shift { exits, ..Shift::default() };
+    let mut shift = None;
     let mut policy = None;
     if old.nat != new.nat || old.policy != new.policy {
         let bound = core.ndms_egress(own.id()).await.map_err(|e| at("egress", e))?;
         if old.nat != new.nat {
             nat::reachable(new.nat, &list)?;
-            shift = nat::shift(&own, new.nat, &list, &bound, &st.placed(data, id));
+            shift = Some(nat::shift(&own, new.nat, &list, &bound, &exits));
         }
         if old.policy != new.policy {
             if let Some(id) = &new.policy {
@@ -131,7 +131,9 @@ async fn tell(st: &St, data: &Data, old: &Server, new: &Server, trail: &mut Trai
     if let Some(set) = access {
         trail.note(ACL, core.set_acl(own.id(), &set).await)?;
     }
-    trail.nat(core, &shift).await?;
+    if let Some(shift) = shift {
+        exits = trail.nat(st, id, &shift).await?;
+    }
     trail.policy(core, policy).await?;
     if old.name != new.name {
         trail.note("name", core.ndms_describe_iface(own.id(), &new.name).await)?;
@@ -142,7 +144,7 @@ async fn tell(st: &St, data: &Data, old: &Server, new: &Server, trail: &mut Trai
     if was.asc != Stands::of(new).asc {
         asc_applied(core, &own, new, "").await?;
     }
-    Ok(shift.exits)
+    Ok(exits)
 }
 
 /// Новый набор доступа (B24); `None` — правка его не меняет.

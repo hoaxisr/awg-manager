@@ -1,6 +1,6 @@
 //! Жизнь модуля (MODULES.md §4). Желаемое состояние — «на роутере нет нашего без записи» (B27):
-//! серверу из записи модуль ничего не досылает и сам его не создаёт (B3). Исключение — новый выход для «только
-//! интернет» (B23).
+//! серверу из записи модуль ничего не досылает и сам его не создаёт (B3). Исключение — выходы static NAT (B23):
+//! новый — для «только интернет», ненужный режиму — снять, когда он вернулся.
 
 use std::convert::Infallible;
 use std::future::Future;
@@ -45,7 +45,7 @@ async fn life(st: St) -> Result<Infallible, u8> {
     let mut events = start::connected(&st.core).await?;
     // Готовность — до чтения роутера: молчащий держал бы её дольше срока, а серверы работают и без модуля.
     start::ready(&st.core).await?;
-    let due = Due::new();
+    let due = Arc::new(Due::new());
     tokio::select! {
         ended = follow(&st, &mut events, &due) => ended,
         never = clean(&st, &due) => match never {},
@@ -75,18 +75,21 @@ async fn follow(st: &St, events: &mut Events, due: &Due) -> Result<Infallible, u
 }
 
 /// Делает отложенное, как только роутер отвечает; молчит — ждёт события, а не срока.
-async fn clean(st: &St, due: &Due) -> Infallible {
+async fn clean(st: &St, due: &Arc<Due>) -> Infallible {
     let mut unread = false;
     loop {
-        match tend(st, due).await {
-            Some(true) => {
+        let (own, now) = (st.clone(), Arc::clone(due));
+        // Как любая правка: остановка модуля между командой и записью её не обрывает.
+        match st.alone(async move { Ok(tend(&own, &now).await) }).await {
+            Err(fail) => log::error(format_args!("уборка и выходы: {}", fail.1.message)),
+            Ok(Some(true)) => {
                 if std::mem::take(&mut unread) {
                     // Состояния были неизвестны.
                     st.changed("router").await;
                 }
             }
-            Some(false) => unread = true,
-            None => {}
+            Ok(Some(false)) => unread = true,
+            Ok(None) => {}
         }
         due.event().await;
     }

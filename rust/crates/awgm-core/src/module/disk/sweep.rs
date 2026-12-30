@@ -92,13 +92,14 @@ pub(in crate::module) fn remove(path: &Path) {
     }
 }
 
-/// `remove` с отказом вместо строки журнала; пути нет — успех.
+/// `remove` с отказом вместо строки журнала; пути нет — успех, в том числе когда его стёрли рядом:
+/// `.staging` после отмены убирает задача установщика, и новая загрузка её не ждёт.
 pub fn try_remove(path: &Path) -> io::Result<()> {
-    match std::fs::symlink_metadata(path) {
+    let gone = std::fs::symlink_metadata(path)
+        .and_then(|m| if m.is_dir() { std::fs::remove_dir_all(path) } else { std::fs::remove_file(path) });
+    match gone {
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(e),
-        Ok(m) if m.is_dir() => std::fs::remove_dir_all(path),
-        Ok(_) => std::fs::remove_file(path),
+        res => res,
     }
 }
 

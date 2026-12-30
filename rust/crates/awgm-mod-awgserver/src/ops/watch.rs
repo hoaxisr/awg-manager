@@ -1,56 +1,73 @@
-//! Работа по событиям ядра: уборка сирот (B27) и выходы режима «только интернет» (B23). Нужное копится в [`Due`] и
-//! делается по поводу; роутер молчал — ждёт следующего события, а не срока.
+//! Работа по событиям ядра: уборка сирот (B27) и выходы static NAT (B23). Нужное копится в [`Due`] и делается по
+//! поводу; роутер молчал — ждёт следующего события, а не срока.
 
 use std::collections::BTreeSet;
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use awgm_proto::events::HookName;
 use awgm_proto::log;
-use awgm_proto::ndms::{IfaceOut, WriteReq};
+use awgm_proto::ndms::IfaceOut;
 use tokio::sync::Notify;
 
 use crate::data::{Data, Nat, Server};
-use crate::forms;
-use crate::nat::lacking;
+use crate::nat;
 use crate::ops::discard::unanswered;
 use crate::ops::{St, Trail};
 use crate::owned::prove;
 
 pub struct Due {
     sweep: AtomicBool,
-    exits: AtomicBool,
-    /// Ещё не поднятые и не выходы: `ip global` ядро ставит туннелю при первом старте, позже `ifcreated`.
-    young: Mutex<BTreeSet<String>>,
+    exits: Mutex<Exits>,
     event: Notify,
+}
+
+struct Exits {
+    due: bool,
+    /// Ещё не поднятые и не выходы: `ip global` ядро ставит туннелю при первом старте, позже `ifcreated`. `None` —
+    /// выходы не сверены.
+    young: Option<BTreeSet<String>>,
+    /// Чьи события пришли, пока выходы не сверены.
+    heard: BTreeSet<String>,
 }
 
 impl Due {
     /// Старт: нужно всё.
     pub fn new() -> Due {
-        Due { sweep: AtomicBool::new(true), exits: AtomicBool::new(true), young: Mutex::default(), event: Notify::new() }
+        let exits = Exits { due: true, young: None, heard: BTreeSet::new() };
+        Due { sweep: AtomicBool::new(true), exits: Mutex::new(exits), event: Notify::new() }
+    }
+
+    fn exits(&self) -> MutexGuard<'_, Exits> {
+        // Под замком только правка полей: отравить его нечем.
+        self.exits.lock().expect("набор цел")
     }
 
     /// Новое подключение к ядру: пропущенное за время обрыва не повторяется.
     pub fn connected(&self) {
         self.sweep.store(true, Ordering::Relaxed);
-        self.exits.store(true, Ordering::Relaxed);
+        self.exits().due = true;
         self.event.notify_one();
     }
 
     /// Любое событие интерфейса — повод попробовать отложенное: роутер ожил.
     pub fn iface(&self, id: &str, hook: HookName) {
-        // Под замком только правка набора: отравить его нечем.
-        let mut young = self.young.lock().expect("набор цел");
-        match hook {
-            HookName::IfCreated => drop(young.insert(id.to_owned())),
+        let mut exits = self.exits();
+        let Exits { due, young, heard } = &mut *exits;
+        match (young, hook) {
             // О пропавшем выходе команд не бывает.
-            HookName::IfDestroyed => drop(young.remove(id)),
-            HookName::IfLayerChanged | HookName::IfIpChanged => {}
+            (young, HookName::IfDestroyed) => {
+                young.as_mut().map(|young| young.remove(id));
+                heard.remove(id);
+            }
+            (None, _) => drop(heard.insert(id.to_owned())),
+            (Some(young), HookName::IfCreated) => {
+                young.insert(id.to_owned());
+                *due = true;
+            }
+            (Some(young), HookName::IfLayerChanged | HookName::IfIpChanged) => *due |= young.contains(id),
         }
-        if young.contains(id) {
-            self.exits.store(true, Ordering::Relaxed);
-        }
+        drop(exits);
         self.event.notify_one();
     }
 
@@ -58,21 +75,40 @@ impl Due {
         self.event.notified().await;
     }
 
-    /// Поднятый без `ip global` — не выход: его события чтения не стоят.
+    /// Пора ли сверять выходы; `cared` — есть ли у кого. С этого места и до [`Due::seen`] они не сверены: событие,
+    /// пришедшее во время чтения списка, — тоже повод.
+    fn take_exits(&self, cared: bool) -> bool {
+        let mut exits = self.exits();
+        let heard = std::mem::take(&mut exits.heard);
+        let due = (std::mem::take(&mut exits.due) || !heard.is_empty()) && cared;
+        if due {
+            exits.young = None;
+        }
+        due
+    }
+
+    /// Сверены по `list`; поднятый без `ip global` — не выход: его события чтения не стоят.
     fn seen(&self, list: &[IfaceOut]) {
-        let young = list.iter().filter(|i| !i.global && !i.link_up).map(|i| i.id.clone()).collect();
-        *self.young.lock().expect("набор цел") = young;
+        let young: BTreeSet<_> = list.iter().filter(|i| !i.global && !i.link_up).map(|i| i.id.clone()).collect();
+        let mut exits = self.exits();
+        let missed = |id: &String| young.contains(id) || list.iter().all(|i| i.id != *id);
+        exits.due |= std::mem::take(&mut exits.heard).iter().any(missed);
+        exits.young = Some(young);
     }
 }
 
-/// Сделать отложенное. `None` — делать было нечего, `false` — роутер молчал, остаток ждёт события. Замок держится
-/// всё время: сервер, который сейчас создаётся, ещё без записи и выглядит сиротой.
+/// Выходы сервера бывает нужно править: режим хочет каждого или за модулем числятся поставленные раньше.
+fn cares(data: &Data, server: &Server) -> bool {
+    server.nat == Nat::InternetOnly || data.owned.get(&server.id).is_some_and(|o| !o.static_nat.is_empty())
+}
+
+/// Сделать отложенное. `None` — делать было нечего, `false` — роутер молчал, остаток ждёт события. Зовётся в свою
+/// очередь ([`St::alone`]): сервер, который сейчас создаётся, ещё без записи и выглядит сиротой.
 pub async fn tend(st: &St, due: &Due) -> Option<bool> {
-    let _turn = st.turn.lock().await;
     let data = st.store.get();
     let sweep = due.sweep.swap(false, Ordering::Relaxed);
-    let servers: Vec<_> = data.servers.iter().filter(|s| s.nat == Nat::InternetOnly).collect();
-    let exits = due.exits.swap(false, Ordering::Relaxed) && !servers.is_empty();
+    let servers: Vec<_> = data.servers.iter().filter(|s| cares(&data, s)).collect();
+    let exits = due.take_exits(!servers.is_empty());
     if !sweep && !exits {
         return None;
     }
@@ -82,28 +118,28 @@ pub async fn tend(st: &St, due: &Due) -> Option<bool> {
         Err(e) => {
             log::warn(format_args!("список интерфейсов роутера не прочитан, уборка и выходы ждут: {e}"));
             due.sweep.fetch_or(sweep, Ordering::Relaxed);
-            due.exits.fetch_or(exits, Ordering::Relaxed);
             return Some(false);
         }
     };
     let swept = !sweep || st.sweep(&list).await;
-    let mut widened = true;
+    let mut revised = true;
     if exits {
         due.seen(&list);
         for server in servers {
-            widened &= widen(st, &data, &list, server).await;
+            revised &= revise(st, &data, &list, server).await;
         }
     }
     due.sweep.fetch_or(!swept, Ordering::Relaxed);
-    due.exits.fetch_or(!widened, Ordering::Relaxed);
-    Some(swept && widened)
+    if !revised {
+        due.exits().young = None;
+    }
+    Some(swept && revised)
 }
 
-/// Недостающие `ip static` одного сервера: только добавить, снимает правка и «Применить заново». `false` — роутер
-/// молчал; следующая попытка снова начинает с чтения.
-async fn widen(st: &St, data: &Data, list: &[IfaceOut], server: &Server) -> bool {
+/// Выходы одного сервера ([`nat::revise`]). `false` — роутер молчал; следующая попытка снова начинает с чтения.
+async fn revise(st: &St, data: &Data, list: &[IfaceOut], server: &Server) -> bool {
     let id = &server.id;
-    let Some(own) = prove(list, data, id) else { return true };
+    let (Some(own), Some(owned)) = (prove(list, data, id), data.owned.get(id)) else { return true };
     let bound = match st.core.ndms_egress(own.id()).await {
         Ok(bound) => bound,
         Err(e) => {
@@ -111,33 +147,28 @@ async fn widen(st: &St, data: &Data, list: &[IfaceOut], server: &Server) -> bool
             return !unanswered(&e);
         }
     };
-    let new: Vec<_> = lacking(list, &bound).into_iter().map(str::to_owned).collect();
-    if new.is_empty() {
-        return true;
-    }
-    // В запись — и то, что встало раньше, а ответа о нём не было.
-    let mut placed: BTreeSet<_> = st.placed(data, id).into_iter().filter(|to| bound.r#static.contains(to)).collect();
-    placed.extend(data.owned.get(id).into_iter().flat_map(|o| &o.static_nat).chain(&new).cloned());
+    let shift = nat::revise(&own, server.nat, list, &bound, &owned.static_nat);
     let mut trail = Trail::default();
-    trail.tried.exits.extend(new.iter().cloned());
-    let cmds = new.iter().map(|to| forms::static_nat(&own, to)).collect();
-    let sent = st.core.ndms_write(&WriteReq { cmds, tolerate: Vec::new() }).await;
-    let silent = sent.as_ref().err().is_some_and(unanswered);
     let done = async {
-        trail.note("nat", sent)?;
+        let exits = trail.nat(st, id, &shift).await?;
         let id = id.clone();
         st.record(move |data| {
             if let Some(owned) = data.owned.get_mut(&id) {
-                owned.static_nat = placed.into_iter().collect();
+                owned.static_nat = exits;
             }
         })
         .await
     };
     if let Err(fail) = done.await {
+        let silent = trail.silent;
         st.halted(id, trail, fail).await;
         return !silent;
     }
-    log::info(format_args!("сервер «{}»: выход в интернет и через {}", server.name, new.join(", ")));
+    for (what, exits) in [("выход в интернет и через", shift.new), ("снят прежний выход через", shift.gone)] {
+        if !exits.is_empty() {
+            log::info(format_args!("сервер «{}»: {what} {}", server.name, exits.join(", ")));
+        }
+    }
     true
 }
 
