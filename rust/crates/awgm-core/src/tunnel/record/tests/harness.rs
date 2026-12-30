@@ -52,7 +52,7 @@ pub(super) fn link() -> Link {
 }
 
 pub(super) fn route() -> EndpointRoute {
-    EndpointRoute { ip: "203.0.113.5".parse().unwrap(), dev: "ppp0".into(), wan: Some("PPPoE0".into()), guard: true }
+    EndpointRoute { ip: "203.0.113.5".parse().unwrap(), dev: "ppp0".into(), wan: Some("PPPoE0".into()), guard: true, parent: None }
 }
 
 pub(super) fn full_edit() -> TunnelEdit {

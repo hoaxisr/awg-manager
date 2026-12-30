@@ -37,6 +37,14 @@ pub enum ConfigError {
     InvalidFakeRange {
         value: String,
     },
+    /// A range, an address or a resolver where the judging pools are (B93).
+    InJudgingPool {
+        value: String,
+    },
+    /// The path of a socket of shoes does not fit `SUN_LEN`.
+    SocketPathTooLong {
+        path: PathBuf,
+    },
     InvalidTunnelTag {
         tag: String,
     },
@@ -106,6 +114,13 @@ impl fmt::Display for ConfigError {
                 "rewrites {earlier:?} and {later:?} overlap and shoes would prefer the later one"
             ),
             Self::InvalidFakeRange { value } => write!(f, "{value:?} is not a Fake DNS range"),
+            Self::InJudgingPool { value } => write!(
+                f,
+                "{value:?}: 240.0.0.0/8 and 100::/64 are the module's own, for DNS"
+            ),
+            Self::SocketPathTooLong { path } => {
+                write!(f, "{} is too long for a unix socket", path.display())
+            }
             Self::InvalidTunnelTag { tag } => write!(f, "{tag:?} is not a tunnel tag"),
             Self::DuplicateTunnelTag { tag } => write!(f, "tunnel tag {tag:?} is used twice"),
             Self::EmptyGroup { tag } => write!(f, "group {tag:?} has no member"),

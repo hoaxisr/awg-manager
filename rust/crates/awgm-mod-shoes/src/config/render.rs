@@ -1,6 +1,7 @@
 //! The whole shoes YAML file.
 
 use std::fmt::Write as _;
+use std::path::Path;
 
 use super::*;
 
@@ -120,7 +121,8 @@ pub(crate) fn render_placed(config: &EngineConfig) -> Result<String, Refused> {
     // What no rule matches goes as usual (B15).
     policy(&mut rules, "{any_destination: true}", &Target::Direct, &known)?;
 
-    let dns = dns(&config.dns)?;
+    let run_dir = config.controller.socket.parent().unwrap_or(Path::new("/"));
+    let dns = dns(&config.dns, run_dir)?;
 
     let mut out = String::new();
     // shoes takes a single `global_settings` entry.
@@ -159,11 +161,13 @@ pub(crate) fn render_placed(config: &EngineConfig) -> Result<String, Refused> {
         }
         out.push('\n');
     }
+    out.push_str(&dns.entries);
     write!(
         out,
-        "- device_name: {}\n  name: {TUN_NAME}\n  external_configuration: true\n  mtu: {}\n  udp_idle_timeout_secs: {UDP_IDLE_TIMEOUT_SECS}\n  sniff: true\n  dns_hijack: true\n{dns}  rules:\n{rules}",
+        "- device_name: {}\n  name: {TUN_NAME}\n  external_configuration: true\n  mtu: {}\n  udp_idle_timeout_secs: {UDP_IDLE_TIMEOUT_SECS}\n  sniff: true\n  dns_hijack: true\n{}  rules:\n{rules}",
         quoted(device),
         config.tun.mtu,
+        dns.tun,
     )
     .expect("writing to a String");
     Ok(out)

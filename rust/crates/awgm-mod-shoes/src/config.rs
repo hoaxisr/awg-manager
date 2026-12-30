@@ -9,6 +9,7 @@ mod conditions;
 mod dns;
 mod groups;
 mod hosts;
+mod judge;
 mod proxy;
 mod refusal;
 mod render;
@@ -274,9 +275,37 @@ pub(crate) mod tests {
     use super::*;
     use std::path::Path;
 
+    /// The two sockets of the proxy and the TUN entry up to its rules, sockets
+    /// under `/run/x`: what the golden file and the judge test both expect.
+    macro_rules! sockets_and_tun {
+        () => {
+            r#"- path: "/run/x/judge.sock"
+  protocol: {type: portforward, targets: "192.0.2.1:53"}
+  dns: {servers: awgm-judge}
+  rules: allow-all-direct
+
+- path: "/run/x/fake.sock"
+  protocol: {type: portforward, targets: "192.0.2.1:53"}
+  dns: {servers: awgm-dns}
+  rules: allow-all-direct
+
+- device_name: "opkgtun0"
+  name: awgm.tun
+  external_configuration: true
+  mtu: 1500
+  udp_idle_timeout_secs: 300
+  sniff: true
+  dns_hijack: true
+  dns: {servers: awgm-dns}
+  rules:
+"#
+        };
+    }
+
     mod fake_dns;
     mod groups;
     mod harness;
+    mod judge;
     mod proxies;
     mod refusals;
     mod render_file;

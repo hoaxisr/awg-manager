@@ -33,14 +33,17 @@ pub(super) async fn edit_steps(
     let own = claim(op, l).await?.ok_or(Reason::RemovedExternally)?;
     // Новый пир или новый endpoint — адрес разрешается здесь, отказ — до любой команды
     // (B13). Ключ и endpoint прежние — endpoint не шлётся (у пира остаётся свой), а при смене
-    // WAN он известен: DNS правку не держит (R2). WAN лежащей записи поставит старт.
+    // WAN он известен: DNS правку не держит (R2). Лежащей записи смена WAN — одна привязка: сеанса у неё нет,
+    // а включить её могут и в веб-морде, без нашего старта (B18).
     let running = own.iface().conf == "running";
     let moved = server_changed(t, old);
     let renewed = moved || (running && t.wan() != old.wan());
+    let rebound = !renewed && t.wan() != old.wan();
+    let via = if renewed || rebound { via_of(&w.store.get(), t)? } else { None };
     let ep = match known {
         _ if !renewed => None,
-        Some(ep) if !moved || pass == Pass::Back => Some(ep),
-        _ => Some(route::resolve_endpoint(&*w.dns, &t.peer().endpoint).await.map_err(Reason::Dns)?),
+        Some(ep) if pass == Pass::Back || !(moved || peer::v6_via_tunnel(t, ep)) => Some(ep),
+        _ => Some(peer::server(w, t).await?),
     };
     // Что на роутере, неизвестно — там мог остаться пир и третьего ключа.
     let strays = if t.stale() { peer::strays(op, &own, &[&t.peer().public_key, &old.peer().public_key]).await? } else { Vec::new() };
@@ -70,7 +73,10 @@ pub(super) async fn edit_steps(
     let dns = Dns::plan(&own, t, &mut cmds, i.dns != oi.dns, (pass != Pass::First).then_some(&oi.dns));
     cmds.extend(strays);
     if peer_changed || renewed {
-        cmds.extend(peer_cmds(&own, t, old, ep));
+        cmds.extend(peer_cmds(&own, t, old, ep, via.as_deref()));
+    }
+    if rebound {
+        cmds.push(own.peer(own::peer_connect(&t.peer().public_key, via.as_deref(), None)));
     }
     // У лежащей записи рукопожатия не будет, ждать адреса нечего — сети сразу, тем же батчем: между
     // двумя запросами ядро может упасть.
@@ -79,7 +85,7 @@ pub(super) async fn edit_steps(
     if !running {
         cmds.extend(nets.take());
     }
-    // Изменилось только то, что живёт от старта (DNS и WAN выключенной записи), — слать нечего.
+    // Изменилось только то, что живёт от старта (DNS выключенной записи), — слать нечего.
     if cmds.is_empty() {
         return Ok(None);
     }
@@ -110,8 +116,9 @@ pub(super) async fn edit_steps(
 
 /// Полное применение записи (задача туннеля: правка не применилась, `stale`): все
 /// настройки записи `t`, без прежней — NDMS мог принять батч частично. Пиры записи NDMS с
-/// другим ключом снимаются: остаток неприменённой смены ключа. Endpoint и `connect` —
-/// за стартом/перенацеливанием. Запись — правда: PSK в ней нет — снятие `{"no":true}`.
+/// другим ключом снимаются: остаток неприменённой смены ключа. Endpoint — за
+/// стартом/перенацеливанием, `connect` поднятой — тоже; лежащей — здесь: включить её могут без нашего старта
+/// (B18). Запись — правда: PSK в ней нет — снятие `{"no":true}`.
 /// Дамп `WgRead` PSK не отдаёт, поэтому снятие шлётся и пиру без PSK; ответ NDMS на снятие
 /// отсутствующего на стенде не снят (CARRY стенда) — отказ держал бы `stale`.
 /// `known` — как у `apply_edit`; нужен только IPv6.
@@ -149,6 +156,9 @@ pub(super) async fn reapply_steps(op: &mut Op<'_>, t: &Tunnel, v6: Option<Socket
     let psk = p.preshared_key.as_deref().map_or(Psk::Remove, Psk::Set);
     cmds.push(own.peer(own::peer_full(&p.public_key, psk, None, &allowed, p.persistent_keepalive.as_deref(), None)));
     cmds.extend(gone);
+    if own.iface().conf != "running" {
+        cmds.push(own.peer(own::peer_connect(&p.public_key, via_of(&w.store.get(), t)?.as_deref(), None)));
+    }
     let r = op.batch(&cmds, None).await;
     // И при отказе, как в правке. Пира в устройстве не было — `wg set` завёл бы его мимо NDMS.
     let back = match v6 {
@@ -220,11 +230,11 @@ fn server_changed(t: &Tunnel, old: &Tunnel) -> bool {
 }
 
 /// Пир целиком: новый (`peer::renew`) или правка прежнего.
-/// `ep` — только у нового пира: без него пир прежний, и endpoint не шлётся.
-fn peer_cmds(own: &OwnedIface, t: &Tunnel, old: &Tunnel, ep: Option<SocketAddr>) -> Vec<Value> {
+/// `ep` и `via` — только у нового пира: без них пир прежний, endpoint и привязка не шлются.
+fn peer_cmds(own: &OwnedIface, t: &Tunnel, old: &Tunnel, ep: Option<SocketAddr>, via: Option<&str>) -> Vec<Value> {
     let (p, op) = (t.peer(), old.peer());
     if let Some(ep) = ep {
-        return peer::renew(own, t, &op.public_key, ep, via_of(t));
+        return peer::renew(own, t, &op.public_key, ep, via);
     }
     let psk = match (&op.preshared_key, &p.preshared_key) {
         (a, b) if a == b => Psk::Keep,

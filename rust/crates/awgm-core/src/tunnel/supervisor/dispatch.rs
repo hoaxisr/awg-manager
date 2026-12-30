@@ -134,17 +134,48 @@ impl Inner {
         self.w.bus.publish(BusEvent::Invalidated { resource: Resource::RouterTunnels.into(), reason: "ndms".to_owned() });
     }
 
+    /// Событие детям туннеля — и тем, чья правка уже ждёт другого родителя.
+    fn send_children(&self, parent: &TunnelId, ev: impl Fn() -> Event) {
+        self.each_child(parent, |id, _| drop(self.send(id, ev())));
+    }
+
+    fn each_child(&self, parent: &TunnelId, f: impl Fn(&TunnelId, &Tunnel)) {
+        let snap = self.w.store.get();
+        snap.tunnels.iter().filter(|(_, t)| record::goes_via(t, parent)).for_each(|(id, t)| f(id, t));
+    }
+
+    /// Хук `conf` туннеля или его снос — детям (B18): в порядке хуков, чтобы короткое падение не потерялось. Детей
+    /// nativewg ведёт прошивка: у них сменилось одно состояние, а задаче дело только до сноса.
+    pub(super) fn parent_hook(&self, id: &TunnelId, h: &Hook) {
+        let up = match h.kind {
+            HookKind::IfLayerChanged if h.layer == "conf" => h.level == "running",
+            HookKind::IfDestroyed => false,
+            _ => return,
+        };
+        self.each_child(id, |c, t| match (t.backend(), h.kind) {
+            (Backend::Kernel, _) => drop(self.send(c, Event::Parent(id.clone(), up))),
+            (Backend::NativeWg, HookKind::IfDestroyed) => drop(self.send(c, Event::ParentLost(id.clone()))),
+            (Backend::NativeWg, _) => self.w.bus.publish(BusEvent::Core(CoreEvent::TunnelChanged { id: c.clone() })),
+        });
+    }
+
+    /// Правка туннеля ждёт — и у выключенного, без показанной причины.
+    pub(super) fn waits(&self, id: &TunnelId) -> bool {
+        self.w.store.get().tunnels.get(id).is_some_and(|t| t.working_peer().is_some())
+    }
+
+    /// Туннель `by` снял свой маршрут до сервера: кому такой мешал (`Reason::Kernel`, в том числе отказ ждущей
+    /// правки), пробуют снова.
+    pub(super) fn route_freed(&self, by: &TunnelId) {
+        self.send_where(|id, m| id != by && (matches!(m.reason, Some(Reason::Kernel(_))) || self.waits(id)), || Event::RouteFreed);
+    }
+
     /// B18: родитель поднялся — детям `ParentUp`. Наблюдаемое туннеля сменилось (П2) —
     /// `tunnel.changed`.
     pub(super) fn notice(&self, n: Notice) {
         match n {
-            Notice::Up(parent) => {
-                let snap = self.w.store.get();
-                let via = WanRef::Tunnel(parent);
-                for (id, _) in snap.tunnels.iter().filter(|(_, t)| *t.wan() == via) {
-                    let _ = self.send(id, Event::ParentUp);
-                }
-            }
+            Notice::Up(parent) => self.send_children(&parent, || Event::ParentUp(parent.clone())),
+            Notice::RouteFreed(by) => self.route_freed(&by),
             Notice::Changed(id) => self.w.bus.publish(BusEvent::Core(CoreEvent::TunnelChanged { id })),
             Notice::Check(id, state) => self.w.bus.publish(BusEvent::Core(CoreEvent::TunnelCheck { id, state })),
         }

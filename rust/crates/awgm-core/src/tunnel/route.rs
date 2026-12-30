@@ -6,7 +6,7 @@ use std::net::{IpAddr, SocketAddr, ToSocketAddrs};
 use std::pin::Pin;
 use std::time::Duration;
 
-use super::record::EndpointRoute;
+use super::record::{EndpointRoute, TunnelId};
 use crate::sys::exec::{Cmd, ExecError, IP, Runner};
 
 /// Срок одного запроса имени (global-constraints): одиночное ожидание, не повтор.
@@ -99,7 +99,7 @@ pub async fn set(
     others: &[&EndpointRoute],
 ) -> Result<EndpointRoute, RouteError> {
     check_target(ip)?;
-    check_shared(ip, wan_dev, others)?;
+    check_shared(ip, wan_dev, None, others)?;
     let mut get = vec!["route".to_owned(), "get".to_owned(), ip.to_string()];
     if let Some(src) = src {
         get.extend(["from".to_owned(), src.to_string()]);
@@ -119,25 +119,30 @@ pub async fn set(
     }
     replace.extend(["dev".to_owned(), wan_dev.to_owned()]);
     run.run(&ip_cmd(ip, replace)).await?;
-    Ok(EndpointRoute { ip, dev: wan_dev.to_owned(), wan: Some(wan_id.to_owned()), guard: false })
+    Ok(EndpointRoute { ip, dev: wan_dev.to_owned(), wan: Some(wan_id.to_owned()), guard: false, parent: None })
 }
 
-/// Маршрут до endpoint в интерфейс родителя (B18) и страховочный `unreachable`: лёг
-/// родитель — пакеты к endpoint не уходят мимо него в main.
-/// `others` — как у `set`.
+/// Маршрут до endpoint в интерфейс родителя (B18); `guard` — следом. `others` — как у `set`.
 pub async fn set_via_parent(
     run: &dyn Runner,
     ip: IpAddr,
+    parent: &TunnelId,
     parent_dev: &str,
     others: &[&EndpointRoute],
 ) -> Result<EndpointRoute, RouteError> {
     // Проверки — как у `set`: маршрут на loopback/link-local ломает роутер и здесь, чужая
     // строка того же адреса перезаписалась бы и здесь.
     check_target(ip)?;
-    check_shared(ip, parent_dev, others)?;
+    check_shared(ip, parent_dev, Some(parent), others)?;
     run.run(&ip_cmd(ip, args(&["route", "replace", &host(ip), "dev", parent_dev]))).await?;
+    Ok(EndpointRoute { ip, dev: parent_dev.to_owned(), wan: None, guard: true, parent: Some(parent.clone()) })
+}
+
+/// Страховочный `unreachable` к маршруту в родителя (B18): лёг родитель — пакеты к endpoint не уходят мимо
+/// него в main.
+pub async fn guard(run: &dyn Runner, ip: IpAddr) -> Result<(), RouteError> {
     run.run(&ip_cmd(ip, args(&["route", "replace", "unreachable", &host(ip), "metric", GUARD_METRIC]))).await?;
-    Ok(EndpointRoute { ip, dev: parent_dev.to_owned(), wan: None, guard: true })
+    Ok(())
 }
 
 /// Снимает свою строку (B17). Тот же адрес держит другой туннель — строка общая и
@@ -169,8 +174,11 @@ async fn del(run: &dyn Runner, ip: IpAddr, a: Vec<String>) -> Result<(), RouteEr
     }
 }
 
-fn check_shared(ip: IpAddr, dev: &str, others: &[&EndpointRoute]) -> Result<(), RouteError> {
-    match others.iter().find(|o| o.ip == ip && o.dev != dev) {
+/// Строка до `ip` свободна или общая: ведёт туда же. Через того же родителя — туда же и под другим именем
+/// устройства: родитель пересоздан, и строку переставляет каждый его ребёнок.
+pub fn check_shared(ip: IpAddr, dev: &str, parent: Option<&TunnelId>, others: &[&EndpointRoute]) -> Result<(), RouteError> {
+    let ours = |o: &EndpointRoute| o.dev == dev || (parent.is_some() && o.parent.as_ref() == parent);
+    match others.iter().find(|o| o.ip == ip && !ours(o)) {
         Some(o) => Err(RouteError::Conflict { ip, dev: o.dev.clone() }),
         None => Ok(()),
     }
@@ -245,6 +253,10 @@ mod tests {
         s.parse().unwrap()
     }
 
+    fn parent() -> TunnelId {
+        "t-bbbbbb".parse().unwrap()
+    }
+
     #[tokio::test]
     async fn tunnels_b16_route_argv_exact() {
         let rec = Recorder::default();
@@ -257,7 +269,7 @@ mod tests {
                 "/opt/sbin/ip route replace 203.0.113.5/32 via 10.0.0.1 dev ppp0",
             ]
         );
-        assert_eq!(r, EndpointRoute { ip: ip("203.0.113.5"), dev: "ppp0".into(), wan: Some("PPPoE0".into()), guard: false });
+        assert_eq!(r, EndpointRoute { ip: ip("203.0.113.5"), dev: "ppp0".into(), wan: Some("PPPoE0".into()), guard: false, parent: None });
 
         // Точка-точка: без `via`. IPv6: `-6` и `/128`. Без источника — без `from`.
         let rec = Recorder::default();
@@ -301,14 +313,14 @@ mod tests {
             let rec = Recorder::default();
             let e = set(&rec, ip(t), "PPPoE0", "ppp0", None, "opkgtun3", &[]).await.unwrap_err();
             assert!(matches!(e, RouteError::BadTarget(a) if a == ip(t)), "{t}: {e:?}");
-            let e = set_via_parent(&rec, ip(t), "opkgtun1", &[]).await.unwrap_err();
+            let e = set_via_parent(&rec, ip(t), &parent(), "opkgtun1", &[]).await.unwrap_err();
             assert!(matches!(e, RouteError::BadTarget(_)), "{t}: {e:?}");
             assert!(rec.lines().is_empty(), "{t}: {:?}", rec.lines());
         }
     }
 
     fn wan_route(s: &str) -> EndpointRoute {
-        EndpointRoute { ip: ip(s), dev: "ppp0".into(), wan: Some("PPPoE0".into()), guard: false }
+        EndpointRoute { ip: ip(s), dev: "ppp0".into(), wan: Some("PPPoE0".into()), guard: false, parent: None }
     }
 
     /// Отказ с заданным stderr — Recorder знает только stderr «recorder».
@@ -360,16 +372,30 @@ mod tests {
         rec.rule("route get", Reply::Ok("203.0.113.5 via 10.0.0.1 dev eth3"));
         let e = set(&rec, ip("203.0.113.5"), "ISP", "eth3", None, "opkgtun3", &[&other]).await.unwrap_err();
         assert!(matches!(&e, RouteError::Conflict { dev, .. } if dev == "ppp0"), "{e:?}");
-        let e = set_via_parent(&rec, ip("203.0.113.5"), "opkgtun1", &[&other]).await.unwrap_err();
+        let e = set_via_parent(&rec, ip("203.0.113.5"), &parent(), "opkgtun1", &[&other]).await.unwrap_err();
         assert!(matches!(e, RouteError::Conflict { .. }), "{e:?}");
         assert!(rec.lines().is_empty(), "{:?}", rec.lines());
+    }
+
+    // Родитель пересоздан под другим именем: дети одного сервера переставляют общую строку по одному, и строка
+    // первого второму не помеха. Через другого родителя — помеха. Мутация: сверять одно устройство → красный.
+    #[tokio::test]
+    async fn tunnels_b18_shared_route_of_one_parent_moves_with_it() {
+        let rec = Recorder::default();
+        let sibling = set_via_parent(&rec, ip("203.0.113.5"), &parent(), "opkgtun1", &[]).await.unwrap();
+        let r = set_via_parent(&rec, ip("203.0.113.5"), &parent(), "opkgtun9", &[&sibling]).await;
+        assert_eq!(r.unwrap().dev, "opkgtun9");
+        let other: TunnelId = "t-cccccc".parse().unwrap();
+        let e = set_via_parent(&rec, ip("203.0.113.5"), &other, "opkgtun9", &[&sibling]).await.unwrap_err();
+        assert!(matches!(e, RouteError::Conflict { .. }), "{e:?}");
     }
 
     #[tokio::test]
     async fn tunnels_b18_parent_route_with_unreachable_guard() {
         let rec = Recorder::default();
-        let r = set_via_parent(&rec, ip("203.0.113.5"), "opkgtun1", &[]).await.unwrap();
-        assert_eq!(r, EndpointRoute { ip: ip("203.0.113.5"), dev: "opkgtun1".into(), wan: None, guard: true });
+        let r = set_via_parent(&rec, ip("203.0.113.5"), &parent(), "opkgtun1", &[]).await.unwrap();
+        guard(&rec, ip("203.0.113.5")).await.unwrap();
+        assert_eq!(r, EndpointRoute { ip: ip("203.0.113.5"), dev: "opkgtun1".into(), wan: None, guard: true, parent: Some(parent()) });
         assert_eq!(
             rec.lines(),
             [

@@ -5,10 +5,11 @@ use std::path::Path;
 use std::process::ExitStatus;
 use std::time::Duration;
 
+use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Command;
 
 use super::spawn::{Cut, Launch};
-use super::{FileRequest, exit};
+use super::{FileRequest, Progress, exit};
 
 const MAX_STDERR_BYTES: usize = 4096;
 
@@ -73,6 +74,17 @@ pub async fn file(
     bound: Duration,
     stop: impl Future<Output = ()>,
 ) -> Result<(), FileError> {
+    file_watched(program, request, bound, stop, |_| {}).await
+}
+
+/// [`file`], у которого виден ход: каждая разобранная строка stdout уходит в `watch`.
+pub async fn file_watched(
+    program: &Path,
+    request: &FileRequest,
+    bound: Duration,
+    stop: impl Future<Output = ()>,
+    mut watch: impl FnMut(Progress),
+) -> Result<(), FileError> {
     let mut stderr = Vec::new();
     let run = async {
         let mut input = serde_json::to_vec(request).map_err(|e| FileErrorKind::Io(e.into()))?;
@@ -80,10 +92,16 @@ pub async fn file(
         let mut cmd = Command::new(program);
         cmd.arg("file");
         let launch = Launch { cmd, input, bound, own_group: true, stderr_max: MAX_STDERR_BYTES };
-        // Ход в stdout никому не нужен, но прочитан должен быть.
         let done = launch
-            .run(stop, &mut stderr, |mut out| async move {
-                let _ = tokio::io::copy(&mut out, &mut tokio::io::sink()).await;
+            .run(stop, &mut stderr, |out| async move {
+                let mut lines = BufReader::new(out).lines();
+                while let Ok(Some(line)) = lines.next_line().await {
+                    if let Ok(step) = line.parse() {
+                        watch(step);
+                    }
+                }
+                // Нечитаемое — мимо, но до конца: полная труба остановила бы процесс.
+                let _ = tokio::io::copy(&mut lines.into_inner(), &mut tokio::io::sink()).await;
             })
             .await
             .map_err(|cut| match cut {

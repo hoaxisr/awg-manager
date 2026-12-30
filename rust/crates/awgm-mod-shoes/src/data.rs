@@ -36,6 +36,7 @@ pub use proxy::{HeaderModel, PickModel, Profile, ProxyModel, SourceModel, Subscr
 pub use proxy_check::{NODE_LIMIT, UsedIn, check_proxy, check_subscription, taken, used_in};
 pub use proxy_report::{ProxyReport, report};
 pub use proxy_view::{NodeShown, NodeView, ProxyView, Seen, SourceSeen, SourceView, SubscriptionView, shown, view};
+pub(crate) use routes::server_address;
 pub use unrouted::{ListRanges, ListState, OverLimit, Unrouted, UnroutedCode};
 
 /// `STEPS[n - 1]` takes a file of schema n to n + 1.

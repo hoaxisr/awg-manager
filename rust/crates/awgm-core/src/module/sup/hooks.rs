@@ -1,6 +1,13 @@
-//! Uninstall-хук модуля и его снятие перед удалением.
+//! Uninstall-хук модуля, его снятие перед удалением и `release` после конца без перезапуска.
 
 use super::*;
+
+/// Ждавшим конца процесса.
+pub(super) fn answer(waiters: Vec<oneshot::Sender<Result<(), ActionError>>>) {
+    for w in waiters {
+        let _ = w.send(Ok(()));
+    }
+}
 
 /// Отказ хука удаления — в журнал и вызвавшему.
 pub(super) fn hook_failed(name: &ModuleName, why: String) -> HookError {
@@ -43,7 +50,26 @@ pub(super) fn broken_reason(slot: &Slot, bus: &Bus, left: Option<&Left>) {
 impl Owner {
     /// Идёт хук удаления.
     pub(super) fn hooking(&self) -> bool {
-        self.run.as_ref().is_some_and(|r| r.hook.is_some())
+        self.run.as_ref().is_some_and(|r| matches!(r.kind, Kind::Hook(_)))
+    }
+
+    /// Модуль кончился, и ядро его не перезапускает: один вызов `bin release` — «сними правила»
+    /// (MODULES.md §4), только у объявившего `release` в манифесте, срок как у хука удаления.
+    /// Владелец дожидается его здесь: команды встают в очередь за ним, так что «Запустить»,
+    /// занятие и остановка ядра идут после снятия.
+    pub(super) async fn release(&mut self) {
+        if !self.me.manifest.release {
+            return;
+        }
+        self.last_e = None;
+        match self.spawn_proc(&["release"], None, HOOK_BOUND) {
+            Ok(run) => self.track(run, Kind::Release),
+            Err(e) => log::error(format_args!("модуль {}: release: {}", self.name(), e.message)),
+        }
+        while let Some(run) = self.run.as_mut() {
+            let ev = run.next().await;
+            self.on_run(ev);
+        }
     }
 
     /// Занятие модуля: остановить, что запущено (и хук, брошенный прежним занявшим), снять
@@ -83,7 +109,7 @@ impl Owner {
             let _ = reply.send(Err(HookError::Closed));
             return;
         }
-        if let Some(acks) = self.run.as_mut().and_then(|r| r.hook.as_mut()) {
+        if let Some(Kind::Hook(acks)) = self.run.as_mut().map(|r| &mut r.kind) {
             acks.push(reply);
             return;
         }
@@ -95,10 +121,7 @@ impl Owner {
         self.last_e = None;
         push_tail(&mut lock(&self.slot.sh).tail, "--- хук удаления ---".to_owned());
         match self.spawn_proc(&["uninstall"], by, HOOK_BOUND) {
-            Ok(run) => {
-                lock(&self.slot.sh).pid = Some(run.pid);
-                self.run = Some(Run { hook: Some(vec![reply]), ..run });
-            }
+            Ok(run) => self.track(run, Kind::Hook(vec![reply])),
             Err(e) => {
                 let _ = reply.send(Err(hook_failed(self.name(), e.message)));
             }

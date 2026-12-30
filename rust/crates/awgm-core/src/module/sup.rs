@@ -50,7 +50,7 @@ use crate::tunnel::supervisor::Tunnels;
 
 /// Срок от запуска до `POST /ready`.
 pub const READY_BOUND: Duration = Duration::from_secs(60);
-/// Срок хука удаления (`bin uninstall`) от запуска до SIGTERM.
+/// Срок хука удаления (`bin uninstall`) и `bin release` от запуска до SIGTERM.
 pub const HOOK_BOUND: Duration = Duration::from_secs(60);
 /// Срок от SIGTERM до SIGKILL группе и процессу.
 pub const STOP_BOUND: Duration = Duration::from_secs(5);
@@ -130,6 +130,8 @@ pub(crate) struct Owner {
     gone: Option<oneshot::Receiver<()>>,
     left: Option<Reason>,
     closing: bool,
+    /// Модуль кончился и ждёт `release`; внутри — остановки, ждущие его конца.
+    owed: Option<Vec<oneshot::Sender<Result<(), ActionError>>>>,
     #[cfg(test)]
     syncs: Vec<oneshot::Sender<()>>,
     #[cfg(test)]
@@ -188,6 +190,7 @@ impl Owner {
             gone: None,
             left: None,
             closing: false,
+            owed: None,
             #[cfg(test)]
             syncs: Vec::new(),
             #[cfg(test)]
@@ -196,12 +199,19 @@ impl Owner {
     }
 
     pub(crate) async fn run(mut self) {
+        // Замок остаётся только от процесса, за которым не убрали: прежнее ядро его бросило.
+        let left = self.lock_file().exists();
         let begin = !self.closed() && self.oust().await;
         if self.closed() || self.held && begin {
             self.set(ModuleState::Stopped, None);
         } else if begin {
             self.begin();
         }
+        // Прежний процесс кончился, а новый не запустился: снять за ним больше некому.
+        if left && self.run.is_none() && vacant(&self.lock_file()).is_ok() {
+            self.owed = Some(Vec::new());
+        }
+        self.settle().await;
         while !(self.closing && self.run.is_none()) {
             #[cfg(test)]
             if let Some(h) = self.hold.take() {
@@ -237,6 +247,14 @@ impl Owner {
                     }
                 },
             }
+            self.settle().await;
+        }
+    }
+
+    async fn settle(&mut self) {
+        if let Some(waiters) = self.owed.take() {
+            self.release().await;
+            answer(waiters);
         }
     }
 
@@ -320,6 +338,7 @@ pub(crate) mod tests {
     mod claim;
     mod broken;
     mod hook;
+    mod release;
     mod lifecycle;
     mod prior;
     mod unverified;

@@ -167,11 +167,17 @@ export function errorTab(errors: TunnelFormErrors): CardTab {
 }
 
 /** Сам туннель и все, кто идёт через него: выбрать их подключением — замкнуть цепочку. */
-export function selfAndChildren(list: Tunnel[], id: string): Set<string> {
+function selfAndChildren(list: Tunnel[], id: string): Set<string> {
 	const out = new Set([id]);
 	// Список растёт внутри обхода: дети детей попадают следующими шагами.
 	for (const parent of out) {
 		for (const t of list) if (wanValue(t.wan) === `tunnel:${parent}`) out.add(t.id);
 	}
 	return out;
+}
+
+/** Туннели, через которые можно вести `t`. У `nativewg` — только `nativewg`: другого ядро не примет. */
+export function parentsFor(list: Tunnel[], t: Tunnel): Tunnel[] {
+	const excluded = selfAndChildren(list, t.id);
+	return list.filter((p) => !excluded.has(p.id) && (t.backend !== 'nativewg' || p.backend === 'nativewg'));
 }

@@ -27,9 +27,9 @@ async fn tunnels_native_endpoint_edit_updates_mem() {
 #[tokio::test(start_paused = true)]
 async fn tunnels_b18_parent_up_reroutes_child() {
     let parent: TunnelId = PARENT.parse().unwrap();
-    let x = child_with(&parent, "disabled", "running", Some("amneziawg")).await;
-    x.ev(Event::ParentUp);
-    x.sync().await;
+    let mut x = child_with(&parent, "running", "running", Some("amneziawg")).await;
+    x.adopted().await;
+    x.parent_restarted().await;
     let lines = x.lines();
     assert!(has(&lines, "set opkgtun3 peer"), "{lines:?}");
     assert!(has(&lines, "route replace 192.0.2.1/32 dev opkgtun4"), "{lines:?}");

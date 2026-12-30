@@ -36,7 +36,7 @@ pub fn create(d: &mut CoreData, id: TunnelId, c: TunnelCreate, by: Option<Module
         owned: Owned::default(),
     };
     check(&t)?;
-    check_parent(&d.tunnels, &id, &t.wan)?;
+    check_parent(&d.tunnels, &id, &t)?;
     check_parent_owner(&d.tunnels, &t.wan, t.created_by.as_ref())?;
     d.tunnels.0.insert(id, t);
     Ok(())
@@ -138,7 +138,7 @@ pub fn edit(d: &mut CoreData, id: &TunnelId, e: TunnelEdit, by: Option<&ModuleNa
         return Err(RecordError::NotOwned(id.clone()));
     }
     let next = edited(cur, &e)?;
-    check_parent(&d.tunnels, id, &next.wan)?;
+    check_parent(&d.tunnels, id, &next)?;
     // Только выставляемый правкой родитель: прежний, поставленный пользователем, правке
     // модуля не мешает.
     if let Some(w) = &e.wan {
@@ -176,11 +176,19 @@ pub fn enable_external(d: &mut CoreData, id: &TunnelId, rev: u64) -> Result<(), 
     set_enabled(d, id, true)
 }
 
+/// Идёт ли `t` через `p` — по записи или, пока правка ждёт нового пути, на деле: у nativewg прежний путь
+/// держит `working`, у kernel — маршрут до сервера. Выключенный через прежний не идёт.
+pub(in crate::tunnel) fn goes_via(t: &Tunnel, id: &TunnelId) -> bool {
+    let via = WanRef::Tunnel(id.clone());
+    let bound = t.owned.working.as_ref().is_some_and(|w| w.wan.as_ref() == Some(&via));
+    let routed = t.endpoint_route().is_some_and(|r| r.parent.as_ref() == Some(id));
+    t.wan == via || (t.enabled && (bound || routed))
+}
+
 /// Единственный отказ удаления — дети (ADR-0010).
 pub fn remove(d: &mut CoreData, id: &TunnelId) -> Result<(), RecordError> {
     record(&d.tunnels, id)?;
-    let children: Vec<TunnelId> =
-        d.tunnels.iter().filter(|(_, t)| t.wan == WanRef::Tunnel(id.clone())).map(|(c, _)| c.clone()).collect();
+    let children: Vec<TunnelId> = d.tunnels.iter().filter(|(_, t)| goes_via(t, id)).map(|(c, _)| c.clone()).collect();
     if !children.is_empty() {
         return Err(RecordError::HasChildren { id: id.clone(), children });
     }

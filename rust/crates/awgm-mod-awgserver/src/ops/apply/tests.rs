@@ -62,8 +62,16 @@ fn told(h: &Keenetic, from: usize) -> Vec<String> {
     h.writes()[from..].iter().map(short).collect()
 }
 
-/// Набор доступа и ключ уходят всегда: сравнить их модулю не с чем.
+/// Набор доступа и ключи уходят всегда: сравнить их модулю не с чем.
 const KEY: &str = r#"[{"interface":{"Wireguard0":{"wireguard":{"private-key":"SERVER-PRIVATE"}}}}]"#;
+
+/// PSK стоящих клиентов — с именем (B18).
+fn psk(peers: &[(&str, &str)]) -> String {
+    let peer = |(key, name): &(&str, &str)| {
+        json!({"interface": {"Wireguard0": {"wireguard": {"peer": [{"key": key, "comment": name, "preshared-key": "PEER-PSK"}]}}}})
+    };
+    peers.iter().map(peer).collect::<Value>().to_string()
+}
 
 fn acl(from: &[&str]) -> String {
     let pairs: Vec<_> = from.iter().map(|f| json!({"from": f, "to": "192.168.1.0/24"})).collect();
@@ -132,7 +140,7 @@ async fn apply_b26_restores_a_missing_server() {
     assert_eq!(m.stop().await, exit::OK);
 }
 
-// B26: роутер совпадает с записью — кроме ключа и набора доступа не послано ничего, файл не переписан, выключенный
+// B26: роутер совпадает с записью — кроме ключей и набора доступа не послано ничего, файл не переписан, выключенный
 // сервер не включается. Мутации: `Stands::read` не узнаёт поле; пиры, маршруты или имя шлются всегда; `up` у
 // существующего: красный.
 #[tokio::test]
@@ -141,7 +149,8 @@ async fn apply_b26_sends_nothing_that_stands() {
     assert_eq!(h.rig.call("POST", &format!("{SERVER}/stop"), "").await.0, 204);
     let (before, written) = (stands(&h), awgm_devkit::rig::mtime(&h.rig.data()));
     assert_eq!(apply(&h).await, (200, clean()));
-    assert_eq!(told(&h, sent + 1), [KEY.to_owned(), acl(&["10.8.0.0/24", NET])]);
+    let keys = psk(&[("PEER-PUBLIC", "Ноутбук"), ("OFF-PUBLIC", "Дача")]);
+    assert_eq!(told(&h, sent + 1), [KEY.to_owned(), keys, acl(&["10.8.0.0/24", NET])]);
     assert_eq!((stands(&h), awgm_devkit::rig::mtime(&h.rig.data())), (before, written));
     assert_eq!(state(&h).await, "stopped");
     assert_eq!(m.stop().await, exit::OK);
@@ -222,7 +231,7 @@ async fn apply_b26_leaves_what_a_person_set() {
     assert_eq!((status, &answer["dropped"]), (200, &json!([])));
     let left: Vec<_> = answer["left"].as_array().unwrap().iter().map(|n| json!([n["what"], n["name"]])).collect();
     assert_eq!(left, [json!(["peer", "Сосед"]), json!(["nat", "ip nat"]), json!(["policy", "Policy0"])]);
-    assert_eq!(told(&h, sent), [KEY.to_owned(), acl(&["10.8.0.0/24"])]);
+    assert_eq!(told(&h, sent), [KEY.to_owned(), psk(&[("PEER-PUBLIC", "Ноутбук")]), acl(&["10.8.0.0/24"])]);
 
     // Правка поставила NAT и политику, а MTU роутер не взял.
     h.stand().bound.insert("Wireguard0".into(), json!({"nat": false, "static": []}));
@@ -369,6 +378,34 @@ async fn apply_b26_returns_a_lost_client() {
     h.stand().peers.get_mut("Wireguard0").unwrap()[1]["comment"] = json!("");
     assert_eq!(apply(&h).await.0, 200);
     assert_eq!(h.stand().peers["Wireguard0"][1]["comment"], "Ноутбук");
+    assert_eq!(m.stop().await, exit::OK);
+}
+
+// B26, B18, B28: испорченный PSK возвращается, имя, адрес и выключенность клиента на месте; клиенту без PSK в записи
+// его не шлют. Мутации: PSK не шлётся; без имени; только включённым; снимается, когда в записи его нет: красный.
+#[tokio::test]
+async fn apply_b26_returns_the_shared_key() {
+    let mut wanted = record();
+    let mut adopted = wanted["peers"][0].clone();
+    for (field, value) in [("id", "p-3"), ("name", "Принятый"), ("publicKey", "ADOPTED"), ("address", "10.8.0.4")] {
+        adopted[field] = json!(value);
+    }
+    adopted["remoteSubnets"] = json!([]);
+    adopted.as_object_mut().unwrap().remove("presharedKey");
+    wanted["peers"].as_array_mut().unwrap().push(adopted);
+    let (h, m, sent) = applied("psk", wanted).await;
+    h.stand().peers.get_mut("Wireguard0").unwrap()[2]["preshared-key"] = json!("HUMAN-PSK");
+    let before = stands(&h);
+    for at in [0, 1] {
+        h.stand().peers.get_mut("Wireguard0").unwrap()[at]["preshared-key"] = json!("BROKEN");
+    }
+    assert_eq!(apply(&h).await, (200, clean()));
+    let sorted = |mut all: Value| {
+        all[1].as_array_mut().unwrap().sort_by_key(|p| p["key"].to_string());
+        all
+    };
+    assert_eq!(sorted(stands(&h)), sorted(before));
+    assert_eq!(told(&h, sent)[1], psk(&[("PEER-PUBLIC", "Ноутбук"), ("OFF-PUBLIC", "Дача")]));
     assert_eq!(m.stop().await, exit::OK);
 }
 

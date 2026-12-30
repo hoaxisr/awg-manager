@@ -125,8 +125,8 @@ async fn tunnels_c1_route_kept_while_edit_waits_for_dns() {
     assert_eq!((x.reason(), x.t().restart_pending()), (None, false));
 }
 
-// B18: неприменённая правка ребёнка — подъём родителя доказывает сам повод, карта могла ещё не
-// увидеть. Мутация: без `parent_proven` → остановлен и ждёт следующего подъёма, красный.
+// B18: неприменённая правка ребёнка ставится подъёмом родителя, как его увидела карта; до этого туннель не
+// останавливается. Мутация: `ParentUp` принят без карты → остановлен раньше времени, красный.
 #[tokio::test(start_paused = true)]
 async fn tunnels_b18_waiting_edit_applied_on_parent_up() {
     let parent: TunnelId = PARENT.parse().unwrap();
@@ -138,8 +138,10 @@ async fn tunnels_b18_waiting_edit_applied_on_parent_up() {
     x.rebooted().await;
     assert_eq!((x.reason(), x.ups()), (Some(Reason::ParentDown), vec![]));
     dns.set(Ok("192.0.2.77"));
-    x.ev(Event::ParentUp);
-    x.sync().await;
+    x.on(parent_up()).await;
+    assert_eq!((x.reason(), x.ups()), (Some(Reason::ParentDown), vec![]));
+    x.parent_conf_is("running");
+    x.on(parent_up()).await;
     assert_eq!((x.reason(), x.ups()), (None, vec![false, true]), "{:?}", x.lines());
     assert!(has(&x.lines(), "route replace 192.0.2.77/32 dev opkgtun4"), "{:?}", x.lines());
 }
@@ -354,12 +356,11 @@ async fn tunnels_b18_path_reason_does_not_stall_waiting_edit() {
         x.edit(x.new_server()).await;
         // Адрес занят другим туннелем в другом устройстве — маршрут не встаёт.
         x.route_taken(true).await;
-        x.ev(Event::ParentUp);
-        x.sync().await;
+        x.parent_restarted().await;
         assert!(matches!(x.reason(), Some(Reason::Kernel(_))), "{:?}", x.reason());
         if back {
             x.route_taken(false).await;
-            x.ev(Event::ParentUp);
+            x.ev(parent_up());
             x.sync().await;
             assert!(matches!(x.reason(), Some(Reason::Dns(_))), "{:?}", x.reason());
         }
@@ -375,11 +376,10 @@ async fn tunnels_b18_path_reason_does_not_stall_waiting_edit() {
         x.edit(peer_edit(&was, |_| {})).await;
         assert_eq!((x.reason(), x.t().restart_pending()), (None, false));
         x.route_taken(true).await;
-        x.ev(Event::ParentUp);
-        x.sync().await;
+        x.parent_restarted().await;
         assert!(matches!(x.reason(), Some(Reason::Kernel(_))), "{:?}", x.reason());
         x.route_taken(false).await;
-        x.ev(Event::ParentUp);
+        x.ev(parent_up());
         x.sync().await;
         assert_eq!(x.reason(), None);
     }
@@ -393,7 +393,7 @@ impl Fx {
             if d.tunnels.get(&other).is_none() {
                 record::create(d, other.clone(), sample("other"), None, 1)?;
             }
-            let r = on.then(|| EndpointRoute { ip, dev: "eth9".into(), wan: None, guard: false });
+            let r = on.then(|| EndpointRoute { ip, dev: "eth9".into(), wan: None, guard: false, parent: None });
             record::set_endpoint_route(d, &other, r)
         })
         .await;

@@ -61,12 +61,17 @@ impl Owner {
                 // нет (между `spawn` и этой строкой нет `await`, обработчик `core.sock` не
                 // вклинится); на многопоточном — микросекунды, и первый запрос модуля в них
                 // получил бы 403 «запрос не от процесса модуля».
-                lock(&self.slot.sh).pid = Some(run.pid);
-                self.run = Some(run);
+                self.track(run, Kind::Module);
                 self.set(ModuleState::Starting, None);
             }
             Err(e) => self.failed(e),
         }
+    }
+
+    /// pid — в реестр: по нему `core.sock` опознаёт процесс.
+    pub(super) fn track(&mut self, run: Run, kind: Kind) {
+        lock(&self.slot.sh).pid = Some(run.pid);
+        self.run = Some(Run { kind, ..run });
     }
 
     /// Каталоги (П6), окружение §0 и `PATH`, процесс в своей группе; stderr — труба. `bound` —
@@ -125,6 +130,6 @@ impl Owner {
         drop(cmd);
         let pid = child.id() as i32;
         let deadline = Some(Instant::now() + bound);
-        Ok(Run { child, pid, chld, err, ready: false, deadline, stop: None, blocked: None, hook: None })
+        Ok(Run { child, pid, chld, err, ready: false, deadline, stop: None, blocked: None, kind: Kind::Module })
     }
 }
