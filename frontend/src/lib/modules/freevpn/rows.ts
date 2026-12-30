@@ -25,6 +25,8 @@ export interface VpnRow {
 	endpoint: string;
 	/** Код площадки у WARP, английское название города у ProtonVPN. */
 	colo: string;
+	/** Страна, если город её не называет: ISO 3166-1. */
+	country?: string;
 	addressV4: string;
 	enabled: boolean;
 	status: TunnelStatus;
@@ -110,6 +112,9 @@ export function warpRows(
 			};
 		});
 }
+
+/** «21 декабря 2026 г.» */
+export const longDate = (unix: number) => new Date(unix * 1000).toLocaleDateString(formatLocale(), { dateStyle: 'long' });
 
 /** Проверка выключена вместе с подключением или сама: её прежние итоги — не о нынешнем. */
 export function unchecked(row: VpnRow): boolean {

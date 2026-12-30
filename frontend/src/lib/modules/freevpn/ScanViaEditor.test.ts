@@ -9,7 +9,7 @@ const ROUTES = [route({}), route({ name: 'eth3', label: 'Запасной', up: 
 
 function show(over = {}) {
 	const on = { onsave: vi.fn(), onclose: vi.fn() };
-	return { ...on, ...render(ScanViaEditor, { props: { open: true, value: '', routes: ROUTES, saving: false, ...on, ...over } }) };
+	return { ...on, ...render(ScanViaEditor, { props: { open: true, title: 'Искать сервер через', desc: '', warpNote: m.m_freevpn_via_warp(), value: '', routes: ROUTES, saving: false, ...on, ...over } }) };
 }
 const press = (name: string | RegExp) => fireEvent.click(screen.getByRole('button', { name }));
 const open = () => fireEvent.click(document.querySelector('[aria-haspopup]')!);

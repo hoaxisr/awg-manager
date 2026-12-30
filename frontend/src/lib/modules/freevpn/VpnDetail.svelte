@@ -17,6 +17,7 @@
 	import { contactText, unchecked, type VpnRow } from './rows';
 	import StateNotice from './StateNotice.svelte';
 	import Reason from './Reason.svelte';
+	import Rows from './Rows.svelte';
 
 	interface Props {
 		/** Аккаунт — только у WARP: из него строка «Тариф». */
@@ -37,6 +38,12 @@
 		ontune: () => void;
 		/** Открыть историю смен. */
 		onhistory: () => void;
+		/** Почему сервер сейчас не сменить. */
+		blocked?: string;
+		/** Причина сбоя уже названа над подключением. */
+		explained?: boolean;
+		/** Второй выход рядом с кнопкой, когда связи нет. */
+		escape?: Snippet;
 		/** Дополнительные настройки — под раскрытием. */
 		children: Snippet;
 	}
@@ -54,13 +61,16 @@
 		onautooff,
 		ontune,
 		onhistory,
+		blocked = '',
+		explained = false,
+		escape,
 		children,
 	}: Props = $props();
 
-	const place = $derived(placeLabel(row.colo, locale));
+	const place = $derived(placeLabel(row.colo, locale, row.country));
 	const age = $derived(serverAge(row));
 	const latency = $derived(latencyText(row.check));
-	const trouble = $derived(switching ? null : outage(row, locale));
+	const trouble = $derived(switching || explained ? null : outage(row, locale));
 	const plan = $derived.by(() => {
 		if (!row.account) return '';
 		if (row.account.licenseUnverified) return m.m_freevpn_plan_unverified();
@@ -73,9 +83,15 @@
 {/snippet}
 
 {#snippet search()}
-	<Button variant="primary" size="md" disabled={busy} onclick={onswitch}>
-		{row.auto?.enabled ? m.m_freevpn_search_now() : m.m_freevpn_find_other()}
+	<Button variant="primary" size="md" disabled={busy || blocked !== ''} onclick={onswitch}>
+		{#if row.vpn === 'ProtonVPN'}
+			{m.m_freevpn_switch()}
+		{:else}
+			{row.auto?.enabled ? m.m_freevpn_search_now() : m.m_freevpn_find_other()}
+		{/if}
 	</Button>
+	{@render escape?.()}
+	{#if blocked}<p class="kv-desc">{blocked}</p>{/if}
 {/snippet}
 
 <div class="top">
@@ -106,7 +122,7 @@
 
 {#if !unchecked(row)}<ChecksStrip entries={checks} {locale} />{/if}
 
-<div class="rows">
+<div class="rows"><Rows>
 	<div class="kv-row">
 		<span class="kv-label">{m.m_freevpn_server()}</span>
 		<span class="kv-value">
@@ -162,18 +178,18 @@
 			<span class="kv-value">{plan}</span>
 		</div>
 	{/if}
-</div>
+</Rows></div>
 
 <!-- С плашкой действие уже в ней. -->
 {#if !trouble}
 	<div class="kv-actions">
-		<Button size="md" disabled={busy || !row.enabled} onclick={onswitch}>{m.m_freevpn_switch()}</Button>
-		<p class="kv-desc">{m.m_freevpn_switch_keeps()}</p>
+		<Button size="md" disabled={busy || blocked !== '' || !row.enabled} onclick={onswitch}>{m.m_freevpn_switch()}</Button>
+		<p class="kv-desc">{blocked || m.m_freevpn_switch_keeps()}</p>
 	</div>
 {/if}
 
 <div class="more">
-	<MoreSettings>{@render children()}</MoreSettings>
+	<Rows><MoreSettings>{@render children()}</MoreSettings></Rows>
 </div>
 
 <style>
@@ -213,15 +229,5 @@
 	}
 	.more {
 		margin-top: 20px;
-	}
-	/* Подпись — над значением: рядом с ней значение со ссылкой рвётся на три строки. */
-	@media (max-width: 760px) {
-		.rows :global(.kv-row),
-		.more :global(.kv-row) {
-			grid-template-columns: minmax(0, 1fr);
-			gap: 2px;
-			min-height: 0;
-			margin-top: 12px;
-		}
 	}
 </style>
