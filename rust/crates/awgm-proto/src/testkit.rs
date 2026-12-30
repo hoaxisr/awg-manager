@@ -18,6 +18,24 @@ use crate::HEADER_MODULE;
 use crate::error::{Code, ErrorBody};
 use crate::card::{BODY_MAX, ROWS_MAX, TEXT_MAX};
 use crate::events::CoreEvent;
+use crate::ndms::IfaceOut;
+
+/// Интерфейс роутера, поднятый; поля, которыми тесты модулей не различают, — пустые.
+pub fn iface(id: &str, kind: &str, description: &str, address: &str, mask: &str) -> IfaceOut {
+    IfaceOut {
+        id: id.into(),
+        r#type: kind.into(),
+        description: description.into(),
+        state: "up".into(),
+        link_up: true,
+        conf: "running".into(),
+        address: address.into(),
+        mask: mask.into(),
+        kernel: None,
+        global: false,
+        own: false,
+    }
+}
 
 /// Ответ `GET …/card`: форма и пределы `awgm_proto::card`, ни одной из строк `secrets`.
 pub fn assert_card(card: &Value, secrets: &[&str]) {

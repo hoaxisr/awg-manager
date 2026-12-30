@@ -16,8 +16,8 @@ const DNS_MAX_UDP_PACKET: usize = 4096;
 const DNS_MAX_TCP_PACKET: usize = 65535;
 const DNS_PER_SERVER_CAP: Duration = Duration::from_secs(5);
 
-pub(crate) const QTYPE_A: u16 = 1;
-pub(crate) const QTYPE_AAAA: u16 = 28;
+pub const QTYPE_A: u16 = 1;
+pub const QTYPE_AAAA: u16 = 28;
 pub(crate) const QCLASS_IN: u16 = 1;
 
 static TXID_COUNTER: AtomicU16 = AtomicU16::new(1);
@@ -282,21 +282,11 @@ fn parse_response(packet: &[u8], answers: usize, expected_qtype: u16) -> Result<
     let mut pos = answers;
     let mut ips = Vec::new();
     for _ in 0..ancount {
-        pos = skip_name(packet, pos)?;
-        if pos + 10 > packet.len() {
-            return Err(NetError::DnsFailed);
-        }
-        let rtype = u16::from_be_bytes([packet[pos], packet[pos + 1]]);
-        let rclass = u16::from_be_bytes([packet[pos + 2], packet[pos + 3]]);
-        let rdlen = usize::from(u16::from_be_bytes([packet[pos + 8], packet[pos + 9]]));
-        pos += 10;
-        if pos + rdlen > packet.len() {
-            return Err(NetError::DnsFailed);
-        }
-        let rdata = &packet[pos..pos + rdlen];
-        pos += rdlen;
+        let (Record { rtype, class, rdata }, next) = record(packet, pos)?;
+        pos = next;
 
-        if rclass == QCLASS_IN && rtype == expected_qtype {
+        if class == QCLASS_IN && rtype == expected_qtype {
+            let rdlen = rdata.len();
             if rtype == QTYPE_A && rdlen == 4 {
                 let ip = std::net::Ipv4Addr::new(rdata[0], rdata[1], rdata[2], rdata[3]);
                 ips.push(IpAddr::V4(ip));
@@ -310,8 +300,27 @@ fn parse_response(packet: &[u8], answers: usize, expected_qtype: u16) -> Result<
     Ok(DnsReply::Answers(ips))
 }
 
-/// Конец имени, начатого в `pos`. Указатель сжатия завершает имя, переходить по нему незачем.
-pub(crate) fn skip_name(packet: &[u8], mut pos: usize) -> Result<usize, NetError> {
+/// Запись ресурса без имени и TTL: они никому не нужны.
+pub struct Record<'a> {
+    pub rtype: u16,
+    pub class: u16,
+    pub rdata: &'a [u8],
+}
+
+/// Запись, начатая в `pos`, и позиция за ней. Любые байты на входе — ответ или отказ.
+pub fn record(packet: &[u8], pos: usize) -> Result<(Record<'_>, usize), NetError> {
+    let pos = skip_name(packet, pos)?;
+    let head = packet.get(pos..pos + 10).ok_or(NetError::DnsFailed)?;
+    let end = pos + 10 + usize::from(u16::from_be_bytes([head[8], head[9]]));
+    let rdata = packet.get(pos + 10..end).ok_or(NetError::DnsFailed)?;
+    let rtype = u16::from_be_bytes([head[0], head[1]]);
+    let class = u16::from_be_bytes([head[2], head[3]]);
+    Ok((Record { rtype, class, rdata }, end))
+}
+
+/// Конец имени, начатого в `pos`. Указатель сжатия завершает имя, переходить по нему незачем — потому и
+/// зациклиться не на чем. Конец может лежать за пакетом: проверяет вызывающий.
+pub fn skip_name(packet: &[u8], mut pos: usize) -> Result<usize, NetError> {
     loop {
         match packet.get(pos) {
             Some(0) => return Ok(pos + 1),
