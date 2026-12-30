@@ -83,9 +83,6 @@ scripts/publish-github-release.sh
 # evidence; not part of the production package. Kept local-only.
 scripts/diag/
 
-# stray binary from `go build ./...` (tools/genpresets main)
-/genpresets
-/internal/presets/decompiled/
 /build/tools/.design/
 
 # Private local backlog; never publish to the public fork
