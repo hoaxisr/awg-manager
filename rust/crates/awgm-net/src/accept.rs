@@ -11,7 +11,7 @@ use tokio::io::unix::AsyncFd;
 use tokio::net::TcpSocket;
 use tokio::sync::Notify;
 
-use super::sockopt;
+use crate::sockopt;
 
 /// Столько соединений ждёт приёма; как у `TcpListener::bind`.
 const QUEUE: u32 = 128;

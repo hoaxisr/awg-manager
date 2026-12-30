@@ -1,7 +1,7 @@
 //! Система роутера: приём соединений, внешние команды, устройства ядра, модуль amneziawg, пиры по netlink, правка nginx прошивки,
 //! замеры ЦП и памяти (своей и модулей).
 
-pub mod accept;
+pub use awgm_net::{accept, sockopt};
 pub mod clock;
 pub mod exec;
 pub use awgm_proto::flock;
@@ -15,7 +15,6 @@ pub mod nginx;
 pub mod process;
 pub mod procfs;
 pub mod sampler;
-pub mod sockopt;
 pub mod stats;
 pub mod sync;
 pub mod syslog;
