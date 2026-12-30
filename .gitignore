@@ -5,14 +5,6 @@ dist/
 /changelog-gen
 .gocache/
 *.test
-kmod/awg-proxy/out/awg-proxy-build.log
-kmod/awg-proxy/tests/__pycache__/
-kmod/awg-proxy/tests/test_cps
-kmod/awg-proxy/tests/test_tunnel
-kmod/awg-proxy/tests/ab_phase2_kernel.sh
-kmod/awg-proxy/tests/mac1_aad_cookie.py
-kmod/awg-proxy/tests/manual_tunnel.sh
-kmod/awg-proxy/tests/manual_tunnel_kernel.sh
 .cache/
 down_ref_plan.md
 coverage.txt

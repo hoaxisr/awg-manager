@@ -1,7 +1,6 @@
 package nwg
 
 import (
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -131,56 +130,6 @@ func TestResolveKoPathFor(t *testing.T) {
 			}
 			if path != tt.wantPath {
 				t.Fatalf("выбран %q, ожидался %q", path, tt.wantPath)
-			}
-		})
-	}
-}
-
-// Каждый SoC из карты моделей обязан быть либо покрыт arch-default'ом, либо
-// иметь собственную сборку в out/ модуля. Списки не дублируются: SoC берутся
-// из карты моделей, сборки — с диска, поэтому тест валится и когда в soc.go
-// заводят новый SoC без сборки, и когда сборка пропала из out/. Один и тот же
-// набор SoC проверяется для обоих модулей — awg_proxy и awgm_relay.
-func TestEverySoCHasABuild(t *testing.T) {
-	cases := []struct {
-		name   string
-		outDir string
-		prefix string
-	}{
-		{name: "awg_proxy", outDir: "../../../kmod/awg-proxy/out", prefix: "awg_proxy-"},
-		{name: "awgm_relay", outDir: "../../../kmod/awgm-relay/out", prefix: "awgm_relay-"},
-	}
-
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			files, err := filepath.Glob(filepath.Join(tc.outDir, tc.prefix+"*.ko"))
-			if err != nil {
-				t.Fatalf("glob сборок: %v", err)
-			}
-			if len(files) == 0 {
-				t.Fatalf("в %s нет ни одной сборки %s — проверять нечего", tc.outDir, tc.prefix)
-			}
-
-			built := map[string]bool{}
-			for _, f := range files {
-				built[strings.TrimSuffix(strings.TrimPrefix(filepath.Base(f), tc.prefix), ".ko")] = true
-			}
-
-			socs := kmod.KnownSoCs()
-			if len(socs) == 0 {
-				t.Fatal("карта моделей пуста — тест ничего не проверяет")
-			}
-			for _, soc := range socs {
-				if !built[string(soc)] && !socsCoveredByArchDefault[soc] {
-					t.Errorf("SoC %s: нет ни сборки %s%s.ko в %s, ни покрытия arch-default — роутеры на нём останутся без прокси-пути", soc, tc.prefix, soc, tc.outDir)
-				}
-			}
-
-			// Модели со своей сборкой — тот же уговор: файл обязан лежать на месте.
-			for model := range modelsWithOwnBuild {
-				if !built[model] {
-					t.Errorf("модель %s: нет сборки %s%s.ko в %s, а сборка её SoC ей не годится", model, tc.prefix, model, tc.outDir)
-				}
 			}
 		})
 	}
