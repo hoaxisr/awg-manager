@@ -7,6 +7,7 @@ use std::collections::BTreeSet;
 use std::fmt;
 use std::net::{IpAddr, Ipv4Addr};
 
+use awgm_proto::tunnel::WanRef;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as B64_STD;
 use curve25519_dalek::edwards::EdwardsPoint;
@@ -298,6 +299,8 @@ pub struct ProtonApplyRequest {
     pub colo: String,
     pub protocol: Protocol,
     pub awg: Option<AwgParams>,
+    /// Через что пойдёт новый туннель; смена сервера путь не трогает.
+    pub wan: WanRef,
 }
 
 // ── Криптография Ed25519/X25519 через audited curve25519-dalek ───────────

@@ -138,6 +138,7 @@ pub(crate) async fn proton_create(
                 tunnels: names,
             });
         }
+        check_wan(&snapshot, &req.wan)?;
 
         let name = if req.name.trim().is_empty() {
             "ProtonVPN".to_owned()
@@ -154,6 +155,7 @@ pub(crate) async fn proton_create(
             endpoint: &srv.endpoint,
             protocol: req.protocol,
             awg: &awg,
+            wan: &req.wan,
             exclude_colos: None,
         })?;
         let place = proton_place_from(Some(&srv), &req.colo, &srv.endpoint, st.proton_rt.now_unix());

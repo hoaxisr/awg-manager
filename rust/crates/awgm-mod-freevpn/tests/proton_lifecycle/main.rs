@@ -54,6 +54,7 @@ mod rotate;
 mod stop_and_save;
 mod interaction;
 mod wan;
+mod path;
 mod parity;
 mod places;
 mod core_write;

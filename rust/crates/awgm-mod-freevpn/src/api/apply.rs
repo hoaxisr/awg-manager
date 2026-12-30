@@ -2,6 +2,7 @@
 
 use awgm_proto::body;
 use awgm_proto::fail::Fail;
+use awgm_proto::tunnel::WanRef;
 use axum::body::Bytes;
 use axum::extract::rejection::BytesRejection;
 use axum::extract::State;
@@ -45,6 +46,9 @@ struct ApplyApiRequest {
     dns: Vec<String>,
     #[serde(default)]
     provider: ProviderKind,
+    /// Через что пойдёт новый туннель ProtonVPN; нет — выбирает ядро.
+    #[serde(default)]
+    wan: Option<WanRef>,
 }
 
 fn default_mode() -> TargetMode {
@@ -75,6 +79,12 @@ pub(super) async fn apply_post(
             FreeVpnError::InvalidInput("action должен быть create или swap".to_owned()).into(),
         );
     }
+    if body.wan.is_some() && !(body.provider == ProviderKind::Proton && action == "create") {
+        return Err(FreeVpnError::InvalidInput(
+            "wan задаётся только при создании туннеля ProtonVPN".to_owned(),
+        )
+        .into());
+    }
     warp::valid_endpoint(body.endpoint.trim())?;
     let protocol = if action == "create" || !body.protocol.trim().is_empty() {
         validate_apply_protocol(body.mode, &body.protocol)?
@@ -97,6 +107,7 @@ pub(super) async fn apply_post(
             colo: body.colo,
             protocol,
             awg: body.awg,
+            wan: body.wan.unwrap_or(WanRef::Auto),
         };
         let is_create = action == "create";
         let result = spawn_proton_op(st, move |st| async move {
