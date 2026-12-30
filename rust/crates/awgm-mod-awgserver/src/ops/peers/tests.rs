@@ -146,7 +146,9 @@ async fn peers_b18_partial_commands_carry_the_name() {
     assert_eq!(record(&h)[0], want);
     // Тот же набор — ни команд, ни записи, ни события.
     let (mtime, events) = (awgm_devkit::rig::mtime(&h.rig.data()), h.rig.events().len());
+    take_lines();
     assert_eq!(h.rig.call("PUT", ONE, r#"{"name":"Ноут","address":"10.8.0.9"}"#).await.0, 204);
+    assert!(take_lines().iter().all(|l| !l.contains("изменён")));
     assert_eq!((awgm_devkit::rig::mtime(&h.rig.data()), h.rig.events().len(), h.writes().len()), (mtime, events, 2));
     assert_eq!(h.rig.call("PUT", "/api/m/awgserver/servers/s-0a1b2c3d/peers/p-9", r#"{"name":"a"}"#).await.0, 404);
     assert_eq!(m.stop().await, exit::OK);
