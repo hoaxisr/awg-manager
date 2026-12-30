@@ -12,9 +12,11 @@ pub const CHAIN: &str = "AWGM_SHOES_DNS";
 /// The port the module listens on at each LAN address.
 pub type Ports = BTreeMap<Ipv4Addr, u16>;
 
-/// The LAN addresses of the router: the IPv4 addresses of its bridges.
+/// The LAN addresses of the router: the IPv4 addresses of its bridges. A bridge
+/// without one can have `0.0.0.0`, which would be every address, that of WAN too.
 pub fn addresses(ifaces: &[IfaceOut]) -> BTreeSet<Ipv4Addr> {
-    ifaces.iter().filter(|i| i.r#type == "Bridge").filter_map(|i| i.address.parse().ok()).collect()
+    let bridges = ifaces.iter().filter(|i| i.r#type == "Bridge");
+    bridges.filter_map(|i| i.address.parse().ok()).filter(|a: &Ipv4Addr| !a.is_unspecified()).collect()
 }
 
 /// The two lines of each address. The address stays the router's own, only the

@@ -8,7 +8,7 @@ edition.workspace = true
 [dependencies]
 libc = "0.2"
 thiserror = "2"
-tokio = { version = "1", default-features = false, features = ["net", "time", "io-util", "macros"] }
+tokio = { version = "1", default-features = false, features = ["net", "time", "io-util", "macros", "sync"] }
 
 [features]
 # DNS-ответы и `FakeWg` для тестов других крейтов: `cfg(test)` чужого крейта не действует.
