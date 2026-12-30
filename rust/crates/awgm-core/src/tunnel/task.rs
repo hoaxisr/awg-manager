@@ -224,6 +224,7 @@ pub(in crate::tunnel) fn spawn(
         unseen: None,
         applied: None,
         fallen: BTreeSet::new(),
+        unbound: false,
     };
     let abort = tokio::spawn(task.run(rx)).abort_handle();
     TaskHandle { events, load, mem, abort }
@@ -270,6 +271,9 @@ struct Task {
     restarting: bool,
     /// Этот шаг маршрут уже переставлял, удачно или нет: попытка — одна на повод.
     routed: bool,
+    /// Снос записи родителя стёр привязку пира nativewg, новой ещё не было. Снимает только удачная привязка — старт,
+    /// перенацеливание, правка пути; остановка — нет: погашенного включат и в веб-морде.
+    unbound: bool,
     /// Старт ядра застал запись поднятой, а пира в устройстве не видно: его смотрит хук (`bare`), пока
     /// намерение — этой ревизии.
     unseen: Option<u64>,

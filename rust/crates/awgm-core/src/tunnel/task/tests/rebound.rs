@@ -16,6 +16,15 @@ impl Fx {
         self.iface("Wireguard7", "par [awgm:t-bbbbbb]", "running");
         self.w.ndms.ifaces().mark_dirty();
     }
+
+    /// Поднятый привязан к новой записи одной командой; дальше ни подъём родителя, ни хуки ничего не шлют.
+    async fn assert_bound_once(&self) {
+        self.on(parent_up()).await;
+        self.after_window().await;
+        self.on(Event::World).await;
+        assert_eq!((self.ups(), self.reason()), (vec![], None));
+        assert_eq!(self.batch_text().matches(VIA7).count(), 1, "{}", self.batch_text());
+    }
 }
 
 // Погашенного ребёнка включили в веб-морде, намерение и так «включён»: в своём окне и после него. Записи родителя
@@ -98,10 +107,7 @@ async fn tunnels_b18_lost_parent_already_back_rebinds_child() {
     x.f.drop_iface("Wireguard4");
     x.parent_back().await;
     x.on(Event::ParentLost(parent())).await;
-    x.on(parent_up()).await;
-    x.on(Event::World).await;
-    assert_eq!((x.ups(), x.reason()), (vec![], None));
-    assert_eq!(x.batch_text().matches(VIA7).count(), 1, "{}", x.batch_text());
+    x.assert_bound_once().await;
 }
 
 // Список при сносе не прочитан, и тут «Перезапустить»: роутер ответил — ребёнок гасится, молчит — повод остаётся.
@@ -160,4 +166,68 @@ async fn tunnels_b18_parent_up_sends_nothing_to_child_on_wan() {
     x.on(parent_up()).await;
     assert!(matches!(x.reason(), Some(Reason::Dns(_))), "{:?}", x.reason());
     assert_eq!(x.posts(), Vec::<Value>::new());
+}
+
+/// Привязку стёр снос, родитель уже новый, а роутер на привязку отвечает `bind`, на `down` — `down`.
+async fn unbound(bind: Reply, down: Option<Reply>) -> Fx {
+    let x = child().await;
+    x.f.drop_iface("Wireguard4");
+    x.parent_back().await;
+    x.f.rule("\"connect\"", bind);
+    if let Some(r) = down {
+        x.f.rule("\"up\":false", r);
+    }
+    x.on(Event::ParentLost(parent())).await;
+    x
+}
+
+// Роутер отверг привязку: ребёнок гасится, причина — отказ, сама она не повторяется. Включили в веб-морде — привязка
+// снова раньше всего; «Включить» — тоже. Мутация: неудачу не разбирать / остановка снимает «без привязки» → красный.
+#[tokio::test(start_paused = true)]
+async fn tunnels_b18_refused_binding_stops_child() {
+    for web in [true, false] {
+        let x = unbound(Reply::Status("nope"), None).await;
+        let refused = |x: &Fx| matches!(x.reason(), Some(Reason::Rejected(m)) if m.contains("nope"));
+        assert!(refused(&x), "{:?}", x.reason());
+        assert_eq!((x.ups(), x.t().enabled()), (vec![false], true));
+        x.hooks(x.conf_hook("disabled"), true).await;
+        x.after_window().await;
+        x.f.clear();
+        x.on(Event::World).await;
+        x.on(parent_up()).await;
+        assert_eq!((x.posts(), refused(&x)), (vec![], true));
+        if web {
+            x.hooks(x.conf_hook("running"), true).await;
+            assert_eq!((x.ups(), refused(&x)), (vec![false], true));
+            x.hooks(x.conf_hook("disabled"), true).await;
+        }
+        x.f.clear_rules();
+        x.f.clear();
+        if web { x.hooks(x.conf_hook("running"), true).await } else { x.on(Event::Enable).await }
+        assert_eq!((x.ups(), x.reason()), (if web { vec![] } else { vec![true] }, None), "{web}");
+        assert!(x.batch_text().contains(VIA7), "{web}: {}", x.batch_text());
+    }
+}
+
+// NDMS промолчал и на привязку, и на `down`; следующий хук: ответил — привязан, один раз, и дальше тихо; привязку
+// отверг — погашен. Мутация: «без привязки» забыто / привязка его не снимает → красный.
+#[tokio::test(start_paused = true)]
+async fn tunnels_b18_silent_binding_and_down_are_repeated() {
+    for back in [true, false] {
+        let x = unbound(Reply::Transport, Some(Reply::Transport)).await;
+        assert!(matches!(x.reason(), Some(Reason::Ndms(_))), "{:?}", x.reason());
+        x.f.clear_rules();
+        if !back {
+            x.f.rule("\"connect\"", Reply::Status("nope"));
+        }
+        x.after_window().await;
+        x.f.clear();
+        x.on(Event::World).await;
+        if !back {
+            assert_eq!(x.ups(), vec![false]);
+            assert!(matches!(x.reason(), Some(Reason::Rejected(_))), "{:?}", x.reason());
+            continue;
+        }
+        x.assert_bound_once().await;
+    }
 }

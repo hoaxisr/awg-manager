@@ -85,9 +85,10 @@ impl Task {
             }
             let Some(t) = self.w.store.get().tunnels.get(&self.id).cloned() else { return };
             let counted = counted(&ev);
+            let risen = Self::rises(&ev, &t);
             let flow = self.handle(ev, &t).await;
             if flow.is_continue() {
-                self.keep_parent().await;
+                self.keep_parent(risen).await;
             }
             self.route_freed(&t);
             let drained = counted && self.load.leave();
@@ -178,10 +179,11 @@ impl Task {
                 if matches!(ev, Event::Boot) && t.backend() == Backend::Kernel {
                     self.boot_fallen(t).await;
                 }
-                // NDMS промолчал — шаг по старой карте сменил бы `Ndms` причиной без повтора по хукам. Правку не пропускаем.
+                // NDMS промолчал — шаг по старой карте сменил бы `Ndms` причиной без повтора по хукам; привязка не
+                // встала — «Включить» не пробует её второй раз. Правку не пропускаем.
                 if self.asks_parent(&ev)
-                    && self.orphaned(t, false).await
-                    && (matches!(ev, Event::Boot | Event::World | Event::Hook(_)) || (self.silent() && !matches!(ev, Event::Edited(_))))
+                    && self.orphaned(t).await
+                    && (matches!(ev, Event::Boot | Event::World | Event::Hook(_)) || !(self.mem.borrow().reason == Some(Reason::ParentGone) || matches!(ev, Event::Edited(_))))
                 {
                     return ControlFlow::Continue(());
                 }

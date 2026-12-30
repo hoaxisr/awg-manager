@@ -23,9 +23,9 @@ impl Task {
 
     /// Записи родителя, через которого туннель идёт, на роутере нет — поднятый гасится, первой же командой;
     /// намерение прежнее, поднимет его `ParentUp`. Доказательство — только свежий список: не прочитан — туннель
-    /// работает, а спросит снова повтор причины. Запись есть, а привязку к прежней снос уже стёр (`lost`) —
-    /// поднятый привязывается заново. `true` — погашен или не прочитано.
-    pub(super) async fn orphaned(&mut self, t: &Tunnel, lost: bool) -> bool {
+    /// работает, а спросит снова повтор причины. Запись есть, а привязку к прежней снос уже стёр (`unbound`) —
+    /// поднятый привязывается заново; не вышло — гасится, причина — отказ. `true` — погашен или не прочитано.
+    pub(super) async fn orphaned(&mut self, t: &Tunnel) -> bool {
         let (Some((on, p)), Some(l)) = (self.led(t), t.link()) else { return false };
         let map = match self.w.ndms.ifaces().confirm_all().await {
             Ok(m) => m,
@@ -37,20 +37,20 @@ impl Task {
         };
         let up = map.get(l.ndms()).is_some_and(|i| i.conf == "running") || self.window.unconfirmed_up() == Some(true);
         let there = listed(&self.w.store.get(), &p, &map);
-        if up && there && lost {
-            self.rebind(&on, &map).await;
-        }
-        if !up || there {
+        self.unbound |= up && !there;
+        if !up || !self.unbound {
             return false;
         }
+        let why = if there { self.rebind(&on, &map).await } else { Some(Reason::ParentGone) };
+        let Some(why) = why else { return false };
         let r = native::stop_now(&self.w, &self.id, &map).await;
-        crate::log::warn(format_args!("туннель {}: запись родителя {p} снесена — останавливаю: пошёл бы мимо него", self.id));
+        crate::log::warn(format_args!("туннель {}: к записи родителя {p} не привязан ({why}) — останавливаю: пошёл бы мимо него", self.id));
         self.w.speed.halt(&self.id);
         self.stepped(r.sent, t);
         // Не `step_failed`: `down`, чей ответ пропал, причину снял бы своим хуком, а без неё `ParentUp` — не повод.
         // Отвергнутый — причина с поводами `Ndms`: туннель поднят, и `Rejected` его так и оставил бы.
         self.set_reason(Some(match r.result {
-            Ok(()) => Reason::ParentGone,
+            Ok(()) => why,
             Err(Reason::Rejected(m)) => Reason::Ndms(format!("интерфейс не остановился: {m}")),
             Err(r) => r,
         }));
@@ -60,33 +60,53 @@ impl Task {
     /// Хук о сносе записи `p`; ребёнку, который ждёт её правкой, а идёт другим путём, — ничего.
     pub(super) async fn parent_lost(&mut self, p: &TunnelId, t: &Tunnel) {
         if self.led(t).is_some_and(|(_, on)| on == *p) {
-            self.orphaned(t, true).await;
+            self.unbound = true;
+            self.orphaned(t).await;
         }
     }
 
-    /// Привязка к нынешней записи родителя, на прежнем адресе.
-    async fn rebind(&mut self, on: &Tunnel, map: &BTreeMap<String, Iface>) {
+    /// Привязка к нынешней записи родителя, на прежнем адресе. `Some` — не встала, и почему.
+    async fn rebind(&mut self, on: &Tunnel, map: &BTreeMap<String, Iface>) -> Option<Reason> {
         let ep = match self.known_endpoint(on).await {
-            Some(ep) => Ok(ep),
-            None => peer::server(&self.w, on).await,
+            Some(ep) => ep,
+            None => match peer::server(&self.w, on).await {
+                Ok(ep) => ep,
+                Err(r) => return Some(r),
+            },
         };
-        match ep {
-            Ok(ep) => self.retarget(on, map, ep).await,
-            Err(r) => self.set_reason(Some(r)),
+        // Молчание или отказ прошлой попытки уходит с удачной; у `stale` это повод применить запись.
+        let failed = matches!(self.mem.borrow().reason, Some(Reason::Ndms(_) | Reason::Rejected(_)));
+        if failed && !on.stale() {
+            self.set_reason(Some(Reason::ParentGone));
         }
+        self.retarget(on, map, ep).await;
+        self.unbound.then(|| self.mem.borrow().reason.clone().unwrap_or(Reason::ParentGone))
     }
 
-    /// После каждого события: туннель показан «родителя нет», а поднят и идёт через него — что бы ни поставило
-    /// причину и кто бы его ни включил, решает `orphaned`. Идёт другим путём, пока ждёт правка к родителю, — работает.
-    pub(super) async fn keep_parent(&mut self) {
-        if self.mem.borrow().reason != Some(Reason::ParentGone) {
+    /// `ev` — хук «поднят» своего интерфейса.
+    pub(super) fn rises(ev: &Event, t: &Tunnel) -> bool {
+        matches!(ev, Event::Hook(h) if h.layer == "conf" && h.level == "running" && t.link().is_some_and(|l| l.ndms() == h.id))
+    }
+
+    /// После каждого события: туннель показан «родителя нет» или без привязки, а поднят и идёт через него — что бы ни
+    /// поставило причину и кто бы его ни включил, решает `orphaned`. Идёт другим путём, пока ждёт правка к родителю, —
+    /// работает. NDMS промолчал — попытка уже была, следующая по его поводу или когда туннель включат (`risen`).
+    pub(super) async fn keep_parent(&mut self, risen: bool) {
+        let gone = self.mem.borrow().reason == Some(Reason::ParentGone);
+        let erased = self.unbound && (risen || !self.silent());
+        if !gone && !erased {
             return;
         }
         let Some(t) = self.w.store.get().tunnels.get(&self.id).cloned() else { return };
-        if self.led(&t).is_some_and(|(on, _)| on.wan() == t.wan()) && self.raised(&t).await == Some(true) {
-            // Окажется, что родитель есть, — отказ ждущей правки за ним вернулся бы причиной, и так на каждое событие.
-            self.refusal.take_if(|r| *r == Reason::ParentGone);
-            self.orphaned(&t, true).await;
+        let Some((on, _)) = self.led(&t) else { return };
+        let gone = gone && on.wan() == t.wan();
+        if (gone || erased) && self.raised(&t).await == Some(true) {
+            if gone {
+                self.unbound = true;
+                // Окажется, что родитель есть, — отказ ждущей правки за ним вернулся бы причиной, и так на каждое событие.
+                self.refusal.take_if(|r| *r == Reason::ParentGone);
+            }
+            self.orphaned(&t).await;
         }
     }
 

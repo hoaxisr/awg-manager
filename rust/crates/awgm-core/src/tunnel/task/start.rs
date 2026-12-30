@@ -84,6 +84,7 @@ impl Task {
                 // Причина снимается мимо `set_reason` — и отметка о ней здесь.
                 self.before_repair = None;
                 self.restarting = false;
+                self.unbound = false;
                 self.change_mem(|m| {
                     let before = m.clone();
                     m.reason = None;
