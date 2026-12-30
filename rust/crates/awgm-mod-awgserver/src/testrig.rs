@@ -67,7 +67,7 @@ pub struct Stand {
     pub conf: BTreeMap<String, Value>,
     /// Набор доступа, который держит ядро, по интерфейсу.
     pub acl: BTreeMap<String, Value>,
-    /// Выход из `ip static`, которого на роутере больше нет.
+    /// Выход из `ip static`, который исчез, пока о нём шла команда: снятие роутер отвергает.
     pub gone: Option<&'static str>,
     /// Список, известный ядру: роутер молчит и свежего не отдаёт.
     pub stale: Option<Vec<IfaceOut>>,
@@ -164,8 +164,19 @@ impl Keenetic {
         self
     }
 
-    /// Файл данных; `Null` — файла нет.
+    /// Файл данных без отметок ([`Keenetic::mark`]); `Null` — файла нет.
     pub fn file(&self) -> Value {
+        let mut all = self.whole_file();
+        all.as_object_mut().map(|all| all.remove("mismatched"));
+        all
+    }
+
+    /// Отметка первого сервера в файле; `Null` — её нет.
+    pub fn mark(&self) -> Value {
+        self.whole_file()["mismatched"]["s-0a1b2c3d"].clone()
+    }
+
+    fn whole_file(&self) -> Value {
         std::fs::read(self.rig.data()).map_or(Value::Null, |b| serde_json::from_slice(&b).unwrap())
     }
 
@@ -242,10 +253,32 @@ impl Stand {
                 if let Some(refusal) = self.unwritable(&r.body) {
                     return refusal;
                 }
-                r.body["cmds"].as_array().unwrap().iter().for_each(|cmd| self.apply(cmd));
-                (200, json!({"replies": []}))
+                let replies: Vec<_> = r.body["cmds"].as_array().unwrap().iter().map(|cmd| self.reply(cmd)).collect();
+                (200, json!({"replies": replies}))
             }
         }
+    }
+
+    /// Терпимый отказ приходит ответом на свою команду.
+    fn reply(&mut self, cmd: &Value) -> Value {
+        match self.refusal(cmd) {
+            Some(text) => json!({"status": [{"status": "error", "message": text}]}),
+            None => {
+                self.apply(cmd);
+                json!({})
+            }
+        }
+    }
+
+    /// Снятие того, чего нет: выход исчез, маршрута нет.
+    fn refusal(&self, cmd: &Value) -> Option<String> {
+        if let Some(gone) = self.gone.filter(|gone| cmd.pointer("/ip/static/0/to-interface").is_some_and(|to| to == gone)) {
+            return Some(format!("Unknown interface \"{gone}\""));
+        }
+        let route = cmd.pointer("/ip/route").filter(|r| r["no"] == true)?;
+        let same = |r: &Value| ["network", "mask", "interface"].iter().all(|f| r[f] == route[f]);
+        let absent = !self.rci["ip/route"].as_array()?.iter().any(same);
+        absent.then(|| "No such route".to_owned())
     }
 
     fn apply(&mut self, cmd: &Value) {
@@ -340,17 +373,15 @@ impl Stand {
         }
     }
 
-    /// Отказы ядра и прошивки на саму запись: пустой набор, исчезнувший выход без `tolerate`.
+    /// Отказы ядра и прошивки на саму запись: пустой набор, нетерпимое снятие отсутствующего.
     fn unwritable(&self, body: &Value) -> Option<(u16, Value)> {
         let cmds = body["cmds"].as_array().unwrap();
         if cmds.is_empty() {
             return Some((400, json!({"code": "invalid_body", "message": "cmds: пусто"})));
         }
-        let gone = self.gone?;
-        let text = format!("unknown interface \"{gone}\"");
-        let tolerated = body["tolerate"].as_array().into_iter().flatten().any(|t| text.contains(t.as_str().unwrap()));
-        let named = cmds.iter().any(|c| c.pointer("/ip/static/0/to-interface").is_some_and(|to| to == gone));
-        (named && !tolerated).then(|| (502, json!({"code": "ndms_rejected", "message": text})))
+        let text = cmds.iter().filter_map(|cmd| self.refusal(cmd)).next()?;
+        let tolerated = body["tolerate"].as_array().into_iter().flatten().any(|t| text.to_lowercase().contains(&t.as_str().unwrap().to_lowercase()));
+        (!tolerated).then(|| (502, json!({"code": "ndms_rejected", "message": text})))
     }
 
     /// Номер у NDMS и у Linux разный: одно из другого не вычислить.

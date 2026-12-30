@@ -163,12 +163,12 @@ pub async fn add(st: St, id: OwnId, new: NewPeer) -> Result<String, Fail> {
     Ok(peer.id)
 }
 
-/// Снять только что добавленного; не снялся — сервер не совпадает с записью.
+/// Снять только что добавленного; не снялся — сервер не совпадает с записью, а клиента снимет «Применить заново».
 async fn undo(st: &St, id: &OwnId, own: &OwnedIface, key: &str, mut fail: Fail) -> Fail {
     let cmds = vec![forms::peer(own, peer_no(key))];
     if st.core.ndms_write(&WriteReq { cmds, tolerate: vec!["no input".into()] }).await.is_err() {
         fail.1.message += ". Снять добавленного клиента не удалось: он мог остаться на роутере";
-        st.mismatch(id).await;
+        st.mark(id, |tried| tried.peers.extend([key.to_owned()])).await;
     }
     fail
 }

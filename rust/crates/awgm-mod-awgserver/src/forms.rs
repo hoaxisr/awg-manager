@@ -72,9 +72,10 @@ pub fn peer(i: &OwnedIface, peer: Value) -> Value {
     own(i, iface::peer(peer))
 }
 
-/// Новый клиент (B17): ключ, PSK, имя, адрес /32, `connect` — одной командой.
+/// Новый клиент (B17): ключ, PSK, имя, адрес /32, `connect` — одной командой; выключенный выключен сразу.
 pub fn add_peer(i: &OwnedIface, p: &Peer) -> Value {
-    let mut fields = peer::peer_connect(&p.public_key, None, Some(&p.name));
+    let (key, name) = (&p.public_key, Some(p.name.as_str()));
+    let mut fields = if p.enabled { peer::peer_connect(key, None, name) } else { peer::peer_off(key, name) };
     if let Some(psk) = &p.preshared_key {
         fields["preshared-key"] = json!(psk);
     }
