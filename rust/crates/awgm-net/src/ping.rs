@@ -108,9 +108,9 @@ fn reply(b: &[u8], run: u32) -> Option<u32> {
     (p[0] == ECHO_REPLY && p[8..] == request(run, seq)[8..]).then_some(seq)
 }
 
-/// Контрольная сумма RFC 1071.
+/// Контрольная сумма RFC 1071; байтов — чётное число.
 fn checksum(b: &[u8]) -> u16 {
-    let sum: u32 = b.chunks(2).map(|w| u32::from(w[0]) << 8 | u32::from(*w.get(1).unwrap_or(&0))).sum();
+    let sum: u32 = b.chunks_exact(2).map(|w| u32::from(u16::from_be_bytes([w[0], w[1]]))).sum();
     let sum = (sum >> 16) + (sum & 0xffff);
     !((sum + (sum >> 16)) as u16)
 }
@@ -123,7 +123,7 @@ mod tests {
     const WINDOW: Duration = Duration::from_secs(10);
 
     // Ответили все — замер кончен, срока не ждут; повтор одного адреса — один замер. Мутация: ждать `window` до
-    // конца / неверная контрольная сумма (ядро такой запрос отбросит) → красный.
+    // конца → красный.
     #[tokio::test]
     async fn echo_measures_every_address() {
         let other = Ipv4Addr::new(127, 0, 0, 2);
@@ -149,6 +149,14 @@ mod tests {
     fn missing_interface_is_refused() {
         let e = open(libc::SOCK_DGRAM, Some("awgm-none0")).unwrap_err();
         assert!(matches!(e, NetError::InterfaceDown), "{e:?}");
+    }
+
+    // Пример из RFC 1071. Сумму сырого запроса ядро не поправит: с неверной сервер его отбросит. Мутация: без
+    // обращения битов → красный.
+    #[test]
+    fn checksum_matches_the_rfc() {
+        assert_eq!(checksum(&[0x00, 0x01, 0xf2, 0x03, 0xf4, 0xf5, 0xf6, 0xf7]), 0x220d);
+        assert_eq!(checksum(&request(7, 300)), 0);
     }
 
     /// Ответ, каким его отдаёт сырой сокет: с заголовком IPv4 (`words` — его длина в словах).

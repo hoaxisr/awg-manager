@@ -210,7 +210,9 @@ async fn proton_with_a_bad_key_keeps_server() {
             }
             d["proton"][field] = value;
         });
+        // Ядро отвергает и перевод на новый ключ: туннель остаётся на прежнем.
         *h.core_mode.lock().unwrap() = CoreMode::Refuses;
+        h.fake.rule("PUT", "/tunnels/", 409, json!({"code": "conflict", "message": "занят"}));
         let m = h.started().await;
         let mut events = h.hits("POST", "/events");
         goes_down(&h, SWAP_ID);

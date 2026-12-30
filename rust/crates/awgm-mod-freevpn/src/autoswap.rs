@@ -109,7 +109,7 @@ impl AutoEnd {
 pub(crate) fn wanted(d: &ModuleData, s: &SnapshotDir, t: &Tunnel, placed: bool) -> bool {
     let last = t.check.last.as_ref();
     let down = t.check.state == CheckState::Down
-        && last.is_none_or(|l| !l.ok && !(has_link(l.cause) && s.is_proton(&t.id)));
+        && last.is_none_or(|l| !(l.ok || has_link(l.cause) && s.is_proton(&t.id)));
     t.enabled
         && !d.autoswap_off.contains(&t.id.to_string())
         && limit::path_ok(s, t, placed)
