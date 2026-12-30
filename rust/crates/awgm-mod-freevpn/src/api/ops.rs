@@ -2,8 +2,8 @@
 
 use std::future::Future;
 
-use awgm_proto::error::Code;
 use awgm_proto::fail::Fail;
+use awgm_proto::whole::whole;
 
 use crate::error::FreeVpnError;
 use crate::proton_http;
@@ -21,13 +21,11 @@ where
 {
     let guard = st.op_guard();
     let fut = f(st);
-    tokio::spawn(async move {
+    whole(async move {
         let _guard = guard;
         fut.await
     })
     .await
-    .map_err(|_| Fail::common(Code::Internal, "внутренняя ошибка операции"))?
-    .map_err(Fail::from)
 }
 
 /// [`spawn_op`] для операций, после которых в `pending_retire` могут остаться регистрации: при любом
