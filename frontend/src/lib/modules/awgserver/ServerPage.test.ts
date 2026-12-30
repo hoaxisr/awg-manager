@@ -34,7 +34,7 @@ async function open(server = view({ peers: FOUR, endpoint: 'home.example.net:518
 	await vi.advanceTimersByTimeAsync(0);
 	return fake;
 }
-const line = (name: string) => screen.getByText(name, { selector: '.name-text' }).closest('tr')!;
+const line = (name: string) => screen.getByText(name, { selector: '.name-link' }).closest('tr')!;
 const text = (name: string) => line(name).textContent!.replace(/\s+/g, ' ');
 const live = (data: unknown) => {
 	for (const source of Source.open) source.send('awgserver.peers', data);

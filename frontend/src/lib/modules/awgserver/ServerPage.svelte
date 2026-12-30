@@ -70,7 +70,12 @@
 		</div>
 		<Tabs {tabs} active={tab} onchange={(next) => (tab = next)} urlParam="tab" defaultTab="clients" />
 		{#if tab === 'clients'}
-			<ClientsTab {server} busy={store.switches.busy} ontoggle={(peer, on) => void store.togglePeer(peer, on)} />
+			<ClientsTab
+				{server}
+				busy={store.switches.busy}
+				ontoggle={(peer, on) => void store.togglePeer(peer, on)}
+				onchanged={() => store.read.reload()}
+			/>
 		{/if}
 	{/if}
 </PageContainer>

@@ -1,6 +1,6 @@
 // Запросы модуля awgserver — через общий транспорт ядра: 401 обрабатывает оболочка (MODULES.md §6).
 import { apiFor } from '$lib/api/core';
-import type { PeersEvent, ServerRow, ServerView } from './types';
+import type { NewPeer, PeerPatch, PeersEvent, ServerRow, ServerView } from './types';
 
 const api = apiFor('awgserver');
 const path = (id: string) => `/servers/${encodeURIComponent(id)}`;
@@ -11,8 +11,14 @@ const query = (fresh: boolean) => (fresh ? '?fresh=true' : '');
 export const getServers = (fresh: boolean) => api.get<ServerRow[]>(`/servers${query(fresh)}`);
 export const getServer = (id: string, fresh: boolean) => api.get<ServerView>(path(id) + query(fresh));
 export const setServerOn = (id: string, on: boolean) => api.post<void>(`${path(id)}/${on ? 'start' : 'stop'}`);
-export const setPeerEnabled = (id: string, peer: string, enabled: boolean) =>
-	api.put<void>(`${path(id)}/peers/${encodeURIComponent(peer)}`, { enabled });
+const peerPath = (id: string, peer: string) => `${path(id)}/peers/${encodeURIComponent(peer)}`;
+export const addPeer = (id: string, peer: NewPeer) => api.post<{ id: string }>(`${path(id)}/peers`, peer);
+export const editPeer = (id: string, peer: string, patch: PeerPatch) => api.put<void>(peerPath(id, peer), patch);
+export const setPeerEnabled = (id: string, peer: string, enabled: boolean) => editPeer(id, peer, { enabled });
+export const deletePeer = (id: string, peer: string) => api.del<void>(peerPath(id, peer));
+/** Текст `.conf` с ключами (B20): показать, скопировать, скачать — и нигде не оставлять. */
+export const getPeerConf = (id: string, peer: string) => api.text(`${peerPath(id, peer)}/conf`);
+export const resetTraffic = (id: string, peer: string) => api.post<void>(`${peerPath(id, peer)}/traffic/reset`);
 
 /**
  * Живые данные клиентов одного сервера: подписка называет его, и модуль читает только пока она открыта
