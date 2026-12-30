@@ -1497,6 +1497,9 @@ tunnel interfaces that already exist, and never passes through the module itself
   means a rule names the query: the module asks `fake.sock`, which shares the pool of the TUN, and sends that answer.
   Any other answer is sent as it is. An address of the judging pool is never sent. Nothing is cached. A range, a
   rewrite or a resolver of the model inside the judging pools is refused.
+  The judging group asks the router over UDP, and over TCP when that answer is truncated or does not come within 3 s:
+  shoes does not retry a truncated answer over TCP unless that server is named, and passes it on as it is. When TCP
+  fails too, the truncated answer is what the client gets. A silent router is `SERVFAIL` after 5 s.
   shoes hands some queries to its resolver without looking at the rules, and the answer would be the real address. The
   module answers these `NOTIMP` itself: `ANY`, a class other than `IN`, a query with `TC`, with a non-zero RCODE (that
   of EDNS too), or with any record besides the question and `OPT`.

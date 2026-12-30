@@ -90,7 +90,7 @@ fn b14_b17_full_file() {
     only_rule_source_group: awgm-fake
 
 - dns_group: awgm-judge
-  dns_servers: ["udp://127.0.0.1:53"]
+  dns_servers: [{url: "udp://127.0.0.1:53", timeout_secs: 3}, {url: "tcp://127.0.0.1:53", timeout_secs: 2}]
   hosts:
     "lan.example": ["192.168.1.1", "fd00::1"]
     "*.lan.example": ["192.168.1.1", "fd00::1"]

@@ -25,8 +25,12 @@ fn in_judge_pools(net: &Net) -> bool {
 pub(super) const DNS_GROUP: &str = "awgm-dns";
 const JUDGE_GROUP: &str = "awgm-judge";
 
-/// The resolver of the router, which answers what no rule names.
-const ROUTER: &str = "\"udp://127.0.0.1:53\"";
+/// The resolver of the router, which answers what no rule names: over UDP, and
+/// over TCP when that answer is truncated or does not come. The two timeouts
+/// have to differ: shoes pools servers with equal settings into one resolver,
+/// which asks both of them for every query. Their sum is the 5 s shoes gives a
+/// single server, within the 6 s of the proxy.
+const ROUTER: &str = r#"{url: "udp://127.0.0.1:53", timeout_secs: 3}, {url: "tcp://127.0.0.1:53", timeout_secs: 2}"#;
 
 /// Names the judging pool holds at a time: its addresses go to nobody.
 const JUDGE_ENTRIES: u64 = 256;
