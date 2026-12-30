@@ -21,10 +21,10 @@ use crate::owned::orphans;
 
 pub mod create;
 pub mod delete;
-mod discard;
+pub mod discard;
 pub mod toggle;
 
-use discard::discard;
+use discard::{discard, unanswered};
 
 const RESOURCE: &str = "awgserver.servers";
 
@@ -53,7 +53,8 @@ impl St {
         .await
     }
 
-    /// Снять сирот (B27); `false` — список роутера не прочитан.
+    /// Снять сирот (B27); `false` — роутер молчал: не прочитан список или не дошло снятие. Замок: сервер, который
+    /// сейчас создаётся, ещё без записи и выглядит сиротой.
     pub async fn sweep(&self) -> bool {
         let _turn = self.turn.lock().await;
         let list = match self.core.ndms_interfaces(true).await {
@@ -63,10 +64,11 @@ impl St {
                 return false;
             }
         };
+        let mut done = true;
         for iface in orphans(&list, &self.store.get()) {
-            discard(&self.core, &iface).await;
+            done &= !discard(&self.core, &iface).await.is_err_and(|e| unanswered(&e));
         }
-        true
+        done
     }
 
     pub fn is_mismatched(&self, server: &OwnId) -> bool {

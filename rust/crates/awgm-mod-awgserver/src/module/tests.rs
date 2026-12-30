@@ -2,9 +2,11 @@
 
 use super::*;
 use crate::fixtures::{ours, owned, second, server};
+use crate::ops::discard::unanswered;
 use crate::testrig::Keenetic;
 use awgm_devkit::rig::Rig;
 use awgm_devkit::soon;
+use awgm_proto::core::CoreError;
 use awgm_devkit::wired::{foreign_core, manifest, refuses_bad_data, wired};
 use awgm_proto::manifest::Capability;
 use serde_json::{Value, json};
@@ -94,6 +96,59 @@ async fn awgserver_b27_orphans_wait_for_the_router() {
     h.rig.fake.drop_events();
     soon(gone.recv()).await.unwrap();
     assert_eq!(soon(told.recv()).await.unwrap().body["reason"], "connected");
+    assert_eq!(m.stop().await, awgm_proto::exit::OK);
+}
+
+// B27: снятие не дошло до молчащего роутера (список ядро отдало старый) — повтор по следующему событию; отказ
+// самого роутера не повторяется. Мутации: `sweep` отвечает только за список; повтор при 502; обрыв — отказ
+// роутера: красный.
+#[tokio::test]
+async fn awgserver_b27_an_undelivered_removal_is_repeated() {
+    for (status, repeated) in [(503, true), (504, true), (502, false)] {
+        let h = Keenetic::new("silent", vec![orphan()]).await.with(json!([server()]), first());
+        h.stand().refuse = vec![("DELETE", status), ("/ndms/write", status)];
+        let m = h.started().await;
+        h.stand().refuse.clear();
+        let mut told = h.rig.hits("POST", "/events");
+        h.rig.fake.emit(CoreEvent::IfaceChanged { id: "Wireguard2".into(), hook: awgm_proto::events::HookName::IfLayerChanged });
+        soon(told.recv()).await.unwrap();
+        h.idle().await;
+        assert_eq!(h.stand().ifaces.is_empty(), repeated, "{status}: {:?}", h.writes());
+        assert_eq!(m.stop().await, awgm_proto::exit::OK);
+    }
+    assert!(unanswered(&CoreError::Transport("обрыв".into())));
+}
+
+// B2, B27: список ядра устарел, а по свежему интерфейс чужой или его нет — ни одной команды: `ip nat` ядро по
+// владельцу не сверяет. Мутации: `not_owned` или `not_found` — «NAT стоит»: красный.
+#[tokio::test]
+async fn awgserver_b27_an_old_label_is_not_an_orphan() {
+    for now in [vec![], vec![crate::fixtures::iface("Wireguard3", "Wireguard", "VPN", "10.7.0.1", "255.255.255.0")]] {
+        let h = Keenetic::new("old", now).await.with(json!([server()]), first());
+        h.stand().stale = Some(vec![orphan()]);
+        h.wakes_after_the_list();
+        let m = h.started().await;
+        assert_eq!(h.rig.count("GET /ndms/interfaces/Wireguard3/egress"), 1);
+        assert_eq!(h.writes(), Vec::<String>::new());
+        assert_eq!(m.stop().await, awgm_proto::exit::OK);
+    }
+}
+
+// B4, B27: подключение к ядру восстановилось посреди создания — уборка ждёт его конца и новый сервер не снимает.
+// Мутация: `sweep` без замка → красный.
+#[tokio::test]
+async fn awgserver_b4_sweep_waits_for_the_creation() {
+    let h = Keenetic::new("race", vec![]).await;
+    let m = h.started().await;
+    let fake = h.rig.fake.clone();
+    h.rig.fake.on("POST", "/ndms/interfaces", move |_| fake.drop_events());
+    let mut told = h.rig.hits_where("POST", "/events", |r| r.body["reason"] == "connected");
+    let new = json!({"name": "Дача", "mode": "2.0", "address": "10.10.0.1", "prefix": 24, "port": 51821}).to_string();
+    let (status, answer) = h.rig.call("POST", api::SERVERS_PATH, &new).await;
+    assert_eq!(status, 201, "{answer}");
+    soon(told.recv()).await.unwrap();
+    h.idle().await;
+    assert_eq!(h.stand().ifaces.len(), 1, "{:?}", h.writes());
     assert_eq!(m.stop().await, awgm_proto::exit::OK);
 }
 

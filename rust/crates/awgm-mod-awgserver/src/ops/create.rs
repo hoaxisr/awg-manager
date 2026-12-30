@@ -91,7 +91,7 @@ pub async fn create(st: St, new: NewServer) -> Result<OwnId, Fail> {
     let mut ifaces = core.ndms_interfaces(true).await?;
     // Остаток прошлого создания занял бы ту же подсеть.
     for orphan in orphans(&ifaces, &data) {
-        if discard(core, &orphan).await {
+        if discard(core, &orphan).await.is_ok() {
             ifaces.retain(|i| i.id != orphan.id());
         }
     }
@@ -113,7 +113,7 @@ pub async fn create(st: St, new: NewServer) -> Result<OwnId, Fail> {
         record(&st, server, made).await
     };
     if let Err(mut e) = done.await {
-        if !discard(core, &own).await {
+        if discard(core, &own).await.is_err() {
             e.1.message += &left_behind(&own);
         }
         return Err(e);
@@ -130,7 +130,7 @@ async fn not_made(core: &Core, id: &OwnId, refusal: CoreError) -> Fail {
     let left = labeled(&core.ndms_interfaces(true).await.unwrap_or_default(), id);
     let mut fail = at("interface", refusal);
     for own in &left {
-        if !discard(core, own).await {
+        if discard(core, own).await.is_err() {
             fail.1.message += &left_behind(own);
         }
     }

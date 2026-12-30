@@ -1,6 +1,7 @@
 //! Снятие интерфейса сервера: привязки, потом он сам (B16а, B8, B27).
 
 use awgm_proto::core::{Core, CoreError};
+use awgm_proto::error::Code;
 use awgm_proto::log;
 use awgm_proto::ndms::{Egress, WriteReq};
 
@@ -18,15 +19,24 @@ pub async fn unbind(core: &Core, iface: &OwnedIface, bound: &Egress) -> Result<b
     Ok(true)
 }
 
-/// Снять сервер без записи о нём; `false` — интерфейс мог остаться. Привязки, которые не снялись, его не держат:
+/// Снять сервер без записи о нём; отказ — интерфейс мог остаться. Привязки, которые не снялись, его не держат:
 /// сервер без записи хуже строки без интерфейса. Отказы — в журнал.
-pub async fn discard(core: &Core, iface: &OwnedIface) -> bool {
+pub async fn discard(core: &Core, iface: &OwnedIface) -> Result<(), CoreError> {
     let id = iface.id();
-    let bound = core.ndms_egress(id).await.unwrap_or_else(|e| {
-        log::warn(format_args!("{id}: привязки не прочитаны, снимается только ip nat: {e}"));
-        // Номер займёт другой интерфейс и получил бы чужой NAT; повтор снятия роутер принимает.
-        Egress { nat: true, r#static: Vec::new(), policy: None }
-    });
+    let bound = match core.ndms_egress(id).await {
+        Ok(bound) => bound,
+        Err(e) if has_code(&e, Code::NotFound) => return Ok(()),
+        // Список ядра устарел: номер уже у чужого интерфейса. `ip nat` ядро по владельцу не сверяет.
+        Err(e) if has_code(&e, Code::NotOwned) => {
+            log::warn(format_args!("{id} не тронут: метки модуля на нём больше нет"));
+            return Err(e);
+        }
+        Err(e) => {
+            log::warn(format_args!("{id}: привязки не прочитаны, снимается только ip nat: {e}"));
+            // Номер займёт другой интерфейс и получил бы чужой NAT; повтор снятия роутер принимает.
+            Egress { nat: true, r#static: Vec::new(), policy: None }
+        }
+    };
     if let Err(e) = unbind(core, iface, &bound).await {
         log::warn(format_args!("{id}: привязки не сняты: {e}"));
     }
@@ -34,8 +44,17 @@ pub async fn discard(core: &Core, iface: &OwnedIface) -> bool {
         Ok(()) => log::info(format_args!("{id} снят: сервера нет в записях")),
         Err(e) => {
             log::warn(format_args!("{id} не снят: {e}"));
-            return false;
+            return Err(e);
         }
     }
-    true
+    Ok(())
+}
+
+pub fn has_code(refusal: &CoreError, code: Code) -> bool {
+    matches!(refusal, CoreError::Api { body, .. } if body.code == code.as_str())
+}
+
+/// Роутер молчал или связь оборвалась: повтор имеет смысл. Отказ самого роутера повтор не изменит.
+pub fn unanswered(refusal: &CoreError) -> bool {
+    matches!(refusal, CoreError::Transport(_) | CoreError::Api { status: 503 | 504, .. })
 }

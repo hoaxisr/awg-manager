@@ -9,7 +9,7 @@ use awgm_proto::name::OwnId;
 use awgm_proto::ndms::IfaceOut;
 
 use crate::data::Data;
-use crate::ops::discard::unbind;
+use crate::ops::discard::{has_code, unbind};
 use crate::ops::{St, at};
 use crate::owned::{OwnedIface, labeled, server_of};
 
@@ -72,8 +72,8 @@ async fn is_gone(st: &St, data: &Data, list: &[IfaceOut], id: &OwnId) -> Result<
         return Ok(());
     }
     match st.core.ndms_egress(ndms).await {
-        Err(CoreError::Api { body, .. }) if body.code == Code::NotFound.as_str() => Ok(()),
-        Err(CoreError::Api { body, .. }) if body.code == Code::NotOwned.as_str() => {
+        Err(e) if has_code(&e, Code::NotFound) => Ok(()),
+        Err(e) if has_code(&e, Code::NotOwned) => {
             log::warn(format_args!("{ndms}: метки сервера {id} нет, интерфейс не тронут — если это он, удалите его в веб-интерфейсе Keenetic"));
             Ok(())
         }

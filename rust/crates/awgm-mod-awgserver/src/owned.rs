@@ -72,7 +72,8 @@ mod tests {
         }
     }
 
-    // B27. Мутации: сирота — любой интерфейс с нашей меткой; чужой модуль — тоже сирота: красный.
+    // B27. Мутации: сирота — любой интерфейс с нашей меткой; чужой модуль — тоже сирота;
+    // запись ищется в `owned`, а не в `servers`: красный.
     #[test]
     fn owned_b27_orphans_are_ours_without_a_record() {
         let list = [
@@ -83,5 +84,9 @@ mod tests {
         ];
         let ids = orphans(&list, &data()).iter().map(|o| o.id().to_owned()).collect::<Vec<_>>();
         assert_eq!(ids, ["Wireguard3"]);
+        // Запись есть, `owned` нет: сервер есть, а его интерфейс — не сирота.
+        let mut unlinked = data();
+        unlinked.owned.clear();
+        assert_eq!(orphans(&list, &unlinked).iter().map(|o| o.id()).collect::<Vec<_>>(), ["Wireguard3"]);
     }
 }

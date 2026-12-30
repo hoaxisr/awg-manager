@@ -147,10 +147,7 @@ async fn delete_b2_an_old_list_proves_nothing() {
         let m = h.started().await;
         let before = h.file();
         if !silent {
-            let stand = h.shared();
-            h.rig.fake.on("GET", "/ndms/interfaces/Wireguard2/egress", move |_| stand.lock().unwrap().stale = None);
-            // Правило ставит хук стенда: он обязан сработать после этого.
-            h.answers();
+            h.wakes_after_the_list();
         }
         let (status, answer) = h.rig.call("DELETE", FIRST, "").await;
         assert_eq!((status, answer["details"]["step"].as_str()), (503, Some("egress")), "{answer}");

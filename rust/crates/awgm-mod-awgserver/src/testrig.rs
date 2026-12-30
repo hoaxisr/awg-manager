@@ -58,7 +58,7 @@ impl Keenetic {
 
     /// Ответы стенда. Хуки идут по очереди: хук теста, который меняет стенд, ставится раньше — потом ответы
     /// подключаются ещё раз.
-    pub fn answers(&self) {
+    fn answers(&self) {
         for method in ["GET", "POST", "DELETE"] {
             let (stand, fake) = (self.stand.clone(), self.rig.fake.clone());
             self.rig.fake.on(method, "/ndms/", move |r| {
@@ -75,6 +75,13 @@ impl Keenetic {
         within("уборка сирот", sweep.recv()).await.unwrap();
         self.idle().await;
         m
+    }
+
+    /// Роутер оживает сразу после устаревшего списка: привязки ядро отдаёт уже по свежему.
+    pub fn wakes_after_the_list(&self) {
+        let stand = self.stand.clone();
+        self.rig.fake.on("GET", "/ndms/interfaces/", move |_| stand.lock().unwrap().stale = None);
+        self.answers();
     }
 
     /// Начатые операции кончились: удаление несуществующего сервера ждёт ту же очередь.
