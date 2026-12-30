@@ -26,10 +26,12 @@ pub fn file(pid: u32, ports: &Ports) -> String {
 /// bring a rule back that leads nowhere. Neither argument is from outside.
 ///
 /// The firmware calls it for a table that was not reset too, several times in a
-/// row: while the chain is entered first, it is left alone, for an empty one
-/// would let queries past the module. The module changes the file before the
-/// table, and the script reads it once more after the table: whichever of the
-/// two comes last leaves what the file says.
+/// row: while the chain is entered first and has all its rules, it is left alone,
+/// for an empty one would let queries past the module. `-C` compares, since `-S`
+/// shows a rule in other words than the file. The module changes the file before
+/// the table, and the script reads it once more after the table, after a removal
+/// too: whichever of the two comes last leaves what the file says. A set of lines
+/// that was refused is run once more, for the firmware may have been at the table.
 pub fn script(run_dir: &Path, comm: &str) -> String {
     let file = run_dir.join(FILE);
     format!(
@@ -44,22 +46,39 @@ wanted() {{
     read -r pid 2>/dev/null <"$F" || return
     [ "$(cat "/proc/$pid/comm" 2>/dev/null)" = '{comm}' ] && cat "$F" 2>/dev/null
 }}
+# The chain is entered first and has every rule of $lines.
+whole() {{
+    [ "$(nat -S PREROUTING | sed -n 2p)" = '{jump}' ] || return 1
+    echo "$lines" | while read -r op rule; do
+        [ "$op" != -A ] || nat -C $rule || exit 1
+    done
+}}
+# Runs $lines. A chain that is there and a rule that is not are no failure.
+put() {{
+    echo "$lines" | while read -r line; do
+        case "$line" in
+            -[ND]*) nat $line ;;
+            -*) nat $line || exit 1 ;;
+        esac
+    done
+}}
 lines=$(wanted)
 [ -n "$lines" ] || exit 0
-[ "$(nat -S PREROUTING | sed -n 2p)" = '{jump}' ] && exit 0
-while [ -n "$lines" ]; do
-    echo "$lines" | while read -r line; do
-        case "$line" in -*) nat $line ;; esac
+whole && exit 0
+while :; do
+    while [ -n "$lines" ]; do
+        put || put
+        now=$(wanted)
+        [ "$now" = "$lines" ] && exit 0
+        lines=$now
     done
-    now=$(wanted)
-    [ "$now" = "$lines" ] && exit 0
-    lines=$now
+    # The module took its rules off meanwhile, and can set them again meanwhile.
+    while nat -D PREROUTING -j {CHAIN}; do :; done
+    nat -F {CHAIN}
+    nat -X {CHAIN}
+    lines=$(wanted)
+    [ -n "$lines" ] || exit 0
 done
-# The module took its rules off meanwhile.
-while nat -D PREROUTING -j {CHAIN}; do :; done
-nat -F {CHAIN}
-nat -X {CHAIN}
-exit 0
 "#,
         file = file.display(),
         comm = comm.trim_end(),

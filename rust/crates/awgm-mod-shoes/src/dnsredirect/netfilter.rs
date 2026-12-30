@@ -16,33 +16,52 @@ use super::script::{HOOK, script};
 /// firmware holds it; a call that hangs must not hold the module.
 const PATIENCE: Duration = Duration::from_secs(5);
 
+/// For a removal that nobody tries again. The core gives `release` and `uninstall`
+/// 60 s (`MODULES.md` §4, §9).
+const LAST: Duration = Duration::from_secs(50);
+
 /// Where netfilter is on the router.
 #[derive(Debug, Clone)]
 pub struct Netfilter {
     pub iptables: PathBuf,
     /// The hooks of the firmware for a reset of netfilter.
     pub hooks: PathBuf,
+    /// For one call.
+    pub patience: Duration,
 }
 
 impl Default for Netfilter {
     fn default() -> Self {
-        Self { iptables: "/opt/sbin/iptables".into(), hooks: "/opt/etc/ndm/netfilter.d".into() }
+        Self { iptables: "/opt/sbin/iptables".into(), hooks: "/opt/etc/ndm/netfilter.d".into(), patience: PATIENCE }
     }
 }
 
 /// `iptables` did not do a line; the text names the line.
-enum Failure {
+pub enum Failure {
     /// Exit code 1: there is no such rule or chain, or there is one already.
     Refused(String),
+    /// No answer in time.
+    Silent(String),
     Other(String),
 }
 
 impl Failure {
     fn text(self) -> String {
         match self {
-            Self::Refused(text) | Self::Other(text) => text,
+            Self::Refused(text) | Self::Silent(text) | Self::Other(text) => text,
         }
     }
+}
+
+/// Once more when it fails: the firmware resets the table and the hook runs its
+/// lines whenever they like, in the middle of ours too, and the kernel can be busy.
+/// What did not answer is not waited for again.
+async fn twice(work: impl AsyncFn() -> Result<(), Failure>) -> Result<(), String> {
+    let done = match work().await {
+        Err(Failure::Refused(_) | Failure::Other(_)) => work().await,
+        done => done,
+    };
+    done.map_err(Failure::text)
 }
 
 impl Netfilter {
@@ -55,9 +74,9 @@ impl Netfilter {
         let mut command = Command::new(&self.iptables);
         command.args(["-w", "-t", "nat"]).args(line.split(' ')).stdin(Stdio::null()).kill_on_drop(true);
         let failed = |why: String| Failure::Other(format!("iptables {line}: {why}"));
-        let out = timeout(PATIENCE, command.output())
+        let out = timeout(self.patience, command.output())
             .await
-            .map_err(|_| failed(format!("no answer in {} s", PATIENCE.as_secs())))?
+            .map_err(|_| Failure::Silent(format!("iptables {line}: no answer in {} s", self.patience.as_secs())))?
             .map_err(|e| failed(e.to_string()))?;
         if out.status.success() {
             return Ok(String::from_utf8_lossy(&out.stdout).into_owned());
@@ -72,41 +91,41 @@ impl Netfilter {
 
     /// Runs the lines in turn. A chain to make can be there, and of a rule to
     /// delete every copy goes: the hook may have added one.
-    pub async fn apply(&self, lines: Vec<String>) -> Result<(), String> {
+    pub async fn apply(&self, lines: &[String]) -> Result<(), Failure> {
         for line in lines {
             let (makes, deletes) = (line.starts_with("-N "), line.starts_with("-D "));
             loop {
-                match self.run(&line).await {
+                match self.run(line).await {
                     Ok(_) if deletes => {}
                     Err(Failure::Refused(_)) if deletes || makes => break,
                     Ok(_) => break,
-                    Err(e) => return Err(e.text()),
+                    Err(e) => return Err(e),
                 }
             }
         }
         Ok(())
     }
 
+    /// [`super::plan::setup`], whatever is there.
+    pub async fn set_up(&self, lines: &[String]) -> Result<(), String> {
+        twice(async || self.apply(lines).await).await
+    }
+
     /// Removes the chain and every way into it, whoever left them. The table is
     /// read first, so that nothing is written when there is nothing.
     pub async fn clear(&self) -> Result<(), String> {
+        twice(async || self.apply(&removal(&self.run("-S").await?)).await).await
+    }
+
+    /// [`Self::clear`] for `release` and `uninstall`: nobody comes after them.
+    pub async fn clear_at_last(&self) -> Result<(), String> {
         if self.is_missing() {
+            log::warn("there is no iptables: DNS rules, if any were left, stay until the router starts anew");
             return Ok(());
         }
-        let mut refused = None;
-        // The hook can be in the middle of its lines: what one of them put in the
-        // way of the first removal, the second one takes too.
-        for _ in 0..2 {
-            let lines = removal(&self.run("-S").await.map_err(Failure::text)?);
-            if lines.is_empty() {
-                return Ok(());
-            }
-            match self.apply(lines).await {
-                Ok(()) => return Ok(()),
-                Err(e) => refused = Some(e),
-            }
-        }
-        Err(refused.expect("the last removal failed"))
+        let last = Self { patience: LAST, ..self.clone() };
+        let late = |_| Err(format!("iptables: not done in {} s", LAST.as_secs()));
+        timeout(LAST, last.clear()).await.unwrap_or_else(late)
     }
 
     /// Puts the hook there, unless it is as it should be.

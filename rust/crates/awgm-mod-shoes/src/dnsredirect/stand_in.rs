@@ -12,7 +12,7 @@ pub(crate) fn iptables(d: &TmpDir) {
 }
 
 pub(crate) fn netfilter(d: &TmpDir) -> Netfilter {
-    Netfilter { iptables: d.join("iptables"), hooks: d.join("netfilter.d") }
+    Netfilter { iptables: d.join("iptables"), hooks: d.join("netfilter.d"), ..Netfilter::default() }
 }
 
 /// The calls of the stand-in and its table, in a directory.

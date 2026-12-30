@@ -70,15 +70,18 @@ struct Rig {
     proxy: Proxy,
     judge: Side,
     fake: Side,
+    /// The runs that were too long in starting.
+    late: std::sync::mpsc::Receiver<u64>,
 }
 
 impl Rig {
     /// shoes is ready.
     fn new() -> Rig {
         let dir = TmpDir::new("dnsproxy");
-        let proxy = Proxy::new(Handle::current(), dir.to_path_buf());
+        let (tx, late) = std::sync::mpsc::channel();
+        let proxy = Proxy::new(Handle::current(), dir.to_path_buf(), move |run| tx.send(run).expect("the rig"));
         proxy.tell(Shoes::Ready);
-        Rig { judge: Side::open(&dir, JUDGE), fake: Side::open(&dir, FAKE), proxy, dir }
+        Rig { late, judge: Side::open(&dir, JUDGE), fake: Side::open(&dir, FAKE), proxy, dir }
     }
 
     /// From a thread outside of the runtime, as the manager is.
@@ -284,7 +287,7 @@ async fn b94_a_query_waits_for_shoes_to_be_ready_again() {
     std::fs::remove_file(rig.dir.join(JUDGE)).expect("the socket");
     asked.close().await;
     time::sleep(Duration::from_secs(1)).await;
-    rig.proxy.tell(Shoes::Starting);
+    rig.proxy.tell(Shoes::Starting(1));
     let later = rig.ask(&query);
     time::sleep(Duration::from_secs(3)).await;
     // The sockets are there before it is ready: not asked until then.
@@ -315,11 +318,13 @@ async fn b94_ready_said_again_wakes_the_waiting_too() {
     assert_eq!(soon(answer).await.expect("an answer"), good);
 }
 
+// Mutations: every query tells of the late run; one that waited for a ready shoes
+// tells: red.
 #[tokio::test(start_paused = true)]
 async fn b94_a_shoes_that_does_not_come_back_is_servfail_when_the_time_is_out() {
     let mut rig = Rig::new();
     let query = query(A);
-    for word in [Shoes::Starting, Shoes::Ready] {
+    for (word, late) in [(Shoes::Starting(7), vec![7]), (Shoes::Ready, vec![]), (Shoes::Starting(8), vec![8])] {
         // Ready, it was told, but nobody listens.
         std::fs::remove_file(rig.dir.join(JUDGE)).expect("the socket");
         rig.proxy.tell(word);
@@ -328,6 +333,7 @@ async fn b94_a_shoes_that_does_not_come_back_is_servfail_when_the_time_is_out() 
             assert_eq!(soon(answer).await.expect("an answer"), servfail(&query));
         }
         assert_took(start, Duration::from_secs(6));
+        assert_eq!(rig.late.try_iter().collect::<Vec<_>>(), late);
         let said = log::take_lines();
         assert!(said.len() == 1 && said[0].starts_with("W ") && !said[0].contains("example"), "{said:?}");
         rig.judge = Side::open(&rig.dir, JUDGE);
@@ -338,7 +344,7 @@ async fn b94_a_shoes_that_does_not_come_back_is_servfail_when_the_time_is_out() 
 async fn b94_nobody_waits_for_a_shoes_stopped_for_good() {
     let mut rig = Rig::new();
     let query = query(A);
-    rig.proxy.tell(Shoes::Starting);
+    rig.proxy.tell(Shoes::Starting(1));
     let start = Instant::now();
     let waiting = rig.ask(&query);
     tokio::task::yield_now().await;

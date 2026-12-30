@@ -104,6 +104,8 @@ pub enum Msg {
     Routes,
     Settled(u64),
     Exited(u64),
+    /// A DNS query has waited in vain for this run of shoes to be ready.
+    DnsLate(u64),
     /// Answered with whether no DNS rule may be left.
     Shutdown(oneshot::Sender<bool>),
 }
@@ -314,7 +316,7 @@ pub fn spawn(setup: Setup, tx: Sender<Msg>, rx: Receiver<Msg>) -> std::io::Resul
         .map_or(0, |d| d.as_millis() as u64);
     lock(&setup.shared).snapshot.applied = applied;
     let ntp_due = setup.store.get().owned.ntp_unfinished;
-    let dns = Dns::new(Handle::current(), setup.run_dir.clone(), setup.netfilter);
+    let dns = Dns::new(Handle::current(), setup.run_dir.clone(), setup.netfilter, tx.clone());
     let mut manager = Manager {
         core: setup.core,
         store: setup.store,
@@ -373,6 +375,7 @@ impl Manager {
             let mut reply: Answer = Box::new(|| {});
             let mut command = false;
             let mut touched = None;
+            self.retry_dns(&msg);
             match msg {
                 Msg::Converge => self.converge(),
                 Msg::Tunnel(id) => {
@@ -421,6 +424,7 @@ impl Manager {
                 }
                 Msg::Settled(run) => self.settled(run),
                 Msg::Exited(run) => self.exited(run),
+                Msg::DnsLate(run) => self.dns_late(run),
                 Msg::Shutdown(done) => {
                     self.stop_engine();
                     let _ = done.send(!self.dns.redirect.is_dirty());

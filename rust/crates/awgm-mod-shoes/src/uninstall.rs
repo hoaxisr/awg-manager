@@ -41,7 +41,7 @@ pub async fn uninstall(get: impl Fn(&str) -> Option<String>, netfilter: Netfilte
     let core = Core::from_env(&env, "shoes".parse().expect("a valid module name"));
 
     // First: without shoes these rules leave every device without DNS.
-    let rules = netfilter.clear().await.err();
+    let rules = netfilter.clear_at_last().await.err();
     let hook = netfilter.unhook().err();
     let mut left = network(&core, &data.owned, store.as_ref()).await;
     let network_done = left.is_empty();
@@ -90,7 +90,7 @@ pub async fn uninstall(get: impl Fn(&str) -> Option<String>, netfilter: Netfilte
 /// does not start it again (B96, `MODULES.md` §4). The hook finds no file of a live
 /// module and does nothing.
 pub async fn release(netfilter: Netfilter) -> u8 {
-    match netfilter.clear().await {
+    match netfilter.clear_at_last().await {
         Ok(()) => exit::OK,
         Err(e) => {
             log::error(format_args!("release: the DNS rules stay: {e}"));

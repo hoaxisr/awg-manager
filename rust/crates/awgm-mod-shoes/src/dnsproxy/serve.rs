@@ -40,8 +40,8 @@ const QUERY: usize = 4096;
 /// What the owner of shoes knows of it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Shoes {
-    /// Not ready yet: queries wait for it.
-    Starting,
+    /// This run of it is not ready yet: queries wait for it.
+    Starting(u64),
     Ready,
     /// For good: queries are answered `SERVFAIL` at once.
     Stopped,
@@ -69,12 +69,14 @@ pub struct Old {
 
 impl Proxy {
     /// Listens nowhere yet. `run_dir` has the sockets of shoes, which counts as
-    /// [`Shoes::Starting`].
-    pub fn new(rt: Handle, run_dir: PathBuf) -> Self {
+    /// [`Shoes::Starting`]. `on_late` hears once of a run that a query waited for in
+    /// vain, while it is still starting.
+    pub fn new(rt: Handle, run_dir: PathBuf, on_late: impl Fn(u64) + Send + Sync + 'static) -> Self {
         let shared = Shared {
             run_dir,
-            shoes: watch::Sender::new(Shoes::Starting),
+            shoes: watch::Sender::new(Shoes::Starting(0)),
             late: AtomicBool::new(false),
+            on_late: Box::new(on_late),
             queries: Limit::new(QUERIES, QUERIES_OF_ONE, "queries"),
             clients: Limit::new(CLIENTS, CLIENTS_OF_ONE, "TCP clients"),
             freed: Notify::new(),
@@ -140,6 +142,7 @@ struct Shared {
     shoes: watch::Sender<Shoes>,
     /// It was said that shoes is late, and nothing was heard of it since.
     late: AtomicBool,
+    on_late: Box<dyn Fn(u64) + Send + Sync>,
     queries: Limit,
     clients: Limit,
     /// A TCP client is gone, and its descriptor with it.
@@ -155,6 +158,10 @@ impl Shared {
         let answer = timeout(ANSWER, self.ask_ready(query)).await;
         if answer.is_err() && !self.late.swap(true, Ordering::Relaxed) {
             log::warn(format_args!("DNS: shoes did not answer in {} s", ANSWER.as_secs()));
+            let word = *self.shoes.borrow();
+            if let Shoes::Starting(run) = word {
+                (self.on_late)(run);
+            }
         }
         answer.ok().flatten().or_else(|| refusal(query, SERVFAIL))
     }
@@ -169,7 +176,7 @@ impl Shared {
             let word = *words.borrow_and_update();
             match word {
                 Shoes::Stopped => return None,
-                Shoes::Starting => {}
+                Shoes::Starting(_) => {}
                 Shoes::Ready => match ask(&self.run_dir, query).await {
                     Ok(answer) => return answer,
                     Err(Lost::Absent) => {}

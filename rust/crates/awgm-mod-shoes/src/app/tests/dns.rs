@@ -109,6 +109,41 @@ async fn crash(h: &mut H) {
     h.changed().await;
 }
 
+/// A crash after which the next shoes does not answer yet.
+async fn crash_and_wait(h: &mut H) {
+    std::fs::write(h.path("slow"), "").expect("written");
+    crash(h).await;
+    h.slowed().await;
+    h.events(1).await;
+}
+
+/// The shoes that did not answer does, and only then are the rules set.
+async fn rules_with_ready(h: &mut H) {
+    std::fs::remove_file(h.path("slow")).expect("removed");
+    h.serving().await;
+    // The stand-in would have said `deaf`.
+    assert_eq!(h.calls(), set(h, A));
+    assert_eq!(redirect(h).await, on(&[A]));
+}
+
+/// Waits until nobody listens there.
+async fn closed(port: u16) {
+    within("a closed socket", async {
+        while UdpSocket::bind((A, port)).is_err() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+}
+
+/// A client whose query the module has.
+async fn asked(h: &H) -> tokio::net::UdpSocket {
+    let client = tokio::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.expect("a socket");
+    client.send_to(&query(1), (A, port(h, A))).await.expect("sent");
+    h.events(1).await;
+    client
+}
+
 // B92, B96: no rule before shoes is ready; then the sockets listen before the first
 // rule leads to them, and the file and the hook are there. Mutations: the rules set
 // at the start of shoes; the rules before `listen`: red.
@@ -121,11 +156,7 @@ async fn b92_the_rules_come_when_shoes_is_ready() {
     h.events(1).await;
     assert_eq!(h.calls(), ["-S"]);
     assert_eq!(redirect(&h).await, off("not_running"));
-    std::fs::remove_file(h.path("slow")).expect("removed");
-    h.serving().await;
-    // The stand-in would have said `deaf`.
-    assert_eq!(h.calls(), set(&h, A));
-    assert_eq!(redirect(&h).await, on(&[A]));
+    rules_with_ready(&mut h).await;
     let file = std::fs::read_to_string(h.path("run/dns-redirect")).expect("a file");
     assert_eq!(file, format!("{}\n{}\n", std::process::id(), set(&h, A).join("\n")));
     assert!(std::fs::read_to_string(hook(&h)).expect("a hook").contains(h.path("run/dns-redirect").to_str().expect("text")));
@@ -138,16 +169,9 @@ async fn b92_the_rules_come_when_shoes_is_ready() {
 #[tokio::test]
 async fn b94_a_restart_keeps_the_rules_and_the_queries() {
     let (mut h, m) = led().await;
-    std::fs::write(h.path("slow"), "").expect("written");
-    crash(&mut h).await;
-    h.slowed().await;
-    h.events(1).await;
+    crash_and_wait(&mut h).await;
     let judge = tokio::net::UnixListener::bind(h.path("run/judge.sock")).expect("a socket");
-    let client = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).expect("a socket");
-    client.set_nonblocking(true).expect("set");
-    let client = tokio::net::UdpSocket::from_std(client).expect("a socket");
-    client.send_to(&query(1), (A, port(&h, A))).await.expect("sent");
-    h.events(1).await;
+    let client = asked(&h).await;
     assert!(tokio::time::timeout(Duration::ZERO, judge.accept()).await.is_err(), "asked too early");
 
     std::fs::remove_file(h.path("slow")).expect("removed");
@@ -220,12 +244,7 @@ async fn b94_the_rules_go_before_shoes() {
     assert_eq!(h.calls(), taken_off);
     assert!(!hook(&h).exists());
     assert_eq!(redirect(&h).await, off("off"));
-    within("a closed socket", async {
-        while UdpSocket::bind((A, port)).is_err() {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await;
+    closed(port).await;
     assert_eq!(m.stop().await, exit::OK);
 }
 
@@ -373,7 +392,8 @@ async fn b98_a_refused_rule_is_said_and_not_repeated() {
 }
 
 // B44, B94: rules that cannot be taken off keep shoes, for they lead to it; the
-// disable is repeated. Mutation: shoes stopped all the same: red.
+// disable is repeated. Mutations: shoes stopped all the same; an enable that does
+// not look at the addresses: red.
 #[tokio::test]
 async fn b94_a_disable_that_leaves_rules_leaves_shoes() {
     let (h, m) = led().await;
@@ -383,12 +403,64 @@ async fn b94_a_disable_that_leaves_rules_leaves_shoes() {
     assert!(alive(&h.starts()[0]));
     assert_eq!(h.count("DELETE /exclusive"), 0);
     assert_eq!(redirect(&h).await["reason"], "failed");
+    // Every event is a reason to go on with it, and none starts what was disabled.
+    // Not that of an interface, which would be a reason to look at the addresses.
     h.calls();
-    changed(&h).await;
-    assert_eq!(h.calls(), Vec::<String>::new());
+    h.events(1).await;
+    assert_eq!(h.calls()[0], "-S");
     h.refuse("");
+    h.events(1).await;
+    assert_eq!(h.table(), Vec::<String>::new());
+    assert_eq!(redirect(&h).await, off("off"));
+    // The user thinks better of it: shoes is the same one, and its rules are back.
+    assert_eq!(h.post("enable", json!({})).await.0, 204);
+    assert_eq!(redirect(&h).await, on(&[A]));
+    assert_eq!(h.starts().len(), 1);
     assert_eq!(h.post("disable", json!({})).await.0, 204);
     assert_eq!((h.table(), alive(&h.starts()[0])), (Vec::new(), false));
+    assert_eq!(m.stop().await, exit::OK);
+}
+
+// B94, B98: rules that stay when shoes is stopped for good are said to stay, and the
+// next event takes them off. Mutations: not tried again; the sockets left open: red.
+#[tokio::test]
+async fn b94_a_removal_that_failed_is_tried_at_the_next_event() {
+    let (mut h, m) = led().await;
+    let port = port(&h, A);
+    std::fs::write(h.path("fail"), "").expect("written");
+    h.refuse("-X");
+    crash(&mut h).await;
+    let state = h.state_where(|s| s["dnsRedirect"]["reason"] == "failed").await;
+    let said = state["dnsRedirect"]["message"].as_str().expect("a text");
+    assert!(said.starts_with("the DNS rules stay on the router: iptables -X "), "{said}");
+    assert!(UdpSocket::bind((A, port)).is_err(), "rules lead there");
+    h.refuse("");
+    h.events(1).await;
+    assert_eq!(h.table(), Vec::<String>::new());
+    assert_eq!(redirect(&h).await, off("not_running"));
+    closed(port).await;
+    assert_eq!(m.stop().await, exit::OK);
+}
+
+// B94: a shoes that takes longer to start than a query waits: the router answers
+// until it is ready. Mutations: nobody hears of it; the rules stay: red.
+#[tokio::test]
+async fn b94_the_router_answers_while_shoes_is_slow() {
+    let (mut h, m) = led().await;
+    crash_and_wait(&mut h).await;
+    let _client = asked(&h).await;
+    assert_eq!(redirect(&h).await, on(&[A]));
+    // The time of the query, without waiting for it.
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(6)).await;
+    tokio::time::resume();
+    h.state_where(|s| s["dnsRedirect"]["reason"] == "slow_start").await;
+    assert_eq!(redirect(&h).await, off("slow_start"));
+    assert_eq!(h.calls(), REMOVED);
+    // An event does not bring them back, its end does.
+    changed(&h).await;
+    assert_eq!(h.calls(), Vec::<String>::new());
+    rules_with_ready(&mut h).await;
     assert_eq!(m.stop().await, exit::OK);
 }
 
@@ -428,4 +500,10 @@ async fn b57_uninstall_takes_the_dns_rules_and_the_hook() {
     assert!(!hook(&h).exists());
     assert_eq!(uninstall(&h).await, exit::OK);
     assert_eq!(h.calls(), ["-S"]);
+    // Whether there are rules cannot be known, and that is no reason to stay.
+    std::fs::remove_file(h.path("iptables")).expect("removed");
+    awgm_proto::log::take_lines();
+    assert_eq!(uninstall(&h).await, exit::OK);
+    let said = awgm_proto::log::take_lines();
+    assert!(said.iter().any(|l| l.starts_with("W there is no iptables: ")), "{said:?}");
 }

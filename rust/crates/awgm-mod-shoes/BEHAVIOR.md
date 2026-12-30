@@ -1490,9 +1490,10 @@ tunnel interfaces that already exist, and never passes through the module itself
 - **B92 - The router's DNS address is answered by the module.** Source: R106, fircd `src/netfilter/port_remap.c`.
   While the rules stand, a query to port 53 of a LAN address of the router, UDP or TCP, from any interface, has its port
   rewritten to one the module listens on at that same address. LAN addresses are the IPv4 addresses of the `Bridge`
-  interfaces in `GET /ndms/interfaces`. The rules live in the chain `AWGM_SHOES_DNS` of `nat`, entered from the first
-  line of `PREROUTING`. A client needs no DNS setting. Not covered: a device that asks another resolver, DNS over TLS
-  or HTTPS, queries over IPv6, the router's own queries. A bridge whose address is `0.0.0.0` has none.
+  interfaces in `GET /ndms/interfaces` without `ip global` (`global`), which is a way to the internet. The rules live
+  in the chain `AWGM_SHOES_DNS` of `nat`, entered from the first line of `PREROUTING`. A client needs no DNS setting.
+  Not covered: a device that asks another resolver, DNS over TLS or HTTPS, queries over IPv6, the router's own
+  queries. A bridge whose address is `0.0.0.0` has none.
 
 - **B93 - shoes judges every name, the router answers what no rule names.** Source: R106. The module passes the query
   to shoes on `judge.sock`: a group whose resolver is the router at `127.0.0.1:53`, with the rewrites of the model and a
@@ -1512,28 +1513,35 @@ tunnel interfaces that already exist, and never passes through the module itself
 - **B94 - The rules outlive a restart of shoes.** Source: R106, B12. They are set when shoes is ready for the first
   time (B58) with Fake DNS on, and stay through a crash and its restart (B12), a reload and a stop-and-start of B10.
   While shoes does not answer, a query waits for it to be ready, no longer than 6 s, then is answered `SERVFAIL`; no
-  real address is given meanwhile. Once shoes is stopped for good nobody waits. The rules are removed when shoes is
-  stopped for good or on request, on disable, when Fake DNS goes off, when the module ends, and by the uninstall hook:
-  then the router answers. A start of the module removes what an earlier run left, before anything else. They go before
-  shoes is told to leave, and the state says that it is stopped after that. An interface of the module that is made
-  again is a restart as well. Rules that cannot be taken off lead to sockets that stay open; when the module ends with
-  such rules its exit code is 1, for the core to call `bin release` (B96).
+  real address is given meanwhile. The first query that waited in vain for a shoes that is still starting ends that:
+  the rules go, the router answers, and they are set again when this shoes, or one started after it, is ready. It is
+  looked at once for each start; no query, no change. A shoes that hangs after it was ready keeps its rules: all the
+  traffic to its TUN stands still then as well. Once shoes is stopped for good nobody waits. The rules are removed
+  when shoes is stopped for good or on request, on disable, when Fake DNS goes off, when the module ends, and by the
+  uninstall hook: then the router answers. A start of the module removes what an earlier run left, before anything
+  else. They go before shoes is told to leave, and the state says that it is stopped after that. An interface of the
+  module that is made again is a restart as well. Rules that cannot be taken off lead to sockets that stay open, the
+  state says that they stay (B98), and every event of the core or of shoes tries again until they are gone; when the
+  module ends with such rules its exit code is 1, for the core to call `bin release` (B96).
 
 - **B95 - Addresses follow the router.** Source: R106. On every `iface.changed`, whatever the interface (B91 is about
   exits), the list is read again: new sockets and lines first, then the old ones go. A read that fails keeps what stands
   and is a warning; the next convergence (B45) reads again. When the lines do not fit what is in the table, because the
-  firmware has just reset it, the whole chain is set anew.
+  firmware has just reset it, the whole chain is set anew, and once more when that is refused: the reset can come in the
+  middle of it, or the kernel be busy. The same of a removal. An `iptables` without an answer in 5 s is not run again.
 
 - **B96 - The firmware's reset is answered by a script.** Source: R106.
   `/opt/etc/ndm/netfilter.d/50-awgm-shoes-dns.sh` knows no rule: it applies the lines of `dns-redirect` in the run
   directory when the file exists and the process named in it is alive and is the module. It is put there
   with the first rules of a process, unless it is as it should be, looked at again with every read of the addresses (B95),
   and removed on disable and by the uninstall hook. The
-  firmware calls it without a reset too: while the chain is entered from the first line of `PREROUTING` it is left
-  alone, for an empty one would let queries past the module. The module changes the file before the table, and the hook
-  reads it again after its lines: whoever comes last leaves what the file says. When the module ends and is not
-  restarted, the core calls `bin release`, which removes the chain; with nothing to remove it writes nothing and exits
-  with 0.
+  firmware calls it without a reset too: while the chain is entered from the first line of `PREROUTING` and has all
+  its rules it is left alone, for an empty one would let queries past the module. Lines that were refused are run once
+  more. The module changes the file before the table, and the hook reads it again after its lines, and after a
+  removal: whoever comes last leaves what the file says. When the module ends and is not restarted, the core calls
+  `bin release`, which removes the chain; with nothing to remove it writes nothing and exits with 0. `iptables` has 50
+  s there and in the uninstall hook, of the 60 s of the core. Without `iptables` both say in the log that rules may
+  stay, and that is no failure.
 
 - **B97 - Limits.** Source: R106. 64 queries at work and 32 TCP clients; at the limit the module stops reading and the
   kernel queues or drops. A UDP answer larger than the client's EDNS size (512 without it, 1232 at most) is sent
@@ -1547,9 +1555,12 @@ tunnel interfaces that already exist, and never passes through the module itself
 
 - **B98 - What the state says and what is not there.** Source: R106. `dnsRedirect`:
   `{"active": bool, "addresses": [..], "reason"?, "message"?}`, `reason` one of `off`, `no_fake_dns`, `not_running`, `no_iptables`,
-  `no_addresses`, `failed`; `ipv6: false`. `iptables` missing: enable is refused with `shoes.no_iptables`. A rule the
+  `no_addresses`, `slow_start`, `failed`; `ipv6: false`. `off` is also said after a disable that did not complete, once
+  the rules are gone. `slow_start`: shoes takes longer than 6 s to start, and the router answers until it is ready (B94). `iptables` missing: enable is refused with `shoes.no_iptables`;
+  rules that this process has set before are not taken for removed. A rule the
   kernel refuses: shoes keeps running, all the rules are taken off, `reason` is `failed` and `message` has the line of
-  `iptables`; nothing is retried by itself, the next change of an interface or start of shoes sets them again. A
+  `iptables`; nothing is retried by itself, the next change of an interface or start of shoes sets them again. When
+  the removal is refused, `message` says that the rules stay on the router. A
   device behind an access policy with a DNS profile loses that profile while the rules stand; the page says so, in the
   words of the FIRC page.
 

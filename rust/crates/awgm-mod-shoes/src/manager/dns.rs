@@ -18,8 +18,9 @@ pub(super) struct Dns {
 }
 
 impl Dns {
-    pub(super) fn new(rt: Handle, run_dir: PathBuf, netfilter: Netfilter) -> Dns {
-        Dns { redirect: Redirect::new(rt, run_dir, netfilter), held: false, due: false, unread: false }
+    pub(super) fn new(rt: Handle, run_dir: PathBuf, netfilter: Netfilter, tx: Sender<Msg>) -> Dns {
+        let on_late = move |run| drop(tx.send(Msg::DnsLate(run)));
+        Dns { redirect: Redirect::new(rt, run_dir, netfilter, on_late), held: false, due: false, unread: false }
     }
 
     pub(super) fn look_again(&mut self) {
@@ -42,13 +43,24 @@ impl Manager {
         self.rt.clone().block_on(self.dns.redirect.clear())
     }
 
+    /// Rules that were to go and were refused are tried again at every message, but
+    /// for those that do it themselves (B94).
+    pub(super) fn retry_dns(&mut self, msg: &Msg) {
+        if !matches!(msg, Msg::Disable(_) | Msg::Shutdown(_)) {
+            self.rt.clone().block_on(self.dns.redirect.retry());
+        }
+    }
+
+    pub(super) fn dns_late(&mut self, run: u64) {
+        self.rt.clone().block_on(self.dns.redirect.late(run));
+    }
+
     /// What shoes is after a message: not running or without Fake DNS there are
     /// no rules, on its way the queries wait and the rules stay, ready the rules
     /// follow the addresses.
     pub(super) fn follow_dns(&mut self) {
         let fake = self.serves_fake_dns();
         if !fake {
-            // Once: what the kernel refuses is not tried again by itself.
             if self.dns.redirect.told() != Shoes::Stopped {
                 let _ = self.clear_dns();
                 self.dns.redirect.tell(Shoes::Stopped);
@@ -56,7 +68,8 @@ impl Manager {
             return;
         }
         if self.starting {
-            self.dns.redirect.tell(Shoes::Starting);
+            let run = self.supervisor.as_ref().and_then(Supervisor::run).unwrap_or_default();
+            self.dns.redirect.tell(Shoes::Starting(run));
             return;
         }
         self.dns.due |= self.dns.redirect.tell(Shoes::Ready);
@@ -93,7 +106,8 @@ impl Manager {
         let (reason, message) = match self.dns.redirect.trouble() {
             Some(Trouble::Failed(why)) => (Some("failed"), Some(why.clone())),
             _ if !addresses.is_empty() => (None, None),
-            _ if !self.dns.held => (Some("off"), None),
+            _ if !self.dns.held || self.disable_incomplete => (Some("off"), None),
+            Some(Trouble::SlowStart) => (Some("slow_start"), None),
             _ if !running || self.starting => (Some("not_running"), None),
             _ if !self.serves_fake_dns() => (Some("no_fake_dns"), None),
             Some(Trouble::NoIptables) => (Some("no_iptables"), None),

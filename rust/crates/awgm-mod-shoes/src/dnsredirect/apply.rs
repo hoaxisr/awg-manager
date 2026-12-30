@@ -20,6 +20,8 @@ use crate::dnsproxy::serve::{Old, Proxy, Shoes};
 pub enum Trouble {
     NoIptables,
     NoAddresses,
+    /// shoes takes longer to start than a query waits.
+    SlowStart,
     /// What refused, the line of `iptables` for one.
     Failed(String),
 }
@@ -33,21 +35,28 @@ pub struct Redirect {
     stands: Option<Ports>,
     /// The table can have something of ours.
     dirty: bool,
+    /// This process has put it there, or tried to.
+    laid: bool,
+    /// The rules are to go and were refused; with what is wrong once they are gone.
+    leaving: Option<Option<Trouble>>,
     /// What the rules of before lead to, until they are known to be gone.
     old: Vec<Old>,
     trouble: Option<Trouble>,
 }
 
 impl Redirect {
-    pub fn new(rt: Handle, run_dir: PathBuf, netfilter: Netfilter) -> Self {
+    /// `on_late` is that of [`Proxy::new`], and what it hears is for [`Self::late`].
+    pub fn new(rt: Handle, run_dir: PathBuf, netfilter: Netfilter, on_late: impl Fn(u64) + Send + Sync + 'static) -> Self {
         Self {
-            proxy: Proxy::new(rt, run_dir.clone()),
+            proxy: Proxy::new(rt, run_dir.clone(), on_late),
             netfilter,
             run_dir,
-            told: Shoes::Starting,
+            told: Shoes::Starting(0),
             stands: None,
             // Of an earlier run, which nobody serves.
             dirty: true,
+            laid: false,
+            leaving: None,
             old: Vec::new(),
             trouble: None,
         }
@@ -98,13 +107,13 @@ impl Redirect {
     /// refuses a rule, all of them go and the router answers.
     pub async fn set(&mut self, addresses: &BTreeSet<Ipv4Addr>) {
         if addresses.is_empty() {
-            if self.clear().await.is_ok() {
-                self.trouble = Some(Trouble::NoAddresses);
-            }
+            let _ = self.leave(Some(Trouble::NoAddresses)).await;
             return;
         }
         if self.netfilter.is_missing() {
-            self.trouble = Some(Trouble::NoIptables);
+            if self.leaving.is_none() {
+                self.trouble = Some(Trouble::NoIptables);
+            }
             return;
         }
         let (ports, old) = match self.proxy.listen(addresses) {
@@ -115,10 +124,11 @@ impl Redirect {
             self.old.push(old);
             if let Err(e) = self.write(&ports).await {
                 // The rules of before go too, and the sockets of both stay until then.
-                let _ = self.clear().await;
-                return self.fail(e);
+                let _ = self.leave(Some(Trouble::Failed(e))).await;
+                return;
             }
             self.stands = Some(ports);
+            self.leaving = None;
             self.old.clear();
         }
         // Without the hook the rules stand until the firmware resets the table. It
@@ -138,32 +148,68 @@ impl Redirect {
             .and_then(|()| fs::rename(&next, &path))
             .map_err(|e| format!("{}: {e}", path.display()))?;
         self.dirty = true;
+        self.laid = true;
         if let Some(was) = &self.stands
-            && self.netfilter.apply(changes(was, ports)).await.is_ok()
+            && self.netfilter.apply(&changes(was, ports)).await.is_ok()
         {
             return Ok(());
         }
         // The chain is not there, or not any more: the firmware has just reset it.
-        self.netfilter.apply(setup(ports)).await
+        self.netfilter.set_up(&setup(ports)).await
     }
 
     /// Takes the rules off, those of an earlier run too: the router answers. The
     /// sockets stay open until [`Self::close`], for the queries that wait.
     pub async fn clear(&mut self) -> Result<(), String> {
+        self.leave(None).await
+    }
+
+    /// Goes on with a removal that was refused.
+    pub async fn retry(&mut self) {
+        if let Some(why) = self.leaving.clone()
+            && self.leave(why).await.is_ok()
+            && self.told == Shoes::Stopped
+        {
+            self.close();
+        }
+    }
+
+    /// A query has waited for this run in vain: the router answers until shoes is
+    /// ready. Said of another run, or of one that is ready by now, it is nothing.
+    pub async fn late(&mut self, run: u64) {
+        if self.told == Shoes::Starting(run) {
+            let _ = self.leave(Some(Trouble::SlowStart)).await;
+        }
+    }
+
+    /// `why`: what is wrong when the rules are gone.
+    async fn leave(&mut self, why: Option<Trouble>) -> Result<(), String> {
         if self.dirty {
             let path = self.run_dir.join(FILE);
             // The file first: the hook sets again what it finds there.
             let forgotten = hookfile::remove(&path).map_err(|e| format!("{}: {e}", path.display()));
-            let cleared = self.netfilter.clear().await;
+            // What an earlier run left needs `iptables` to be known of. What this one
+            // set is there without it as well.
+            let cleared = if self.laid || !self.netfilter.is_missing() { self.netfilter.clear().await } else { Ok(()) };
             self.stands = None;
             if let Err(e) = cleared.and(forgotten) {
-                self.fail(e.clone());
-                return Err(e);
+                let stay = format!("the DNS rules stay on the router: {e}");
+                self.fail(match &why {
+                    Some(Trouble::Failed(first)) => format!("{first}; {stay}"),
+                    _ => stay.clone(),
+                });
+                self.leaving = Some(why);
+                return Err(stay);
             }
             self.dirty = false;
+            self.laid = false;
             self.old.clear();
         }
-        self.trouble = None;
+        self.leaving = None;
+        match why {
+            Some(Trouble::Failed(e)) => self.fail(e),
+            why => self.trouble = why,
+        }
         Ok(())
     }
 

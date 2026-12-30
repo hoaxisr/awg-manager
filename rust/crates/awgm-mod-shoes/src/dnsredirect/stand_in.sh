@@ -13,8 +13,8 @@ shift 3
 echo "$*" >> "$D/calls"
 touch "$T"
 [ -f "$D/nat-refuse" ] && echo "$*" | grep -q -e "$(cat "$D/nat-refuse")" && no "refused by the test"
-# What happens meanwhile, once.
-[ "$1" = -I ] && [ -f "$D/during" ] && mv "$D/during" "$D/happened" && . "$D/happened"
+# What happens right before the next -I, -F and so on, once.
+[ -f "$D/during$1" ] && mv "$D/during$1" "$D/happened" && . "$D/happened"
 op=$1
 shift
 case $op in
@@ -28,6 +28,7 @@ case $op in
 	esac
 	echo "-A $*" >> "$T" ;;
 -I) chain "$4"; { echo "-A $1 $3 $4"; cat "$T"; } | put ;;
+-C) has "-A $*" || no "Bad rule (does a matching rule exist in that chain?)." ;;
 -D) has "-A $*" || no "Bad rule (does a matching rule exist in that chain?)."
 	awk -v rule="-A $*" '$0 == rule && !gone { gone = 1; next } { print }' "$T" | put ;;
 -F) chain "$1"; grep -v -e "^-A $1 " "$T" | put ;;

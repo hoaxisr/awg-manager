@@ -57,7 +57,7 @@ async fn shoes_is_wired() {
         config: "/nonexistent/firc.conf".into(),
         lock: "/nonexistent/fircd.lock".into(),
     };
-    let netfilter = || Netfilter { iptables: "/nonexistent/iptables".into(), hooks: "/nonexistent/netfilter.d".into() };
+    let netfilter = || Netfilter { iptables: "/nonexistent/iptables".into(), hooks: "/nonexistent/netfilter.d".into(), ..Netfilter::default() };
     let run = |get, stop| run(get, nowhere(), netfilter(), PathBuf::from("/nonexistent/net"), right_time, stop);
     wired(async || H::new().await.rig, run, "/api/m/shoes/state").await;
 }
