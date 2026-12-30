@@ -1527,7 +1527,8 @@ tunnel interfaces that already exist, and never passes through the module itself
 - **B96 - The firmware's reset is answered by a script.** Source: R106.
   `/opt/etc/ndm/netfilter.d/50-awgm-shoes-dns.sh` knows no rule: it applies the lines of `dns-redirect` in the run
   directory when the file exists and the process named in it is alive and is the module. It is put there
-  with the first rules of a process, unless it is as it should be, and removed on disable and by the uninstall hook. The
+  with the first rules of a process, unless it is as it should be, looked at again with every read of the addresses (B95),
+  and removed on disable and by the uninstall hook. The
   firmware calls it without a reset too: while the chain is entered from the first line of `PREROUTING` it is left
   alone, for an empty one would let queries past the module. The module changes the file before the table, and the hook
   reads it again after its lines: whoever comes last leaves what the file says. When the module ends and is not

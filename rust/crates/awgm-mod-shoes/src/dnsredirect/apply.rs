@@ -111,21 +111,21 @@ impl Redirect {
             Ok(listening) => listening,
             Err(e) => return self.fail(format!("no socket for DNS: {e}")),
         };
-        if self.stands.as_ref() == Some(&ports) {
-            return;
+        if self.stands.as_ref() != Some(&ports) {
+            self.old.push(old);
+            if let Err(e) = self.write(&ports).await {
+                // The rules of before go too, and the sockets of both stay until then.
+                let _ = self.clear().await;
+                return self.fail(e);
+            }
+            self.stands = Some(ports);
+            self.old.clear();
         }
-        self.old.push(old);
-        if let Err(e) = self.write(&ports).await {
-            // The rules of before go too, and the sockets of both stay until then.
-            let _ = self.clear().await;
-            return self.fail(e);
-        }
-        self.stands = Some(ports);
-        self.old.clear();
-        self.trouble = None;
-        // Without the hook the rules stand until the firmware resets the table.
-        if let Err(e) = self.netfilter.hook(&self.run_dir) {
-            self.fail(e);
+        // Without the hook the rules stand until the firmware resets the table. It
+        // is looked at with rules that stay too, and so ends whatever was wrong.
+        match self.netfilter.hook(&self.run_dir) {
+            Ok(()) => self.trouble = None,
+            Err(e) => self.fail(e),
         }
     }
 

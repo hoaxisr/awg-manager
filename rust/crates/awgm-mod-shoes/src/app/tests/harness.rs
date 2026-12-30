@@ -2,8 +2,8 @@
 
 use super::*;
 
-/// Serves until SIGTERM, says so on a start and a SIGHUP, and notes both. On
-/// SIGUSR1 it says what the file `say` has. A file `fail` makes a start print it
+/// Serves until SIGTERM, says so on a start and a SIGHUP, and notes both; the
+/// SIGTERM is noted among the calls of `iptables`. On SIGUSR1 it says what the file `say` has. A file `fail` makes a start print it
 /// and exit, but not the tenth: a module that starts shoes on and on ends up with
 /// one that serves, which no such test wants. `refuse` makes `check` fail and
 /// `pause` stops the next one until `paused`, its new name, is removed.

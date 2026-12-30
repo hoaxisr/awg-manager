@@ -113,7 +113,7 @@ impl Netfilter {
     pub fn hook(&self, run_dir: &Path) -> Result<(), String> {
         let path = self.hooks.join(HOOK);
         let put = std::fs::read_to_string("/proc/self/comm")
-            .and_then(|comm| hookfile::install(&path, script(run_dir, &comm).as_bytes(), |e| log::warn(e)));
+            .and_then(|comm| hookfile::install(&path, script(run_dir, &comm).as_bytes(), log::warn));
         put.map_err(|e| format!("{}: {e}", path.display()))
     }
 

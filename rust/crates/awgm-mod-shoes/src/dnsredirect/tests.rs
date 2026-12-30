@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::net::Ipv4Addr;
 use std::process::Command;
 
@@ -6,7 +7,7 @@ use awgm_proto::testkit::iface;
 use tokio::runtime::Handle;
 
 use super::plan::*;
-use super::script::{FILE, file, script};
+use super::script::{FILE, HOOK, file, script};
 use super::stand_in::{Calls, iptables, netfilter};
 use super::{Redirect, Trouble};
 
@@ -194,6 +195,38 @@ async fn b94_sockets_live_as_long_as_the_rules_that_lead_to_them() {
     })
     .await;
     assert_eq!(redirect.trouble(), None);
+}
+
+// B96, B98: what went wrong beside rules that stand is over with the next look at
+// the same addresses, and `iptables` is not run for it. Mutation: nothing done for
+// the same ports: red.
+#[tokio::test]
+async fn b98_trouble_beside_standing_rules_ends() {
+    let dir = TmpDir::new("redirect");
+    iptables(&dir);
+    // No directory can be made there.
+    dir.file("netfilter.d", "");
+    let mut redirect = Redirect::new(Handle::current(), dir.to_path_buf(), netfilter(&dir));
+    let one: BTreeSet<_> = [Ipv4Addr::LOCALHOST].into();
+    redirect.set(&one).await;
+    dir.calls();
+    for _ in 0..2 {
+        let Some(Trouble::Failed(why)) = redirect.trouble() else { panic!("no trouble") };
+        assert!(why.contains(HOOK), "{why}");
+        assert_eq!(redirect.addresses(), [Ipv4Addr::LOCALHOST]);
+        redirect.set(&one).await;
+    }
+    std::fs::remove_file(dir.join("netfilter.d")).expect("removed");
+    redirect.set(&one).await;
+    assert_eq!(redirect.trouble(), None);
+    assert!(dir.join("netfilter.d").join(HOOK).exists());
+
+    std::fs::rename(dir.join("iptables"), dir.join("away")).expect("moved");
+    redirect.set(&one).await;
+    assert_eq!(redirect.trouble(), Some(&Trouble::NoIptables));
+    std::fs::rename(dir.join("away"), dir.join("iptables")).expect("moved");
+    redirect.set(&one).await;
+    assert_eq!((redirect.trouble(), dir.calls()), (None, vec![]));
 }
 
 // B92: what `iptables` does not answer in time is a failure, and not the end of
