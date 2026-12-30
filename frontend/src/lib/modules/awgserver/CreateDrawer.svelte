@@ -110,6 +110,7 @@
 	<div class="pair">
 		<ServerField
 			field="net"
+			label={m.m_awgserver_net_line()}
 			bind:value={net}
 			hint={typedNet || !options ? m.m_awgserver_net_hint() : options.subnet ? m.m_awgserver_create_net_picked() : m.m_awgserver_create_no_net()}
 			error={errorAt('net') ?? (net.trim() && !parsed ? m.m_awgserver_net_invalid() : undefined)}
@@ -139,6 +140,7 @@
 	/>
 	<ServerField
 		field="endpoint"
+		label={m.m_awgserver_endpoint()}
 		bind:value={endpoint}
 		hint={endpointHint}
 		error={errorAt('endpoint')}

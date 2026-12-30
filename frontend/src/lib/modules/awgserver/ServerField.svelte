@@ -8,10 +8,12 @@
 		value: string;
 		hint?: string;
 		error?: string;
+		/** Где слева своей подписи нет, поле называет себя само. */
+		label?: string;
 		oninput?: () => void;
 	}
 
-	let { field, value = $bindable(), hint, error, oninput }: Props = $props();
+	let { field, value = $bindable(), hint, error, label, oninput }: Props = $props();
 
 	const attrs = $derived(
 		{
@@ -22,4 +24,4 @@
 	);
 </script>
 
-<Input {...attrs} bind:value {hint} {error} {oninput} fullWidth />
+<Input {...attrs} label={label ?? attrs.label} bind:value {hint} {error} {oninput} fullWidth />

@@ -53,8 +53,8 @@ async function access(label: string) {
 describe('создание сервера (B8)', () => {
 	it('подсказки подставлены, найденный адрес не присылается; доступ «всё» — правкой после', async () => {
 		const { sent } = await open();
-		expect([field('Адрес и маска').value, field('Порт').value]).toEqual(['10.20.0.1/24', '51821']);
-		expect(field('Адрес').value).toBe('home.example.net');
+		expect([field('Адрес сервера').value, field('Порт').value]).toEqual(['10.20.0.1/24', '51821']);
+		expect(field('Адрес для клиентов').value).toBe('home.example.net');
 		await submit();
 		expect(sent[0]).toEqual(['POST', '/servers', { name: 'Офис', mode: '3.1', address: '10.20.0.1', prefix: 24, port: 51821 }]);
 		expect(sent[1].slice(0, 2)).toEqual(['PUT', '/servers/s-9']);
@@ -66,8 +66,8 @@ describe('создание сервера (B8)', () => {
 		const { sent } = await open();
 		await access('Только интернет');
 		await fireEvent.click(screen.getByRole('button', { name: '2.0' }));
-		await type('Адрес', ' vpn.example.org ');
-		await type('Адрес и маска', '10.30.0.5/16');
+		await type('Адрес для клиентов', ' vpn.example.org ');
+		await type('Адрес сервера', '10.30.0.5/16');
 		await type('Порт', '443');
 		await submit();
 		expect(sent).toEqual([
@@ -92,9 +92,9 @@ describe('создание сервера (B8)', () => {
 	});
 
 	it.each([
-		['awgserver.subnet_occupied', 'Сеть 10.20.0.0/24 занята: Дом', 'Адрес и маска'],
+		['awgserver.subnet_occupied', 'Сеть 10.20.0.0/24 занята: Дом', 'Адрес сервера'],
 		['conflict', 'порт 51821 занят сервером «Дом»', 'Порт'],
-		['invalid_body', 'адрес для клиентов — IP или доменное имя без порта: "x"', 'Адрес'],
+		['invalid_body', 'адрес для клиентов — IP или доменное имя без порта: "x"', 'Адрес для клиентов'],
 		['invalid_body', 'описание с меткой длиннее 256 байт', 'Название'],
 	])('отказ %s «%s» — под своим полем, окно открыто', async (code, message, label) => {
 		const fake = await open();
@@ -124,7 +124,7 @@ describe('создание сервера (B8)', () => {
 		[undefined, 'Белого адреса и прямого доступа KeenDNS не нашлось'],
 	])('адрес для клиентов %s', async (endpointHost, hint) => {
 		await open({ ...OPTIONS, endpointHost });
-		expect(hintOf('Адрес')).toContain(hint);
+		expect(hintOf('Адрес для клиентов')).toContain(hint);
 	});
 
 	it('без домашней сети остаётся «только интернет»', async () => {
@@ -138,9 +138,9 @@ describe('создание сервера (B8)', () => {
 
 	it('негодный адрес или порт — создать нельзя', async () => {
 		await open();
-		await type('Адрес и маска', '10.20.0.1');
+		await type('Адрес сервера', '10.20.0.1');
 		expect(button('Создать').disabled).toBe(true);
-		await type('Адрес и маска', '10.20.0.1/24');
+		await type('Адрес сервера', '10.20.0.1/24');
 		await type('Порт', '70000');
 		expect(button('Создать').disabled).toBe(true);
 	});

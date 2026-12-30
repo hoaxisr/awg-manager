@@ -139,7 +139,7 @@
 		{@render line(m.m_awgserver_dns_clients(), dns)}
 		{@render line(m.m_awgserver_endpoint(), endpoint)}
 	</section>
-	{#if missing}<Plate tone="warn">{m.m_awgserver_missing_fields()}</Plate>{/if}
+	{#if missing}<Plate tone="warn" class="missing-note">{m.m_awgserver_missing_fields()}</Plate>{/if}
 	<section class="router" inert={missing}>
 		<h2>{m.m_awgserver_access()}</h2>
 		{@render line(m.m_awgserver_nat(), nat)}
@@ -168,6 +168,10 @@
 		margin: 0 0 8px;
 		font-size: 14px;
 		font-weight: 500;
+	}
+
+	:global(.missing-note) {
+		margin: 0 0 16px;
 	}
 
 	.router[inert] {

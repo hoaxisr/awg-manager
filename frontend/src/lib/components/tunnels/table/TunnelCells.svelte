@@ -119,6 +119,10 @@
 		white-space: nowrap;
 	}
 
+	a.sub-line {
+		color: var(--color-accent);
+	}
+
 	.state.tone-success {
 		color: var(--color-success);
 	}
@@ -162,6 +166,10 @@
 
 		.sub-line.wide-only {
 			display: none;
+		}
+
+		a.sub-line {
+			margin-left: 8px;
 		}
 
 		:global(tbody tr) .col-state {

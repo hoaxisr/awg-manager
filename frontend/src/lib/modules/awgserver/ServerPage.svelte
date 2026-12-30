@@ -92,7 +92,7 @@
 				{#if tab === 'settings'}
 					<SettingsTab {server} {draft} />
 				{:else}
-					{#if server.state === 'missing'}<Plate tone="warn">{m.m_awgserver_missing_fields()}</Plate>{/if}
+					{#if server.state === 'missing'}<div class="note"><Plate tone="warn">{m.m_awgserver_missing_fields()}</Plate></div>{/if}
 					<div class="masking" inert={server.state === 'missing'}><MaskingTab mode={server.mode} {draft} /></div>
 				{/if}
 			</div>
@@ -104,6 +104,14 @@
 <style>
 	.head {
 		margin-bottom: 16px;
+	}
+
+	.note {
+		margin-bottom: 16px;
+	}
+
+	.note :global(.ui-plate) {
+		margin-top: 0;
 	}
 
 	.masking[inert] {
