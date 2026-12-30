@@ -16,9 +16,14 @@ impl Task {
         Some(map.get(l.ndms()).is_some_and(|i| i.conf == "running"))
     }
 
+    /// Своё окно идёт, а хука нашей команды `up` ещё нет. После окна верят увиденному: хук мог потеряться.
+    pub(super) fn awaits(&self, up: bool) -> bool {
+        self.busy() && self.window.unconfirmed_up() == Some(up)
+    }
+
     /// То же, но хук нашего `down` ещё в пути: карта от него отстаёт.
     pub(super) async fn raised(&self, t: &Tunnel) -> Option<bool> {
-        if self.window.unconfirmed_up() == Some(false) { Some(false) } else { self.conf_up(t).await }
+        if self.awaits(false) { Some(false) } else { self.conf_up(t).await }
     }
 
     /// Хук слоя `conf` своего интерфейса — в автомат окна.
@@ -118,9 +123,6 @@ impl Task {
             }
         }
         let Some(t) = self.w.store.get().tunnels.get(&self.id).cloned() else { return };
-        if self.orphaned(&t).await {
-            return;
-        }
         let map = match self.w.ndms.ifaces().snapshot(Duration::MAX).await {
             Ok(m) => m,
             Err(e) => return self.set_reason(Some(Reason::Ndms(e.to_string()))),

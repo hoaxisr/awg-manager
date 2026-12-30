@@ -122,7 +122,7 @@ fn sample_tunnel() -> Tunnel {
 #[test]
 fn tunnels_q3_retry_table() {
     // Таблица брифа дословно; `World`/`Hook` — только вне своего окна.
-    let table: [(Reason, &[&str]); 12] = [
+    let table: [(Reason, &[&str]); 13] = [
         (Reason::NoModule(String::new()), &["KmodLoaded", "Enable"]),
         (Reason::Dns(String::new()), &["World", "Hook", "WanUp", "WanAddr", "Enable", "Edited"]),
         (Reason::Ndms(String::new()), &["World", "Hook", "WanUp", "WanDown", "WanAddr", "ParentUp", "Boot", "Enable", "Disable", "Edited", "KmodLoaded"]),
@@ -130,6 +130,7 @@ fn tunnels_q3_retry_table() {
         (Reason::Rejected(String::new()), &["Enable", "Disable", "Edited"]),
         (Reason::WanDown, &["WanUp", "Boot", "Edited"]),
         (Reason::ParentDown, &["ParentUp", "Edited"]),
+        (Reason::ParentGone, &["World", "ParentUp", "Enable", "Edited"]),
         (Reason::Kernel(String::new()), &["WanUp", "WanDown", "WanAddr", "ParentUp", "Enable", "Disable", "Edited"]),
         (Reason::AddressConflict(String::new()), &["Enable", "Edited"]),
         (Reason::Foreign(String::new()), &["Enable", "Edited"]),
@@ -139,7 +140,7 @@ fn tunnels_q3_retry_table() {
     for (r, on) in &table {
         for (name, ev) in sample_events() {
             for busy in [false, true] {
-                let want = on.contains(&name) && !(busy && matches!(name, "World" | "Hook"));
+                let want = on.contains(&name) && !(busy && matches!(name, "World" | "Hook") && *r != Reason::ParentGone);
                 assert_eq!(r.retry_on(&ev, busy), want, "{r:?} × {name} busy={busy}");
             }
         }

@@ -87,7 +87,7 @@ impl Task {
             let counted = counted(&ev);
             let risen = Self::rises(&ev, &t);
             let flow = self.handle(ev, &t).await;
-            if flow.is_continue() {
+            if counted && flow.is_continue() {
                 self.keep_parent(risen).await;
             }
             self.route_freed(&t);
@@ -176,8 +176,11 @@ impl Task {
                 if let Event::Hook(h) = &ev {
                     self.conf_hook(h, t);
                 }
-                if matches!(ev, Event::Boot) && t.backend() == Backend::Kernel {
-                    self.boot_fallen(t).await;
+                if matches!(ev, Event::Boot) {
+                    match t.backend() {
+                        Backend::Kernel => self.boot_fallen(t).await,
+                        Backend::NativeWg => self.trust_binding(t),
+                    }
                 }
                 // NDMS промолчал — шаг по старой карте сменил бы `Ndms` причиной без повтора по хукам; привязка не
                 // встала — «Включить» не пробует её второй раз. Правку не пропускаем.

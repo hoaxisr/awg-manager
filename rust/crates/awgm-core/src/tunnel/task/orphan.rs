@@ -12,21 +12,36 @@ pub(super) fn listed(d: &CoreData, p: &TunnelId, map: &BTreeMap<String, Iface>) 
 }
 
 impl Task {
-    /// Включённый nativewg, которого роутер ведёт через родителя, — каким он на роутере (правка к другому пути может
-    /// ждать), и этот родитель.
+    /// nativewg, которого роутер ведёт через родителя, — каким он на роутере (правка к другому пути может ждать), и
+    /// этот родитель.
     fn led(&self, t: &Tunnel) -> Option<(Tunnel, TunnelId)> {
         let on = t.on_router().unwrap_or_else(|| t.clone());
-        let ours = t.backend() == Backend::NativeWg && t.enabled() && t.link().is_some();
+        let ours = t.backend() == Backend::NativeWg && t.link().is_some();
         let WanRef::Tunnel(p) = on.wan().clone() else { return None };
         ours.then_some((on, p))
     }
 
+    /// Пир привязан к нынешней записи родителя `p`.
+    fn holds(&self, p: &TunnelId) -> bool {
+        let d = self.w.store.get();
+        self.bound.is_some() && self.bound.as_deref() == d.tunnels.get(p).and_then(Tunnel::link).map(link::Link::ndms)
+    }
+
+    /// Старт ядра: привязка включённого — какой была, проверяется только запись родителя.
+    pub(super) fn trust_binding(&mut self, t: &Tunnel) {
+        if t.enabled()
+            && let Some((on, _)) = self.led(t)
+        {
+            self.bound = via_of(&self.w.store.get(), &on).ok().flatten();
+        }
+    }
+
     /// Записи родителя, через которого туннель идёт, на роутере нет — поднятый гасится, первой же командой;
     /// намерение прежнее, поднимет его `ParentUp`. Доказательство — только свежий список: не прочитан — туннель
-    /// работает, а спросит снова повтор причины. Запись есть, а привязку к прежней снос уже стёр (`unbound`) —
-    /// поднятый привязывается заново; не вышло — гасится, причина — отказ. `true` — погашен или не прочитано.
+    /// работает, а спросит снова повтор причины. Запись есть, а привязан не к ней (`bound`) — поднятый
+    /// привязывается заново; не вышло — гасится, причина — отказ. `true` — погашен или не прочитано.
     pub(super) async fn orphaned(&mut self, t: &Tunnel) -> bool {
-        let (Some((on, p)), Some(l)) = (self.led(t), t.link()) else { return false };
+        let (Some((on, p)), Some(l)) = (self.led(t).filter(|_| t.enabled()), t.link()) else { return false };
         let map = match self.w.ndms.ifaces().confirm_all().await {
             Ok(m) => m,
             Err(e) => {
@@ -35,13 +50,23 @@ impl Task {
                 return true;
             }
         };
-        let up = map.get(l.ndms()).is_some_and(|i| i.conf == "running") || self.window.unconfirmed_up() == Some(true);
+        let up = map.get(l.ndms()).is_some_and(|i| i.conf == "running") || self.awaits(true);
         let there = listed(&self.w.store.get(), &p, &map);
-        self.unbound |= up && !there;
-        if !up || !self.unbound {
+        if !there {
+            self.bound = None;
+        }
+        if !up {
+            // Старт отвергнут или без ответа как раз потому, что родителя сносили: поднимет `ParentUp`.
+            let start = matches!(self.mem.borrow().reason, Some(Reason::Rejected(_) | Reason::Ndms(_)));
+            if !there && start && on.wan() == t.wan() {
+                self.set_reason(Some(Reason::ParentGone));
+            }
             return false;
         }
-        let why = if there { self.rebind(&on, &map).await } else { Some(Reason::ParentGone) };
+        if self.holds(&p) {
+            return false;
+        }
+        let why = if there { self.rebind(&on, &p, &map).await } else { Some(Reason::ParentGone) };
         let Some(why) = why else { return false };
         let r = native::stop_now(&self.w, &self.id, &map).await;
         crate::log::warn(format_args!("туннель {}: к записи родителя {p} не привязан ({why}) — останавливаю: пошёл бы мимо него", self.id));
@@ -57,16 +82,17 @@ impl Task {
         true
     }
 
-    /// Хук о сносе записи `p`; ребёнку, который ждёт её правкой, а идёт другим путём, — ничего.
+    /// Хук о сносе записи `p` — и выключенному: включить его могут в веб-морде. Ребёнку, который ждёт её правкой, а
+    /// идёт другим путём, — ничего.
     pub(super) async fn parent_lost(&mut self, p: &TunnelId, t: &Tunnel) {
         if self.led(t).is_some_and(|(_, on)| on == *p) {
-            self.unbound = true;
+            self.bound = None;
             self.orphaned(t).await;
         }
     }
 
-    /// Привязка к нынешней записи родителя, на прежнем адресе. `Some` — не встала, и почему.
-    async fn rebind(&mut self, on: &Tunnel, map: &BTreeMap<String, Iface>) -> Option<Reason> {
+    /// Привязка к нынешней записи родителя `p`, на прежнем адресе. `Some` — не встала, и почему.
+    async fn rebind(&mut self, on: &Tunnel, p: &TunnelId, map: &BTreeMap<String, Iface>) -> Option<Reason> {
         let ep = match self.known_endpoint(on).await {
             Some(ep) => ep,
             None => match peer::server(&self.w, on).await {
@@ -80,7 +106,7 @@ impl Task {
             self.set_reason(Some(Reason::ParentGone));
         }
         self.retarget(on, map, ep).await;
-        self.unbound.then(|| self.mem.borrow().reason.clone().unwrap_or(Reason::ParentGone))
+        (!self.holds(p)).then(|| self.mem.borrow().reason.clone().unwrap_or(Reason::ParentGone))
     }
 
     /// `ev` — хук «поднят» своего интерфейса.
@@ -88,21 +114,18 @@ impl Task {
         matches!(ev, Event::Hook(h) if h.layer == "conf" && h.level == "running" && t.link().is_some_and(|l| l.ndms() == h.id))
     }
 
-    /// После каждого события: туннель показан «родителя нет» или без привязки, а поднят и идёт через него — что бы ни
-    /// поставило причину и кто бы его ни включил, решает `orphaned`. Идёт другим путём, пока ждёт правка к родителю, —
-    /// работает. NDMS промолчал — попытка уже была, следующая по его поводу или когда туннель включат (`risen`).
+    /// После каждого события из счёта работы: туннель показан «родителя нет» или привязан не к нынешней его записи
+    /// (снесли, завели под другим номером, а хук потерян), а поднят и идёт через него — что бы ни поставило причину и
+    /// кто бы его ни включил, решает `orphaned`. Идёт другим путём, пока ждёт правка к родителю, — работает. NDMS
+    /// промолчал — попытка уже была, следующая по его поводу или когда туннель включат (`risen`).
     pub(super) async fn keep_parent(&mut self, risen: bool) {
-        let gone = self.mem.borrow().reason == Some(Reason::ParentGone);
-        let erased = self.unbound && (risen || !self.silent());
-        if !gone && !erased {
-            return;
-        }
-        let Some(t) = self.w.store.get().tunnels.get(&self.id).cloned() else { return };
-        let Some((on, _)) = self.led(&t) else { return };
-        let gone = gone && on.wan() == t.wan();
-        if (gone || erased) && self.raised(&t).await == Some(true) {
+        let Some(t) = self.w.store.get().tunnels.get(&self.id).filter(|t| t.enabled()).cloned() else { return };
+        let Some((on, p)) = self.led(&t) else { return };
+        let gone = self.mem.borrow().reason == Some(Reason::ParentGone) && on.wan() == t.wan();
+        let astray = !self.holds(&p) && (risen || !self.silent());
+        if (gone || astray) && self.raised(&t).await == Some(true) {
             if gone {
-                self.unbound = true;
+                self.bound = None;
                 // Окажется, что родитель есть, — отказ ждущей правки за ним вернулся бы причиной, и так на каждое событие.
                 self.refusal.take_if(|r| *r == Reason::ParentGone);
             }
@@ -110,7 +133,7 @@ impl Task {
         }
     }
 
-    /// Повод спросить о родителе, кроме его сноса и включения не нами: старт ядра, «Включить» и повтор после
+    /// Повод спросить о родителе, кроме его сноса и `keep_parent`: старт ядра, «Включить» и повтор после
     /// молчания NDMS.
     pub(super) fn asks_parent(&self, ev: &Event) -> bool {
         self.silent_again(ev) || matches!(ev, Event::Boot | Event::Enable)

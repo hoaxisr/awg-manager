@@ -26,7 +26,9 @@ impl Task {
     async fn put(&mut self, from: &Tunnel, t: &Tunnel, r: Report<Option<SocketAddr>>) -> Report<()> {
         self.stepped(r.sent, t);
         if let Ok(ep) = r.result {
-            self.unbound &= t.wan() == from.wan();
+            if t.wan() != from.wan() {
+                self.bound = via_of(&self.w.store.get(), t).ok().flatten();
+            }
             // Новый адрес — в память: прежний сравнивал бы перерезолв не с тем (minor).
             if let Some(ep) = ep {
                 self.change_mem(|m| m.endpoint.replace(ep) != Some(ep));

@@ -39,6 +39,9 @@ impl Task {
             }
             Backend::NativeWg => native::start(&self.w, &self.id, via.as_deref(), &mut self.applied).await,
         };
+        if matches!(report.result, Ok(Started::Up(_))) {
+            self.bound = via;
+        }
         self.started(t, report, tg.wan_id).await;
     }
 
@@ -84,7 +87,6 @@ impl Task {
                 // Причина снимается мимо `set_reason` — и отметка о ней здесь.
                 self.before_repair = None;
                 self.restarting = false;
-                self.unbound = false;
                 self.change_mem(|m| {
                     let before = m.clone();
                     m.reason = None;

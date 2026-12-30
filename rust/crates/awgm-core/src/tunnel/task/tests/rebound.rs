@@ -7,23 +7,23 @@ use super::refusals::via;
 use super::reroute::live;
 use super::swap::OLD;
 
-const VIA7: &str = r#""connect":{"via":"Wireguard7"}"#;
+pub(super) const VIA7: &str = r#""connect":{"via":"Wireguard7"}"#;
 
 impl Fx {
-    /// Родителя завели снова: другая запись, она в списке роутера.
-    async fn parent_back(&self) {
-        self.parent_link(Some(7)).await;
-        self.iface("Wireguard7", "par [awgm:t-bbbbbb]", "running");
+    /// Родителя завели снова, под номером `n`: другая запись, она в списке роутера.
+    pub(super) async fn parent_back(&self, n: u8) {
+        self.parent_link(Some(n)).await;
+        self.iface(&format!("Wireguard{n}"), "par [awgm:t-bbbbbb]", "running");
         self.w.ndms.ifaces().mark_dirty();
     }
 
-    /// Поднятый привязан к новой записи одной командой; дальше ни подъём родителя, ни хуки ничего не шлют.
-    async fn assert_bound_once(&self) {
+    /// Поднятый привязан к новой записи `n` одной командой; дальше ни подъём родителя, ни хуки ничего не шлют.
+    pub(super) async fn assert_bound_once(&self, n: u8) {
         self.on(parent_up()).await;
         self.after_window().await;
         self.on(Event::World).await;
         assert_eq!((self.ups(), self.reason()), (vec![], None));
-        assert_eq!(self.batch_text().matches(VIA7).count(), 1, "{}", self.batch_text());
+        assert_eq!(self.batch_text().matches(&format!(r#""via":"Wireguard{n}""#)).count(), 1, "{}", self.batch_text());
     }
 }
 
@@ -40,7 +40,7 @@ async fn tunnels_b18_web_enable_of_stopped_child_checks_parent() {
                 x.after_window().await;
             }
             if back {
-                x.parent_back().await;
+                x.parent_back(7).await;
             }
             x.f.clear();
             x.hooks(x.conf_hook("running"), true).await;
@@ -105,9 +105,9 @@ async fn tunnels_b18_edit_never_binds_to_foreign_interface() {
 async fn tunnels_b18_lost_parent_already_back_rebinds_child() {
     let x = child().await;
     x.f.drop_iface("Wireguard4");
-    x.parent_back().await;
+    x.parent_back(7).await;
     x.on(Event::ParentLost(parent())).await;
-    x.assert_bound_once().await;
+    x.assert_bound_once(7).await;
 }
 
 // Список при сносе не прочитан, и тут «Перезапустить»: роутер ответил — ребёнок гасится, молчит — повод остаётся.
@@ -172,7 +172,7 @@ async fn tunnels_b18_parent_up_sends_nothing_to_child_on_wan() {
 async fn unbound(bind: Reply, down: Option<Reply>) -> Fx {
     let x = child().await;
     x.f.drop_iface("Wireguard4");
-    x.parent_back().await;
+    x.parent_back(7).await;
     x.f.rule("\"connect\"", bind);
     if let Some(r) = down {
         x.f.rule("\"up\":false", r);
@@ -228,6 +228,6 @@ async fn tunnels_b18_silent_binding_and_down_are_repeated() {
             assert!(matches!(x.reason(), Some(Reason::Rejected(_))), "{:?}", x.reason());
             continue;
         }
-        x.assert_bound_once().await;
+        x.assert_bound_once(7).await;
     }
 }

@@ -191,7 +191,7 @@ impl Task {
     /// Новый адрес и/или путь до endpoint без перезапуска.
     pub(super) async fn retarget(&mut self, t: &Tunnel, map: &BTreeMap<String, Iface>, ep: SocketAddr) {
         self.routed = true;
-        let (r, wan_id) = match t.backend() {
+        let (r, wan_id, via) = match t.backend() {
             Backend::Kernel => {
                 let tg = match self.target(t, map) {
                     Ok(tg) => tg,
@@ -200,10 +200,10 @@ impl Task {
                         return;
                     }
                 };
-                (kernel::retarget(&self.w, &self.id, ep, tg.wan(), tg.parent()).await, tg.wan_id)
+                (kernel::retarget(&self.w, &self.id, ep, tg.wan(), tg.parent()).await, tg.wan_id, None)
             }
             Backend::NativeWg => match self.native_path(t, map) {
-                Ok((via, wan_id)) => (native::retarget(&self.w, &self.id, ep, via.as_deref()).await, wan_id),
+                Ok((via, wan_id)) => (native::retarget(&self.w, &self.id, ep, via.as_deref()).await, wan_id, via),
                 Err(r) => return self.set_reason(Some(r)),
             },
         };
@@ -214,7 +214,7 @@ impl Task {
         }
         match r.result {
             Ok(()) => {
-                self.unbound = false;
+                self.bound = via;
                 // Снимаются только причины пути (ревью I4): отказ записи ретаргет не чинит.
                 // Правка всё ещё ждёт — её причина возвращается.
                 let path = matches!(
