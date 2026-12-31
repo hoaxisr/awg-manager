@@ -316,7 +316,7 @@ async fn phobos_b48_one_restart_then_error_until_the_button() {
     assert_ne!(first.pid, second.pid);
     kill(&second);
     let t = f.until(MINE, "error").await;
-    assert!(t["reason"].as_str().unwrap().contains("signal: 9"), "{t}");
+    assert_eq!(t["reason"], "движок завершился (сигнал 9)", "{t}");
     f.h.changed();
     f.h.heard().await;
     assert_eq!(f.tunnel(MINE).await["state"], "error");

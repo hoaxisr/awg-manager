@@ -196,10 +196,10 @@ fn storage_b11_remove_refuses_parent_with_children() {
     create(&mut d, id("t-bbbbbb"), child("b", "t-aaaaaa"), None, 2).unwrap();
     create(&mut d, id("t-cccccc"), child("c", "t-aaaaaa"), None, 3).unwrap();
     let r = remove(&mut d, &id("t-aaaaaa"));
-    assert_eq!(
-        r,
-        Err(RecordError::HasChildren { id: id("t-aaaaaa"), children: vec![id("t-bbbbbb"), id("t-cccccc")] })
-    );
+    let held = RecordError::HasChildren { name: "tun0".into(), children: vec!["b".into(), "c".into()] };
+    // R137: в тексте для человека — названия, без id и `{:?}`.
+    assert!(held.to_string().starts_with("туннель «tun0» — родитель для «b», «c»: "), "{held}");
+    assert_eq!(r, Err(held));
     assert_eq!(d.tunnels.len(), 3);
     remove(&mut d, &id("t-bbbbbb")).unwrap();
     remove(&mut d, &id("t-cccccc")).unwrap();

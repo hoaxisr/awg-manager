@@ -1,6 +1,5 @@
 //! `awgm-fetch phobos-package` (B33–B37): два текста из пакета панели, отказ — ответом модуля.
 
-use std::process::ExitStatus;
 use std::time::Duration;
 
 use awgm_proto::error::Code;
@@ -53,11 +52,12 @@ pub async fn fetch(engine: &Engine, link: InstallLink, pin: Option<String>) -> R
         log::warn(format_args!("пакет с {host} не получен: {why}"));
         unreachable_panel()
     })?;
-    let status = done.status.as_ref().ok().and_then(ExitStatus::code).and_then(|c| u8::try_from(c).ok());
+    let ended = done.status.as_ref().ok().copied();
+    let status = ended.and_then(|s| s.code()).and_then(|c| u8::try_from(c).ok());
     match status {
         Some(0) => serde_json::from_slice(&done.stdout).map_err(|_| invalid_package()),
         code => {
-            log::warn(format_args!("пакет с {host} не получен, код {code:?}: {}", why.trim()));
+            log::warn(format_args!("пакет с {host} не получен, {}: {}", awgm_proto::exit::ended(ended), why.trim()));
             Err(refused(code, &host, port, &done.stdout))
         }
     }

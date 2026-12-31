@@ -357,14 +357,19 @@ pub struct PeerEdit {
     pub persistent_keepalive: Option<String>,
 }
 
+fn quoted(names: &[String]) -> String {
+    names.iter().map(|n| format!("«{n}»")).collect::<Vec<_>>().join(", ")
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum RecordError {
     #[error("туннель {0} уже есть")]
     Exists(TunnelId),
     #[error("туннеля {0} нет")]
     NotFound(TunnelId),
-    #[error("туннель {id} — родитель для {children:?}: сначала удалите их или уведите к другому; если правка уже ждёт нового родителя — дождитесь её или выключите туннель")]
-    HasChildren { id: TunnelId, children: Vec<TunnelId> },
+    /// Названия, а не id: текст читает человек.
+    #[error("туннель «{name}» — родитель для {}: сначала удалите их или уведите к другому; если правка уже ждёт нового родителя — дождитесь её или выключите туннель", quoted(children))]
+    HasChildren { name: String, children: Vec<String> },
     #[error("родительского туннеля {0} нет")]
     UnknownParent(TunnelId),
     #[error("туннель {0}: цикл через родителей")]

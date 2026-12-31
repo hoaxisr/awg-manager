@@ -113,7 +113,8 @@ async fn auto_never_registers() {
         if shared {
             assert_eq!(row["lastAttempt"]["errorCode"], "freevpn.key_in_use", "{row}");
             assert!(!log.exists());
-            assert_eq!(logged("автоподмена сервера завершилась ошибкой"), 1);
+            // R137: этап — словом.
+            assert_eq!(logged("автоподмена сервера завершилась ошибкой на этапе «учётная запись»:"), 1);
             check_event(&h, SWAP_ID, CheckEvent::Failed);
             auto_end(&h, &mut events).await;
             assert_eq!(logged("автоподмена сервера завершилась ошибкой"), 0);
