@@ -245,7 +245,7 @@ pub(super) async fn module_dismiss(State(a): State<App>) -> StatusCode {
 pub(crate) fn refused(name: &str, e: Refused) -> ApiError {
     match e {
         Refused::NotFound => action_error(name, ActionError::NotFound),
-        Refused::Busy => ApiError::new(Code::Conflict, "идёт другая операция над компонентами"),
+        Refused::Busy => ApiError::new(Code::Conflict, "идёт другая операция"),
         Refused::BadUrl => ApiError::new(Code::InvalidBody, "ссылка на архив: нужен адрес https:// без имени и пароля, латиницей, до 2048 символов"),
         Refused::NoOrigin => ApiError::new(Code::Conflict, "ссылки на архив компонента нет: поставьте его заново из файла или по ссылке").with_details(serde_json::json!({ "relink": true })),
         Refused::Conflict(why) => ApiError::new(Code::Conflict, why),

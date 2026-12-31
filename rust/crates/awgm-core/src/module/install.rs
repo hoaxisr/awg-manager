@@ -11,9 +11,11 @@ mod apply;
 mod remove;
 mod replace;
 mod api;
+mod reserve;
 mod upload;
 
 pub use types::*;
+pub use reserve::Reserved;
 pub use upload::Upload;
 use check::*;
 use download::*;
@@ -121,12 +123,12 @@ struct Inner {
 
 struct Hand {
     tx: mpsc::UnboundedSender<Op>,
-    /// Брошен — `awgm-fetch` снят.
-    _stop: watch::Sender<()>,
+    /// Брошен — `awgm-fetch` снят, операции в `Reserved` просят закончить.
+    stop: watch::Sender<()>,
     /// То же для последнего `probe`: его снимает и `cancel`.
     probe: Option<watch::Sender<()>>,
-    /// Окончание фазы HTTP-приёма файла (`probe-file`): `cancel` ждёт её до возврата.
-    upload: Option<oneshot::Receiver<()>>,
+    /// Последний `Reserved` освобождён: приёма файла ждёт `cancel`, любого — `shutdown`.
+    reserved: Option<oneshot::Receiver<()>>,
     /// То же для последнего набора: брошен (`abort`) — скачивание снято, следующие шаги не начинаются.
     apply: Option<watch::Sender<()>>,
     task: JoinHandle<()>,
@@ -146,12 +148,12 @@ pub fn spawn(ctx: Ctx, wan_ups: watch::Receiver<u64>) -> Installer {
 fn launch(ctx: Ctx, wan_ups: watch::Receiver<u64>) -> Installer {
     let view = Arc::new(Mutex::new(View { id: first_id(), ..View::default() }));
     let (tx, rx) = mpsc::unbounded_channel();
-    let (_stop, stop) = watch::channel(());
+    let (halt, stop) = watch::channel(());
     let (want, wanted) = watch::channel(());
     let (modules, bus, catalog) = (ctx.modules.clone(), ctx.bus.clone(), ctx.cfg.catalog.clone());
     let (root, space) = (ctx.cfg.modules.clone(), ctx.cfg.space);
     let task = tokio::spawn(run(ctx, view.clone(), rx, stop, wanted, wan_ups));
-    Installer(Arc::new(Inner { modules, bus, catalog, root, space, want, view, hand: Mutex::new(Some(Hand { tx, _stop, probe: None, upload: None, apply: None, task })) }))
+    Installer(Arc::new(Inner { modules, bus, catalog, root, space, want, view, hand: Mutex::new(Some(Hand { tx, stop: halt, probe: None, reserved: None, apply: None, task })) }))
 }
 
 /// Очередь закрыта (`shutdown`) — задача кончается после начатой операции. `want` и `wan_ups` —
@@ -238,8 +240,8 @@ async fn run(
                 {
                     let mut v = lock(&view);
                     if v.operation.is_some() {
-                        // Принята, пока читался диск, и уже в очереди: сначала она.
-                        want.mark_changed();
+                        // Принята, пока читался диск, или слот занят не очередью: сначала она.
+                        v.due = true;
                         continue;
                     }
                     v.begin(first, "install");
@@ -247,12 +249,8 @@ async fn run(
                 update_all(&ctx, &view, todo, &mut stop).await;
             }
         }
-        {
-            let mut v = lock(&view);
-            (v.operation, v.title) = (None, None);
-            v.id += 1;
-            v.steps.clear();
-            v.cancellable = false;
+        if lock(&view).end() {
+            want.mark_changed();
         }
         ctx.bus.publish(changed("finished"));
     }
@@ -271,6 +269,7 @@ mod tests {
     mod abort;
     mod probe;
     mod probe_file;
+    mod reserve;
     mod confirm;
     mod replace;
     mod resume;

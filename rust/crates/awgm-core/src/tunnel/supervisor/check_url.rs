@@ -11,6 +11,15 @@ use crate::settings;
 use crate::tunnel::probe::{DEFAULT_URL, effective_target};
 use crate::tunnel::record::{CHECK_TARGET_MAX, is_check_url};
 
+/// Адрес, каким он ляжет в настройки.
+pub(super) fn check_url(url: String) -> Result<String, &'static str> {
+    let url = effective_target(&CheckSettings { target: url, ..CheckSettings::default() }, DEFAULT_URL);
+    if url.len() > CHECK_TARGET_MAX || !is_check_url(&url) {
+        return Err("settings.checks.url: адрес http://узел[:порт][/путь] до 2048 байт, только IPv4 или имя; https не проверяется");
+    }
+    Ok(url)
+}
+
 impl Tunnels {
     pub fn check_settings(&self) -> ChecksSettings {
         self.x.w.store.get().settings.checks.clone()
@@ -18,10 +27,7 @@ impl Tunnels {
 
     /// Новый адрес берёт следующая проба каждого туннеля без своего. Пустой возвращает исходный.
     pub async fn set_check_url(&self, url: String) -> Result<(), ApiError> {
-        let url = effective_target(&CheckSettings { target: url, ..CheckSettings::default() }, DEFAULT_URL);
-        if url.len() > CHECK_TARGET_MAX || !is_check_url(&url) {
-            return Err(ApiError::new(Code::InvalidBody, "settings.checks.url: адрес http://узел[:порт][/путь] до 2048 байт, только IPv4 или имя; https не проверяется"));
-        }
+        let url = check_url(url).map_err(|e| ApiError::new(Code::InvalidBody, e))?;
         let (store, bus) = (self.x.w.store.clone(), self.x.w.bus.clone());
         let tunnels = bus.clone();
         // Адрес виден и у туннелей.

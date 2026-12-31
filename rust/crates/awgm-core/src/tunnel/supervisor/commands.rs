@@ -123,7 +123,7 @@ impl Tunnels {
         self.x.detached(async move { me.delete_body(&id).await }).await
     }
 
-    async fn delete_body(&self, id: &TunnelId) -> Result<(), TunnelError> {
+    pub(super) async fn delete_body(&self, id: &TunnelId) -> Result<(), TunnelError> {
         self.x.open()?;
         // Тот же отказ, что даст удаление записи, — на копии, до сноса.
         record::remove(&mut CoreData::clone(&self.x.w.store.get()), id).map_err(TunnelError::Record)?;

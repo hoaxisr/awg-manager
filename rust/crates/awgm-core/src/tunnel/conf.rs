@@ -65,20 +65,18 @@ pub fn export(t: &Tunnel) -> String {
 /// Функция чистая; версию прошивки супервизор берёт до правки (мутаторы `record` её не
 /// знают).
 pub fn check(t: &Tunnel, release: Option<&Release>) -> Result<(), String> {
+    if t.backend() == Backend::NativeWg && !release.is_some_and(Release::supports_nativewg) {
+        return Err("nativewg — только на KeeneticOS 5.02.A.11 и новее (ASC 3.x); выберите kernel".into());
+    }
+    check_values(t)
+}
+
+/// То же без версии прошивки: туннель из резервной копии сохраняется и там, где не запустится (backup B15).
+pub fn check_values(t: &Tunnel) -> Result<(), String> {
     let p = &t.interface().awg;
-    match t.backend() {
-        Backend::NativeWg if !release.is_some_and(Release::supports_nativewg) => {
-            return Err("nativewg — только на KeeneticOS 5.02.A.11 и новее (ASC 3.x); выберите kernel".into());
-        }
-        Backend::NativeWg => {}
-        Backend::Kernel => {
-            let n = i_bytes(p);
-            if n > I_MAX {
-                return Err(format!(
-                    "I1–I5: {n} байт, больше {I_MAX} — модуль ядра не прочитает интерфейс (буфер netlink 4096)"
-                ));
-            }
-        }
+    let n = i_bytes(p);
+    if t.backend() == Backend::Kernel && n > I_MAX {
+        return Err(format!("I1–I5: {n} байт, больше {I_MAX} — модуль ядра не прочитает интерфейс (буфер netlink 4096)"));
     }
     check_awg(p)?;
     if t.peer().persistent_keepalive.as_deref().is_some_and(|k| !record::is_keepalive(k)) {

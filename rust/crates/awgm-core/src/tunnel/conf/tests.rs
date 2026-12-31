@@ -157,6 +157,8 @@ fn tunnels_q6_nativewg_refused_below_502a11_or_unknown() {
         let e = check(&nwg, r.as_ref()).unwrap_err();
         assert!(e.contains("5.02.A.11"), "{r:?}: {e}");
     }
+    // Из резервной копии сохраняется и там, где не запустится (backup B15).
+    assert_eq!(check_values(&nwg), Ok(()));
     for r in [release(2, 'A', 11), release(2, 'B', 1), release(2, 'C', 2), release(3, 'A', 0)] {
         assert_eq!(check(&nwg, Some(&r)), Ok(()), "{r:?}");
     }

@@ -83,7 +83,7 @@ fn module_refusals_say_component() {
     let (state, by) = (ModuleState::Running, "bb".parse().unwrap());
     for (got, want) in [
         (of(Refused::NotFound), "компонента aa нет"),
-        (of(Refused::Busy), "идёт другая операция над компонентами"),
+        (of(Refused::Busy), "идёт другая операция"),
         (of(Refused::Installed(n())), "компонент aa уже установлен"),
         (of(Refused::Needed { name: n(), by }), "компонент aa нужен компоненту bb: снять его нельзя"),
         (of(Refused::Dependents(vec![n()])), "компонент aa нужен компонентам: aa"),
