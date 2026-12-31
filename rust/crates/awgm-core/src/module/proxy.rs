@@ -41,6 +41,9 @@ use crate::sys::sockopt;
 /// Не чаще: продление — под общим замком сессий, а ввод идёт по байту.
 const TOUCH_EVERY: Duration = Duration::from_secs(60);
 
+/// Срок ответа модуля на запрос самого ядра (раздел диагностики, чтение соседом).
+pub(crate) const BOUND: Duration = Duration::from_secs(5);
+
 /// Тело, о длине которого заголовки больше не говорят (`strip` снял), — кусками: у `GET` и `HEAD` hyper без
 /// этого молча его бросает.
 pub(crate) fn keep_body(h: &mut HeaderMap, body: &Body) {
@@ -49,7 +52,7 @@ pub(crate) fn keep_body(h: &mut HeaderMap, body: &Body) {
     }
 }
 
-fn unavailable(name: &str, state: ModuleState) -> Response {
+pub(crate) fn unavailable(name: &str, state: ModuleState) -> Response {
     ApiError::new(Code::ModuleUnavailable, format!("компонент {name} не работает"))
         .with_details(serde_json::json!({ "state": state }))
         .into_response()

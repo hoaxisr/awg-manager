@@ -37,6 +37,7 @@ async fn probe_unpacks_without_starting_q13() {
         third(m, "0.4.1");
         m.capabilities = vec![awgm_proto::manifest::Capability::NdmsWrite];
         m.public = vec!["/api/m/x-foo/sub".into()];
+        (m.reads, m.shares) = (vec!["firc.groups".into()], vec!["x-foo.items".into()]);
         m.exclusive = Some(Decl { group: "routing".into(), locks: vec![] });
     });
     let panel = x.w.bus.subscribe(SubKind::Panel);
@@ -54,7 +55,7 @@ async fn probe_unpacks_without_starting_q13() {
     assert_eq!(steps, [json!([null, "download", 70]), json!([null, "verify", 0]), json!([null, "unpack", 900])]);
     let c = x.catalog().await;
     let want = json!({"name": "x-foo", "author": "Автор", "version": "0.4.1", "title": {"ru": "П", "en": "H"}, "source": "https://h/p/a.tar.zst",
-        "sha256": sha('a'), "capabilities": ["ndms.write"], "public": ["/api/m/x-foo/sub"], "exclusive": {"group": "routing", "locks": []},
+        "sha256": sha('a'), "capabilities": ["ndms.write"], "public": ["/api/m/x-foo/sub"], "reads": ["firc.groups"], "shares": ["x-foo.items"], "exclusive": {"group": "routing", "locks": []},
         "requires": {"modules": [], "kmod": false}, "missing": [], "size": 70, "unpackedSize": 900, "diskBytes": 900, "same": false});
     assert_eq!((&c["pending"], &c["probeError"], &c["operation"]), (&want, &Value::Null, &Value::Null));
     assert_eq!((x.ls("mods"), x.ls("mods/.staging")), (vec![".staging".to_owned()], vec!["tree".to_owned()]));

@@ -1,7 +1,5 @@
 //! Модули в отчёте: что о них знает ядро и раздел, который модуль отдаёт о себе сам (`MODULES.md` §6).
 
-use std::time::Duration;
-
 use awgm_proto::DIAGNOSTICS_PATH;
 use awgm_proto::events::ModuleState;
 use axum::body::{Body, to_bytes};
@@ -10,10 +8,9 @@ use serde_json::{Value, json};
 use tokio::time::timeout;
 
 use crate::guard::Entry;
+use crate::module::proxy::BOUND;
 use crate::module::{ModuleInfo, Modules, proxy};
 
-/// Срок раздела вместе с телом.
-const BOUND: Duration = Duration::from_secs(5);
 const BODY_MAX: usize = 256 * 1024;
 
 /// Модули — разом: один молчащий задерживает отчёт на свой срок, а не на сумму.
@@ -30,6 +27,7 @@ pub(super) async fn list(modules: &Modules) -> Vec<Value> {
 async fn about(modules: Modules, m: ModuleInfo) -> Value {
     let mut v = json!({ "name": m.name, "version": m.version, "state": m.state, "reason": m.reason, "stderr": m.stderr_tail });
     if m.state == ModuleState::Running && m.manifest.is_some_and(|x| x.diagnostics) {
+        // Срок — вместе с телом.
         v["diagnostics"] = match timeout(BOUND, section(&modules, m.name.as_str())).await {
             Ok(r) => r.unwrap_or_else(|e| json!({ "error": e })),
             Err(_) => json!({ "error": format!("нет ответа за {BOUND:?}") }),
