@@ -120,6 +120,11 @@ fn hours(n: u16) -> Duration {
     Duration::from_secs(u64::from(n) * 3600)
 }
 
+/// Срок — из хранилища, а не свой: из двух правок разом последней применится записанная последней.
+fn stored_ttl(auth: &Auth) {
+    auth.sessions.set_ttl(hours(auth.store.get().settings.auth.session_ttl_hours));
+}
+
 impl Access {
     /// `state` — файл сессий и отказов роутера. Нужен tokio-рантайм.
     pub fn open(state: PathBuf, files: ShadowFiles, ndms: Ndms, store: StoreHandle<CoreData>, bus: Bus, boot: fn() -> u64) -> Access {
@@ -315,10 +320,13 @@ impl Access {
     }
 
     pub async fn set_ttl(&self, e: AuthEdit) -> Result<AuthView, ApiError> {
-        // Срок — из хранилища, а не свой: из двух правок разом последней применится записанная последней.
-        let apply = |auth: &Auth| auth.sessions.set_ttl(hours(auth.store.get().settings.auth.session_ttl_hours));
-        self.write(move |a| a.session_ttl_hours = e.session_ttl_hours, apply).await?;
+        self.write(move |a| a.session_ttl_hours = e.session_ttl_hours, stored_ttl).await?;
         Ok(self.settings())
+    }
+
+    /// Настройки записаны мимо `set_ttl` (восстановление из копии).
+    pub fn reload_ttl(&self) {
+        stored_ttl(&self.auth);
     }
 
     pub fn settings(&self) -> AuthView {

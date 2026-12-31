@@ -47,6 +47,7 @@ use serde_json::Value;
 use tokio::sync::{Semaphore, SetOnce};
 
 mod access;
+mod backup;
 mod diagnostics;
 mod listen;
 mod logs;
@@ -82,6 +83,7 @@ pub(crate) use probe_file::UPLOAD_IDLE_BOUND;
 use crate::auth::Auth;
 use crate::auth::access::Access;
 use crate::auth::limit::Peer;
+use crate::backup::Backup;
 use crate::bus::{Bus, Event, Key, Resource, Sub, SubKind};
 use crate::diag::Diag;
 use crate::coresock::{port_refused, publication_refused};
@@ -111,6 +113,7 @@ pub struct App {
     pub journal: &'static Journal,
     pub saver: Saver,
     pub diag: Diag,
+    pub backup: Backup,
     pub tunnels: Tunnels,
     pub modules: Modules,
     pub exclusive: Exclusive,
@@ -171,6 +174,7 @@ pub fn router(app: App) -> Router {
         .route("/api/diagnostics", get(diagnostics::view))
         .route("/api/diagnostics/run", post(diagnostics::run))
         .route("/api/diagnostics/report", get(diagnostics::report))
+        .merge(backup::routes())
         .route("/api/traffic", get(traffic::get_view))
         .route("/api/logs", get(logs::read).delete(logs::clear))
         .route("/api/wan", get(|State(t): State<Tunnels>| async move { Json(t.wan_list().await) }))
@@ -229,6 +233,7 @@ mod tests {
     mod modules_api;
     mod tunnels;
     mod diagnostics;
+    mod backup;
     mod probe;
     mod system;
     mod settings;
