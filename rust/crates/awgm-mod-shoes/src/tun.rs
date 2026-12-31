@@ -6,7 +6,6 @@
 use std::collections::BTreeSet;
 
 use awgm_proto::core::{Core, CoreError};
-use awgm_proto::log;
 use awgm_proto::ndms::route::{GONE, configured, destination, route_add, route_no};
 use awgm_proto::ndms::{CreateIface, IfaceClass, WriteReq, owner_of};
 use serde_json::{Value, json};
@@ -63,23 +62,11 @@ pub async fn ensure(core: &Core) -> Result<Iface, CoreError> {
         own_id: OWN_ID.parse().expect("a valid own id"),
         description: "AWG Manager shoes".to_owned(),
     };
-    match core.ndms_create_iface(&request).await {
-        Ok(made) => Ok(Iface {
-            id: made.id,
-            kernel: made.kernel,
-        }),
-        Err(CoreError::Api { status: 409, body }) => {
-            let id = body.details.as_ref().and_then(|d| d["id"].as_str());
-            match id {
-                Some(id) => Ok(Iface {
-                    id: id.to_owned(),
-                    kernel: id.to_ascii_lowercase(),
-                }),
-                None => Err(CoreError::Api { status: 409, body }),
-            }
-        }
-        Err(e) => Err(e),
-    }
+    let (id, kernel) = core.ndms_ensure_iface(&request).await?;
+    Ok(Iface {
+        kernel: kernel.unwrap_or_else(|| id.to_ascii_lowercase()),
+        id,
+    })
 }
 
 /// Brings the interface to the settings of B50. Idempotent.
@@ -217,20 +204,6 @@ fn route_command(id: &str, net: Net, add: bool) -> Value {
         route_add(id, net, COMMENT, REJECT)
     } else {
         route_no(id, net)
-    }
-}
-
-/// Removes the interface. One that is gone, or is no longer labelled as this
-/// module's, is nothing to remove.
-pub async fn delete(core: &Core, id: &str) -> Result<(), CoreError> {
-    match core.ndms_delete_iface(id).await {
-        Err(CoreError::Api { status: 403, body }) if body.code == "not_owned" => {
-            log::warn(format_args!(
-                "{id} is not this module's interface and stays"
-            ));
-            Ok(())
-        }
-        other => other,
     }
 }
 

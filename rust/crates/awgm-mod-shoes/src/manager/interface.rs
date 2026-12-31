@@ -71,7 +71,7 @@ impl Manager {
             self.block(removed)?;
         }
         for id in &ids {
-            self.block(tun::delete(&self.core, id))?;
+            self.block(self.core.ndms_drop_iface(id))?;
         }
         if owned.tun.is_some() || !owned.routes.is_empty() {
             self.record(|o| {

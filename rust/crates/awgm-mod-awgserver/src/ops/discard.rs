@@ -47,8 +47,8 @@ async fn is_gone(core: &Core, data: &Data, list: &[IfaceOut], id: &OwnId) -> Res
         return Ok(());
     }
     match core.ndms_egress(ndms).await {
-        Err(e) if has_code(&e, Code::NotFound) => Ok(()),
-        Err(e) if has_code(&e, Code::NotOwned) => {
+        Err(e) if e.is(Code::NotFound) => Ok(()),
+        Err(e) if e.is(Code::NotOwned) => {
             log::warn(format_args!("{ndms}: метки сервера {id} нет, интерфейс не тронут — если это он, удалите его в веб-интерфейсе Keenetic"));
             Ok(())
         }
@@ -74,9 +74,9 @@ pub async fn discard(core: &Core, iface: &OwnedIface) -> Result<(), CoreError> {
     let id = iface.id();
     let bound = match core.ndms_egress(id).await {
         Ok(bound) => bound,
-        Err(e) if has_code(&e, Code::NotFound) => return Ok(()),
+        Err(e) if e.is(Code::NotFound) => return Ok(()),
         // Список ядра устарел: номер уже у чужого интерфейса. `ip nat` ядро по владельцу не сверяет.
-        Err(e) if has_code(&e, Code::NotOwned) => {
+        Err(e) if e.is(Code::NotOwned) => {
             log::warn(format_args!("{id} не тронут: метки модуля на нём больше нет"));
             return Err(e);
         }
@@ -97,10 +97,6 @@ pub async fn discard(core: &Core, iface: &OwnedIface) -> Result<(), CoreError> {
         }
     }
     Ok(())
-}
-
-pub fn has_code(refusal: &CoreError, code: Code) -> bool {
-    matches!(refusal, CoreError::Api { body, .. } if body.code == code.as_str())
 }
 
 /// Команда могла дойти до роутера. 400 и 403 — отказ самого ядра, 503 — не отправлено.
