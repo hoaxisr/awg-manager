@@ -74,10 +74,10 @@ describe('что показано', () => {
 
 	it('туннели компонентов не прочитались — монитор это говорит', async () => {
 		await shown();
-		expect(screen.queryByText('Туннели компонентов не прочитаны')).toBeNull();
+		expect(screen.queryByText(/Туннели компонентов не прочитаны/)).toBeNull();
 		listGuests.mockRejectedValue(new Error('нет связи'));
 		await moduleTunnels.refetch();
-		expect(await screen.findByText('Туннели компонентов не прочитаны')).toBeTruthy();
+		expect(await screen.findByText(/Туннели компонентов не прочитаны/)).toBeTruthy();
 		expect(slider()).toBeTruthy();
 	});
 
