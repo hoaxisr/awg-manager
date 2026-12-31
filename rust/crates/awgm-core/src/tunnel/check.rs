@@ -181,6 +181,11 @@ impl Checker {
         self.oks >= RECOVER
     }
 
+    /// Последняя проба связи не нашла, засчитана она или нет.
+    pub fn no_link(&self) -> bool {
+        self.last.as_ref().is_some_and(|p| p.cause == Some(CheckCause::NoLink))
+    }
+
     pub fn state(&self) -> CheckState {
         self.state
     }

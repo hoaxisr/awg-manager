@@ -142,33 +142,37 @@ impl Fx {
     /// Родитель того же вида с `conf`, и туннель идёт через него.
     pub(super) async fn under(&self, parent: &TunnelId, conf: &str) {
         self.add_parent(parent, conf).await;
-        let p = parent.clone();
-        // Запись ребёнка уже есть — `wan` правкой (родитель создаётся первым). Она и на роутере такая.
-        self.owned(move |d, id| {
-            record::edit(d, id, via(&p), None)?;
-            let now = d.tunnels.get(id).unwrap().config();
-            record::set_working(d, id, Some(now))
+        self.lead(&self.id, parent).await;
+    }
+
+    /// `id` идёт через `p`: записи уже есть, `wan` — правкой. На роутере он такой же.
+    pub(super) async fn lead(&self, id: &TunnelId, p: &TunnelId) {
+        let (i, e) = (id.clone(), via(p));
+        self.owned(move |d, _| {
+            record::edit(d, &i, e, None)?;
+            let now = d.tunnels.get(&i).unwrap().config();
+            record::set_working(d, &i, Some(now))
         })
         .await;
         if self.be == Be::N {
-            self.f.bind_peers(self.be.ndms(), "Wireguard4");
+            let snap = self.w.store.get();
+            let ndms = |i| snap.tunnels.get(i).unwrap().link().unwrap().ndms();
+            self.f.bind_peers(ndms(id), ndms(p));
         }
     }
 
     pub(super) async fn add_parent(&self, parent: &TunnelId, conf: &str) {
-        let (ndms, kernel) = match self.be {
-            Be::K => ("OpkgTun4", "opkgtun4"),
-            Be::N => ("Wireguard4", "nwg4"),
-        };
-        self.iface(ndms, "par [awgm:t-bbbbbb]", conf);
+        self.add_tunnel(parent, 4, conf).await;
+    }
+
+    /// Ещё один туннель того же вида, включённый, на записи NDMS номер `n`.
+    pub(super) async fn add_tunnel(&self, id: &TunnelId, n: u8, conf: &str) {
+        let be = self.be.backend();
+        let (ndms, kernel) = names(be, n);
+        self.iface(&ndms, &format!("par [awgm:{id}]"), conf);
         self.w.ndms.ifaces().mark_dirty();
-        let (p, be) = (parent.clone(), self.be.backend());
-        self.owned(move |d, _| {
-            record::create(d, p.clone(), TunnelCreate { backend: be, ..sample("par") }, None, 1)?;
-            record::set_enabled(d, &p, true)?;
-            record::set_link(d, &p, Some(Link::from_system(be, ndms.into(), kernel.into())))
-        })
-        .await;
+        let id = id.clone();
+        self.owned(move |d, _| enrol(d, &id, TunnelCreate { backend: be, ..sample("par") }, Some(Link::from_system(be, ndms, kernel)))).await;
     }
 }
 

@@ -25,7 +25,7 @@ use super::world::World;
 use crate::bus::Event as BusEvent;
 use crate::data::CoreData;
 use crate::grant::{Granted, TunnelsWrite};
-use awgm_proto::check::{CheckSettings, TunnelCheck};
+use awgm_proto::check::{CheckEvent, CheckSettings, TunnelCheck};
 use awgm_proto::events::{CoreEvent, HookName};
 use awgm_proto::name::ModuleName;
 use crate::ndms::hooks::{Hook, HookKind};

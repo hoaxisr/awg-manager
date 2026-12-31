@@ -119,6 +119,7 @@ impl Task {
                 None if t.check().enabled => self.note(Some(self.checker.skipped(crate::unix_now()))),
                 _ => {}
             },
+            Event::PathDead(by) => self.path_dead(&by).await,
             #[cfg(test)]
             Event::Probe(reply) => {
                 let _ = reply.send(());
