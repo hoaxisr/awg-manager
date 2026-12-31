@@ -24,7 +24,7 @@
 		{ value: 'volume' as const, label: m.traffic_mode_volume() },
 	]);
 
-	// Туннели компонентов — после туннелей ядра; не прочитались — монитор без них.
+	// Туннели компонентов — после туннелей ядра; не прочитались — монитор без них и говорит об этом.
 	const list = $derived(
 		$tunnels.data && [
 			...$tunnels.data.map((t) => ({ id: t.id, name: t.name, href: `/tunnels/${t.id}` })),
@@ -34,6 +34,9 @@
 	const shown = $derived(list && history.data ? view(history.data.out, list, BAR[history.data.period]) : null);
 </script>
 
+{#if list && $moduleTunnels.error}
+	<LoadError title={m.tunnels_module_load_failed()} error={$moduleTunnels.error} onretry={() => moduleTunnels.refetch()} />
+{/if}
 {#if !list}
 	{#if $tunnels.status === 'error'}
 		<LoadError title={m.tunnels_load_error_title()} error={$tunnels.error} onretry={() => tunnels.refetch()} />
