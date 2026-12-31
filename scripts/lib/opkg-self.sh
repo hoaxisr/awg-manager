@@ -9,6 +9,7 @@ $UP
 exec 8</opt/bin/awgm-core
 step opkg install /repo/new.ipk
 cat <&8 >/held
+/opt/bin/awgm-core --version >/got
 S
 calls_are <<LIST
 \$ opkg install /repo/new.ipk
@@ -19,7 +20,7 @@ $BETA postrm upgrade $NEW (диск: $BETA, список: 9)
 $(started "$NEW")
 LIST
 cmp "$R/held" "$T/beta/data/opt/bin/awgm-core" || fail "прежний файл изменился под работающим ядром"
-cmp "$R/opt/bin/awgm-core" "$T/new/data/opt/bin/awgm-core" || fail "нового ядра нет на месте"
+eq "ядро на диске" "$(cat "$R/got")" "$NEW"
 
 # info <когда> — версия в awgm.control и у ядра на диске.
 INFO='info() { echo "$1: control $(sed -n "s/^Version: //p" /opt/lib/opkg/info/awgm.control), ядро $(/opt/bin/awgm-core --version)" >>"$CALLS"; }'
