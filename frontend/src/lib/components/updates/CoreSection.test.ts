@@ -73,7 +73,7 @@ describe('CoreSection', () => {
 
 	it('туннель не работает: вместо подсказки текст ядра', async () => {
 		await show(view({ via: 't-aaaaaa', viaDown: 'туннель «Home» не работает' }));
-		expect(screen.getByText('туннель «Home» не работает')).toBeTruthy();
+		expect(screen.getByText('Туннель «Home» не работает')).toBeTruthy();
 		expect(screen.queryByText(/Туннель поможет/)).toBeNull();
 	});
 
@@ -86,7 +86,7 @@ describe('CoreSection', () => {
 		await show(view({ via: 't-aaaaaa' }));
 		api.getUpdate.mockResolvedValue(view({ via: 't-aaaaaa', viaDown: 'туннель «Home» не работает' }));
 		invalidateResource('tunnels');
-		expect(await screen.findByText('туннель «Home» не работает')).toBeTruthy();
+		expect(await screen.findByText('Туннель «Home» не работает')).toBeTruthy();
 	});
 
 	it('свой адрес: поле говорит об этом', async () => {

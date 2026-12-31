@@ -6,7 +6,7 @@
 	import { m } from '$lib/i18n';
 	import { coreUpdate } from '$lib/stores/coreUpdate';
 	import { tunnels } from '$lib/stores/tunnels';
-	import { formatBytes, formatRelativeTime } from '$lib/utils/format';
+	import { capitalize, formatBytes, formatRelativeTime } from '$lib/utils/format';
 	import { Request } from '$lib/utils/request.svelte';
 	import { serverNow } from '$lib/utils/serverClock';
 	import { updateRow } from './coreView';
@@ -89,7 +89,7 @@
 				placeholder="…"
 				options={viaOptions}
 				hint={m.update_via_hint()}
-				error={u.viaDown}
+				error={u.viaDown && capitalize(u.viaDown)}
 				disabled={saves.busy}
 				fullWidth
 				onchange={(via) => save({ channel: u.channel, via: via || null })}
