@@ -122,12 +122,12 @@ where
         Err(e) => return Err(io_err(&path)(e)),
     };
     let mut bytes = serde_json::to_vec_pretty(&state).map_err(encode_err(&path))?;
-    if upgraded {
-        if let Err(e) = write_atomic(&path, &bytes, warn) {
-            warn(&format_args!("store: поднятая схема {schema} не записана: {e}"));
-            // На диске не это: равные байты первую правку не остановят.
-            bytes.clear();
-        }
+    if upgraded
+        && let Err(e) = write_atomic(&path, &bytes, warn)
+    {
+        warn(&format_args!("store: поднятая схема {schema} не записана: {e}"));
+        // На диске не это: равные байты первую правку не остановят.
+        bytes.clear();
     }
     Ok(spawn(state, bytes, Some(path), warn))
 }
