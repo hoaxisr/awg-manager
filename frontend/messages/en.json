@@ -8557,5 +8557,7 @@
 	"singbox_via_badge_down": "Exit “{name}” is down: connections wait for it and do not go directly.",
 	"tunnels_referenced_subscriptions": "Subscriptions connecting through it: {names}",
 	"tunnels_referenced_singbox_tunnels": "Sing-box tunnels connecting through it: {names}",
-	"tunnels_entity_outbound": "Exit"
+	"tunnels_entity_outbound": "Exit",
+	"singbox_bind_unavailable": "{name} — unavailable now",
+	"singbox_bind_unavailable_hint": "This interface is missing: connections wait for it and do not take another path."
 }

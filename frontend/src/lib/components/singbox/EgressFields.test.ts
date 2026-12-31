@@ -69,3 +69,22 @@ it('себя в списке нет', async () => {
 		'other',
 	]);
 });
+
+it('пропавший интерфейс привязки назван и помечен недоступным', async () => {
+	render(EgressFields, { bindInterface: 'opkgtun9', detour: '', onchange: vi.fn() });
+	const label = m.singbox_bind_unavailable({ name: 'opkgtun9' });
+	await vi.waitFor(() => expect(bind()).toHaveTextContent(label));
+	expect(screen.getByText(m.singbox_bind_unavailable_hint())).toBeTruthy();
+});
+
+it('пока список грузится, про недоступность не говорим', () => {
+	vi.spyOn(api, 'singboxRouterListBindableInterfaces').mockReturnValue(new Promise(() => {}));
+	render(EgressFields, { bindInterface: 'eth3', detour: '', onchange: vi.fn() });
+	expect(screen.queryByText(m.singbox_bind_unavailable_hint())).toBeNull();
+});
+
+it('интерфейс из списка показан как обычно', async () => {
+	render(EgressFields, { bindInterface: 'eth3', detour: '', onchange: vi.fn() });
+	await vi.waitFor(() => expect(bind()).toHaveTextContent('Провайдер'));
+	expect(screen.queryByText(m.singbox_bind_unavailable_hint())).toBeNull();
+});

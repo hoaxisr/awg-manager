@@ -269,14 +269,14 @@ export class SingboxClient extends RoutingClient {
 		return this.request(`/singbox/tunnels?tag=${encodeURIComponent(tag)}`, {
 			method: 'PUT',
 			body: JSON.stringify({ outbound })
-		}).catch((e) => this.rethrowReferenced(e, tag));
+		});
 	}
 
 	async singboxRenameTunnel(oldTag: string, newTag: string): Promise<SingboxTunnel[]> {
 		return this.request('/singbox/tunnels/rename', {
 			method: 'PATCH',
 			body: JSON.stringify({ oldTag, newTag })
-		}).catch((e) => this.rethrowReferenced(e, oldTag));
+		});
 	}
 
 	async singboxDeleteTunnel(tag: string): Promise<SingboxTunnel[]> {

@@ -119,18 +119,14 @@ export class SubscriptionsClient extends SbRouterClient {
 	 * whole subscription (the caller should navigate away in that case).
 	 */
 	async removeSubscriptionMember(id: string, memberTag: string): Promise<Subscription | null> {
-		try {
-			const data = await this.request<{ deleted: boolean; subscription?: Subscription }>(
-				`/singbox/subscriptions/members/remove?id=${encodeURIComponent(id)}`,
-				{
-					method: 'POST',
-					body: JSON.stringify({ memberTag }),
-				},
-			);
-			return data.deleted ? null : (data.subscription ?? null);
-		} catch (e) {
-			this.rethrowReferenced(e, id);
-		}
+		const data = await this.request<{ deleted: boolean; subscription?: Subscription }>(
+			`/singbox/subscriptions/members/remove?id=${encodeURIComponent(id)}`,
+			{
+				method: 'POST',
+				body: JSON.stringify({ memberTag }),
+			},
+		);
+		return data.deleted ? null : (data.subscription ?? null);
 	}
 
 	async excludeSubscriptionMembers(id: string, memberTags: string[]): Promise<Subscription> {
@@ -198,14 +194,14 @@ export class SubscriptionsClient extends SbRouterClient {
 				method: 'PUT',
 				body: JSON.stringify(patch),
 			},
-		).catch((e) => this.rethrowReferenced(e, id));
+		);
 	}
 
 	async deleteSubscriptionGroup(id: string): Promise<void> {
 		await this.request(`/singbox/subscriptions/groups/delete`, {
 			method: 'POST',
 			body: JSON.stringify({ id }),
-		}).catch((e) => this.rethrowReferenced(e, id));
+		});
 	}
 
 	// Happ RSA keys configuration

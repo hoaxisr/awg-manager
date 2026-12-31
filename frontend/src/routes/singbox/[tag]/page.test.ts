@@ -47,13 +47,15 @@ it('отказ сервера по выходу показан человече�
 	expect(await screen.findByText(m.singbox_detour_cycle())).toBeTruthy();
 });
 
-it('переименование выхода, через который ходят, открывает окно «используется»', async () => {
+it.each([
+	['переименование', 'singboxRenameTunnel', () => m.singbox_edit_label_tag(), 'nl2'],
+	['сохранение', 'singboxUpdateTunnel', () => m.tunnels_card_server(), 'b.example'],
+] as const)('%s занятого туннеля открывает окно «используется», а не текст кода', async (_n, call, label, value) => {
 	const details = { tunnelId: 'nl', deviceProxy: false, routerRules: null, routerOther: null };
-	vi.spyOn(api, 'singboxRenameTunnel').mockRejectedValue(
-		Object.assign(new Error('tunnel_referenced'), { details }),
-	);
+	vi.spyOn(api, call).mockRejectedValue(Object.assign(new Error('tunnel_referenced'), { details }));
 	render(Page);
-	await fireEvent.input(await field(m.singbox_edit_label_tag()), { target: { value: 'nl2' } });
+	await fireEvent.input(await field(label()), { target: { value } });
 	await save();
 	await vi.waitFor(() => expect(get(outboundReferenced)?.details).toEqual(details));
+	expect(screen.queryByText('tunnel_referenced')).toBeNull();
 });

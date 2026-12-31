@@ -15,8 +15,7 @@ import type {
 	PingLogEntry,
 	SpeedTestResult,
 	SystemTunnel,
-	TunnelListItem,
-	TunnelReferencedError
+	TunnelListItem
 } from '$lib/types';
 import type { TrafficPeriod } from './clientCore';
 import { ApiNetworkError, CoreClient } from './clientCore';
@@ -66,28 +65,6 @@ export class TunnelsClient extends CoreClient {
 		return this.request(
 			`/tunnels/traffic?id=${encodeURIComponent(id)}&period=${encodeURIComponent(period)}`
 		);
-	}
-
-	protected throwTunnelReferencedFrom409(body: unknown, fallbackId: string): never {
-		const details: TunnelReferencedError =
-			(body as { details?: TunnelReferencedError })?.details ?? {
-				tunnelId: fallbackId,
-				deviceProxy: false,
-				routerRules: [],
-				routerOther: [],
-			};
-		const err = new Error('tunnel_referenced') as Error & {
-			details: TunnelReferencedError;
-		};
-		err.details = details;
-		throw err;
-	}
-
-	/** Отказ «на выход ещё ссылаются» — в вид, который понимает общее окно ссылок. */
-	protected rethrowReferenced(e: unknown, id: string): never {
-		const body = (e as { body?: { error?: unknown } }).body;
-		if (body?.error === 'tunnel_referenced') this.throwTunnelReferencedFrom409(body, id);
-		throw e;
 	}
 
 	protected async fetchDelete<T>(url: string, options: RequestInit, fallbackId: string): Promise<T> {
@@ -166,13 +143,11 @@ export class TunnelsClient extends CoreClient {
 		await this.request('/singbox/awg-outbounds/update', {
 			method: 'POST',
 			body: JSON.stringify({ tag, outbound: o }),
-		}).catch((e) => this.rethrowReferenced(e, tag));
+		});
 	}
 
 	async deleteAWGOutbound(tag: string): Promise<void> {
-		await this.request('/singbox/awg-outbounds/delete', { method: 'POST', body: JSON.stringify({ tag }) }).catch((e) =>
-			this.rethrowReferenced(e, tag),
-		);
+		await this.request('/singbox/awg-outbounds/delete', { method: 'POST', body: JSON.stringify({ tag }) });
 	}
 
 	async exportTunnel(id: string): Promise<Blob> {

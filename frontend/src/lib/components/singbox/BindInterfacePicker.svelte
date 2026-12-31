@@ -44,12 +44,18 @@
 			});
 	});
 
+	const missing = $derived(
+		!!value && !loading && loadError === null && !bindables.some((i) => i.name === value)
+	);
+
 	const options = $derived<DropdownOption[]>([
 		{ value: '', label: m.singbox_bind_default_auto() },
 		...bindables.map((i) => ({
 			value: i.name,
 			label: bindInterfaceLabel(i)
-		}))
+		})),
+		// Сохранённый интерфейс, которого в системе нет, остаётся названным.
+		...(missing ? [{ value, label: m.singbox_bind_unavailable({ name: value }) }] : [])
 	]);
 </script>
 
@@ -59,7 +65,7 @@
 	{value}
 	{options}
 	{disabled}
-	hint={hint ?? m.singbox_bind_hint()}
+	hint={missing ? m.singbox_bind_unavailable_hint() : (hint ?? m.singbox_bind_hint())}
 	fullWidth
 	placeholder={loading ? m.singbox_bind_loading() : m.singbox_bind_default()}
 	error={error}

@@ -8943,5 +8943,7 @@
 	"singbox_via_badge_down": "Выход «{name}» не работает: соединения ждут его и напрямую не идут.",
 	"tunnels_referenced_subscriptions": "Подписки подключаются через него: {names}",
 	"tunnels_referenced_singbox_tunnels": "Туннели Sing-box подключаются через него: {names}",
-	"tunnels_entity_outbound": "Выход"
+	"tunnels_entity_outbound": "Выход",
+	"singbox_bind_unavailable": "{name} — сейчас недоступен",
+	"singbox_bind_unavailable_hint": "Этого интерфейса сейчас нет: соединения ждут его и другим путём не идут."
 }
