@@ -4952,7 +4952,7 @@
 			],
 			"match": {
 				"countPlural=one": "{count} правило будет создано.",
-				"countPlural=few": "{count} правила будет создано.",
+				"countPlural=few": "{count} правила будут созданы.",
 				"countPlural=many": "{count} правил будет создано.",
 				"countPlural=*": "{count} правила будет создано."
 			}
