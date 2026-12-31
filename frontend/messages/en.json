@@ -148,7 +148,8 @@
 	"components_fail_no_space_numbers": "{need} needed, {have} free.",
 	"components_fail_no_space_hint": "Remove a component you do not need or move Entware to a USB drive.",
 	"components_fail_download": "the archive did not download",
-	"components_fail_download_hint": "Check the internet connection on the router and try again.",
+	"components_fail_download_hint": "Check the internet connection on the router and try again. If the update server is unreachable, choose a tunnel in “Download through”.",
+	"components_fail_download_via": "The tunnel selected in “Download through” is not working.",
 	"components_fail_download_hint_third": "Check the link and the router's internet connection.",
 	"components_fail_archive": "the archive is damaged",
 	"components_fail_archive_hint": "Try again; if it happens again, contact the developer.",
@@ -3917,6 +3918,10 @@
 	"update_channel_hint": "Beta gets new things sooner, but they may have bugs",
 	"update_channel_custom": "Custom repository address",
 	"update_channel_custom_hint": "Choosing a channel replaces the address in /opt/etc/opkg/awgm.conf",
+	"update_via": "Download through",
+	"update_via_direct": "Directly",
+	"update_via_hint": "A tunnel helps if the update server is unreachable. Applies to components too",
+	"update_via_gone": "Deleted tunnel",
 	"update_note_available": "Update available",
 	"update_indicator": "Update {version} is available"
 }

@@ -7,6 +7,10 @@ export interface CoreUpdate {
 	current: string;
 	/** `null` — в `awgm.conf` свой адрес. */
 	channel: UpdateChannel | null;
+	/** Туннель загрузок; `null` — напрямую. */
+	via: string | null;
+	/** Почему через `via` загрузки сейчас не идут. */
+	viaDown?: string;
 	checking: boolean;
 	/** Секунды по часам роутера; нет — проверки ещё не было. */
 	checkedAt?: number;
@@ -20,5 +24,6 @@ export interface CoreUpdate {
 export const getUpdate = () => coreFetch<CoreUpdate>('/api/update');
 /** Проверку не ждёт: итог придёт инвалидацией `update`. */
 export const checkUpdate = () => coreFetch<void>('/api/update/check', { method: 'POST' });
-export const putUpdateSettings = (body: { channel: UpdateChannel }) =>
+/** Раздел — целиком, оба поля; `channel: null` — адрес в `awgm.conf` не менять. */
+export const putUpdateSettings = (body: Pick<CoreUpdate, 'channel' | 'via'>) =>
 	coreFetch<void>('/api/settings/updates', { method: 'PUT', body });

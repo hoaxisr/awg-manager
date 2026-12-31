@@ -3,7 +3,7 @@ import type { CoreUpdate } from '$lib/api/coreUpdate';
 import { releaseUrl, updateRow } from './coreView';
 
 const fmt = { size: (n: number) => `${n} Б`, ago: (s: number) => `at ${s}` };
-const base: CoreUpdate = { current: '3.0.0', channel: 'stable', checking: false, checkedAt: 100 };
+const base: CoreUpdate = { current: '3.0.0', channel: 'stable', via: null, checking: false, checkedAt: 100 };
 const latest = { version: '3.0.1', size: 10 };
 const row = (patch: Partial<CoreUpdate>) => updateRow({ ...base, ...patch }, fmt);
 

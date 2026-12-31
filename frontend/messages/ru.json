@@ -154,7 +154,8 @@
 	"components_fail_no_space_numbers": "Нужно {need}, свободно {have}.",
 	"components_fail_no_space_hint": "Удалите ненужный компонент или перенесите Entware на USB-диск.",
 	"components_fail_download": "архив не скачался",
-	"components_fail_download_hint": "Проверьте интернет на роутере и повторите.",
+	"components_fail_download_hint": "Проверьте интернет на роутере и повторите. Если сервер обновлений недоступен, выберите туннель в «Скачивать через».",
+	"components_fail_download_via": "Туннель, выбранный в «Скачивать через», не работает.",
 	"components_fail_download_hint_third": "Проверьте ссылку и интернет на роутере.",
 	"components_fail_archive": "архив повреждён",
 	"components_fail_archive_hint": "Повторите; если повторится — напишите разработчику.",
@@ -4007,6 +4008,10 @@
 	"update_channel_hint": "В пробном новое появляется раньше, но может работать с ошибками",
 	"update_channel_custom": "Свой адрес репозитория",
 	"update_channel_custom_hint": "Выбор канала заменит адрес в /opt/etc/opkg/awgm.conf",
+	"update_via": "Скачивать через",
+	"update_via_direct": "Напрямую",
+	"update_via_hint": "Туннель поможет, если сервер обновлений недоступен. Относится и к компонентам",
+	"update_via_gone": "Удалённый туннель",
 	"update_note_available": "Есть обновление",
 	"update_indicator": "Вышло обновление {version}"
 }

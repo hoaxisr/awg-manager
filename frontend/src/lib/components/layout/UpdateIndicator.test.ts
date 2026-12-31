@@ -11,7 +11,7 @@ import { coreUpdate } from '$lib/stores/coreUpdate';
 import UpdateIndicator from './UpdateIndicator.svelte';
 
 function set(patch: Partial<CoreUpdate>) {
-	const data: CoreUpdate = { current: '3.0.0', channel: 'stable', checking: false, ...patch };
+	const data: CoreUpdate = { current: '3.0.0', channel: 'stable', via: null, checking: false, ...patch };
 	api.getUpdate.mockResolvedValue(data);
 	coreUpdate.applyMutationResponse(data);
 }

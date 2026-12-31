@@ -28,7 +28,7 @@ it('both halves of a failed replacement repeat the pair with the settings asked 
 it('an engine that did not download is retried as a replacement', () => {
 	expect(shown({ shoes: put('firc', 'download_failed') }).shoes).toEqual({
 		text: 'архив не скачался',
-		hint: 'Проверьте интернет на роутере и повторите.',
+		hint: 'Проверьте интернет на роутере и повторите. Если сервер обновлений недоступен, выберите туннель в «Скачивать через».',
 		actions: ['retry'],
 		swap: { old: 'firc', next: 'shoes', settings: 'keep' },
 	});

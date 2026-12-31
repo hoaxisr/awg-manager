@@ -5,7 +5,7 @@ import { both, catalog, entry, row } from '$lib/components/updates/fixtures.test
 const api = vi.hoisted(() => ({ listModules: vi.fn(), getCatalog: vi.fn() }));
 vi.mock('$lib/api/coreModules', async (real) => ({ ...(await real()), ...api }));
 // Раздел «AWG Manager» свой и от каталога не зависит.
-vi.mock('$lib/api/coreUpdate', () => ({ getUpdate: async () => ({ current: '3.0.0', channel: 'stable', checking: false }) }));
+vi.mock('$lib/api/coreUpdate', () => ({ getUpdate: async () => ({ current: '3.0.0', channel: 'stable', via: null, checking: false }) }));
 vi.mock('$app/stores', async () => {
 	const { readable } = await import('svelte/store');
 	return { page: readable({ url: new URL('http://router:2222/updates') }) };
