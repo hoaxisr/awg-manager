@@ -90,7 +90,8 @@ export interface Operation {
 	name: string | null;
 	/** Только у ставимого стороннего: ни в каталоге, ни в списке его ещё нет. */
 	title?: L10n;
-	kind: 'install' | 'uninstall' | 'probe';
+	/** `backup` и `restore` — резервная копия держит тот же слот. */
+	kind: 'install' | 'uninstall' | 'probe' | 'backup' | 'restore';
 	/** Только у набора, пока его не прервали. */
 	cancellable: boolean;
 	/** Только у набора; у остальных операций пусто. */

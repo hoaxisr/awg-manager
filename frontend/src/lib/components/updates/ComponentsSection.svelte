@@ -52,7 +52,9 @@
 	});
 
 	// Загрузка стороннего набора не меняет: она идёт и отменяется в окне.
-	const operation = $derived(catalog?.operation && catalog.operation.kind !== 'probe' ? catalog.operation : null);
+	const operation = $derived(['install', 'uninstall'].includes(catalog?.operation?.kind ?? '') ? catalog!.operation : null);
+	/** Слот держит резервная копия: набор менять нельзя, а идёт не установка. */
+	const held = $derived(catalog?.operation?.kind === 'backup' || catalog?.operation?.kind === 'restore');
 	const removing = $derived(
 		operation !== null && (operation.steps.length > 0 ? operation.steps : [operation]).every((s) => s.kind === 'uninstall'),
 	);
@@ -215,7 +217,7 @@
 		<p class="leave">{removing ? m.components_leave_removal() : m.components_leave_install()}</p>
 	{:else}
 		<div class="kv-actions">
-			<Button variant="secondary" size="md" onclick={onpick}>{m.components_change_set()}</Button>
+			<Button variant="secondary" size="md" disabled={held} onclick={onpick}>{m.components_change_set()}</Button>
 		</div>
 	{/if}
 	{#if mine}<SaveError title={m.failure_not_done()} {...refusal(aborts.error, title)} />{/if}
