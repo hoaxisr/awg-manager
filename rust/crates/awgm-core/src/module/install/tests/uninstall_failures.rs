@@ -389,7 +389,7 @@ async fn halt_waits_installer_and_modules_in_one_window() {
     let r = crate::halt(&Bus::new("x".into()), (server(), "HTTP"), inst, Modules::stuck(), server(), Path::new("/nonexistent/core.sock")).await;
     assert_eq!((r, t0.elapsed()), (Ok(()), crate::MODULES_DOWN_BOUND));
     let warns: Vec<String> = crate::log::take_lines().into_iter().filter(|l| l.starts_with("W ")).collect();
-    assert!(matches!(&warns[..], [a, b] if a.contains("операция над модулем") && b.contains("модули не вышли")), "{warns:?}");
+    assert!(matches!(&warns[..], [a, b] if a.contains("резервная копия не закончились") && b.contains("модули не вышли")), "{warns:?}");
 }
 
 /// Модуль прежней версии `0.9`: не запускается, и файлы его не растут.
