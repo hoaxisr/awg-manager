@@ -217,7 +217,7 @@ async fn restore_core(run: &Run, core: CoreBackup, deletes: BTreeSet<TunnelId>) 
     }
     // И при отказе: часть туннелей уже могла уйти.
     a.access.reload_ttl();
-    for r in [Resource::Tunnels, Resource::Settings] {
+    for r in [Resource::Tunnels, Resource::Settings, Resource::ModuleTunnels] {
         a.bus.publish(Event::Invalidated { resource: r.into(), reason: "restored".to_owned() });
     }
     done

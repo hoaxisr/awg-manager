@@ -103,7 +103,7 @@ use crate::tunnel::guest::Guests;
 use crate::tunnel::observe::State as TunnelState;
 use crate::sys::stats::{self, Stats};
 use crate::tunnel::parse;
-use crate::tunnel::record::{self, RecordError, TunnelCreate, TunnelEdit, TunnelId};
+use crate::tunnel::record::{self, RecordError, TunnelCreate, TunnelEdit};
 use crate::tunnel::supervisor::{TunnelError, TunnelView, Tunnels};
 use crate::tunnel::traffic::{self, Traffic};
 
@@ -166,6 +166,7 @@ pub fn router(app: App) -> Router {
         .route("/api/router-tunnels/{id}/test/speed", post(router_tunnels::speed))
         .route("/api/module-tunnels", get(module_tunnels::list))
         .route("/api/module-tunnels/{id}/enabled", post(module_tunnels::enabled))
+        .route("/api/module-tunnels/{id}/check", put(module_tunnels::check))
         .route("/api/speedtest", get(speed::view).delete(speed::cancel))
         .route("/api/pingcheck", get(pingcheck::checks))
         .route("/api/pingcheck/log", get(pingcheck::check_log).delete(pingcheck::check_log_clear))
@@ -254,6 +255,7 @@ mod tests {
     mod speed;
 
     use super::*;
+    use crate::tunnel::record::TunnelId;
     use crate::testutil::{status_text, tunnel_interface};
     use axum::body::Body;
     use axum::http::Request;

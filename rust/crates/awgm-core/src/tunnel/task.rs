@@ -12,8 +12,8 @@ use std::sync::{Arc, PoisonError};
 use std::time::Duration;
 
 use awgm_proto::check::{CheckCause, CheckEvent};
+use awgm_proto::events::CoreEvent;
 use tokio::sync::{mpsc, oneshot, watch};
-use tokio::task::AbortHandle;
 use tokio::time::Instant;
 
 use super::check::Checker;
@@ -26,6 +26,7 @@ use super::observe::{Mem, admin_up};
 use super::own::{self, Claim};
 use super::peer::{self, via_of};
 use super::probe::{Outcome, ProbeSpec};
+use super::prober::{self, Probed, Prober};
 use super::conf;
 use super::reason::Reason;
 use super::record::{self, Backend, Probe, RecordError, Tunnel, TunnelId, WanRef};
@@ -33,7 +34,6 @@ use super::route;
 use super::wan::{WanChange, WanModel, WanWait};
 use super::window::{HookVerdict, Settled, Window};
 use super::world::{Report, Sent, World};
-use crate::bus::Event as BusEvent;
 use crate::data::CoreData;
 use crate::store::Changed;
 use crate::ndms::hooks::{Hook, HookKind};
@@ -111,9 +111,9 @@ pub(in crate::tunnel) enum Notice {
     /// Наблюдаемое туннеля могло смениться (П2): память задачи изменилась, задача начала
     /// работу из простоя или очередь опустела после разбора — `tunnel.changed`.
     Changed(TunnelId),
-    /// Порог проверки или восстановление (pingcheck B17) — `tunnel.check`. Через супервизора, как и `Changed`:
+    /// Порог проверки или восстановление (pingcheck B17) — готовый `tunnel.check`. Через супервизора, как и `Changed`:
     /// порядок событий модулям — порядок отправки задачей.
-    Check(TunnelId, CheckEvent),
+    Check(TunnelId, CoreEvent),
 }
 
 /// Работа задачи: события в очереди и разбираемое (`busy` наблюдения). Переходы простой ↔
@@ -294,26 +294,6 @@ struct Task {
     applied: Option<Tunnel>,
     /// Родители, упавшие по хуку или лежавшие на старте ядра: поднимутся — путь через них ставится заново.
     fallen: BTreeSet<TunnelId>,
-}
-
-/// Поколение пробы и её итог.
-type Probed = (u64, Outcome);
-
-/// Идущая проверка. Снята — летящая проба брошена, её срока никто не ждёт.
-struct Prober {
-    generation: u64,
-    /// Проба в полёте — до разбора её итога.
-    flying: Option<AbortHandle>,
-    /// Начало следующей пробы.
-    next: Instant,
-}
-
-impl Drop for Prober {
-    fn drop(&mut self) {
-        if let Some(p) = &self.flying {
-            p.abort();
-        }
-    }
 }
 
 /// Куда ведёт маршрут до endpoint: WAN (где маршрут ставим мы — его устройство и адрес) или родитель.

@@ -8,12 +8,14 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use awgm_proto::check::{CheckCause, CheckState, TunnelCheck};
+use awgm_proto::tunnel::AnyTunnelId;
 use serde::Serialize;
 use tokio::time::Instant;
 
 use super::check::idle;
 use super::probe::effective_target;
 use super::record::{Probe, Tunnel, TunnelId};
+use crate::bus::{Bus, Event};
 
 pub const LOG_AGE: Duration = Duration::from_secs(2 * 3600);
 pub const LOG_MAX: usize = 4000;
@@ -24,7 +26,7 @@ pub const LOG_MAX: usize = 4000;
 pub struct LogEntry {
     /// Номер растёт и после очистки: по нему панель спрашивает новое. Начало — своё у каждого запуска ядра.
     pub n: u64,
-    pub id: TunnelId,
+    pub id: AnyTunnelId,
     /// Секунды Unix.
     pub at: u64,
     pub ok: bool,
@@ -57,12 +59,12 @@ pub enum Transition {
     Resumed,
 }
 
-/// Пишут задачи туннелей, читают ручки и задачи туннелей-детей.
+/// Пишут задачи туннелей и проверка туннелей модулей, читают ручки и задачи туннелей-детей.
 #[derive(Clone, Default)]
 pub struct Checks(Arc<Mutex<Book>>);
 
 struct Book {
-    /// Состояние и то, о чём оно.
+    /// Состояние и то, о чём оно; туннелей модулей здесь нет — детей у них не бывает.
     checks: BTreeMap<TunnelId, (Probe, TunnelCheck)>,
     /// Возраст — по монотонным часам: время роутера прыгает при синхронизации.
     log: VecDeque<(Instant, LogEntry)>,
@@ -115,6 +117,15 @@ impl Checks {
         e
     }
 
+    /// Запись — в журнал и, пока есть зритель, в поток панели вместе с состоянием `check` (pingcheck B18).
+    pub fn publish(&self, bus: &Bus, e: LogEntry, check: &TunnelCheck) {
+        let entry = self.push(e);
+        if bus.viewers() {
+            let data = serde_json::json!({ "entry": entry, "check": check });
+            bus.publish(Event::Stream { name: "pingcheck".to_owned(), data });
+        }
+    }
+
     pub fn set(&self, id: &TunnelId, of: Probe, c: TunnelCheck) {
         self.book().checks.insert(id.clone(), (of, c));
     }
@@ -138,7 +149,7 @@ impl Checks {
     /// последних у каждого. `after`, которого этот
     /// запуск ядра не выдавал, — от прошлого: отдаётся всё. Второе — последний выданный номер, под тем же захватом:
     /// запись, добавленная следом, в следующий ответ попадёт.
-    pub fn log(&self, id: Option<&TunnelId>, after: u64, last: usize) -> (Vec<LogEntry>, u64) {
+    pub fn log(&self, id: Option<&AnyTunnelId>, after: u64, last: usize) -> (Vec<LogEntry>, u64) {
         let mut b = self.book();
         b.trim();
         let after = if after > b.n { 0 } else { after };
@@ -154,15 +165,14 @@ impl Checks {
     }
 
     /// Очистка журнала — туннеля `id` или всего; состояния и нумерация остаются.
-    pub fn clear(&self, id: Option<&TunnelId>) {
+    pub fn clear(&self, id: Option<&AnyTunnelId>) {
         self.book().log.retain(|(_, e)| id.is_some_and(|i| *i != e.id));
     }
 
     /// Туннель удалён: его состояние и записи журнала больше некому показывать.
     pub fn forget(&self, id: &TunnelId) {
-        let mut b = self.book();
-        b.checks.remove(id);
-        b.log.retain(|(_, e)| e.id != *id);
+        self.book().checks.remove(id);
+        self.clear(Some(&id.clone().into()));
     }
 }
 
@@ -194,7 +204,25 @@ mod tests {
         c.pause(at).unwrap()
     }
 
-    fn numbers(c: &Checks, i: Option<&TunnelId>, after: u64) -> Vec<u64> {
+    // B18. Мутации: поток и без зрителя; состояние не вложено → красный.
+    #[tokio::test]
+    async fn stream_only_with_viewer() {
+        let (c, bus) = (checks(), Bus::new("x".into()));
+        let mut tap = bus.tap();
+        let check = state(CheckState::Paused, None);
+        c.publish(&bus, entry(0), &check);
+        assert!(tap.try_recv().is_err());
+        let _panel = bus.subscribe(crate::bus::SubKind::Panel);
+        c.publish(&bus, entry(0), &check);
+        let sent = std::iter::from_fn(|| tap.try_recv().ok()).find_map(|e| match &*e {
+            Event::Stream { name, data } => Some((name.clone(), data.clone())),
+            _ => None,
+        });
+        let last = &c.log(None, 0, usize::MAX).0[1];
+        assert_eq!(sent, Some(("pingcheck".to_owned(), serde_json::json!({ "entry": last, "check": check }))));
+    }
+
+    fn numbers(c: &Checks, i: Option<&AnyTunnelId>, after: u64) -> Vec<u64> {
         c.log(i, after, usize::MAX).0.iter().map(|e| e.n).collect()
     }
 
@@ -226,11 +254,11 @@ mod tests {
         }
         assert_eq!(numbers(&c, None, 0), [1, 2, 3]);
         assert_eq!(numbers(&c, None, 2), [3]);
-        assert_eq!(numbers(&c, Some(&id(0)), 0), [1, 3]);
-        assert_eq!(numbers(&c, Some(&id(9)), 0), [0u64; 0]);
+        assert_eq!(numbers(&c, Some(&id(0).into()), 0), [1, 3]);
+        assert_eq!(numbers(&c, Some(&id(9).into()), 0), [0u64; 0]);
         assert_eq!(c.log(None, 1, usize::MAX).0.iter().map(|e| e.at).collect::<Vec<_>>(), [11, 12]);
         // Мутация: `id` не учтён → красный.
-        c.clear(Some(&id(0)));
+        c.clear(Some(&id(0).into()));
         assert_eq!(numbers(&c, None, 0), [2]);
         c.clear(None);
         assert_eq!(numbers(&c, None, 0), [0u64; 0]);
@@ -248,7 +276,7 @@ mod tests {
         }
         let numbers = |i, after, last| c.log(i, after, last).0.iter().map(|e| e.n).collect::<Vec<_>>();
         assert_eq!(numbers(None, 0, 2), [1, 3, 4]);
-        assert_eq!(numbers(Some(&id(0)), 3, 2), [4]);
+        assert_eq!(numbers(Some(&id(0).into()), 3, 2), [4]);
         assert_eq!(c.log(None, 0, 0), (vec![], 4));
     }
 
@@ -261,7 +289,7 @@ mod tests {
         c.push(entry(1));
         assert_eq!(numbers(&c, None, 2), [0u64; 0]);
         assert_eq!(numbers(&c, None, 3), [1, 2]);
-        assert_eq!(numbers(&c, Some(&id(1)), 3), [2]);
+        assert_eq!(numbers(&c, Some(&id(1).into()), 3), [2]);
         let [old, new] = [Checks::default(), Checks::default()].map(|c| c.push(entry(0)).n);
         assert!(old.abs_diff(new) > LOG_MAX as u64 && old.max(new) < 1 << 53, "{old} {new}");
     }

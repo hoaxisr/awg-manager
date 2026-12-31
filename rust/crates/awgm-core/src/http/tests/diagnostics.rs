@@ -192,7 +192,9 @@ async fn one_run_at_a_time_and_told_to_viewers() {
 // Мутации: псевдонимы не применены или применены к сведениям браузера; ключ туннеля в отчёте; без журнала, проверок или сведений браузера.
 #[tokio::test]
 async fn report_is_a_file_without_secrets() {
-    let d = dx(CLEAN, VIA_WAN).await;
+    let mut d = dx(CLEAN, VIA_WAN).await;
+    d.x.guests();
+    d.x.record_guest().await;
     let id: TunnelId = UP.parse().unwrap();
     d.x.w.store.update(move |c| record::edit(c, &id, serde_json::from_value(json!({ "peer": {
         "publicKey": KEY, "presharedKey": PSK, "endpoint": "203.0.113.5:51820", "allowedIps": ["0.0.0.0/0"] } })).unwrap(), None)).await.unwrap();
@@ -211,8 +213,9 @@ async fn report_is_a_file_without_secrets() {
     assert_eq!(v["network"]["addresses"], json!(["7: ppp0: <UP>", "    link/ether MAC-1", "    inet IP-1 peer SERVER-1/32"]));
     assert_eq!((&v["tunnels"][0]["peer"]["endpoint"], &v["format"], &v["client"]["userAgent"]), (&json!("SERVER-1:51820"), &json!(1), &json!("Chrome/148.0.0.0")));
     assert_eq!(v["checks"].as_array().unwrap().len(), 2);
+    assert_eq!(v["moduleTunnels"][0]["id"], super::module_tunnels::DE);
     // Правка туннеля пишет в роутер: сохранение может ещё ждать.
     assert!(v["routerSave"]["state"].is_string(), "{v}");
     let keys: Vec<&String> = v.as_object().unwrap().keys().collect();
-    assert_eq!(keys, ["at", "checkLog", "checks", "client", "format", "journal", "modules", "network", "routerSave", "stats", "system", "tunnels", "wan"]);
+    assert_eq!(keys, ["at", "checkLog", "checks", "client", "format", "journal", "moduleTunnels", "modules", "network", "routerSave", "stats", "system", "tunnels", "wan"]);
 }

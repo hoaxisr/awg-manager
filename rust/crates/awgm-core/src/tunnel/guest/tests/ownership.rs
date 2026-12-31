@@ -46,7 +46,7 @@ async fn guest_label_asked_again_when_unknown() {
     let iface = || iface_of("Дом [awgm:x-foo/de-1]", "running");
     x.f.set_iface("OpkgTun7", iface());
     x.lists(json!([one("de-1", "n", "running", json!("OpkgTun7"))]));
-    x.g.start();
+    x.start();
     x.f.get_rule("/rci/show/interface", Reply::Transport);
     x.ready().await;
     x.changed("listed").await;

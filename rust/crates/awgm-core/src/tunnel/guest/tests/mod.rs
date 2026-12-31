@@ -1,5 +1,6 @@
 //! Модуль `x-foo` под надзором: сокет его слушает тест, ответы и роутер — фейки.
 
+mod check;
 mod list;
 mod ownership;
 mod toggle;
@@ -18,6 +19,7 @@ use tokio::time::timeout;
 
 use super::*;
 use crate::module::test_module;
+use crate::tunnel::probe::FakeProbe;
 use crate::testutil::{FakeNdms, Reply, TmpDir, modules_on, serve_module, warns};
 use crate::tunnel::tests::kit::{iface_of, set_counters};
 use crate::tunnel::world::test_world;
@@ -43,6 +45,9 @@ pub(super) struct Gx {
     pub g: Guests,
     pub tap: mpsc::UnboundedReceiver<Arc<Event>>,
     pub asked: mpsc::UnboundedReceiver<Asked>,
+    /// Выходы роутера в интернет; у начала — один.
+    pub wans: watch::Sender<Wans>,
+    pub probe: Arc<FakeProbe>,
     fake: Arc<Fake>,
 }
 
@@ -58,7 +63,9 @@ fn is_ours(e: &Event, why: &str) -> bool {
 /// Модуль запускается, «готов» ещё не сказал.
 pub(super) async fn gx() -> Gx {
     let (f, d) = (FakeNdms::start(awgm_devkit::KN1810).await, TmpDir::new("guests"));
-    let (w, ..) = test_world(&f, &d).await;
+    let (mut w, ..) = test_world(&f, &d).await;
+    let probe = Arc::new(FakeProbe::default());
+    w.probe = probe.clone();
     let mut tap = w.bus.tap();
     let mut i = test_module(&d, FOO, "exec sleep 1000");
     let manifest = Arc::make_mut(&mut i.manifest);
@@ -68,7 +75,8 @@ pub(super) async fn gx() -> Gx {
     let fake = Arc::new(Fake { answer: Mutex::new((200, json!({"tunnels": []}).to_string())), open: watch::Sender::new(true), asked: tx });
     let g = Guests::new(w.clone(), m.clone());
     starting(&mut tap).await;
-    let x = Gx { f, d, w, m, g, tap, asked, fake };
+    let wans = watch::Sender::new(Wans { now: Some("ISP".into()), ..Wans::default() });
+    let x = Gx { f, d, w, m, g, tap, asked, wans, probe, fake };
     x.serve();
     // Своё у старта мира.
     warns();
@@ -85,6 +93,10 @@ async fn seen(tap: &mut mpsc::UnboundedReceiver<Arc<Event>>, want: impl Fn(&Even
 }
 
 impl Gx {
+    pub fn start(&self) -> JoinHandle<()> {
+        self.g.start(self.wans.subscribe())
+    }
+
     fn serve(&self) {
         let fake = self.fake.clone();
         let answer = move |r: Request| async move {

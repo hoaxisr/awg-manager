@@ -1,7 +1,8 @@
-//! Туннели модулей на странице «Туннели» (MODULES.md §9): поднимает и держит их модуль, ядро показывает их рядом со
+//! Туннели модулей на странице «Туннели» (MODULES.md §6): поднимает и держит их модуль, ядро показывает их рядом со
 //! своими, снимает счётчики и передаёт переключатель. Список ядро читает, когда модуль заработал и когда он сообщил о
 //! перемене; таймера нет.
 
+mod check;
 mod read;
 mod reads;
 pub mod record;
@@ -20,9 +21,10 @@ use awgm_proto::name::ModuleName;
 use awgm_proto::tunnel::AnyTunnelId;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
+use tokio::sync::{Notify, watch};
 use tokio::task::JoinHandle;
 
-use super::check;
+use super::wan::Wans;
 use super::world::World;
 use crate::bus::{Event, Key, Resource};
 use crate::data::CoreData;
@@ -48,6 +50,10 @@ struct Inner {
     modules: Modules,
     /// Последний принятый список каждого модуля.
     seen: Mutex<BTreeMap<ModuleName, Listed>>,
+    /// Проверки связи — по записям. Замок берут последним.
+    runs: Mutex<BTreeMap<GuestTunnelId, check::Run>>,
+    /// Цикл проверок сверяет цели и сроки.
+    wake: Notify,
 }
 
 struct Listed {
@@ -74,14 +80,16 @@ type Row = (GuestTunnelId, GuestRecord, Option<(Guest, bool)>);
 
 impl Guests {
     pub fn new(w: World, modules: Modules) -> Guests {
-        Guests(Arc::new(Inner { w, modules, seen: Mutex::default() }))
+        Guests(Arc::new(Inner { w, modules, seen: Mutex::default(), runs: Mutex::default(), wake: Notify::new() }))
     }
 
-    /// Задача чтения списков: сразу у работающих, дальше — по шине.
-    pub fn start(&self) -> JoinHandle<()> {
+    /// Задача чтения списков — сразу у работающих, дальше по шине — и проверок связи. `wans` — выходы роутера в
+    /// интернет: без них провал туннеля не засчитывается.
+    pub fn start(&self, wans: watch::Receiver<Wans>) -> JoinHandle<()> {
         // Подписка — до списка модулей: заработавший между ними не потерян.
         let (g, mut tap) = (self.clone(), self.0.w.bus.tap());
-        tokio::spawn(async move {
+        let checks = self.clone().check_loop(wans);
+        let lists = async move {
             let mut reads = Reads::new(g.clone());
             for m in g.0.modules.list() {
                 g.want(&mut reads, &m.name);
@@ -95,7 +103,8 @@ impl Guests {
                     () = reads.landed() => {}
                 }
             }
-        })
+        };
+        tokio::spawn(async { tokio::join!(lists, checks); })
     }
 
     fn want(&self, reads: &mut Reads, name: &ModuleName) {
@@ -126,12 +135,16 @@ impl Guests {
                     self.want(reads, &name);
                 }
             }
-            Event::Core(CoreEvent::IfaceChanged { id, hook: HookName::IfDestroyed }) => {
+            Event::Core(CoreEvent::IfaceChanged { id, hook }) => {
                 let mut seen = lock(&self.0.seen);
-                let of = seen.values_mut().flat_map(|l| &mut l.tunnels).filter(|g| g.t.interface.as_ref() == Some(id));
-                let gone = of.filter_map(|g| g.own.take()).count();
+                let mut of = seen.values_mut().flat_map(|l| &mut l.tunnels).filter(|g| g.t.interface.as_ref() == Some(id)).peekable();
+                // Устройство ядра могло появиться только сейчас.
+                if of.peek().is_some() {
+                    self.0.wake.notify_one();
+                }
+                let gone = *hook == HookName::IfDestroyed && of.filter_map(|g| g.own.take()).count() > 0;
                 drop(seen);
-                if gone > 0 {
+                if gone {
                     self.changed("interface");
                 }
             }
@@ -139,7 +152,9 @@ impl Guests {
         }
     }
 
+    /// Перемена видна панели и, может быть, меняет то, что проверяется.
     fn changed(&self, reason: &str) {
+        self.0.wake.notify_one();
         self.0.w.bus.publish(Event::Invalidated { resource: Resource::ModuleTunnels.into(), reason: reason.to_owned() });
     }
 
@@ -208,11 +223,14 @@ impl Guests {
         self.0.modules.has(name) && self.0.modules.manifest(name.as_str()).is_none_or(|m| m.tunnels)
     }
 
-    /// Счётчики интерфейса работающего модуля; `map` — карта как есть: её ведут хуки.
-    fn bytes(&self, map: &Map, known: Option<&(Guest, bool)>) -> Option<[u64; 2]> {
+    /// Устройство ядра туннеля работающего модуля; `map` — карта как есть: её ведут хуки.
+    fn dev(&self, map: &Map, known: Option<&(Guest, bool)>) -> Option<String> {
         let (g, _) = known.filter(|(_, fresh)| *fresh)?;
-        let dev = self.0.w.ndms.ifaces().kernel_name(map.get(g.interface()?)?)?;
-        iface_bytes(&self.0.w.sysfs, &dev).map(|(rx, tx)| [rx, tx])
+        self.0.w.ndms.ifaces().kernel_name(map.get(g.interface()?)?)
+    }
+
+    fn bytes(&self, map: &Map, known: Option<&(Guest, bool)>) -> Option<[u64; 2]> {
+        iface_bytes(&self.0.w.sysfs, &self.dev(map, known)?).map(|(rx, tx)| [rx, tx])
     }
 
     async fn map(&self) -> Map {
@@ -222,13 +240,14 @@ impl Guests {
 
     pub async fn views(&self) -> Vec<View> {
         let map = self.map().await;
-        let common = self.0.w.store.get().settings.checks.url.clone();
+        let common = self.common();
         let view = |(id, r, known): Row| {
             let bytes = self.bytes(&map, known.as_ref());
             let module_state = self.0.modules.state(id.module.as_str())?;
             let told = known.as_ref().filter(|(_, fresh)| *fresh).map(|(g, _)| &g.t);
             let last = known.as_ref().map(|(g, _)| g);
             Some(View {
+                check: self.check_of(&id, &r.check, &common),
                 module: id.module.clone(),
                 id,
                 module_state,
@@ -241,7 +260,6 @@ impl Guests {
                 href: last.and_then(|g| g.t.href.clone()),
                 rx: bytes.map(|b| b[0]),
                 tx: bytes.map(|b| b[1]),
-                check: check::idle(&r.check, &common),
             })
         };
         self.rows().into_iter().filter_map(view).collect()
@@ -253,10 +271,15 @@ impl Guests {
         self.rows().into_iter().map(|(id, _, known)| (id.into(), self.bytes(&map, known.as_ref()))).collect()
     }
 
+    fn known(&self, id: &GuestTunnelId) -> Result<(), ApiError> {
+        let is = self.shows(&id.module) && self.0.w.store.get().guest_tunnels.contains_key(id);
+        is.then_some(()).ok_or_else(|| ApiError::new(Code::NotFound, format!("туннеля {id} нет")))
+    }
+
     /// Передать переключатель модулю. Своей памяти ядро по ответу не меняет: новое положение придёт списком.
     pub async fn set_enabled(&self, id: &GuestTunnelId, enabled: bool) -> Response {
-        if !self.shows(&id.module) || !self.0.w.store.get().guest_tunnels.contains_key(id) {
-            return ApiError::new(Code::NotFound, format!("туннеля {id} нет")).into_response();
+        if let Err(e) = self.known(id) {
+            return e.into_response();
         }
         let path = format!("{TUNNELS_PATH}/{}/enabled", id.own);
         let r = ask::post(&self.0.modules, id.module.as_str(), &path, &SetEnabled { enabled }).await;

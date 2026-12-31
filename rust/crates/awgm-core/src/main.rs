@@ -415,13 +415,13 @@ pub(crate) async fn serve_with(
             };
             let stats = sys::stats::spawn(proc.clone(), under(&env.root, sys::stats::THERMAL), bus.clone(), ndms.ifaces().clone(), procs);
             let guests = Guests::new(w.clone(), modules.clone());
-            let guests_task = guests.start();
+            let guests_task = guests.start(tunnels.wans());
             let traffic = tunnel::traffic::spawn(w, guests.clone(), unix_now);
             let nginx = Nginx::new(env.root, run.clone(), Arc::new(SysRunner { timeout: EXEC_TIMEOUT }));
             let publications = Publications::new(store.clone(), bus.clone(), ndms.clone(), modules.clone(), publications::Cfg { proc, ingress: ingress.clone(), nginx, fixed });
             let publications_task = publications.start(env.modules_read);
             let installer = install::spawn(install::Ctx { cfg: icfg, modules: modules.clone(), exclusive: exclusive.clone(), ports: ports.clone(), publications: publications.clone(), guests: guests.clone(), ndms: ndms.clone(), bus: bus.clone() }, tunnels.wan_ups());
-            let r = coresock::router(CoreSock { tunnels: Some(tunnels.clone()), ndms, store, bus: bus.clone(), modules: modules.clone(), exclusive: exclusive.clone(), ports: ports.clone(), publications: publications.clone() });
+            let r = coresock::router(CoreSock { tunnels: Some(tunnels.clone()), guests: Some(guests.clone()), ndms, store, bus: bus.clone(), modules: modules.clone(), exclusive: exclusive.clone(), ports: ports.clone(), publications: publications.clone() });
             // Подключения модулей до `serve` ждут в очереди `listen`.
             let cs = Server::spawn(|rx| {
                 coresock::serve(cl, r, async move {

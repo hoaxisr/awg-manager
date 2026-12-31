@@ -106,8 +106,8 @@ async fn failed_event_after_repair() {
         assert!(t0.elapsed() < Duration::from_secs(600), "`tunnel.check` нет");
         match next(&mut tap).await {
             BusEvent::Core(CoreEvent::TunnelChanged { .. }) => changed = x.w.checks.view(&id(A)).unwrap().1.state == CheckState::Down,
-            BusEvent::Core(CoreEvent::TunnelCheck { id: i, state }) => {
-                assert_eq!((i, state), (id(A), awgm_proto::check::CheckEvent::Failed));
+            BusEvent::Core(CoreEvent::TunnelCheck { id: i, state, .. }) => {
+                assert_eq!((i, state), (id(A).into(), awgm_proto::check::CheckEvent::Failed));
                 break;
             }
             _ => {}

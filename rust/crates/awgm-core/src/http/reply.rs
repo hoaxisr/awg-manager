@@ -1,5 +1,7 @@
 //! Ошибки API и разбор тела и параметров запроса.
 
+use std::str::FromStr;
+
 use super::*;
 
 /// Ошибка API (ADR-0008): статус выводится из кода контракта.
@@ -94,6 +96,6 @@ pub(crate) fn param<'a>(uri: &'a Uri, name: &str) -> Option<&'a str> {
 }
 
 /// Негодный id — такого туннеля нет.
-pub(crate) fn id(s: &str) -> Result<TunnelId, ApiError> {
+pub(crate) fn id<T: FromStr>(s: &str) -> Result<T, ApiError> {
     s.parse().map_err(|_| ApiError::new(Code::NotFound, format!("туннеля {s} нет")))
 }

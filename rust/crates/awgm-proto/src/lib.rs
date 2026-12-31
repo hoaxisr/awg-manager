@@ -69,7 +69,7 @@ pub const HEADER_CORE_VERSION: &str = "Awgm-Core-Version";
 
 /// Раздел модуля в отчёте диагностики: зовёт только ядро, прокси панели сюда не ведёт (MODULES.md §6).
 pub const DIAGNOSTICS_PATH: &str = "/diagnostics";
-/// Туннели модуля: список, а под ним — `/{id}/enabled`; зовёт только ядро (MODULES.md §9).
+/// Туннели модуля: список, а под ним — `/{id}/enabled`; зовёт только ядро (MODULES.md §6).
 pub const TUNNELS_PATH: &str = "/tunnels";
 /// Открытое соседям: `<SHARED_PATH>/<ключ>` на сокете модуля и на `core.sock` (MODULES.md §1).
 pub const SHARED_PATH: &str = "/shared";

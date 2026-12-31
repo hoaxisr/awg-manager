@@ -169,3 +169,35 @@ async fn restore_refused_before_any_change() {
         assert_eq!((x.posts(), x.rec_of(A).is_some()), (vec![], true));
     }
 }
+
+// Проверка туннелей модулей. Мутации: завести запись по копии; негодную принять; проверить её после удаления туннелей →
+// красный.
+#[tokio::test(start_paused = true)]
+async fn restore_brings_checks_to_existing_guests_only() {
+    let x = running().await;
+    let put = x.w.store.update(|d| {
+        d.guest_tunnels.insert("x-foo:de-1".parse()?, serde_json::from_value(json!({"name": "Берлин", "kind": "WDTT"})).unwrap());
+        Ok::<_, String>(())
+    });
+    put.await.unwrap();
+    let with = |interval: u32, id: &str| {
+        backup(&x, |v| {
+            v["guestChecks"][id] = serde_json::to_value(CheckSettings { interval_sec: interval, ..CheckSettings::default() }).unwrap();
+            v["tunnels"].as_object_mut().unwrap().remove(B);
+        })
+    };
+    let before = x.w.store.get();
+    for id in ["x-foo:de-1", "x-foo:nl"] {
+        let want = format!("неверное значение: туннель {id}: неверное значение: check.intervalSec 10…3600");
+        assert_eq!(x.t().restore_plan(&with(5, id)).err().unwrap().to_string(), want);
+        assert_eq!(x.restore(&with(5, id), &[B]).await, Err(want));
+    }
+    assert_eq!(x.w.store.get(), before);
+
+    let mut w = with(90, "x-foo:de-1");
+    w.guest_checks.insert("x-foo:nl".parse().unwrap(), CheckSettings::default());
+    x.restore(&w, &[B]).await.unwrap();
+    let mut want = before.guest_tunnels.clone();
+    want.get_mut(&"x-foo:de-1".parse().unwrap()).unwrap().check.interval_sec = 90;
+    assert_eq!(x.w.store.get().guest_tunnels, want);
+}

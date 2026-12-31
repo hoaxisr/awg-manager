@@ -28,6 +28,7 @@ use crate::grant::{Granted, TunnelsWrite};
 use awgm_proto::check::{CheckEvent, CheckSettings, TunnelCheck};
 use awgm_proto::events::{CoreEvent, HookName};
 use awgm_proto::name::ModuleName;
+use awgm_proto::tunnel::AnyTunnelId;
 use crate::ndms::hooks::{Hook, HookKind};
 use crate::ndms::ifaces::Iface;
 use crate::store::UpdateError;

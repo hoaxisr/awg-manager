@@ -211,7 +211,7 @@ async fn restore_applies_and_reports() {
     let mut seen = b.finished().await;
     seen.retain(|(k, why)| k != "tunnels" || why == "restored");
     let e = |k: &str, why: &str| (k.to_owned(), why.to_owned());
-    for want in [e("backup", "started"), e("backup", "step"), e("tunnels", "restored"), e("settings", "restored"), e("modules", "restore"), e("modules", "finished")] {
+    for want in [e("backup", "started"), e("backup", "step"), e("tunnels", "restored"), e("settings", "restored"), e("module-tunnels", "restored"), e("modules", "restore"), e("modules", "finished")] {
         assert!(seen.contains(&want), "{want:?}: {seen:?}");
     }
     let now = b.view().await;

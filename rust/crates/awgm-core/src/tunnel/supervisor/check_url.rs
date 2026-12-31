@@ -31,7 +31,11 @@ impl Tunnels {
         let (store, bus) = (self.x.w.store.clone(), self.x.w.bus.clone());
         let tunnels = bus.clone();
         // Адрес виден и у туннелей.
-        let told = move || tunnels.publish(Event::Invalidated { resource: Resource::Tunnels.into(), reason: "check-url".to_owned() });
+        let told = move || {
+            for r in [Resource::Tunnels, Resource::ModuleTunnels] {
+                tunnels.publish(Event::Invalidated { resource: r.into(), reason: "check-url".to_owned() });
+            }
+        };
         settings::write(store, bus, "проверки связи", |s| s.checks = ChecksSettings { url }, told).await
     }
 }

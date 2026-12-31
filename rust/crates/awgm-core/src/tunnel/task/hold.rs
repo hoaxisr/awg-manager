@@ -66,7 +66,7 @@ impl Task {
         let Some(t) = self.still_checked().filter(|t| t.check().hold) else { return };
         if self.checker.no_link() {
             self.hold(&t).await;
-        } else if t.holds().is_empty() && self.prober.as_ref().is_some_and(|p| p.flying.is_none()) {
+        } else if t.holds().is_empty() && self.prober.as_ref().is_some_and(|p| p.due().is_some()) {
             // Удержанного не торопим: вторая удача сразу за первой вернула бы его раньше срока.
             self.probe();
         }

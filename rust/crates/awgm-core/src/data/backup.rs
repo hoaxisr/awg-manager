@@ -2,6 +2,7 @@
 //! возвращается. Разборы без `..`: новое поле не компилируется, пока его не отнесли сюда или к забытым.
 
 use super::*;
+use crate::tunnel::guest::record::Checks as GuestChecks;
 use crate::tunnel::record::{TunnelBackup, TunnelId};
 
 /// Без `Debug`: внутри ключи туннелей.
@@ -12,6 +13,9 @@ pub struct CoreBackup {
     pub tunnels: BTreeMap<TunnelId, TunnelBackup>,
     pub settings: SettingsBackup,
     pub exclusive: BTreeMap<String, ModuleName>,
+    /// Проверка связи туннелей модулей; в архивах до неё поля нет.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty", rename = "guestChecks")]
+    pub guest_checks: GuestChecks,
 }
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
@@ -30,13 +34,14 @@ pub struct AuthBackup {
 
 impl CoreData {
     pub fn backup(&self) -> CoreBackup {
-        // Туннели модулей: править в записи пока нечего; настройки проверки пойдут в копию вместе с их правкой.
-        let CoreData { schema, settings, listen: _, tunnels, guest_tunnels: _, exclusive, ports: _, publications: _ } = self;
+        let CoreData { schema, settings, listen: _, tunnels, guest_tunnels, exclusive, ports: _, publications: _ } = self;
         CoreBackup {
             schema: *schema,
             tunnels: tunnels.iter().map(|(id, t)| (id.clone(), t.backup())).collect(),
             settings: settings.backup(),
             exclusive: exclusive.clone(),
+            // Название и вид скажет сам модуль.
+            guest_checks: guest_tunnels.iter().map(|(id, r)| (id.clone(), r.check.clone())).collect(),
         }
     }
 }
@@ -99,6 +104,7 @@ mod tests {
             "settings": {"auth": {"sessionTtlHours": 48, "apiKeyHash": "cafebabe"}, "checks": {"url": "http://b/"}},
             "listen": {"port": 2223, "interfaces": ["Bridge1"]},
             "tunnels": {"t-aaaaaa": t},
+            "guestTunnels": {"x-foo:de-1": {"name": "Берлин", "kind": "WDTT", "check": intent()["check"]}},
             "exclusive": {"routing": "shoes"},
             "ports": {"tcp/2053": {"module": "shoes", "on": ["PPPoE0"], "closed": []}},
             "publications": {"owned": ["cloud"], "claims": {"cloud": {"shoes": [{"pathPrefix": "/", "target": {"port": 8080}}]}}},
@@ -110,13 +116,16 @@ mod tests {
     // положить `api_key_hash`; взять интерфейс из `working` → красный.
     #[test]
     fn backup_is_intent_only() {
-        let v = serde_json::to_value(full().backup()).unwrap();
+        let mut v = serde_json::to_value(full().backup()).unwrap();
         let settings = json!({"auth": {"sessionTtlHours": 48}, "checks": {"url": "http://b/"}});
-        assert_eq!(v, json!({"schema": CORE_SCHEMA, "tunnels": {"t-aaaaaa": intent()}, "settings": settings, "exclusive": {"routing": "shoes"}}));
-        for hidden in [OLD, "cafebabe", "Wireguard3", "Policy0", "Bridge1", "2053", "cloud"] {
+        assert_eq!(v, json!({"schema": CORE_SCHEMA, "tunnels": {"t-aaaaaa": intent()}, "settings": settings, "exclusive": {"routing": "shoes"}, "guestChecks": {"x-foo:de-1": intent()["check"]}}));
+        for hidden in [OLD, "cafebabe", "Wireguard3", "Policy0", "Bridge1", "2053", "cloud", "Берлин"] {
             assert!(!v.to_string().contains(hidden), "{hidden}");
         }
-        assert!(serde_json::from_value::<CoreBackup>(v).unwrap() == full().backup());
+        assert!(serde_json::from_value::<CoreBackup>(v.clone()).unwrap() == full().backup());
+        // Архив до этого поля. Мутация: без `default` → красный.
+        v.as_object_mut().unwrap().remove("guestChecks");
+        assert!(serde_json::from_value::<CoreBackup>(v).unwrap().guest_checks.is_empty());
     }
 
     // Мутации: снять `deserialize_with` → `0` принят, красный; `restore` трогает хэш ключа API → красный.

@@ -22,7 +22,7 @@ async fn guest_list_read_only_from_a_running_module_and_on_its_key() {
 async fn guest_list_read_when_module_says() {
     let mut x = gx().await;
     x.lists(json!([one("de-1", "Германия", "running", Value::Null)]));
-    let task = x.g.start();
+    let task = x.start();
     x.ready().await;
     assert_eq!(x.request().await, "GET /tunnels");
     x.changed("listed").await;
@@ -42,7 +42,7 @@ async fn guest_list_read_when_module_says() {
 
     task.abort();
     x.g = Guests::new(x.w.clone(), x.m.clone());
-    x.g.start();
+    x.start();
     x.changed("listed").await;
     assert_eq!(x.views().await[0]["state"], "reconnecting");
 }
@@ -52,7 +52,7 @@ async fn guest_list_read_when_module_says() {
 async fn guest_changes_during_read_give_one_more() {
     let mut x = gx().await;
     x.gate(false);
-    x.g.start();
+    x.start();
     x.ready().await;
     x.request().await;
     x.lists(json!([one("nl", "Нидерланды", "stopped", Value::Null)]));
@@ -123,7 +123,7 @@ async fn guest_rows_outlive_module_process() {
     let mut de = one("de-1", "Германия", "running", Value::Null);
     (de["note"], de["href"]) = (json!("ок"), json!("/x/x-foo/tunnels/de-1"));
     x.lists(json!([de]));
-    x.g.start();
+    x.start();
     x.ready().await;
     x.changed("listed").await;
     assert_eq!(x.views().await[0]["note"], "ок");

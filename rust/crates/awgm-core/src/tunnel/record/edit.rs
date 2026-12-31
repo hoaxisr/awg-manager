@@ -30,7 +30,7 @@ pub fn create(d: &mut CoreData, id: TunnelId, c: TunnelCreate, by: Option<Module
         interface,
         peer,
         relay_port,
-        check: checked(CheckSettings::default(), e_check.as_ref()),
+        check: e_check.iter().fold(CheckSettings::default(), checked),
         created_at: now,
         created_by: by,
         intent_rev: 0,
@@ -97,7 +97,7 @@ pub fn edited(t: &Tunnel, e: &TunnelEdit) -> Result<Tunnel, RecordError> {
         interface,
         peer,
         relay_port: e_relay_port.or(relay_port),
-        check: checked(settings, e_check.as_ref()),
+        check: e_check.iter().fold(settings, checked),
         created_at,
         created_by,
         intent_rev,
@@ -112,8 +112,7 @@ pub fn edited(t: &Tunnel, e: &TunnelEdit) -> Result<Tunnel, RecordError> {
 }
 
 /// Настройки проверки с правкой: нет поля — прежнее значение.
-fn checked(s: CheckSettings, e: Option<&CheckEdit>) -> CheckSettings {
-    let Some(e) = e else { return s };
+pub(in crate::tunnel) fn checked(s: CheckSettings, e: &CheckEdit) -> CheckSettings {
     let CheckSettings { enabled, method, target, interval_sec, fail_threshold, exclude_colos, hold } = s;
     let CheckEdit {
         enabled: e_enabled,

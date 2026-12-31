@@ -58,7 +58,13 @@ pub(super) fn check(t: &Tunnel) -> Result<(), RecordError> {
     if t.backend == Backend::NativeWg && matches!(t.wan, WanRef::Tunnel(_)) && t.peer.endpoint.starts_with('[') {
         return bad(V6_VIA_TUNNEL);
     }
-    let c = &t.check;
+    check_settings(&t.check)?;
+    relay::check(t)
+}
+
+/// Настройки проверки связи — и у туннеля модуля.
+pub(in crate::tunnel) fn check_settings(c: &CheckSettings) -> Result<(), RecordError> {
+    let bad = |what: &str| Err(RecordError::Invalid(what.to_owned()));
     if !CHECK_INTERVAL.contains(&c.interval_sec) {
         return bad("check.intervalSec 10…3600");
     }
@@ -85,7 +91,7 @@ pub(super) fn check(t: &Tunnel) -> Result<(), RecordError> {
     if !c.exclude_colos.iter().all(|k| is_colo(k)) {
         return bad("check.excludeColos: код города [A-Z0-9]{1,7}");
     }
-    relay::check(t)
+    Ok(())
 }
 
 /// Родитель `t` существует, не сам туннель, цепочка родителей — записанных и действующих — не
