@@ -77,7 +77,12 @@ async fn cleanup_with(data_dir: &Path, root: &Path, cfg: NdmsConfig, runner: Arc
     };
     // Каталог выпуска и помощник — для установки: её здесь нет.
     let icfg = install::Cfg { modules: dir.clone(), ndm: ndm.clone(), data, catalog: Arc::new(disk::empty_catalog()), fetch: PathBuf::new(), space: disk::free_space };
-    let ctx = install::Ctx { cfg: icfg, modules, exclusive: exclusive.clone(), ports, publications, ndms: ndms.clone(), bus: bus.clone() };
+    // Модель и версия прошивки нужны только запуску.
+    let kmod = Kmod::new(under(root, KMOD_DIR), under(root, "/sys/module"), under(root, "/proc"), None);
+    let sys = (under(root, "/sys/class/net"), under(root, "/proc"));
+    let w = World { run: runner, ..World::system(ndms.clone(), store.clone(), kmod, sys, None, bus.clone(), Speed::new(root, bus.clone())) };
+    let guests = Guests::new(w.clone(), modules.clone());
+    let ctx = install::Ctx { cfg: icfg, modules, exclusive: exclusive.clone(), ports, publications, guests, ndms: ndms.clone(), bus };
     let refused: BTreeSet<_> = install::remove_all(&ctx).await.into_iter().map(|(n, _)| n).collect();
     if let Some(cs) = cs {
         failed.extend(stop_core_sock(cs, &cs_path, Instant::now() + HTTP_DRAIN_BOUND).await.err());
@@ -95,11 +100,7 @@ async fn cleanup_with(data_dir: &Path, root: &Path, cfg: NdmsConfig, runner: Arc
             log::info(format_args!("модуль {n}: файлы удалены, несмотря на отказ"));
         }
     }
-    // После модулей: их правила и маршруты стоят на интерфейсах туннелей (B25). Модель и версия
-    // прошивки нужны только запуску.
-    let kmod = Kmod::new(under(root, KMOD_DIR), under(root, "/sys/module"), under(root, "/proc"), None);
-    let sys = (under(root, "/sys/class/net"), under(root, "/proc"));
-    let w = World { run: runner, ..World::system(ndms.clone(), store.clone(), kmod, sys, None, bus.clone(), Speed::new(root, bus)) };
+    // После модулей: их правила и маршруты стоят на интерфейсах туннелей (B25).
     failed.extend(tunnel::uninstall::all(&w).await);
     match w.kmod.unload_idle(&w.sysfs, &*w.run).await {
         Ok(false) if w.kmod.loaded() => log::info("модуль ядра amneziawg занят и остался до перезагрузки"),

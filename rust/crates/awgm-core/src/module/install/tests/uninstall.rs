@@ -39,7 +39,7 @@ async fn remove_all_goes_past_refusal_b26() {
         Found::Ok(put(d, "bb", &with_hook("exit 0", NO_HOOK), needs("aa"))),
     ]).await;
     let cfg = Cfg { modules: x.d.join("mods"), ndm: x.d.join("ndm"), data: x.d.join("data"), catalog: Arc::new(disk::empty_catalog()), fetch: PathBuf::new(), space };
-    let ctx = Ctx { cfg, modules: x.m.clone(), exclusive: x.ex.clone(), ports: crate::testutil::ports(&x.w, x.m.clone()), publications: crate::testutil::publications(&x.w, x.m.clone()), ndms: x.w.ndms.clone(), bus: x.w.bus.clone() };
+    let ctx = Ctx { cfg, modules: x.m.clone(), exclusive: x.ex.clone(), ports: crate::testutil::ports(&x.w, x.m.clone()), publications: crate::testutil::publications(&x.w, x.m.clone()), guests: Guests::new(x.w.clone(), x.m.clone()), ndms: x.w.ndms.clone(), bus: x.w.bus.clone() };
     let failed = remove_all(&ctx).await;
     assert_eq!(failed.iter().map(|(n, e)| (n.as_str(), e.code)).collect::<Vec<_>>(), [("aa", Code::HookFailed)]);
     assert!(x.m.pid("aa").is_none() && x.has("mods/aa/current") && !x.has("mods/bb"));
@@ -71,6 +71,23 @@ async fn uninstall_closes_ports() {
     assert!(crate::log::take_lines().iter().any(|l| l.starts_with("W ") && l.contains("tcp/2056") && l.contains("оставлена")));
     x.gone().await;
     x.fin().await;
+}
+
+// Записи туннелей модуля — его настройки. Мутации: стирать всегда; не стирать никогда; стирать и чужие → красный.
+#[tokio::test]
+async fn uninstall_guest_tunnels_follow_settings() {
+    for (settings, left) in [(Settings::Keep, vec!["aa:de-1", "bb:de-1"]), (Settings::Delete, vec!["bb:de-1"])] {
+        let mut x = ix(|d| vec![Found::Ok(put(d, "aa", &with_hook(RUN, "exit 0"), |m| m.tunnels = true))]).await;
+        let records = json!({"aa:de-1": {"name": "Германия", "kind": "WDTT"}, "bb:de-1": {"name": "Чужой", "kind": "WDTT"}});
+        x.w.store.update(move |d| serde_json::from_value(records).map(|r| d.guest_tunnels = r)).await.unwrap();
+        let rows = async |x: &Ix| x.call("GET", "/api/module-tunnels", "").await.1.as_array().unwrap().len();
+        assert_eq!(rows(&x).await, 1);
+        assert_eq!(x.uninstall("aa", settings, false).await, None);
+        x.gone().await;
+        assert_eq!(x.w.store.get().guest_tunnels.keys().map(ToString::to_string).collect::<Vec<_>>(), left);
+        assert_eq!(rows(&x).await, 0);
+        x.fin().await;
+    }
 }
 
 // Review Focus 5: NDMS отказала или молчит. Без `force` модуль остаётся; с ним — удалён, а порт закрывает

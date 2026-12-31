@@ -70,6 +70,7 @@ pub async fn remove(ctx: &Ctx, name: &ModuleName, settings: Settings, force: boo
         let f = ctx.cfg.data.join(format!("{name}.json"));
         files(move || disk::remove_data(&f)).await?;
     }
+    ctx.guests.forget(name, settings == Settings::Delete).await.map_err(|e| OpError::new(Code::Internal, e))?;
     let h = home.clone();
     files(move || disk::remove_current(&h)).await?;
     match claim.retire().await {
