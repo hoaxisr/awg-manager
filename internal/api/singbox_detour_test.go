@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -14,6 +15,7 @@ import (
 	"github.com/hoaxisr/awg-manager/internal/events"
 	"github.com/hoaxisr/awg-manager/internal/singbox"
 	singboxorch "github.com/hoaxisr/awg-manager/internal/singbox/orchestrator"
+	"github.com/hoaxisr/awg-manager/internal/singbox/subscription"
 )
 
 // newCascadeHandler — обработчик с настоящими оператором и оркестратором:
@@ -121,6 +123,34 @@ func TestSubscriptionHandler_Detour(t *testing.T) {
 	} {
 		if tc.w.Code != http.StatusOK || !strings.Contains(tc.w.Body.String(), `"detour":"awg-nl"`) {
 			t.Errorf("%s: %d %s", tc.name, tc.w.Code, tc.w.Body)
+		}
+	}
+}
+
+type failingReload struct {
+	noopMutator
+	err error
+}
+
+func (m failingReload) Reload(context.Context) error { return m.err }
+
+// Выхода каскада нет: ответ называет, кто через него подключается и как он
+// зовётся, — и у подписки, и у сводной группы, чья запись упёрлась в чужой каскад.
+func TestSubscriptionHandler_DetourTargetMissing(t *testing.T) {
+	missing := fmt.Errorf("%w: %w", subscription.ErrValidation, &subscription.DetourMissingError{Name: "Provider", Target: "awg-nl"})
+	store, err := subscription.NewStore(filepath.Join(t.TempDir(), "sub.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := NewSubscriptionHandler(subscription.NewService(store, failingReload{err: missing}), &fakePresenceProbe{installed: true})
+	created := httptest.NewRecorder()
+	h.Create(created, httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{"inline":"vless://aaaaaaaa-bbbb-cccc-dddd-000000000009@z.example:443?security=tls#z"}`)))
+	group := httptest.NewRecorder()
+	h.respondGroupServiceError(group, "group-create", missing)
+	for name, w := range map[string]*httptest.ResponseRecorder{"create": created, "group": group} {
+		if body := w.Body.String(); w.Code != http.StatusUnprocessableEntity || !strings.Contains(body, `"code":"DETOUR_TARGET_MISSING"`) ||
+			!strings.Contains(body, `"data":{"name":"Provider","target":"awg-nl"}`) {
+			t.Errorf("%s: %d %s", name, w.Code, body)
 		}
 	}
 }

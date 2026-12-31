@@ -2,7 +2,9 @@ package api
 
 import (
 	"errors"
+	"net/http"
 
+	"github.com/hoaxisr/awg-manager/internal/response"
 	"github.com/hoaxisr/awg-manager/internal/singbox"
 	"github.com/hoaxisr/awg-manager/internal/singbox/subscription"
 )
@@ -20,4 +22,17 @@ func detourErrorCode(err error) string {
 	default:
 		return ""
 	}
+}
+
+// refusedByMissingDetour отвечает 422 с data {name, target}, если слот подписок
+// не записан из-за каскада, чьего выхода больше нет: name — кто через него
+// подключается, это не обязательно подписка запроса.
+func refusedByMissingDetour(w http.ResponseWriter, err error) bool {
+	var missing *subscription.DetourMissingError
+	if !errors.As(err, &missing) {
+		return false
+	}
+	response.ErrorWithData(w, http.StatusUnprocessableEntity, err.Error(), "DETOUR_TARGET_MISSING",
+		map[string]string{"name": missing.Name, "target": missing.Target})
+	return true
 }
