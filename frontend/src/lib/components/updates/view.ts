@@ -34,7 +34,7 @@ export function activeSteps({ operation: op }: CatalogView): Step[] {
 	if (!op) return [];
 	// Шаги есть только у набора: одиночная операция — сама себе шаг. Загрузка стороннего его не меняет.
 	if (op.steps.length === 0) {
-		return op.name !== null && op.kind !== 'probe' ? [{ name: op.name, kind: op.kind, state: 'running' }] : [];
+		return op.name !== null && (op.kind === 'install' || op.kind === 'uninstall') ? [{ name: op.name, kind: op.kind, state: 'running' }] : [];
 	}
 	// Прерванный набор доделывает идущий шаг, а неначатые не начинает.
 	return op.steps.filter((s) => s.state === 'running' || (s.state === 'pending' && op.cancellable));

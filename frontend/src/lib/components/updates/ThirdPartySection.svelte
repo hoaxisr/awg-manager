@@ -130,7 +130,7 @@
 		</p>
 		<div class="kv-actions">
 			<Button variant="secondary" size="md" onclick={() => uploader.cancel(() => components.reload(), (e) => (request.error = e))}>
-				{m.components_third_cancel()}
+				{m.common_cancel_action()}
 			</Button>
 		</div>
 	{:else if probing}
@@ -140,7 +140,7 @@
 		</p>
 		<div class="kv-actions">
 			<Button variant="secondary" size="md" disabled={request.busy} onclick={() => void send(cancelPending)}>
-				{m.components_third_cancel()}
+				{m.common_cancel_action()}
 			</Button>
 		</div>
 	{:else if pending && catalog}

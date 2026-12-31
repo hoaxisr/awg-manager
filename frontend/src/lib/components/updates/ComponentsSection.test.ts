@@ -521,3 +521,12 @@ describe('сторонний без ссылки', () => {
 		expect(button('Обновить из файла').disabled).toBe(true);
 	});
 });
+
+describe('слот держит резервная копия', () => {
+	it.each(['backup', 'restore'] as const)('%s: набор не меняется и это не установка', async (kind) => {
+		await show([terminal()], { operation: single(null, kind) });
+		expect(button('Изменить набор компонентов').disabled).toBe(true);
+		expect(screen.queryByText(/уйти со страницы/)).toBeNull();
+		expect(screen.queryByRole('button', { name: /Отменить/ })).toBeNull();
+	});
+});
