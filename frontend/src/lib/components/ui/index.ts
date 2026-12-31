@@ -31,3 +31,4 @@ export { default as SparkBars } from './SparkBars.svelte';
 export { default as TrafficChart } from './TrafficChart.svelte';
 export { default as Meter } from './Meter.svelte';
 export { default as TempScale, TEMP } from './TempScale.svelte';
+export { default as DropZone } from './DropZone.svelte';
