@@ -1,5 +1,7 @@
+use awgm_devkit::within;
 use awgm_proto::testkit::Recorded;
 use serde_json::{Value, json};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::mpsc::UnboundedReceiver;
 
 use super::*;
@@ -213,5 +215,41 @@ async fn phobos_b28_core_refusal_saves_nothing() {
     // Заказ загрузки виден в состоянии сразу, раньше запуска загрузчика.
     assert_eq!(h.rig.call("GET", crate::api::STATE_PATH, "").await.1["engine"]["state"], "missing");
     assert_eq!(fetch.calls(), Vec::<Value>::new());
+    assert_eq!(m.stop().await, awgm_proto::exit::OK);
+}
+
+// B70: страницу закрыли, пока ядро создаёт туннель, — параметры всё равно записаны. Мутация: создавать прямо в
+// запросе, без `whole` → запись брошена вместе с соединением, срок вышел, красный.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn phobos_b70_abandoned_import_still_saves_the_params() {
+    let h = stand("imp70").await;
+    let (arrived, mut at_core) = tokio::sync::mpsc::unbounded_channel();
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    let held = std::sync::Mutex::new(held);
+    // Ответ ядра задержан, пока соединение не брошено.
+    h.rig.fake.on("POST", "/tunnels", move |_| {
+        let _ = arrived.send(());
+        let _ = tokio::task::block_in_place(|| held.lock().unwrap().recv());
+    });
+    let mut listed = published(&h);
+    let m = h.started(pin()).await;
+    let body = json!({"text": AUTHOR}).to_string();
+    let mut client = tokio::net::UnixStream::connect(h.rig.sock()).await.unwrap();
+    let head = format!(
+        "POST {IMPORT_PATH} HTTP/1.1\r\nhost: localhost\r\n{}: {}\r\ncontent-length: {}\r\n\r\n",
+        awgm_proto::HEADER_CORE_VERSION,
+        awgm_proto::VERSION,
+        body.len()
+    );
+    client.write_all(format!("{head}{body}").as_bytes()).await.unwrap();
+    within("запрос у ядра", at_core.recv()).await.unwrap();
+    client.shutdown().await.unwrap();
+    // Модуль увидел уход и закрыл соединение — ответа в нём нет.
+    let mut answer = Vec::new();
+    within("соединение закрыто", client.read_to_end(&mut answer)).await.unwrap();
+    assert!(answer.is_empty(), "{}", String::from_utf8_lossy(&answer));
+    release.send(()).unwrap();
+    finish(&mut listed).await;
+    assert_eq!(h.saved(ID)["key"], "XR0NEf8MhGAGcCpc");
     assert_eq!(m.stop().await, awgm_proto::exit::OK);
 }

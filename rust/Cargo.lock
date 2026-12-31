@@ -256,6 +256,7 @@ dependencies = [
  "awgm-store",
  "axum",
  "base64",
+ "libc",
  "serde",
  "serde_json",
  "sha2",
