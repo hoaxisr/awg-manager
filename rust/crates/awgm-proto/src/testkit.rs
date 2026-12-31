@@ -18,6 +18,8 @@ use crate::HEADER_MODULE;
 use crate::error::{Code, ErrorBody};
 use crate::card::{BODY_MAX, ROWS_MAX, TEXT_MAX};
 use crate::events::CoreEvent;
+use crate::guest_tunnel::GuestTunnels;
+use crate::manifest::Manifest;
 use crate::ndms::IfaceOut;
 
 /// Интерфейс роутера, поднятый; поля, которыми тесты модулей не различают, — пустые.
@@ -50,8 +52,19 @@ pub fn assert_card(card: &Value, secrets: &[&str]) {
             assert!(s.chars().count() <= TEXT_MAX, "длинный текст: {s}");
         }
     }
+    assert_no_secrets(&whole, secrets);
+}
+
+/// Ответ `GET /tunnels` модуля с манифестом `m`: ядро его примет, и в нём ни одной из строк `secrets`.
+pub fn assert_tunnels(body: &Value, m: &Manifest, secrets: &[&str]) {
+    let whole = body.to_string();
+    GuestTunnels::parse(whole.as_bytes(), m).unwrap_or_else(|e| panic!("{e}: {whole}"));
+    assert_no_secrets(&whole, secrets);
+}
+
+fn assert_no_secrets(answer: &str, secrets: &[&str]) {
     for secret in secrets {
-        assert!(!secret.is_empty() && !whole.contains(secret), "в карточке {secret:?}: {card}");
+        assert!(!secret.is_empty() && !answer.contains(secret), "в ответе {secret:?}: {answer}");
     }
 }
 
@@ -218,5 +231,33 @@ impl hyper::body::Body for Chan {
 
     fn poll_frame(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Result<Frame<Bytes>, Infallible>>> {
         self.0.poll_recv(cx).map(|b| b.map(|b| Ok(Frame::data(b))))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn told(note: &str) -> Value {
+        json!({"tunnels": [{"id": "a", "name": "n", "kind": "k", "enabled": true, "state": "error", "note": note, "interface": null}]})
+    }
+
+    fn check(body: &Value) {
+        let m = crate::manifest::stamp(include_bytes!("../../awgm-mod-hello/manifest.json"), crate::VERSION).unwrap();
+        assert_tunnels(body, &Manifest::parse(&m).unwrap(), &["пароль"]);
+    }
+
+    // Мутация: секреты не ищутся → красный.
+    #[test]
+    #[should_panic(expected = "в ответе \"пароль\"")]
+    fn a_secret_in_tunnels_is_caught() {
+        check(&told("не подошёл пароль"));
+    }
+
+    // Мутация: форма не проверяется → красный.
+    #[test]
+    #[should_panic(expected = "предел 256")]
+    fn a_list_the_core_would_refuse_is_caught() {
+        check(&told(&"я".repeat(257)));
     }
 }

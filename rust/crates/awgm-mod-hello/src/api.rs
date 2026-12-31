@@ -2,8 +2,9 @@
 //! JSON: ответы с origin панели ядро отдаёт с `CSP: sandbox` (MODULES.md §4 «Работа»).
 
 use std::convert::Infallible;
+use std::sync::Arc;
 
-use awgm_proto::body;
+use awgm_proto::{TUNNELS_PATH, body};
 use awgm_proto::core::{Core, CoreError};
 use awgm_proto::error::Code;
 use awgm_proto::fail::Fail;
@@ -16,11 +17,12 @@ use axum::extract::rejection::BytesRejection;
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::Json;
-use axum::routing::get;
+use axum::routing::{get, post};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::data::{Data, NOTE_MAX};
+use crate::tunnels::{self, Demo};
 
 #[path = "card.rs"]
 pub(crate) mod card;
@@ -33,12 +35,21 @@ pub const NOTE_PATH: &str = "/api/m/hello/note";
 pub struct St {
     pub store: StoreHandle<Data>,
     pub core: Core,
+    pub demo: Arc<Demo>,
+}
+
+impl St {
+    pub fn new(core: Core, store: StoreHandle<Data>) -> St {
+        St { store, core, demo: Arc::default() }
+    }
 }
 
 pub fn router(st: St) -> Router {
     let app = Router::new()
         .route("/api/m/hello/card", get(card::get))
-        .route(NOTE_PATH, get(note_get).put(note_put));
+        .route(NOTE_PATH, get(note_get).put(note_put))
+        .route(TUNNELS_PATH, get(tunnels::list))
+        .route(tunnels::TOGGLE_PATH, post(tunnels::toggle));
     same_version(refusals(app)).with_state(st)
 }
 
@@ -72,14 +83,19 @@ async fn note_put(State(st): State<St>, b: Result<Bytes, BytesRejection>) -> Res
         d.note = note;
         Ok::<(), Infallible>(())
     };
-    match st.store.update(set).await {
-        Ok(Changed::Written) => card::publish(&st.core, "saved").await,
-        Ok(Changed::Unchanged) => {}
-        Err(UpdateError::Rejected(never)) => match never {},
-        Err(UpdateError::Io(e)) => return Err(Fail::common(Code::Internal, e.to_string())),
-        Err(UpdateError::Closed) => return Err(Fail::common(Code::Unavailable, "хранилище закрыто")),
+    if stored(st.store.update(set).await)? == Changed::Written {
+        card::publish(&st.core, "saved").await;
     }
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// Итог записи файла данных.
+pub fn stored(done: Result<Changed, UpdateError<Infallible>>) -> Result<Changed, Fail> {
+    done.map_err(|e| match e {
+        UpdateError::Rejected(never) => match never {},
+        UpdateError::Io(e) => Fail::common(Code::Internal, e.to_string()),
+        UpdateError::Closed => Fail::common(Code::Unavailable, "хранилище закрыто"),
+    })
 }
 
 /// Число туннелей ядра в состоянии `running`.

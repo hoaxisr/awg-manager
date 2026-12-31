@@ -51,7 +51,7 @@ mod tests {
         let fake = FakeCore::start(&d.join("c.sock")).await;
         let store = awgm_store::load(d.join("hello.json"), crate::data::HELLO_SCHEMA, |_| {}).unwrap();
         let core = Core::new(d.join("c.sock"), "hello".parse().unwrap());
-        (d, fake, api::router(api::St { store, core }))
+        (d, fake, api::router(api::St::new(core, store)))
     }
 
     // B13. Мутации: не обрезать заметку; `пусто` не подставлять; лишнее поле туннеля в строку → красный.
