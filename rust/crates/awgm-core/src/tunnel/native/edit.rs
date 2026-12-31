@@ -172,7 +172,8 @@ pub(super) async fn reapply_steps(op: &mut Op<'_>, t: &Tunnel, v6: Option<Socket
     back
 }
 
-/// Привязка пира лежащей записи — к `via`, одной командой: сеанса у неё нет, адрес поставит старт.
+/// Привязка пира лежащей или только что поднятой не нами записи — к `via`, одной командой: сеанса у неё нет, адрес
+/// поставит старт.
 pub async fn bind(w: &World, id: &TunnelId, t: &Tunnel, via: Option<&str>) -> Report<()> {
     let mut op = Op::new(w, id);
     let r = async {

@@ -59,23 +59,35 @@ impl Task {
         if t.enabled() || t.stale() || self.holds(p) || self.raised(t).await != Some(false) {
             return;
         }
-        let Ok(via) = via_of(&self.w.store.get(), &on) else { return };
-        let r = native::bind(&self.w, &self.id, &on, via.as_deref()).await;
-        self.stepped(r.sent, t);
+        let sent = self.bind(&on, p).await;
+        self.stepped(sent, t);
+    }
+
+    /// Привязка выключенного к нынешней записи родителя, одной командой. Не встала — строка в журнал, причины нет.
+    async fn bind(&mut self, on: &Tunnel, p: &TunnelId) -> Sent {
+        let Ok(via) = via_of(&self.w.store.get(), on) else { return Sent::default() };
+        let r = native::bind(&self.w, &self.id, on, via.as_deref()).await;
         match r.result {
             Ok(()) => self.bound = via,
             Err(e) => crate::log::warn(format_args!("туннель {}: привязка к родителю {p}: {e}", self.id)),
         }
+        r.sent
     }
 
     /// Записи родителя, через которого туннель идёт, на роутере нет — поднятый гасится, первой же командой;
     /// намерение прежнее, поднимет его `ParentUp`. Доказательство — только свежий список: не прочитан — туннель
     /// работает, а спросит снова повтор причины. Запись есть, а привязан не к ней (`bound`) — поднятый
     /// привязывается заново; не вышло — гасится, причина — отказ. `true` — погашен или не прочитано.
+    ///
+    /// Выключенного только что включили в веб-морде (хук `conf running`, проба впереди), а записи родителя нет:
+    /// гасится сразу, намерение — «включён». Пробу здесь заменяет свежий список: запоздавший хук и отскок он
+    /// покажет выключенными. Родитель есть — намерение решит проба, а привязан не к нему — привязывается сразу.
+    /// Список не прочитан — всё решит проба.
     pub(super) async fn orphaned(&mut self, t: &Tunnel) -> bool {
-        let (Some((on, p)), Some(l)) = (self.led(t).filter(|_| t.enabled()), t.link()) else { return false };
+        let (Some((on, p)), Some(l)) = (self.led(t).filter(|_| t.enabled() || self.window.raising()), t.link()) else { return false };
         let map = match self.w.ndms.ifaces().confirm_all().await {
             Ok(m) => m,
+            Err(_) if !t.enabled() => return false,
             Err(e) => {
                 crate::log::warn(format_args!("туннель {}: есть ли запись родителя {p}, не узнать: {e}", self.id));
                 self.set_reason(Some(Reason::Ndms(e.to_string())));
@@ -86,6 +98,18 @@ impl Task {
         let there = listed(&self.w.store.get(), &p, &map);
         if !there {
             self.bound = None;
+        }
+        if !t.enabled() {
+            // Мимо `stepped`: своё окно отменило бы пробу.
+            if there && up && !t.stale() && !self.holds(&p) {
+                self.bind(&on, &p).await;
+                self.prebound = self.holds(&p);
+            }
+            if there || !up {
+                return false;
+            }
+            // Не записалось или намерение только что сменили: гасится всё равно, а решит событие о смене.
+            self.enabled_outside(l.ndms()).await;
         }
         if !up {
             // Старт отвергнут или без ответа как раз потому, что родителя сносили: поднимет `ParentUp`.
@@ -114,8 +138,8 @@ impl Task {
         true
     }
 
-    /// Хук о сносе записи `p` — и выключенному: включить его могут в веб-морде. Ребёнку, который ждёт её правкой, а
-    /// идёт другим путём, — ничего.
+    /// Хук о сносе записи `p` — и выключенному: включить его могут в веб-морде или уже включили. Ребёнку, который
+    /// ждёт её правкой, а идёт другим путём, — ничего.
     pub(super) async fn parent_lost(&mut self, p: &TunnelId, t: &Tunnel) {
         if self.led(t).is_some_and(|(_, on)| on == *p) {
             self.bound = None;
@@ -173,10 +197,11 @@ impl Task {
         }
     }
 
-    /// Повод спросить о родителе, кроме его сноса и `keep_parent`: старт ядра, «Включить» и повтор после
-    /// молчания NDMS.
-    pub(super) fn asks_parent(&self, ev: &Event) -> bool {
-        self.silent_again(ev) || matches!(ev, Event::Boot | Event::Enable)
+    /// Повод спросить о родителе, кроме его сноса и `keep_parent`: старт ядра, «Включить», повтор после
+    /// молчания NDMS и включение выключенного в веб-морде.
+    pub(super) fn asks_parent(&self, ev: &Event, t: &Tunnel) -> bool {
+        let raised = !t.enabled() && self.window.raising() && Self::rises(ev, t);
+        raised || self.silent_again(ev) || matches!(ev, Event::Boot | Event::Enable)
     }
 
     /// Правка ведёт к родителю, чьей записи на роутере нет: к чужому интерфейсу под его номером не привязываем.

@@ -39,7 +39,8 @@ impl Task {
                 if t.relay_port().is_some() && !self.reroute(t, map, ip).await {
                     return;
                 }
-                let r = if self.spares_peer(t, map) {
+                let same = std::mem::take(&mut self.prebound) && self.bound == via && self.known_endpoint(t).await == Some(ep);
+                let r = if self.spares_peer(t, map) || same {
                     Report { result: Ok(()), sent: Sent::default() }
                 } else {
                     native::retarget(&self.w, &self.id, ep, via.as_deref()).await
