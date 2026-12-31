@@ -107,6 +107,9 @@ export interface Pending {
 	sha256: string;
 	capabilities: string[];
 	public: string[];
+	/** Ключи, читаемые у других компонентов и открываемые им. */
+	reads: string[];
+	shares: string[];
 	/** Движок: установлен может быть только один из группы; `locks` — службы вне AWG Manager, которым он мешает. */
 	exclusive?: { group: string; locks: { title: string }[] };
 	requires: { modules: string[]; kmod: boolean };

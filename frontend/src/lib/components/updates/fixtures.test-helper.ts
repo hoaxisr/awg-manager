@@ -92,6 +92,8 @@ export const pending = (over: Partial<Pending> = {}): Pending => ({
 	sha256: SHA,
 	capabilities: ['tunnels.read', 'ndms.write', 'future.right'],
 	public: [],
+	reads: [],
+	shares: [],
 	requires: { modules: [], kmod: false },
 	missing: [],
 	size: 2 * 1024 * 1024,

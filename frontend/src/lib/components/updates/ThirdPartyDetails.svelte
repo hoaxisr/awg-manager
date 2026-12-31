@@ -52,6 +52,8 @@
 {@render row('SHA-256', pending.sha256, true)}
 {@render row(m.components_third_rights(), pending.capabilities.map(rightText).join(', ') || m.components_third_rights_none())}
 {#if pending.public.length}{@render row(m.components_third_public(), pending.public.join(', '), true)}{/if}
+{#if pending.reads.length}{@render row(m.components_third_reads(), pending.reads.join(', '), true)}{/if}
+{#if pending.shares.length}{@render row(m.components_third_shares(), pending.shares.join(', '), true)}{/if}
 {#if pending.requires.modules.length}{@render row(m.components_third_requires(), names(pending.requires.modules))}{/if}
 {#if engine}{@render row(m.components_third_engine(), engine)}{/if}
 {@render row(
