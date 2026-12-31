@@ -12,7 +12,7 @@
 	import { serverNow } from '$lib/utils/serverClock';
 	import { setTunnelEnabled } from '$lib/utils/setTunnelEnabled';
 	import { checkLink, downloadConf, removeTunnel, restartTunnel } from '$lib/utils/tunnelActions';
-	import { badgeState, isLive, tunnelStatus } from '$lib/utils/tunnelState';
+	import { badgeState, holdNote, isLive, tunnelStatus } from '$lib/utils/tunnelState';
 	import { m } from '$lib/i18n';
 
 	interface Props {
@@ -34,6 +34,7 @@
 	const trouble = phobosTroubles();
 	const st = $derived(trouble(t) ?? tunnelStatus(t));
 	const live = $derived(isLive(t));
+	const held = $derived(holdNote(t));
 	const clock = ticking(() => (live && t.upSince ? Infinity : 0));
 	const latency = $derived(live ? latencyText(t.check) : '');
 	const handshake = $derived(
@@ -72,6 +73,7 @@
 		{#if t.reason}<span class="reason">{t.reason}</span>{/if}
 	</div>
 
+	{#if held}<p class="hint">{held}</p>{/if}
 	{#if noInternet}<p class="hint">{m.tunnel_card_hint_check_down()}</p>{/if}
 
 	{#if live && t.upSince}
@@ -135,5 +137,6 @@
 		margin: 0 0 8px;
 		font-size: 14px;
 		color: var(--color-warning);
+		overflow-wrap: anywhere;
 	}
 </style>

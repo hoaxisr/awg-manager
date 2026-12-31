@@ -55,6 +55,7 @@ export function formOf(t: Tunnel) {
 		checkInterval: c.intervalSec,
 		checkThreshold: c.failThreshold,
 		excludeColos: c.excludeColos.join(', '),
+		checkHold: c.hold ?? false,
 	};
 }
 
@@ -145,6 +146,7 @@ export function editBody(form: TunnelForm, base: TunnelForm, t: Tunnel): TunnelE
 	if (changed('checkInterval')) check.intervalSec = Number(form.checkInterval);
 	if (changed('checkThreshold')) check.failThreshold = Number(form.checkThreshold);
 	if (changed('excludeColos')) check.excludeColos = listOf(form.excludeColos.toUpperCase());
+	if (changed('checkHold')) check.hold = form.checkHold;
 	if (Object.keys(check).length) body.check = check;
 	return body;
 }

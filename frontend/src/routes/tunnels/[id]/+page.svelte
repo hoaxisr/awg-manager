@@ -222,7 +222,7 @@
 			{:else if activeTab === 'routing'}
 				<TunnelRoutingForm {tunnel} {list} bind:form />
 			{:else if activeTab === 'check'}
-				<TunnelCheckForm bind:form {errors} target={tunnel.check.target} />
+				<TunnelCheckForm bind:form {errors} target={(form.checkMethod === 'icmp') === (tunnel.check.settings.method === 'icmp') ? tunnel.check.target : ''} />
 				{#key tunnel.id}<CheckLog id={tunnel.id} enabled={tunnel.check.settings.enabled} />{/key}
 			{/if}
 		</div>

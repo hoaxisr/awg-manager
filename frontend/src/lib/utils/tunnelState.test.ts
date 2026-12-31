@@ -26,6 +26,21 @@ describe('tunnelStatus', () => {
 		}
 	});
 
+	const held = (holds: string[], stale = false) => ({ state: 'running', stale, check: { state: 'ok', holds } }) as Tunnel;
+
+	it.each<[string[], string]>([
+		[['Гости'], 'Исключён из политики «Гости» до восстановления связи'],
+		[['Гости', 'Дети'], 'Исключён из политик «Гости», «Дети» до восстановления связи'],
+		[[''], 'Исключён из политики «без названия» до восстановления связи'],
+	])('holds %j', (holds, text) => {
+		const s = tunnelStatus(held(holds));
+		expect([s.text(), s.note?.()]).toEqual([m.tunnel_state_up(), text]);
+	});
+
+	it('not applied and held: both notes', () => {
+		expect(tunnelStatus(held(['Гости'], true)).note?.()).toBe(`${m.tunnel_state_not_applied()} ·\u00a0Исключён из политики «Гости» до восстановления связи`);
+	});
+
 	it('stale adds a note, the state stays', () => {
 		const s = tunnelStatus(tunnel('running', 'ok', true));
 		expect([s.text(), s.note?.()]).toEqual([m.tunnel_state_up(), m.tunnel_state_not_applied()]);
