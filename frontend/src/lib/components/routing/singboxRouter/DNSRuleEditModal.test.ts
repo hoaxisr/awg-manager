@@ -263,4 +263,26 @@ describe('DNSRuleEditModal', () => {
 			tag: 'rd',
 		});
 	});
+
+	it('saves and clears optional custom DNS rule label', async () => {
+		const onSave = vi.fn().mockResolvedValue(undefined);
+		const rule: SingboxRouterDNSRule = {
+			domain_suffix: ['corp.lan'],
+			action: 'route',
+			server: 'dns-direct',
+			label: 'Old DNS',
+		};
+		render(DNSRuleEditModal, { props: { ...baseProps, rule, onSave } });
+
+		const labelInput = screen.getByDisplayValue('Old DNS');
+		await fireEvent.input(labelInput, { target: { value: '  Corp DNS  ' } });
+		await fireEvent.click(screen.getByRole('button', { name: 'Сохранить' }));
+
+		expect((onSave.mock.calls[0][0] as SingboxRouterDNSRule).label).toBe('Corp DNS');
+
+		await fireEvent.input(labelInput, { target: { value: '' } });
+		await fireEvent.click(screen.getByRole('button', { name: 'Сохранить' }));
+
+		expect((onSave.mock.calls[1][0] as SingboxRouterDNSRule).label).toBeUndefined();
+	});
 });

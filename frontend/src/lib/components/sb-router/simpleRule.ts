@@ -51,7 +51,7 @@ const RULE_TEXT_KEYS = ['domain_suffix', 'ip_cidr'] as const;
  * поле (ip_is_private, type/mode/rules, source_ip_cidr, port, protocol, …)
  * было бы молча потеряно — такие правила уходят в expert.
  */
-const RULE_SIMPLE_KEYS = new Set<string>([...RULE_TEXT_KEYS, 'rule_set', 'action', 'outbound']);
+const RULE_SIMPLE_KEYS = new Set<string>([...RULE_TEXT_KEYS, 'rule_set', 'action', 'outbound', 'label']);
 
 function hasRuleTextMatchers(rule: SingboxRouterRule): boolean {
   for (const key of RULE_TEXT_KEYS) {

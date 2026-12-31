@@ -115,7 +115,7 @@ func TestNormalizeAddressOrRule_AllMatchersRouted(t *testing.T) {
 	// Поля, которым МЕСТО на внешнем правиле логической формы.
 	outerOnly := map[string]bool{
 		"Type": true, "Mode": true, "Rules": true,
-		"Action": true, "Outbound": true, "UDPTimeout": true, "Timeout": true, "AwgmManaged": true,
+		"Action": true, "Outbound": true, "UDPTimeout": true, "Timeout": true, "AwgmManaged": true, "Label": true,
 	}
 
 	base := Rule{RuleSet: []string{"geosite-x"}, IPCIDR: []string{"1.2.3.0/24"},
@@ -137,7 +137,7 @@ func TestNormalizeAddressOrRule_AllMatchersRouted(t *testing.T) {
 		}
 		outer := got
 		outer.Type, outer.Mode, outer.Rules = "", "", nil
-		outer.Action, outer.Outbound, outer.UDPTimeout, outer.Timeout, outer.AwgmManaged = "", "", "", "", ""
+		outer.Action, outer.Outbound, outer.UDPTimeout, outer.Timeout, outer.AwgmManaged, outer.Label = "", "", "", "", "", ""
 		if ov := reflect.ValueOf(outer); !ov.IsZero() {
 			ot := ov.Type()
 			for j := 0; j < ot.NumField(); j++ {
@@ -319,7 +319,7 @@ func TestApplyPresetToConfig_NoDuplicateOnCustomizedRule(t *testing.T) {
 		RuleSets: []RuleRef{{Tag: "geosite-discord", URL: "https://x/discord.srs"}},
 		Rules:    []RuleLink{{RuleSetRef: "geosite-discord", ActionTarget: "tunnel"}},
 	}
-	if err := ApplyPresetToConfig(c, preset, "vpn"); err != nil {
+	if err := ApplyPresetToConfig(c, preset, "vpn", ""); err != nil {
 		t.Fatalf("ApplyPresetToConfig: %v", err)
 	}
 	if len(c.Route.Rules) != 1 {
@@ -332,7 +332,7 @@ func TestApplyPresetToConfig_NoDuplicateOnCustomizedRule(t *testing.T) {
 		t.Fatalf("UpdateRule: %v", err)
 	}
 
-	if err := ApplyPresetToConfig(c, preset, "vpn"); err != nil {
+	if err := ApplyPresetToConfig(c, preset, "vpn", ""); err != nil {
 		t.Fatalf("повторное применение: %v", err)
 	}
 	if len(c.Route.Rules) != 1 {
@@ -345,7 +345,7 @@ func TestApplyPresetToConfig_NoDuplicateOnCustomizedRule(t *testing.T) {
 		Port: []int{443}, Action: "route", Outbound: "vpn"}); err != nil {
 		t.Fatalf("AddRule: %v", err)
 	}
-	if err := ApplyPresetToConfig(c2, preset, "vpn"); err != nil {
+	if err := ApplyPresetToConfig(c2, preset, "vpn", ""); err != nil {
 		t.Fatalf("ApplyPresetToConfig: %v", err)
 	}
 	if len(c2.Route.Rules) != 2 {

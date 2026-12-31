@@ -130,33 +130,7 @@ func (s *ServiceImpl) loadFakeIPConfig() (*RouterConfig, error) {
 		if err != nil {
 			return nil, fmt.Errorf("load fakeip config: %w", err)
 		}
-		if data == nil {
-			return NewEmptyConfig(), nil
-		}
-		cfg := NewEmptyConfig()
-		if err := json.Unmarshal(data, cfg); err != nil {
-			return nil, fmt.Errorf("parse fakeip config: %w", err)
-		}
-		if cfg.Inbounds == nil {
-			cfg.Inbounds = []Inbound{}
-		}
-		if cfg.Outbounds == nil {
-			cfg.Outbounds = []Outbound{}
-		}
-		if cfg.Route.RuleSet == nil {
-			cfg.Route.RuleSet = []RuleSet{}
-		}
-		cfg.Route.Rules = withoutMDNSDrop(cfg.Route.Rules) // на диске его кладёт materializeConfig
-		// И служебный вход загрузки наборов — его тоже кладёт materializeConfig (F690).
-		stripRuleSetFetch(cfg)
-		if cfg.DNS.Servers == nil {
-			cfg.DNS.Servers = []DNSServer{}
-		}
-		if cfg.DNS.Rules == nil {
-			cfg.DNS.Rules = []DNSRule{}
-		}
-		SanitizeDNSConfig(cfg)
-		return cfg, nil
+		return s.parseSlotConfig(orchestrator.SlotFakeIP, data)
 	}
 	// Orch-nil: fakeip is not available without the orchestrator.
 	return NewEmptyConfig(), nil

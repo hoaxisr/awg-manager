@@ -43,7 +43,7 @@ describe('templatesActions.submitTemplates', () => {
   it('svc with outbound → ApplyPreset(presetId, tag)', async () => {
     (api.singboxRouterApplyPreset as ReturnType<typeof vi.fn>).mockResolvedValue(undefined);
     const r = await submitTemplates(['svc:netflix'], 'warp', groups);
-    expect(api.singboxRouterApplyPreset).toHaveBeenCalledWith('netflix', 'warp');
+    expect(api.singboxRouterApplyPreset).toHaveBeenCalledWith('netflix', 'warp', undefined);
     expect(r.successes).toEqual(['svc:netflix']);
     expect(r.failures).toEqual([]);
   });
@@ -51,7 +51,7 @@ describe('templatesActions.submitTemplates', () => {
   it('svc with block → ApplyPreset(presetId, "")', async () => {
     (api.singboxRouterApplyPreset as ReturnType<typeof vi.fn>).mockResolvedValue(undefined);
     await submitTemplates(['svc:netflix'], 'block', groups);
-    expect(api.singboxRouterApplyPreset).toHaveBeenCalledWith('netflix', '');
+    expect(api.singboxRouterApplyPreset).toHaveBeenCalledWith('netflix', '', undefined);
   });
 
   it('rs with outbound → AddRule with rule_set + outbound + action=route', async () => {

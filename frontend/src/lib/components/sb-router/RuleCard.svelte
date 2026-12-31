@@ -364,6 +364,11 @@
     text-overflow: ellipsis;
     white-space: nowrap;
   }
+  /* Своё название бывает длинным: переносим, а не обрезаем. */
+  .main :global(.service-tile .name) {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
   .is-system .title { color: var(--text-secondary); }
   .subtitle {
     font-size: 11px;

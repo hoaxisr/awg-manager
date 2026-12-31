@@ -212,6 +212,7 @@ type SingboxRouterRuleDTO struct {
 	// rewritten on the next reconcile and the bulk endpoints refuse it, so a
 	// client must not offer it for editing or selection.
 	AwgmManaged string `json:"awgm_managed,omitempty" example:"selective-ip"`
+	Label       string `json:"label,omitempty" example:"Work VPN"`
 }
 
 // SingboxRouterRulesListResponse is the envelope for GET /singbox/router/rules/list.
@@ -652,6 +653,7 @@ type SingboxRouterOutboundDeleteRequest struct {
 type SingboxRouterApplyPresetRequest struct {
 	ID       string `json:"id" example:"china-direct"`
 	Outbound string `json:"outbound" example:"awg-vpn0"`
+	Label    string `json:"label,omitempty" example:"Work VPN"`
 }
 
 // SingboxRouterCreatePolicyRequest is the body for POST /singbox/router/policies.

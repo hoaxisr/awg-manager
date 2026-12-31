@@ -57,8 +57,8 @@ export function dnsMatcherParts(r: SingboxRouterDNSRule): DnsMatcherPart[] {
 
 export function dnsMatcherSummary(r: SingboxRouterDNSRule): string {
 	const parts = dnsMatcherParts(r);
-	if (parts.length === 0) return '—';
-	return parts
+	const summary = parts
 		.map((p) => (p.key === 'query_type' ? `query_type=${p.value}` : `${p.key}: ${p.value}`))
-		.join(' · ');
+		.join(' · ') || '—';
+	return r.label ? `${r.label} (${summary})` : summary;
 }

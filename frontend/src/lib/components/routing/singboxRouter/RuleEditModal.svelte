@@ -2,6 +2,7 @@
 	import { m } from '$lib/i18n';
 	import { onMount } from 'svelte';
 	import SingboxSettingsModal from './SingboxSettingsModal.svelte';
+	import RuleLabelField from './RuleLabelField.svelte';
 	import {
 		Button,
 		Dropdown,
@@ -62,6 +63,8 @@
 		),
 	]);
 
+	// svelte-ignore state_referenced_locally
+	let label = $state(rule?.label ?? '');
 	// svelte-ignore state_referenced_locally
 	let domainSuffixStr = $state((flat(rule)?.domain_suffix ?? []).join('\n'));
 	// svelte-ignore state_referenced_locally
@@ -151,6 +154,7 @@
 	);
 
 	// Snapshot initial state for isDirty detection
+	let initialLabel = $state('');
 	let initialDomainSuffixStr = $state('');
 	let initialIpCidrStr = $state('');
 	let initialSourceIpCidrStr = $state('');
@@ -165,6 +169,7 @@
 	$effect(() => {
 		const src = flat(rule);
 		if (src) {
+			initialLabel = rule?.label ?? '';
 			initialDomainSuffixStr = (src.domain_suffix ?? []).join('\n');
 			initialIpCidrStr = (src.ip_cidr ?? []).join('\n');
 			initialSourceIpCidrStr = (src.source_ip_cidr ?? []).join('\n');
@@ -175,6 +180,7 @@
 			initialAction = src.action === 'reject' ? 'reject' : 'route';
 			initialOutbound = src.outbound ?? '';
 		} else {
+			initialLabel = '';
 			initialDomainSuffixStr = '';
 			initialIpCidrStr = '';
 			initialSourceIpCidrStr = '';
@@ -189,6 +195,7 @@
 
 	const isDirty = $derived.by(() => {
 		return (
+			label !== initialLabel ||
 			domainSuffixStr !== initialDomainSuffixStr ||
 			ipCidrStr !== initialIpCidrStr ||
 			sourceIpCidrStr !== initialSourceIpCidrStr ||
@@ -274,6 +281,7 @@
 				protocol: src?.protocol || undefined,
 				ip_is_private: src?.ip_is_private ? true : undefined,
 				inbound: src?.inbound?.length ? src.inbound : undefined,
+				label: label.trim() || undefined,
 			};
 
 			let built: SingboxRouterRule;
@@ -328,6 +336,8 @@
 				{m.routing_singbox_rule_hidden_warn_post()}
 			</div>
 		{/if}
+
+		<RuleLabelField bind:value={label} />
 
 		<div class="section-label">{m.routing_singbox_dnsrule_matchers_min()}</div>
 

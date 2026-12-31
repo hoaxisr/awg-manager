@@ -338,6 +338,8 @@ export interface SingboxRouterRule {
 	type?: string;
 	mode?: string;
 	rules?: SingboxRouterRule[];
+	/** Название правила для людей; в конфиг sing-box не попадает. */
+	label?: string;
 }
 
 /**
@@ -736,6 +738,8 @@ export interface SingboxRouterDNSRule {
 	response_extra?: string[];
 	race?: boolean;
 	speculative?: boolean;
+	/** Название, как у правила маршрутизации. */
+	label?: string;
 }
 
 export interface SingboxRouterDNSGlobals {

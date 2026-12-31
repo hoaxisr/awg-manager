@@ -161,6 +161,9 @@ type Rule struct {
 	// the removed selective-TPROXY feature: such rules are stripped from the
 	// applied config by the one-shot startup cleanup.
 	AwgmManaged string `json:"awgm_managed,omitempty"`
+	// Label — название правила для людей. В конфиг sing-box не попадает,
+	// хранится отдельно (rule_labels.go).
+	Label string `json:"label,omitempty"`
 }
 
 // ActionIsRoute reports whether the rule's action is "route" in sing-box
@@ -527,6 +530,8 @@ type DNSRule struct {
 	ResponseExtra  []string          `json:"response_extra,omitempty"`
 	Race           bool              `json:"race,omitempty"`
 	Speculative    bool              `json:"speculative,omitempty"`
+	// Label — название правила, как у Rule.
+	Label string `json:"label,omitempty"`
 }
 
 type DNS struct {
