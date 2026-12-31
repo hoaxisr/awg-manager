@@ -60,15 +60,26 @@ async fn neighbours_return_to_their_places() {
     }
 }
 
-// Пробы обоих кончаются в один миг. Мутация: без замка → красный.
+// Пробы обоих кончаются, пока канал к роутеру занят чужим чтением: в очередь встают оба разом, и второй прочёл бы список
+// раньше, чем в нём появился первый. Мутация: без замка → красный.
 #[tokio::test(start_paused = true)]
 async fn simultaneous_falls_and_returns_keep_places() {
     let y = pair().await;
-    y.probes.iter().for_each(|p| p.answer(secs(1), NO_LINK));
-    y.x.pass(140).await;
+    y.x.f.get_rule("/rci/show/rc/access-list", Reply::Delay(secs(8), Box::new(Reply::Ok)));
+    // Верхний — первым: при обратном порядке места сошлись бы и без замка.
+    let answer = |c| y.probes.iter().zip([1, 2]).for_each(|(p, after)| p.answer(secs(after), c));
+    // Проба номер `n` от последней — в очереди за занятым каналом у обоих.
+    let together = async |n: u64| {
+        let last = y.probes[0].runs().last().unwrap().0;
+        tokio::time::sleep_until(last + secs(45 * n)).await;
+        y.x.w.ndms.acl_lists().await.unwrap();
+        y.x.pass(5).await;
+    };
+    answer(NO_LINK);
+    together(3).await;
     assert_eq!((y.x.permits(P0), y.x.holds(), y.second_holds()), (vec![WAN.to_owned()], vec![(P0.to_owned(), 0)], vec![1]));
-    y.probes.iter().for_each(|p| p.answer(secs(1), None));
-    y.x.pass(95).await;
+    answer(None);
+    together(2).await;
     assert_eq!((y.x.permits(P0), y.x.holds(), y.second_holds()), (vec![FIRST.to_owned(), SECOND.to_owned(), WAN.to_owned()], vec![], vec![]));
 }
 

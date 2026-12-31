@@ -105,14 +105,16 @@ async fn threshold_denies_and_two_successes_return() {
     }
 }
 
-// Q5: ядро, упавшее после снятия, должно знать, что вернуть. Мутации: запись после команды; отказ записи не мешает
-// снять → красный.
+// Q5: ядро, упавшее после снятия, должно знать, что вернуть, а панель — откуда убран: политика без описания названа
+// именем. Мутации: запись после команды; отказ записи не мешает снять; в запись — описание как есть → красный.
 #[tokio::test(start_paused = true)]
 async fn hold_is_recorded_before_deny() {
     let (x, _p) = holding(Be::N, NO_LINK).await;
+    x.policy(P1, "", &["Wireguard2"]);
     x.f.rule(DENY, Reply::Delay(secs(10), Box::new(Reply::Ok)));
     tokio::time::sleep(secs(95)).await;
-    assert_eq!((x.policy_posts(DENY), x.holds()), (1, vec![(P0.to_owned(), 1)]));
+    assert_eq!((x.policy_posts(DENY), x.holds()), (1, vec![(P0.to_owned(), 1), (P1.to_owned(), 0)]));
+    assert_eq!(x.t().holds().iter().map(|h| h.name.as_str()).collect::<Vec<_>>(), ["Гости", P1]);
 
     let (x, _p) = holding(Be::N, NO_LINK).await;
     std::fs::create_dir(x._d.join("core.json.part")).unwrap();
