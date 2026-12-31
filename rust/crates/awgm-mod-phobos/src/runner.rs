@@ -16,6 +16,7 @@ use awgm_proto::tunnel::{Tunnel, TunnelId};
 use awgm_store::StoreHandle;
 use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
 
+use crate::cause::{self, Cause as Why};
 use crate::conf;
 use crate::data::Data;
 
@@ -33,7 +34,7 @@ const COMPLAINTS: usize = 3;
 pub enum Phase {
     Starting,
     Running,
-    Failed(String),
+    Failed(Why, String),
 }
 
 /// Что видно без ожидания: остановка держит `fleet` до трёх секунд.
@@ -263,7 +264,7 @@ impl Runner {
             nothing => {
                 unit.stop().await;
                 (unit.launched, unit.spent) = (None, false);
-                self.show(id, nothing.and_then(Result::err).map(|why| Phase::Failed(why.to_owned())));
+                self.show(id, nothing.and_then(Result::err).map(|why| Phase::Failed(Why::KeyInvalid, why.to_owned())));
                 return;
             }
         };
@@ -300,18 +301,19 @@ impl Runner {
                 Phase::Starting
             }
             // `launched` пуст: не запустившееся вовсе пробуется на следующем поводе.
-            Err(why) => {
+            Err((cause, why)) => {
                 log::warn(format_args!("туннель {id}: {why}"));
-                Phase::Failed(why)
+                Phase::Failed(cause, why)
             }
         };
         self.show(id, Some(phase));
     }
 
     /// В командной строке — только путь конфига (B43); ключ из строк движка вырезан (B52).
-    fn spawn(&self, id: &TunnelId, run: u32, spec: &Spec) -> Result<Process, String> {
+    fn spawn(&self, id: &TunnelId, run: u32, spec: &Spec) -> Result<Process, (Why, String)> {
         let path = self.0.run_dir.join(format!("{id}.conf"));
-        child::write_config(&path, &spec.conf).map_err(|e| format!("конфиг движка {}: {e}", path.display()))?;
+        child::write_config(&path, &spec.conf)
+            .map_err(|e| (cause::write(&e, Why::StartFailed), format!("конфиг движка {}: {e}", path.display())))?;
         let key = self.0.store.get().tunnels.get(id).map(|p| p.key.clone()).unwrap_or_default();
         let mut command = Command::new(&spec.engine);
         command.arg("--config").arg(&path);
@@ -335,7 +337,8 @@ impl Runner {
             let last = std::mem::take(&mut *complaints.lock().expect("под этим замком не паникуют"));
             let _ = told.send(Said(What::Ended(id, run, last.into())));
         };
-        Process::spawn("wg-obfuscator", command, key, line, ended).map_err(|e| format!("движок не запустился: {e}"))
+        Process::spawn("wg-obfuscator", command, key, line, ended)
+            .map_err(|e| (cause::spawn(&e), format!("движок не запустился: {e}")))
     }
 
     /// Процесс вышел сам (B48–B50); об остановленном модулем он уже не свой.
@@ -353,6 +356,7 @@ impl Runner {
         let Some(unit) = fleet.units.get_mut(&id).filter(|u| u.runs(run)) else { return false };
         let since = unit.running.as_ref().map_or(0, |r| r.since);
         let served = now.as_ref().and_then(|t| t.handshake).is_some_and(|h| h > since);
+        let port = unit.seen.as_ref().and_then(|s| s.relay_port);
         if let Some(now) = &now {
             unit.seen = Some(Seen::of(now));
         }
@@ -362,7 +366,7 @@ impl Runner {
         if !again {
             let why = if complaints.is_empty() { how.unwrap_or_default() } else { complaints.join("; ") };
             log::warn(format_args!("туннель {id}: движок не работает: {why}"));
-            self.show(&id, Some(Phase::Failed(why)));
+            self.show(&id, Some(Phase::Failed(cause::ended(port), why)));
             unit.launched = spec.clone();
         }
         self.settle(&mut fleet, &id, Cause::Event).await;

@@ -17,9 +17,8 @@ pub struct Answer {
 #[derive(Serialize)]
 struct EngineView {
     version: &'static str,
-    state: engine::State,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    reason: Option<String>,
+    #[serde(flatten)]
+    shown: engine::Shown,
 }
 
 pub async fn get(State(engine): State<Engine>) -> Result<Json<Answer>, Fail> {
@@ -31,6 +30,6 @@ pub async fn get(State(engine): State<Engine>) -> Result<Json<Answer>, Fail> {
         view(t, params, ready, phase)
     });
     let tunnels = tunnels.collect();
-    let (state, reason) = engine.status();
-    Ok(Json(Answer { engine: EngineView { version: engine.version(), state, reason }, tunnels }))
+    let engine = EngineView { version: engine.version(), shown: engine.status() };
+    Ok(Json(Answer { engine, tunnels }))
 }

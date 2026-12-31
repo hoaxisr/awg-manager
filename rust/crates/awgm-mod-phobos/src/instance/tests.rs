@@ -167,6 +167,12 @@ fn phobos_b21_numbers_and_their_limits() {
             assert_eq!(refused(&with(name, bad)), config(name), "{name} {bad:?}");
         }
     }
+    // B21, `in-timeout`: 0 — выключено, иначе больше интервала повтора рукопожатия (5 с).
+    // Мутации: принять 1…5; отвергнуть и 6; отвергнуть 0 → красный.
+    for bad in ["1", "5"] {
+        assert_eq!(refused(&with("in-timeout", bad)), config("in-timeout"), "{bad}");
+    }
+    assert_eq!(refused(&with("in-timeout", "6")), None);
     assert_eq!(params(&with("media-ssrc", "0x1A"))["mediaSsrc"], 26);
     assert_eq!(refused(&with("media-ssrc", "0x")), config("media-ssrc"));
     assert_eq!(refused(&with("max-dummy", "0x1")), config("max-dummy"));
