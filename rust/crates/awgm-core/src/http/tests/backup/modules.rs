@@ -125,7 +125,7 @@ async fn export_names_modules_left_out() {
     m.fin().await;
 }
 
-// Q7: отказ называет компонент и размер. Мутации: без проверки файла до чтения → принят; назван не самый большой
+// Q7: отказ называет компонент и размер. Мутации: без проверки файла до чтения → копия готова; назван не самый большой
 // или никто → красный.
 #[tokio::test]
 async fn export_over_limit_names_the_module() {
@@ -142,7 +142,9 @@ async fn export_over_limit_names_the_module() {
     m.put("bb", &of(3));
     m.put("cc", &of(1));
     refused("bb", (3 << 20) + 8, "3,0").await;
+    // Один файл больше предела: в копии отступов нет, но в память он не читается.
     m.put("aa", &format!("{{}}{}", " ".repeat(5 << 20)));
+    m.put("bb", "{}");
     refused("aa", (5 << 20) + 2, "5,0").await;
     m.fin().await;
 }
@@ -286,5 +288,49 @@ async fn restore_failure_leaves_the_module_as_it_was() {
     assert_eq!(log.iter().filter(|l| l.starts_with("E ")).count(), 2, "{log:?}");
     assert!(!format!("{log:?}{parts:?}{seen:?}").contains(MARK));
     drop(held);
+    m.fin().await;
+}
+
+// Q4. Мутации: брать после запуска; не сверять держателя из копии; отбирать право у другого (`forget`); брать право
+// неустановленному → красный.
+#[tokio::test]
+async fn restore_takes_the_right_before_start() {
+    let routing = |m: &mut Manifest| m.exclusive = Some(Group { group: "routing".into(), locks: Vec::new() });
+    let mut m = mx(&["aa", "bb"], routing, Vec::new()).await;
+    let right = |m: &Mx| m.b.x.w.store.get().exclusive.get("routing").map(ToString::to_string);
+    let of = |v: &Value, holder: &str| {
+        let mut v = v.clone();
+        v["core"]["exclusive"] = json!({"routing": holder});
+        v
+    };
+    let v = m.b.archive(|v| {
+        let p = part(1, json!({}));
+        v["modules"] = json!({"aa": p, "bb": p, "ff": p});
+    })
+    .await;
+    let gone = || why("ff", "skipped", "not_installed", "компонент не установлен");
+    let both = async |m: &Mx| {
+        for n in ["aa", "bb"] {
+            m.started(n).await;
+        }
+    };
+    // Держатель из копии не установлен или в копии его нет.
+    for v in [of(&v, "ff"), v.clone()] {
+        assert_eq!(m.restored(&v).await.0, [done("aa", "restored"), done("bb", "restored"), gone()]);
+        both(&m).await;
+        assert_eq!(right(&m), None);
+    }
+
+    let (parts, seen) = m.restored(&of(&v, "bb")).await;
+    both(&m).await;
+    assert_eq!((parts, right(&m).as_deref()), (vec![done("aa", "restored"), done("bb", "restored"), gone()], Some("bb")));
+    let at = |k: &str, why: &str| seen.iter().position(|e| (&*e.0, &*e.1) == (k, why)).unwrap_or_else(|| panic!("{k} {why}: {seen:?}"));
+    assert!(at("bb", "Stopped") < at("modules", "exclusive") && at("modules", "exclusive") < at("bb", "Starting"), "{seen:?}");
+
+    // Право у другого: остаётся у него, файл восстановлен.
+    let held = why("aa", "restored", "engine_not_enabled", "включён модуль bb");
+    assert_eq!(m.restored(&of(&v, "aa")).await.0, [held, done("bb", "restored"), gone()]);
+    both(&m).await;
+    assert_eq!(right(&m).as_deref(), Some("bb"));
     m.fin().await;
 }

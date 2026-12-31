@@ -1,6 +1,7 @@
 //! Файлы данных компонентов в резервной копии (backup B4, B16): файл — часть целиком, ядро в нём смотрит только
 //! схему.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use awgm_proto::error::ErrorBody as Reason;
@@ -81,7 +82,8 @@ pub(super) fn verdict<'a>(now: &'a [(ModuleInfo, PathBuf)], name: &ModuleName, p
 }
 
 /// Заменить файл данных, пока компонент стоит; работавший запускается снова и после отказа: прежний файл цел.
-pub(super) async fn restore(a: &App, name: &ModuleName, part: ModulePart) -> (PartState, Option<Reason>) {
+/// `holders` — права групп из копии.
+pub(super) async fn restore(a: &App, name: &ModuleName, part: ModulePart, holders: &BTreeMap<String, ModuleName>) -> (PartState, Option<Reason>) {
     let now = installed(&a.modules);
     let (m, file) = match verdict(&now, name, &part) {
         Ok(at) => at,
@@ -98,12 +100,17 @@ pub(super) async fn restore(a: &App, name: &ModuleName, part: ModulePart) -> (Pa
         Some(data) => write(file.clone(), data).await,
         None => Ok(()),
     };
+    let mut right = None;
+    if done.is_ok() && m.manifest.as_ref().and_then(|m| holders.get(&m.exclusive.as_ref()?.group)) == Some(name) {
+        // Q4: до запуска. Чужое право не отбирается: файл на месте, движок выбирает человек.
+        right = a.exclusive.take(name).await.err().map(|e| Reason::new(ReasonCode::EngineNotEnabled, e.text()));
+    }
     drop(claim);
     if on && let Err(e) = a.modules.start(name.as_str()).await {
         log::warn(format_args!("модуль {name}: не запущен после восстановления: {}", escape(&said(e))));
     }
     match done {
-        Ok(()) => (PartState::Restored, None),
+        Ok(()) => (PartState::Restored, right),
         Err(why) => (PartState::Failed, Some(why)),
     }
 }

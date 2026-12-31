@@ -181,6 +181,7 @@ fn stopping() -> Reason {
 /// Туннели — первыми и без них — ничего: файлы компонентов ссылаются на туннели копии (B13).
 async fn restore(run: Run, archive: Archive, deletes: BTreeSet<TunnelId>) {
     let Archive { exported_at, core, modules, .. } = archive;
+    let holders = core.exclusive.clone();
     log::info("восстановление из копии начато");
     let done = run.stands(CORE) && restore_core(&run, core, deletes).await;
     for (name, part) in modules {
@@ -193,7 +194,7 @@ async fn restore(run: Run, archive: Archive, deletes: BTreeSet<TunnelId>) {
             continue;
         }
         run.part(id, PartState::Running, None);
-        let (state, reason) = modules::restore(&run.a, &name, part).await;
+        let (state, reason) = modules::restore(&run.a, &name, part, &holders).await;
         if let (PartState::Failed, Some(why)) = (state, &reason) {
             log::error(format_args!("восстановление из копии: модуль {name}: {}", escape(&why.message)));
         }
