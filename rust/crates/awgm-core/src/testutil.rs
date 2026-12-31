@@ -30,6 +30,7 @@ use crate::module::install::Installer;
 use crate::module::{Boot, Installed, Modules, Paths, Registry};
 use crate::ndms::hooks::{HOOKS_CAP, Hook, HookKind};
 use crate::sys::sampler::Sampler;
+use crate::tunnel::guest::Guests;
 use crate::tunnel::supervisor::{self, Tunnels};
 use crate::tunnel::world::{World, test_world};
 
@@ -205,6 +206,7 @@ pub(crate) fn app(w: &World, dir: &Path, tunnels: Tunnels, modules: Modules, acc
         saver: w.ndms.saver().clone(),
         diag: Default::default(),
         tunnels,
+        guests: Guests::new(w.clone(), modules.clone()),
         modules,
         access,
         listen: crate::listen::Listen::idle(),

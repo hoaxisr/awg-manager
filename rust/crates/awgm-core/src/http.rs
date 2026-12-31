@@ -50,6 +50,7 @@ mod access;
 mod diagnostics;
 mod listen;
 mod logs;
+mod module_tunnels;
 mod modules;
 mod open_body;
 mod pingcheck;
@@ -96,6 +97,7 @@ use crate::module::publications::{Overview, Publications};
 use crate::ndms::firmware::Release;
 use crate::module::{ActionError, Modules, proxy};
 use crate::ndms::save::Saver;
+use crate::tunnel::guest::Guests;
 use crate::tunnel::observe::State as TunnelState;
 use crate::sys::stats::{self, Stats};
 use crate::tunnel::parse;
@@ -112,6 +114,7 @@ pub struct App {
     pub saver: Saver,
     pub diag: Diag,
     pub tunnels: Tunnels,
+    pub guests: Guests,
     pub modules: Modules,
     pub exclusive: Exclusive,
     pub ports: Ports,
@@ -158,6 +161,8 @@ pub fn router(app: App) -> Router {
         .route("/api/router-tunnels/{id}/asc", put(router_tunnels::asc))
         .route("/api/router-tunnels/{id}/test/connectivity", post(router_tunnels::connectivity))
         .route("/api/router-tunnels/{id}/test/speed", post(router_tunnels::speed))
+        .route("/api/module-tunnels", get(module_tunnels::list))
+        .route("/api/module-tunnels/{id}/enabled", post(module_tunnels::enabled))
         .route("/api/speedtest", get(speed::view).delete(speed::cancel))
         .route("/api/pingcheck", get(pingcheck::checks))
         .route("/api/pingcheck/log", get(pingcheck::check_log).delete(pingcheck::check_log_clear))
@@ -237,6 +242,7 @@ mod tests {
     mod held;
     mod listen;
     mod logs;
+    mod module_tunnels;
     mod modules;
     mod router_save;
     mod router_tunnels;

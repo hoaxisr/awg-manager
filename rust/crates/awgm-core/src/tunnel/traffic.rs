@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use awgm_proto::error::Code;
+use awgm_proto::tunnel::AnyTunnelId;
 use axum::Json;
 use axum::extract::{FromRef, State};
 use axum::http::Uri;
@@ -14,7 +15,7 @@ use tokio::sync::watch;
 use tokio::time::{Instant, MissedTickBehavior, interval};
 
 use super::observe;
-use super::record::TunnelId;
+use super::guest::Guests;
 use super::world::World;
 use crate::bus::Event;
 use crate::http::{ApiError, App, param};
@@ -145,7 +146,7 @@ pub(crate) struct Out<'a> {
     /// Секунды.
     step: u64,
     start: u64,
-    tunnels: BTreeMap<&'a TunnelId, Series>,
+    tunnels: BTreeMap<&'a AnyTunnelId, Series>,
 }
 
 #[derive(Serialize)]
@@ -162,12 +163,12 @@ pub struct History {
     /// Последнее чтение, секунды Unix; 0 — его не было. Завершённость интервала — по нему, а не по часам: объём
     /// после него ещё не известен.
     at: u64,
-    lines: BTreeMap<TunnelId, Line>,
+    lines: BTreeMap<AnyTunnelId, Line>,
 }
 
 impl History {
     /// Чтение всех туннелей; `None` — туннель стоит или счётчики не прочитались. Кого в `read` нет — забыт.
-    fn feed(&mut self, at: u64, read: Vec<(TunnelId, Option<Bytes2>)>) {
+    fn feed(&mut self, at: u64, read: Vec<(AnyTunnelId, Option<Bytes2>)>) {
         let mut old = std::mem::take(&mut self.lines);
         for (id, bytes) in read {
             // Память — с первого чтения: выключенному туннелю кольца не нужны.
@@ -219,11 +220,11 @@ pub(crate) async fn get_view(State(t): State<Traffic>, uri: Uri) -> Result<Respo
 }
 
 /// `now` — секунды Unix.
-pub fn spawn(w: World, now: impl Fn() -> u64 + Send + Sync + 'static) -> Traffic {
-    Sampler::spawn(|history| run(w, now, history))
+pub fn spawn(w: World, guests: Guests, now: impl Fn() -> u64 + Send + Sync + 'static) -> Traffic {
+    Sampler::spawn(|history| run(w, guests, now, history))
 }
 
-async fn run(w: World, now: impl Fn() -> u64, history: watch::Sender<History>) {
+async fn run(w: World, guests: Guests, now: impl Fn() -> u64, history: watch::Sender<History>) {
     let mut last: Option<Instant> = None;
     let mut tick = interval(WATCHED_EVERY);
     tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
@@ -236,7 +237,7 @@ async fn run(w: World, now: impl Fn() -> u64, history: watch::Sender<History>) {
         }
         last = Some(t);
         let at = now();
-        let read = counters(&w).await;
+        let read = counters(&w, &guests).await;
         let mut closed = None;
         history.send_modify(|h| {
             let since = h.at;
@@ -249,13 +250,13 @@ async fn run(w: World, now: impl Fn() -> u64, history: watch::Sender<History>) {
     }
 }
 
-/// Счётчики по записям: выключенный туннель не читается.
-async fn counters(w: &World) -> Vec<(TunnelId, Option<Bytes2>)> {
+/// Счётчики по записям, своим и модулей: выключенный туннель не читается.
+async fn counters(w: &World, guests: &Guests) -> Vec<(AnyTunnelId, Option<Bytes2>)> {
     let snap = w.store.get();
-    let mut out = Vec::new();
+    let mut out = guests.counters().await;
     for (id, t) in snap.tunnels.iter() {
         let bytes = if t.enabled() { observe::counters(w, t).await.1 } else { None };
-        out.push((id.clone(), bytes.map(|(rx, tx)| [rx, tx])));
+        out.push((id.clone().into(), bytes.map(|(rx, tx)| [rx, tx])));
     }
     out
 }
