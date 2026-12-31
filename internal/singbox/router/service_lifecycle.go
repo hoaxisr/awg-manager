@@ -1137,7 +1137,7 @@ func (s *ServiceImpl) healTunSettings(ctx context.Context, slot orchestrator.Slo
 			data, err = s.deps.Orch.LoadApplied(orchestrator.SlotFakeIP)
 		}
 		if err == nil {
-			cfg, err = parseRouterConfigBytes(data)
+			cfg, err = s.parseSlotConfig(orchestrator.SlotFakeIP, data)
 		}
 	default:
 		cfg, err = s.loadAppliedRouterConfig()
@@ -1332,7 +1332,7 @@ func (s *ServiceImpl) heal1140SlotMigration(ctx context.Context, slot orchestrat
 			data, err = s.deps.Orch.LoadApplied(orchestrator.SlotFakeIP)
 		}
 		if err == nil {
-			cfg, err = parseRouterConfigBytes(data)
+			cfg, err = s.parseSlotConfig(orchestrator.SlotFakeIP, data)
 		}
 	default:
 		cfg, err = s.loadAppliedRouterConfig()

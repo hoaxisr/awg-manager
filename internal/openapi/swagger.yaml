@@ -4094,6 +4094,9 @@ definitions:
         items:
           type: string
         type: array
+      label:
+        example: Work DNS
+        type: string
       match_response:
         description: |-
           MatchResponse — union: true (любой ответ) либо тег правила evaluate ("rd").
@@ -4419,6 +4422,9 @@ definitions:
     properties:
       id:
         example: china-direct
+        type: string
+      label:
+        example: Work VPN
         type: string
       outbound:
         example: awg-vpn0
@@ -5297,6 +5303,9 @@ definitions:
         items:
           type: string
         type: array
+      label:
+        example: Work VPN
+        type: string
       outbound:
         example: selector
         type: string

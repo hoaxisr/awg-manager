@@ -10,6 +10,7 @@
 		type SegmentedOption,
 	} from '$lib/components/ui';
 	import SingboxSettingsModal from './SingboxSettingsModal.svelte';
+	import RuleLabelField from './RuleLabelField.svelte';
 	import type { SingboxRouterDNSRule, SingboxRouterDNSServer, SingboxRouterRuleSet } from '$lib/types';
 	import { dnsServerSubtitle } from '$lib/components/sb-router/dnsServerDetourDisplay';
 	import { isDnsAddressFilterRuleSet } from '$lib/components/sb-router/emptyStateActions';
@@ -67,6 +68,8 @@
 		})),
 	]);
 
+	// svelte-ignore state_referenced_locally
+	let label = $state(rule?.label ?? '');
 	// svelte-ignore state_referenced_locally
 	let ruleSetTags = $state<string[]>(rule?.rule_set ?? []);
 	// svelte-ignore state_referenced_locally
@@ -242,6 +245,7 @@
 	);
 
 	// Snapshot initial state for isDirty detection
+	let initialLabel = $state('');
 	let initialRuleSetTagsSnapshot = $state<string[]>([]);
 	let initialDomainSuffixStr = $state('');
 	let initialDomainStr = $state('');
@@ -266,6 +270,7 @@
 	// Initialize snapshot when modal opens
 	$effect(() => {
 		if (rule) {
+			initialLabel = rule.label ?? '';
 			initialRuleSetTagsSnapshot = [...(rule.rule_set ?? [])];
 			initialDomainSuffixStr = (rule.domain_suffix ?? []).join('\n');
 			initialDomainStr = (rule.domain ?? []).join('\n');
@@ -287,6 +292,7 @@
 			initialResponseNsStr = (rule.response_ns ?? []).join('\n');
 			initialResponseExtraStr = (rule.response_extra ?? []).join('\n');
 		} else {
+			initialLabel = '';
 			initialRuleSetTagsSnapshot = [];
 			initialDomainSuffixStr = '';
 			initialDomainStr = '';
@@ -312,6 +318,7 @@
 
 	const isDirty = $derived.by(() => {
 		return (
+			label !== initialLabel ||
 			normalizeTags(ruleSetTags).join(',') !== normalizeTags(initialRuleSetTagsSnapshot).join(',') ||
 			domainSuffixStr !== initialDomainSuffixStr ||
 			domainStr !== initialDomainStr ||
@@ -433,6 +440,8 @@
 				return;
 			}
 
+			if (label.trim()) built.label = label.trim();
+
 			await onSave(built);
 		} catch (e) {
 			error = (e as Error).message;
@@ -473,6 +482,8 @@
 	hasUnsavedChanges={() => isDirty}
 >
 	<div class="form">
+		<RuleLabelField bind:value={label} />
+
 		<div class="section-label">{m.routing_singbox_dnsrule_rule_type()}</div>
 		<SegmentedControl
 			value={mode}

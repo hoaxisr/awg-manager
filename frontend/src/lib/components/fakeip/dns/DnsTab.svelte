@@ -30,6 +30,7 @@
   поддерживают (общий DNSRewritesList без грипа). MoveDNSServer — в бэкенде.
 -->
 <script lang="ts">
+	import RuleLabel from '$lib/components/routing/singboxRouter/RuleLabel.svelte';
 	import { onDestroy, onMount } from 'svelte';
 	import { get } from 'svelte/store';
 	import { m } from '$lib/i18n';
@@ -395,6 +396,7 @@
 				? m.sb_router_dns_rule_summary_shadowed({ summary: dnsMatcherSummary(r), target: tgt.label })
 				: `${dnsMatcherSummary(r)} → ${tgt.label}`}
 		>
+			<RuleLabel label={r.label} />
 			{#if matchers.length === 0}
 				<Badge variant="accent" size="xs">
 					{r.action === 'evaluate'

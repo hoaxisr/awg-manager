@@ -19,6 +19,7 @@
   import OutboundToneIcon from './OutboundToneIcon.svelte';
   import { displayTone, toneClass } from './outboundTileTone';
   import { Button, SegmentedControl, type SegmentedOption } from '$lib/components/ui';
+  import RuleLabelField from '$lib/components/routing/singboxRouter/RuleLabelField.svelte';
   import StepPill from './StepPill.svelte';
   import WizardStep from './WizardStep.svelte';
   import OutboundOption from './OutboundOption.svelte';
@@ -28,9 +29,9 @@
   import SbRouterServiceCatalogModal from './SbRouterServiceCatalogModal.svelte';
   import {
     addWizardOpen,
-    wizardOutboundCategory, wizardTunnelTags, wizardCompositeMode, wizardCustom,
+    wizardOutboundCategory, wizardTunnelTags, wizardCompositeMode, wizardCustom, wizardRuleLabel,
     wizardEditRule, wizardEditMode, wizardExistingInlineRuleSetTag, wizardWasInlineText,
-    closeAddWizard, setOutboundCategory, toggleTunnelTag, setWizardCompositeMode, resetWizardState,
+    closeAddWizard, setOutboundCategory, toggleTunnelTag, setWizardCompositeMode, setWizardRuleLabel, resetWizardState,
     setWizardEditRule,
     type WizardCompositeMode,
   } from './addWizardStore';
@@ -85,6 +86,7 @@
 
   const hasTemplates = $derived($templatesSelection.size > 0);
   const hasCustom = $derived(!isInlineRuleListEmpty($wizardCustom.rulesList));
+  const newRulesCount = $derived(isEditMode ? 1 : $templatesSelection.size + (hasCustom ? 1 : 0));
   const step1Ok = $derived.by(() => {
     if (isEditMode && editMode === 'external') return hasTemplates;
     if (isEditMode && editMode === 'inline') return hasCustom;
@@ -180,6 +182,7 @@
           editMode: get(wizardEditMode)!,
           selectedTemplates: Array.from(get(templatesSelection)),
           customFields: get(wizardCustom),
+          ruleLabel: get(wizardRuleLabel),
           outboundCategory: get(wizardOutboundCategory)!,
           tunnelTags: get(wizardTunnelTags),
           compositeMode: get(wizardCompositeMode),
@@ -201,6 +204,7 @@
       const result = await submitWizard({
         selectedTemplates: Array.from(get(templatesSelection)),
         customFields: get(wizardCustom),
+        ruleLabel: newRulesCount > 1 ? '' : get(wizardRuleLabel),
         outboundCategory: get(wizardOutboundCategory)!,
         tunnelTags: get(wizardTunnelTags),
         compositeMode: get(wizardCompositeMode),
@@ -383,6 +387,9 @@
     </WizardStep>
 
     <WizardStep n={3} title={m.sb_router_wizard_step_preview()} active={step1Ok && step2Ok}>
+      <div class="rule-name">
+        <RuleLabelField bind:value={() => $wizardRuleLabel, setWizardRuleLabel} many={newRulesCount > 1} />
+      </div>
       {#if $wizardOutboundCategory === 'tunnel' && $wizardTunnelTags.length >= 2}
         <div class="composite-mode-card">
           <div class="composite-mode-header">
@@ -408,7 +415,7 @@
         <div class="preview-info">
           <Info size={14} />
           <span>
-            {m.sb_router_wizard_will_create({ count: $templatesSelection.size + (hasCustom ? 1 : 0) })}
+            {m.sb_router_wizard_will_create({ count: newRulesCount })}
           </span>
         </div>
       {/if}
@@ -594,6 +601,9 @@
     margin: 0 0 8px;
     font-size: 13px;
     color: var(--text-secondary);
+  }
+  .rule-name {
+    margin-bottom: 12px;
   }
   .composite-mode-card {
     background: var(--bg-secondary);

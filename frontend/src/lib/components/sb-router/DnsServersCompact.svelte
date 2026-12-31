@@ -3,6 +3,7 @@
 -->
 
 <script lang="ts">
+  import RuleLabel from '$lib/components/routing/singboxRouter/RuleLabel.svelte';
   import { m } from '$lib/i18n';
   import type {
     SingboxProxyGroup,
@@ -161,6 +162,7 @@
         : `${dnsMatcherSummary(r)} → ${tgt.label}`}
     >
       <span class="rule-match">
+        <RuleLabel label={r.label} />
         {#if matchers.length === 0}
           <Badge variant="accent" size="xs">
             {r.action === 'evaluate'

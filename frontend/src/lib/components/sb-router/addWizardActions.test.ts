@@ -170,7 +170,7 @@ describe('submitWizard', () => {
       outboundCategory: 'tunnel', tunnelTags: ['warp'], groups,
       existingRuleSetTags: [], existingOutbounds: [],
     });
-    expect(api.singboxRouterApplyPreset).toHaveBeenCalledWith('netflix', 'warp');
+    expect(api.singboxRouterApplyPreset).toHaveBeenCalledWith('netflix', 'warp', undefined);
     expect(r.successes).toEqual(['svc:netflix']);
   });
 
@@ -190,6 +190,21 @@ describe('submitWizard', () => {
       expect.objectContaining({ rule_set: ['custom-1'], outbound: 'warp', action: 'route' }),
     );
     expect(r.successes).toEqual(['custom']);
+  });
+
+  it('название уходит правилу из каталога, из набора и из своих адресов', async () => {
+    const mock = (f: unknown) => (f as ReturnType<typeof vi.fn>).mockResolvedValue(undefined);
+    mock(api.singboxRouterApplyPreset); mock(api.singboxRouterAddRuleSet); mock(api.singboxRouterAddRule);
+    const base = {
+      ruleLabel: ' Кино ', outboundCategory: 'tunnel' as const, tunnelTags: ['warp'], groups,
+      existingRuleSetTags: [], existingOutbounds: [],
+    };
+    await submitWizard({ ...base, selectedTemplates: ['svc:netflix'], customFields: emptyCustom });
+    expect(api.singboxRouterApplyPreset).toHaveBeenLastCalledWith('netflix', 'warp', 'Кино');
+    await submitWizard({ ...base, selectedTemplates: ['rs:geoip-ru'], customFields: emptyCustom });
+    expect(api.singboxRouterAddRule).toHaveBeenLastCalledWith(expect.objectContaining({ rule_set: ['geoip-ru'], label: 'Кино' }));
+    await submitWizard({ ...base, selectedTemplates: [], customFields: { rulesList: 'domain:example.com' } });
+    expect(api.singboxRouterAddRule).toHaveBeenLastCalledWith(expect.objectContaining({ rule_set: ['custom-1'], label: 'Кино' }));
   });
 
   it('несколько туннелей → composite outbound + rule', async () => {

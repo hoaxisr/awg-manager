@@ -97,6 +97,8 @@ async function addRuleSetForRule(rs: SingboxRouterRuleSet, writeRule: () => Prom
 export interface SubmitWizardArgs {
   selectedTemplates: string[];
   customFields: CustomMatcherFields;
+  /** Название правила; когда создаётся несколько, его нет. */
+  ruleLabel?: string;
   outboundCategory: OutboundCategory;
   tunnelTags: string[];
   compositeMode?: WizardCompositeMode;
@@ -125,21 +127,14 @@ export async function submitWizard(args: SubmitWizardArgs): Promise<SubmitResult
   let combined: SubmitResult = { successes: [], failures: [] };
 
   if (args.selectedTemplates.length > 0) {
-    combined = await submitTemplates(args.selectedTemplates, outbound, args.groups);
+    combined = await submitTemplates(args.selectedTemplates, outbound, args.groups, args.ruleLabel);
   }
 
   if (customRules) {
     try {
       const tag = nextCustomRuleSetTag(args.existingRuleSetTags);
       const rs: SingboxRouterRuleSet = { tag, type: 'inline', rules: customRules };
-      const rule: Partial<SingboxRouterRule> = { rule_set: [tag] };
-      if (outbound === 'block') {
-        rule.action = 'reject';
-      } else {
-        rule.outbound = outbound;
-        rule.action = 'route';
-      }
-      await addRuleSetForRule(rs, () => api.singboxRouterAddRule(rule));
+      await addRuleSetForRule(rs, () => api.singboxRouterAddRule(buildRoutedRule(outbound, [tag], args.ruleLabel)));
       combined.successes.push('custom');
     } catch (e) {
       combined.failures.push({ id: 'custom', error: e instanceof Error ? e.message : String(e) });
@@ -169,11 +164,11 @@ function ruleSetTagFromTemplateId(
   return undefined;
 }
 
-function buildRoutedRule(outbound: string, ruleSetTags: string[]): SingboxRouterRule {
-  if (outbound === 'block') {
-    return { rule_set: ruleSetTags, action: 'reject' };
-  }
-  return { rule_set: ruleSetTags, action: 'route', outbound };
+function buildRoutedRule(outbound: string, ruleSetTags: string[], label?: string): SingboxRouterRule {
+  const rule: SingboxRouterRule = outbound === 'block'
+    ? { rule_set: ruleSetTags, action: 'reject' }
+    : { rule_set: ruleSetTags, action: 'route', outbound };
+  return label?.trim() ? { ...rule, label: label.trim() } : rule;
 }
 
 export interface SubmitWizardEditArgs {
@@ -185,6 +180,8 @@ export interface SubmitWizardEditArgs {
   editMode: WizardEditMode;
   selectedTemplates: string[];
   customFields: CustomMatcherFields;
+  /** Название правила; когда создаётся несколько, его нет. */
+  ruleLabel?: string;
   outboundCategory: OutboundCategory;
   tunnelTags: string[];
   compositeMode?: WizardCompositeMode;
@@ -211,7 +208,7 @@ export async function submitWizardEdit(args: SubmitWizardEditArgs): Promise<void
     }
     const tag = ruleSetTagFromTemplateId(args.selectedTemplates[0], args.groups, args.presets);
     if (!tag) throw new ValidationError(m.sb_router_wizard_err_template_not_found());
-    await api.singboxRouterUpdateRule(args.ruleIndex, buildRoutedRule(outbound, [tag]), args.expectedRule);
+    await api.singboxRouterUpdateRule(args.ruleIndex, buildRoutedRule(outbound, [tag], args.ruleLabel), args.expectedRule);
     return;
   }
 
@@ -221,7 +218,7 @@ export async function submitWizardEdit(args: SubmitWizardEditArgs): Promise<void
     const tag = args.existingInlineRuleSetTag;
     // Сначала правило: его сервер сверяет с открытым и может отказать — тогда
     // домены в наборе остаются прежними.
-    const rule = buildRoutedRule(outbound, [tag]);
+    const rule = buildRoutedRule(outbound, [tag], args.ruleLabel);
     await api.singboxRouterUpdateRule(args.ruleIndex, rule, args.expectedRule);
     args.onRuleSaved(rule);
     await api.singboxRouterUpdateRuleSet(tag, { tag, type: 'inline', rules: customRules });
@@ -231,6 +228,6 @@ export async function submitWizardEdit(args: SubmitWizardEditArgs): Promise<void
   const tag = nextCustomRuleSetTag(args.existingRuleSetTags);
   const rs: SingboxRouterRuleSet = { tag, type: 'inline', rules: customRules };
   await addRuleSetForRule(rs, () =>
-    api.singboxRouterUpdateRule(args.ruleIndex, buildRoutedRule(outbound, [tag]), args.expectedRule),
+    api.singboxRouterUpdateRule(args.ruleIndex, buildRoutedRule(outbound, [tag], args.ruleLabel), args.expectedRule),
   );
 }

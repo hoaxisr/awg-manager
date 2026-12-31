@@ -18,13 +18,13 @@ func (s *ServiceImpl) ListPresets() ([]Preset, error) {
 	return listRouterPresets(s.deps.PresetCatalog)
 }
 
-func (s *ServiceImpl) ApplyPreset(ctx context.Context, presetID, outboundTag string) error {
+func (s *ServiceImpl) ApplyPreset(ctx context.Context, presetID, outboundTag, label string) error {
 	p, err := findRouterPreset(s.deps.PresetCatalog, presetID)
 	if err != nil {
 		return err
 	}
 	return s.withConfig(ctx, "status", func(c *RouterConfig) error {
-		return ApplyPresetToConfig(c, p, outboundTag)
+		return ApplyPresetToConfig(c, p, outboundTag, label)
 	})
 }
 

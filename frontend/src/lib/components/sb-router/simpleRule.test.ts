@@ -72,6 +72,22 @@ describe('classifyRuleSimplicity — простые', () => {
     });
   });
 
+  it('custom label keeps a simple rule simple', () => {
+    expect(
+      classifyRuleSimplicity({ domain_suffix: ['x.com'], outbound: 'direct', label: 'My Rule' }, ruleSets),
+    ).toEqual({
+      simple: true,
+      kind: 'inline-text',
+    });
+    expect(
+      classifyRuleSimplicity({ rule_set: ['geosite-discord'], outbound: 'warp', label: 'Voice Chat' }, ruleSets),
+    ).toEqual({
+      simple: true,
+      kind: 'external',
+      externalRuleSetTag: 'geosite-discord',
+    });
+  });
+
   it('inline-text: ip_cidr', () => {
     expect(classifyRuleSimplicity({ ip_cidr: ['10.0.0.0/8'] }, ruleSets)).toEqual({
       simple: true,

@@ -269,7 +269,7 @@ func collapseNestedRules(r Rule) Rule {
 	case 1:
 		only := kept[0]
 		only.Action, only.Outbound = r.Action, r.Outbound
-		only.UDPTimeout, only.Timeout, only.AwgmManaged = r.UDPTimeout, r.Timeout, r.AwgmManaged
+		only.UDPTimeout, only.Timeout, only.AwgmManaged, only.Label = r.UDPTimeout, r.Timeout, r.AwgmManaged, r.Label
 		return only
 	}
 	return r
@@ -412,6 +412,7 @@ func normalizeAddressOrRule(r Rule) Rule {
 }
 
 func (c *RouterConfig) AddRule(r Rule) error {
+	r = withCleanLabel(r)
 	if !r.hasAnyMatcher() && r.Action != "sniff" && r.Action != "hijack-dns" {
 		return ErrInvalidMatchers
 	}
@@ -426,6 +427,7 @@ func (c *RouterConfig) UpdateRule(index int, r Rule) error {
 	if index < 0 || index >= len(c.Route.Rules) {
 		return ErrRuleIndexOutOfRange
 	}
+	r = withCleanLabel(r)
 	if !r.hasAnyMatcher() && r.Action != "sniff" && r.Action != "hijack-dns" {
 		return ErrInvalidMatchers
 	}
@@ -1210,6 +1212,9 @@ func validateCIDROrAddr(label, v string) error {
 }
 
 func validateRule(r Rule) error {
+	if err := validateRuleLabel(r.Label); err != nil {
+		return err
+	}
 	for _, cidr := range r.IPCIDR {
 		if err := validateCIDROrAddr("ip_cidr", cidr); err != nil {
 			return err

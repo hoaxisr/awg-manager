@@ -106,7 +106,7 @@ type Service interface {
 	SetCompositeOutboundMembers(ctx context.Context, tag string, members []string) error
 	DeleteCompositeOutbound(ctx context.Context, tag string, force bool) error
 
-	ApplyPreset(ctx context.Context, presetID, outboundTag string) error
+	ApplyPreset(ctx context.Context, presetID, outboundTag, label string) error
 	ListPresets() ([]Preset, error)
 
 	ListPolicies(ctx context.Context) ([]PolicyInfo, error)
@@ -981,7 +981,7 @@ func (s *ServiceImpl) loadRouterConfig() (*RouterConfig, error) {
 		if err != nil {
 			return nil, fmt.Errorf("load router config: %w", err)
 		}
-		return parseRouterConfigBytes(data)
+		return s.parseSlotConfig(orchestrator.SlotRouter, data)
 	}
 	// Legacy fallback (no orchestrator): read from active path directly.
 	activePath := s.routerConfigPath()
@@ -1003,9 +1003,21 @@ func (s *ServiceImpl) loadAppliedRouterConfig() (*RouterConfig, error) {
 		if err != nil {
 			return nil, fmt.Errorf("load applied router config: %w", err)
 		}
-		return parseRouterConfigBytes(data)
+		return s.parseSlotConfig(orchestrator.SlotRouter, data)
 	}
 	return s.loadRouterConfig()
+}
+
+// parseSlotConfig — parseRouterConfigBytes с названиями правил слота. Конфиг,
+// который потом записывают, читать только так: пустое название при записи
+// значит «названия нет».
+func (s *ServiceImpl) parseSlotConfig(slot orchestrator.Slot, data []byte) (*RouterConfig, error) {
+	cfg, err := parseRouterConfigBytes(data)
+	if err != nil {
+		return nil, err
+	}
+	s.attachRuleLabels(slot, cfg)
+	return cfg, nil
 }
 
 // parseRouterConfigBytes unmarshals slot bytes into a RouterConfig with all
@@ -1095,6 +1107,9 @@ func (s *ServiceImpl) persistSlotDirect(slot orchestrator.Slot, cfg *RouterConfi
 	if err != nil {
 		return fmt.Errorf("marshal %s config: %w", slot, err)
 	}
+	if err := s.saveRuleLabels(slot, materialized); err != nil {
+		return err
+	}
 	activePath, err := s.deps.Orch.ActivePath(slot)
 	if err != nil {
 		return err
@@ -1153,6 +1168,9 @@ func (s *ServiceImpl) persistConfig(ctx context.Context, cfg *RouterConfig) erro
 		data, err := json.MarshalIndent(materialized, "", "  ")
 		if err != nil {
 			return fmt.Errorf("marshal router config: %w", err)
+		}
+		if err := s.saveRuleLabels(orchestrator.SlotRouter, materialized); err != nil {
+			return err
 		}
 		// Phantom-draft guard: an inline rule-set's rules live in sidecar
 		// artifacts, not in 20-router.json (which carries only a

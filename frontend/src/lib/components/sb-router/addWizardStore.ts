@@ -21,6 +21,7 @@ const categoryW: Writable<OutboundCategory | null> = writable(null);
 const tunnelW: Writable<string[]> = writable([]);
 const compositeModeW: Writable<WizardCompositeMode> = writable('urltest');
 const customW: Writable<CustomMatcherFields> = writable(emptyCustom());
+const ruleLabelW: Writable<string> = writable('');
 /** rule — правило, каким оно было при открытии визарда: сервер сверяет его с текущим. */
 const editRuleW: Writable<{ index: number; rule: SingboxRouterRule } | null> = writable(null);
 const editModeW: Writable<WizardEditMode | null> = writable(null);
@@ -32,6 +33,7 @@ export const wizardOutboundCategory: Readable<OutboundCategory | null> = { subsc
 export const wizardTunnelTags: Readable<string[]> = { subscribe: tunnelW.subscribe };
 export const wizardCompositeMode: Readable<WizardCompositeMode> = { subscribe: compositeModeW.subscribe };
 export const wizardCustom: Readable<CustomMatcherFields> = { subscribe: customW.subscribe };
+export const wizardRuleLabel: Readable<string> = { subscribe: ruleLabelW.subscribe };
 export const wizardEditRule: Readable<{ index: number; rule: SingboxRouterRule } | null> = { subscribe: editRuleW.subscribe };
 export const wizardEditMode: Readable<WizardEditMode | null> = { subscribe: editModeW.subscribe };
 export const wizardExistingInlineRuleSetTag: Readable<string | null> = {
@@ -76,6 +78,7 @@ function resetWizardOnly(): void {
   tunnelW.set([]);
   compositeModeW.set('urltest');
   customW.set(emptyCustom());
+  ruleLabelW.set('');
   clearEditState();
   clearSelection();
 }
@@ -93,6 +96,7 @@ export function openAddWizard(): void {
   closeTrace();
   clearEditState();
   compositeModeW.set('urltest');
+  ruleLabelW.set('');
   openW.set(true);
   pushWizardUrl();
 }
@@ -103,6 +107,7 @@ export function openEditWizard(
   prefill: {
     editMode: WizardEditMode;
     rulesList: string;
+    label?: string;
     outboundCategory: OutboundCategory;
     tunnelTags: string[];
     compositeMode?: WizardCompositeMode;
@@ -119,6 +124,7 @@ export function openEditWizard(
   tunnelW.set([...prefill.tunnelTags]);
   compositeModeW.set(prefill.compositeMode ?? 'urltest');
   customW.set({ rulesList: prefill.rulesList });
+  ruleLabelW.set(prefill.label ?? '');
   openW.set(true);
   pushWizardUrl();
 }
@@ -162,10 +168,15 @@ export function updateCustomField<K extends keyof CustomMatcherFields>(
   customW.update((c) => ({ ...c, [key]: value }));
 }
 
+export function setWizardRuleLabel(label: string): void {
+  ruleLabelW.set(label);
+}
+
 export function resetWizardState(): void {
   categoryW.set(null);
   tunnelW.set([]);
   compositeModeW.set('urltest');
   customW.set(emptyCustom());
+  ruleLabelW.set('');
 }
 

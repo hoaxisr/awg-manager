@@ -24,6 +24,7 @@
     min?: string;
     /** Верхняя граница для type="number" (проксируется в input). */
     max?: string;
+    maxlength?: number;
     prefix?: Snippet;
     suffix?: Snippet;
     fullWidth?: boolean;
@@ -47,6 +48,7 @@
     id,
     min,
     max,
+    maxlength,
     prefix,
     suffix,
     fullWidth = false,
@@ -90,6 +92,7 @@
       {name}
       {min}
       {max}
+      {maxlength}
       {value}
       oninput={handleInput}
       onchange={handleChange}
