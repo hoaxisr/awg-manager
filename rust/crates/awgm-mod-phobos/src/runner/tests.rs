@@ -22,6 +22,8 @@ use crate::instance::tests::AUTHOR;
 use crate::module::tests::{MINE, Stand, finish, sum, tunnel};
 use crate::pins::Pin;
 
+mod conf_file;
+
 /// Режим — из файла `mode`:
 /// - `run` — готов и работает; `mute` — работает молча; `bad` — жалуется и выходит;
 /// - `deaf` и `stay` — как `mute` и `run`, но SIGTERM им не указ;
