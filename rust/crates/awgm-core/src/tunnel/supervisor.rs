@@ -188,6 +188,7 @@ mod tests {
     mod check;
     mod speed;
     mod router_tunnels;
+    mod no_nativewg;
 
     use harness::*;
     use super::*;
