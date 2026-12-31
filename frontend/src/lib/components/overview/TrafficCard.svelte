@@ -4,7 +4,7 @@
 	import { onMount } from 'svelte';
 	import { LoadError } from '$lib/components/layout';
 	import { TrafficChart } from '$lib/components/ui';
-	import { counters, current, endOf, peaks, total, traffic } from '$lib/stores/traffic.svelte';
+	import { counters, current, endOf, peaks, split, total, traffic } from '$lib/stores/traffic.svelte';
 	import { moduleTunnels } from '$lib/stores/moduleTunnels';
 	import { tunnels } from '$lib/stores/tunnels';
 	import { formatBitRate, formatBytes, formatHourMinute } from '$lib/utils/format';
@@ -24,7 +24,7 @@
 	const parts = $derived(
 		[
 			{ name: m.overview_title_tunnels(), ids: own.map((t) => t.id) },
-			{ name: m.overview_title_proxies(), ids: proxies.map((p) => p.id) },
+			{ name: m.overview_title_proxies(), ids: split(proxies).lines.map((p) => p.id) },
 		].filter((p) => p.ids.length > 0),
 	);
 	const rates = $derived(total(data, ids));

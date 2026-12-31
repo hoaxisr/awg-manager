@@ -72,6 +72,19 @@ describe('TrafficCard', () => {
 		expect(screen.getByText(/Прокси «Кино» идёт через туннель «Дом»/)).toBeTruthy();
 	});
 
+	// Мутация: в строке «Прокси» складывать все подряд.
+	it('прокси через прокси в строке «Прокси» считается один раз', async () => {
+		history.mockResolvedValue({
+			step: 10,
+			start: 1000,
+			tunnels: { 'firc:us': series([0, 0], 2048), 'firc:tv': series([0, 0], 1024) },
+			proxies: [proxy('firc:us', 'США'), proxy('firc:tv', 'Кино', 'firc:us')],
+		});
+		list.set([]);
+		const { container } = render(TrafficCard);
+		await vi.waitFor(() => expect(rows(container)).toEqual(['Прокси ↓ 0 бит/с ↑ 0 бит/с Всего ↓ 2 КБ ↑ 0 Б']));
+	});
+
 	// Мутации: без туннелей — пустое состояние; строка «Туннели» из нулей.
 	it('туннелей нет, а прокси есть — график и только «Прокси»', async () => {
 		history.mockResolvedValue({ step: 10, start: 1000, tunnels: { 'firc:us': series([0, 1_375_000], 2048) }, proxies: [proxy('firc:us', 'США')] });

@@ -34,7 +34,7 @@ export interface TrafficProxy {
 	id: string;
 	name: string;
 	href: string;
-	/** Ряд, в счётчиках которого этот трафик уже есть. */
+	/** Ряд, через который прокси выходит сам: этот трафик в его счётчиках уже есть. */
 	through?: string;
 }
 

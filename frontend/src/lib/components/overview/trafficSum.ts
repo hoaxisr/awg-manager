@@ -9,11 +9,10 @@ export function trafficSum(own: { id: string; name: string }[], proxies: Traffic
 	const ids = lines.map((l) => l.id);
 	if (folded.length === 0) return { ids, note: '' };
 	if (folded.length > 1) {
-		const names = folded.map((p) => m.overview_traffic_quoted({ name: p.name })).join(', ');
+		const names = folded.map((f) => m.overview_traffic_quoted({ name: f.row.name })).join(', ');
 		return { ids, note: m.overview_traffic_via_many({ names }) };
 	}
-	const [{ name, through }] = folded;
-	const host = lines.find((l) => l.id === through)!.name;
-	const say = proxies.some((p) => p.id === through) ? m.overview_traffic_via_proxy : m.overview_traffic_via_tunnel;
-	return { ids, note: say({ name, host }) };
+	const [{ row, host }] = folded;
+	const say = proxies.some((p) => p.id === host.id) ? m.overview_traffic_via_proxy : m.overview_traffic_via_tunnel;
+	return { ids, note: say({ name: row.name, host: host.name }) };
 }

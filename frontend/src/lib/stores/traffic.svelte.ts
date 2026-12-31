@@ -65,9 +65,16 @@ export function counters(data: TrafficOut | null, ids: string[]): { rx: number; 
 	return { rx: sum(list.map((s) => s.rxTotal)), tx: sum(list.map((s) => s.txTotal)) };
 }
 
-/** `folded` — идущие через строку, что сама ни через кого не идёт: их байты уже в ней; `lines` — все остальные. */
-export function split<T extends { id: string; through?: string }>(rows: T[]): { lines: T[]; folded: T[] } {
-	const hosts = new Set(rows.filter((r) => !r.through).map((r) => r.id));
-	const inHost = (r: T) => !!r.through && hosts.has(r.through);
-	return { lines: rows.filter((r) => !inHost(r)), folded: rows.filter(inHost) };
+/** `folded` — вышедшие через другую строку: их байты уже в ней; `host` — последняя в цепочке. `lines` — остальные. */
+export function split<T extends { id: string; through?: string }>(rows: T[]): { lines: T[]; folded: { row: T; host: T }[] } {
+	const byId = new Map(rows.map((r) => [r.id, r]));
+	const up = (r: T) => (r.through === undefined ? undefined : byId.get(r.through));
+	const folded = rows.flatMap((row) => {
+		let host = up(row);
+		if (!host) return [];
+		// `seen` — чтобы круг, которого быть не должно, не повесил страницу.
+		for (const seen = new Set<T>(); up(host) && !seen.has(host); host = up(host)!) seen.add(host);
+		return [{ row, host }];
+	});
+	return { lines: rows.filter((r) => !up(r)), folded };
 }

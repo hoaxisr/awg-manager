@@ -86,8 +86,10 @@ describe('traffic', () => {
 });
 
 // Мутации: прятать всякий `through`; прятать под тем, кто сам внутри другого.
-it('split прячет только тех, чей хозяин есть и сам ни через кого не идёт', () => {
+// Мутации: хозяин — ближайший, а не последний; круг не обрывать.
+it('split прячет тех, чей хозяин есть; хозяин — последний в цепочке', () => {
 	const rows = [{ id: 't' }, { id: 'p', through: 't' }, { id: 'lost', through: 'нет' }, { id: 'deep', through: 'p' }];
 	const { lines, folded } = split(rows);
-	expect([lines.map((r) => r.id), folded.map((r) => r.id)]).toEqual([['t', 'lost', 'deep'], ['p']]);
+	expect([lines.map((r) => r.id), folded.map((f) => [f.row.id, f.host.id])]).toEqual([['t', 'lost'], [['p', 't'], ['deep', 't']]]);
+	expect(split([{ id: 'a', through: 'b' }, { id: 'b', through: 'a' }]).lines).toEqual([]);
 });

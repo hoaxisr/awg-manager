@@ -2225,7 +2225,7 @@
 	"overview_title_traffic_proxies": "Tunnel and proxy traffic",
 	"overview_traffic_via_tunnel": "Proxy “{name}” goes through tunnel “{host}” and is counted once in the total.",
 	"overview_traffic_via_proxy": "Proxy “{name}” goes through proxy “{host}” and is counted once in the total.",
-	"overview_traffic_via_many": "Proxies {names} go through tunnels and are counted once in the total.",
+	"overview_traffic_via_many": "Proxies {names} go through tunnels or other proxies and are counted once in the total.",
 	"overview_traffic_quoted": "“{name}”",
 	"overview_card_state": "Status",
 	"overview_card_load_error": "Could not load the card",
@@ -2294,7 +2294,7 @@
 	"traffic_note": "Download and upload together. History is kept for 24 hours and starts over after the panel restarts.",
 	"traffic_kind_proxy": "proxy",
 	"traffic_inside": "including proxy",
-	"traffic_chart": "Traffic by tunnel, arrow keys select a bar",
+	"traffic_chart": "Traffic by tunnel and proxy, arrow keys select a bar",
 	"traffic_chart_value": "{from}–{to}: {total}",
 	"logs_repeated": [
 		{

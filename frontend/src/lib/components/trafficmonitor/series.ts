@@ -62,8 +62,8 @@ export function view(out: TrafficOut, sources: Source[], width: number): View {
 	const all = own.map(({ id, name, href, proxy }) => {
 		const { rx, tx } = series(id);
 		const inside = folded
-			.filter((p) => p.through === id)
-			.map((p) => ({ id: p.id, name: p.name, href: p.href, rx: sum(series(p.id).rx), tx: sum(series(p.id).tx) }));
+			.filter((f) => f.host.id === id)
+			.map(({ row: p }) => ({ id: p.id, name: p.name, href: p.href, rx: sum(series(p.id).rx), tx: sum(series(p.id).tx) }));
 		return { id, name, href, proxy, inside, rx: sum(rx), tx: sum(tx), both: rx.map((v, i) => v + tx[i]) };
 	});
 
