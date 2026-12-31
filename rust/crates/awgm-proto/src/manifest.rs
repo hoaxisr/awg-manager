@@ -53,6 +53,9 @@ pub struct Manifest {
     /// Модуль отвечает на `DIAGNOSTICS_PATH`: его раздел входит в отчёт диагностики.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub diagnostics: bool,
+    /// Модуль отвечает на `TUNNELS_PATH`: его туннели стоят на странице «Туннели».
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub tunnels: bool,
     /// Модуль понимает `bin release`: ядро зовёт его после конца без перезапуска (§4).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub release: bool,
@@ -208,7 +211,7 @@ impl Manifest {
             }
         }
         let text = |field: String, s: &str, max: usize| {
-            if text_ok(s, max) { Ok(()) } else { bad(field, s, &format!("длина — 1…{max}, не одни пробелы, без управляющих и невидимых")) }
+            if text_ok(s, max) { Ok(()) } else { bad(field, s, &format!("длина — 1…{max}, {NAME_RULE}")) }
         };
         let label = |field: &str, l: &L10n| text(format!("{field}.ru"), &l.ru, LABEL_MAX).and_then(|()| text(format!("{field}.en"), &l.en, LABEL_MAX));
         if let Some(a) = &self.author {
@@ -264,26 +267,7 @@ impl Manifest {
                 return bad(format!("public[{i}]"), p, &format!("после {public:?} — непустой путь, видимые ASCII, без / на конце, //, .., сегмента . и символов % \\ ; ? #"));
             }
         }
-        let own = format!("/x/{}", self.name);
-        let under = |s: &str, base: &str| s.strip_prefix(base).is_some_and(|r| r.is_empty() || r.starts_with('/'));
-        let addr = |field: String, s: &str| {
-            if !addr_ok(s) {
-                return bad(field, s, &format!("адрес панели: начинается с / (не //), видимые ASCII без \\, до {TEXT_MAX}"));
-            }
-            // B26: страницы стороннего — только свои; `plain_path` — чтобы `..` не увёл браузер из них.
-            if self.name.is_third_party() {
-                return if plain_path(s) && under(s, &own) { Ok(()) } else { bad(field, s, &format!("у стороннего компонента — {own:?} или ниже, без символов % ; ? # и сегментов . и ..")) };
-            }
-            let path = s.split(['?', '#']).next().unwrap_or_default();
-            // `..`, `.` и `%` браузер или маршрутизатор панели свернёт — занятое начало иначе не увидеть.
-            if !plain_path(path) {
-                return bad(field, s, "путь без //, .., сегмента . и символов % ;");
-            }
-            match ["/x", "/_x", "/_app", "/api", "/mcp", "/.well-known"].into_iter().find(|b| under(path, b)) {
-                Some(b) => bad(field, s, &format!("начало {b}/ занято")),
-                None => Ok(()),
-            }
-        };
+        let addr = |field: String, s: &str| page_addr(&self.name, s).or_else(|why| bad(field, s, &why));
         let id = |field: String, s: &str| {
             let ok = (1..=LABEL_MAX).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b));
             if ok { Ok(()) } else { bad(field, s, &format!("длина — 1…{LABEL_MAX}, символы — [A-Za-z0-9._-]")) }
@@ -308,10 +292,12 @@ impl Manifest {
             if let Some(h) = &c.href {
                 addr("card.href".to_owned(), h)?;
             }
-            // Без ключа ядро не примет инвалидацию, и карточка молча не обновлялась бы.
-            let res = format!("{key}card");
-            if !self.resources.contains(&res) {
-                return Err(ManifestError::Invalid(format!("card: нужен ресурс {res:?} в resources")));
+        }
+        // Без ключа ядро не примет инвалидацию, и показанное молча не обновлялось бы.
+        for (field, set) in [("card", self.card.is_some()), ("tunnels", self.tunnels)] {
+            let res = format!("{key}{field}");
+            if set && !self.resources.contains(&res) {
+                return Err(ManifestError::Invalid(format!("{field}: нужен ресурс {res:?} в resources")));
             }
         }
         if let Some(x) = &self.exclusive {
@@ -341,9 +327,12 @@ impl Manifest {
 const LABEL_MAX: usize = 64;
 const TEXT_MAX: usize = 256;
 
+/// Чего ещё требует `text_ok` — для текста отказа.
+pub(crate) const NAME_RULE: &str = "не одни пробелы, без управляющих и невидимых";
+
 /// Строка для панели видна целиком, не рвётся и не меняет вид соседних (мягкий перенос, символы
 /// нулевой ширины, направляющие, разделители строк — отказ).
-fn text_ok(s: &str, max: usize) -> bool {
+pub(crate) fn text_ok(s: &str, max: usize) -> bool {
     let hidden = |c: char| {
         c.is_control()
             || matches!(c, '\u{AD}' | '\u{61C}' | '\u{200B}'..='\u{200F}' | '\u{2028}'..='\u{202E}' | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{2069}' | '\u{FEFF}')
@@ -360,6 +349,28 @@ pub(crate) fn engine_group_ok(s: &str) -> bool {
 /// символов, параметров, пустых сегментов и переходов `.` и `..`. Доступны без входа только такие.
 pub fn plain_path(p: &str) -> bool {
     p.bytes().all(|b| b.is_ascii_graphic() && !b"%\\;?#".contains(&b)) && !p.contains("//") && !p.contains("..") && p.split('/').all(|s| s != ".")
+}
+
+/// Адрес страницы, на которую модуль `name` вправе сослаться: пункт меню, карточка, туннель. Отказ — чем негоден.
+pub fn page_addr(name: &ModuleName, s: &str) -> Result<(), String> {
+    let under = |s: &str, base: &str| s.strip_prefix(base).is_some_and(|r| r.is_empty() || r.starts_with('/'));
+    if !addr_ok(s) {
+        return Err(format!("адрес панели: начинается с / (не //), видимые ASCII без \\, до {TEXT_MAX}"));
+    }
+    // B26: страницы стороннего — только свои; `plain_path` — чтобы `..` не увёл браузер из них.
+    if name.is_third_party() {
+        let own = format!("/x/{name}");
+        return if plain_path(s) && under(s, &own) { Ok(()) } else { Err(format!("у стороннего компонента — {own:?} или ниже, без символов % ; ? # и сегментов . и ..")) };
+    }
+    let path = s.split(['?', '#']).next().unwrap_or_default();
+    // `..`, `.` и `%` браузер или маршрутизатор панели свернёт — занятое начало иначе не увидеть.
+    if !plain_path(path) {
+        return Err("путь без //, .., сегмента . и символов % ;".to_owned());
+    }
+    match ["/x", "/_x", "/_app", "/api", "/mcp", "/.well-known"].into_iter().find(|b| under(path, b)) {
+        Some(b) => Err(format!("начало {b}/ занято")),
+        None => Ok(()),
+    }
 }
 
 /// Адрес страницы этой панели: `//узел` и `/\узел` браузер счёл бы чужим узлом.

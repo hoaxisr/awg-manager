@@ -6,10 +6,11 @@ use std::fmt;
 use std::net::{IpAddr, SocketAddr};
 use std::str::FromStr;
 
-use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use serde::{Deserialize, Serialize};
 
 use crate::check::TunnelCheck;
-use crate::name::ModuleName;
+use crate::guest_tunnel::GuestTunnelId;
+use crate::name::{ModuleName, string_serde};
 
 const ID_PREFIX: &str = "t-";
 const ID_ALPHABET: &[u8; 32] = b"abcdefghijklmnopqrstuvwxyz234567";
@@ -64,17 +65,45 @@ impl fmt::Display for TunnelId {
     }
 }
 
-impl Serialize for TunnelId {
-    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-        s.serialize_str(&self.0)
+string_serde!(TunnelId);
+
+/// Туннель ядра либо модуля: там, где ведутся оба. С «:» — модуля.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum AnyTunnelId {
+    Own(TunnelId),
+    Guest(GuestTunnelId),
+}
+
+impl From<TunnelId> for AnyTunnelId {
+    fn from(id: TunnelId) -> AnyTunnelId {
+        AnyTunnelId::Own(id)
     }
 }
 
-impl<'de> Deserialize<'de> for TunnelId {
-    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        String::deserialize(d)?.parse().map_err(serde::de::Error::custom)
+impl From<GuestTunnelId> for AnyTunnelId {
+    fn from(id: GuestTunnelId) -> AnyTunnelId {
+        AnyTunnelId::Guest(id)
     }
 }
+
+impl fmt::Display for AnyTunnelId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            AnyTunnelId::Own(id) => id.fmt(f),
+            AnyTunnelId::Guest(id) => id.fmt(f),
+        }
+    }
+}
+
+impl FromStr for AnyTunnelId {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, String> {
+        if s.contains(':') { s.parse().map(AnyTunnelId::Guest) } else { s.parse().map(AnyTunnelId::Own).map_err(|e: TunnelIdError| e.to_string()) }
+    }
+}
+
+string_serde!(AnyTunnelId);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]

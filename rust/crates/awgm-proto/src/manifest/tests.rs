@@ -33,6 +33,7 @@ fn expected() -> Manifest {
         ui: Ui { routes: vec!["/servers/vless".into()] },
         card: None,
         diagnostics: false,
+        tunnels: false,
         release: false,
         schema: 1,
     }
@@ -494,6 +495,15 @@ fn manifest_card_optional_and_closed() {
 fn manifest_card_needs_resource() {
     let src = with(|v| v["card"] = json!({}));
     assert!(matches!(Manifest::parse(&src), Err(ManifestError::Invalid(e)) if e.contains("ingress.card")));
+}
+
+// Мутация: снять проверку ресурса у `tunnels` → красный.
+#[test]
+fn manifest_tunnels_need_resource() {
+    let with_resources = |r: Value| Manifest::parse(&with(|v| (v["tunnels"], v["resources"]) = (json!(true), r)));
+    let e = with_resources(json!(["ingress.card"]));
+    assert!(matches!(&e, Err(ManifestError::Invalid(e)) if e.contains("tunnels: нужен ресурс \"ingress.tunnels\"")), "{e:?}");
+    assert!(with_resources(json!(["ingress.tunnels"])).unwrap().tunnels);
 }
 
 // Мутация: свой разбор адреса вместо `addr` → красный.
