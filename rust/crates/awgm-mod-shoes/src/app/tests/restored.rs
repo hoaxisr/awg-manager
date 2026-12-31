@@ -55,3 +55,21 @@ async fn b57_uninstall_leaves_an_interface_of_somebody_else() {
     assert_eq!(uninstall(&h).await, exit::OK);
     assert_eq!(foreign_commands(&h), Vec::<Value>::new());
 }
+
+// B50. Метка, которой список ядра ещё не знает: интерфейс свой. Мутации: спросить прежний список; принять свой за
+// чужой → красный.
+#[tokio::test]
+async fn b50_an_interface_without_a_label_in_the_old_list_is_still_removed() {
+    let h = H::new().await;
+    restored(&h);
+    h.fake.rule("DELETE", "/ndms/interfaces/OpkgTun9", 204, Value::Null);
+    let fake = h.fake.clone();
+    h.fake.on("GET", "/ndms/interfaces", move |r| {
+        let mut own = iface(if r.query.is_empty() { "" } else { "AWG Manager shoes [awgm:shoes/tun]" });
+        own["id"] = json!("OpkgTun9");
+        fake.rule("GET", "/ndms/interfaces", 200, json!([own]));
+    });
+    let m = h.started().await;
+    assert_eq!((h.count("DELETE /ndms/interfaces/OpkgTun9"), foreign_commands(&h).len()), (1, 1));
+    assert_eq!(m.stop().await, exit::OK);
+}
