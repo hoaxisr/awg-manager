@@ -12,7 +12,7 @@ pub(super) struct Reads {
     guests: Guests,
     set: JoinSet<()>,
     /// Полёт и нужен ли за ним следующий.
-    flying: BTreeMap<ModuleName, (AbortHandle, bool)>,
+    pub(super) flying: BTreeMap<ModuleName, (AbortHandle, bool)>,
 }
 
 impl Reads {

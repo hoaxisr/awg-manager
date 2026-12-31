@@ -3,17 +3,28 @@
 use super::*;
 use crate::testutil::ino;
 
-const GET: &str = "GET /tunnels";
+// Мутации: читать и у неготового; на любой ключ модуля.
+#[tokio::test]
+async fn guest_list_read_only_from_a_running_module_and_on_its_key() {
+    let x = gx().await;
+    let mut reads = Reads::new(x.g.clone());
+    let mut asks = |key: &str| {
+        x.g.heard(&Event::Invalidated { resource: Key::module(key), reason: String::new() }, &mut reads);
+        !reads.flying.is_empty()
+    };
+    assert!(!asks("x-foo.tunnels"));
+    x.ready().await;
+    assert_eq!(["x-foo.card", "x-bar.tunnels", "x-foo.tunnels"].map(asks), [false, false, true]);
+}
 
-// Мутации: читать и у неготового; на любой ключ модуля; не читать у работающего до старта задачи.
+// Мутация: не читать у работающего до старта задачи.
 #[tokio::test]
 async fn guest_list_read_when_module_says() {
     let mut x = gx().await;
     x.lists(json!([one("de-1", "Германия", "running", Value::Null)]));
     let task = x.g.start();
-    x.publish("x-foo.tunnels");
     x.ready().await;
-    assert_eq!(x.request().await, GET);
+    assert_eq!(x.request().await, "GET /tunnels");
     x.changed("listed").await;
     assert_eq!(warns(), [""; 0]);
     let check = json!({"settings": serde_json::to_value(awgm_proto::check::CheckSettings::default()).unwrap(), "state": "paused", "fails": 0, "target": crate::tunnel::probe::DEFAULT_URL});
@@ -21,14 +32,10 @@ async fn guest_list_read_when_module_says() {
     assert_eq!(x.views().await, json!([want]));
     assert_eq!(x.records(), ["x-foo:de-1"]);
 
-    // Чужие ключи — раньше своего: своим запросом кончается и их разбор.
     let was = ino(&x.file());
     x.lists(json!([one("de-1", "Германия", "reconnecting", Value::Null)]));
-    for key in ["x-foo.card", "x-bar.tunnels", "x-foo.tunnels"] {
-        x.publish(key);
-    }
+    x.publish("x-foo.tunnels");
     x.changed("listed").await;
-    assert_eq!((x.request().await, x.asked.try_recv().is_err()), (GET.to_owned(), true));
     assert_eq!(x.views().await[0]["state"], "reconnecting");
     // Смена состояния — не запись на диск. Мутация: писать каждый список.
     assert_eq!(ino(&x.file()), was);
@@ -109,7 +116,7 @@ async fn guest_refused_answer_keeps_previous_list() {
     assert_eq!(x.views().await, was.0);
 }
 
-// Мутации: память стирается при остановке; состояние остановленного — прежнее; ответ прошлого процесса принят.
+// Мутации: память стирается при остановке; состояние остановленного и только что запущенного — прежнее; ответ прошлого процесса принят.
 #[tokio::test]
 async fn guest_rows_outlive_module_process() {
     let mut x = gx().await;
@@ -145,7 +152,12 @@ async fn guest_rows_outlive_module_process() {
     x.lists(json!([one("de-1", "Германия", "connecting", Value::Null)]));
     x.restart().await;
     assert_eq!(brief(x.views().await)[..3], [json!("Германия"), json!("unknown"), json!("starting")]);
+    // Процесс новый, списка от него ещё нет — и состояния нет.
+    x.gate(false);
     x.ready().await;
+    x.request().await;
+    assert_eq!(brief(x.views().await)[..3], [json!("Германия"), json!("unknown"), json!("running")]);
+    x.gate(true);
     x.changed("listed").await;
     assert_eq!((x.records(), brief(x.views().await)[1].clone()), (vec!["x-foo:de-1".to_owned()], json!("connecting")));
 }
