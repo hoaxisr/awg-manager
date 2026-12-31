@@ -380,8 +380,8 @@ async fn incomplete_package() {
 }
 
 // Место (B31): пакет без уже скачанного, прирост установленного, прежняя программа и запас; на ubifs распакованное
-// пополам. Чужие остатки убраны раньше подсчёта. Мутации: любое слагаемое убрано; ubifs не учтён; остатки целы →
-// красный.
+// пополам. Остатки прежних попыток убраны раньше подсчёта, пакет человека цел. Мутации: любое слагаемое убрано; ubifs не учтён; остатки целы;
+// убран и пакет человека → красный.
 #[test]
 fn b31_room() {
     let d = crate::testutil::TmpDir::new("room");
@@ -390,7 +390,8 @@ fn b31_room() {
     d.file("opt/bin/awgm-core", [0; 100]);
     std::fs::create_dir(d.join("proc")).unwrap();
     let part = PathBuf::from(format!("{}.abababababababab.part", package::path(&d, NEW).display()));
-    d.file("opt/tmp/awgm_998_x.ipk", "x");
+    d.file("opt/tmp/awgm_998_x.update.ipk", "x");
+    let own = d.file("opt/tmp/awgm_998_x.ipk", "положил человек");
     std::fs::write(&part, [0; 300]).unwrap();
     std::fs::write(package::path(&d, NEW), "целый от прерванной попытки").unwrap();
     const FREE: u64 = 4 << 20;
@@ -399,6 +400,7 @@ fn b31_room() {
         assert_eq!(package::no_room(&d, &e, |_| Some((need - 1, ubifs))), Some((need, need - 1)));
     }
     assert_eq!(package::no_room(&d, &e, |_| None), None);
-    let left: Vec<_> = std::fs::read_dir(d.join("opt/tmp")).unwrap().map(|f| f.unwrap().path()).collect();
-    assert_eq!(left, [part]);
+    let mut left: Vec<_> = std::fs::read_dir(d.join("opt/tmp")).unwrap().map(|f| f.unwrap().path()).collect();
+    left.sort();
+    assert_eq!(left, [own, part]);
 }

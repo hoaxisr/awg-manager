@@ -15,10 +15,12 @@ use crate::run::leftovers::{self, CORE_BIN, OPKG_INFO};
 
 /// Там же, где распаковывает `opkg`.
 const TMP: &str = "/opt/tmp";
+/// Своё скачанное: пакет, который человек положил сюда сам, на старте ядра не стирается.
+const SUFFIX: &str = ".update.ipk";
 
 /// Имя — из проверенной версии, а не из `Filename`.
 pub fn path(root: &Path, version: &str) -> PathBuf {
-    under(root, TMP).join(format!("{}_{version}_{}.ipk", package::NAME, repo_dir(ARCH)))
+    under(root, TMP).join(format!("{}_{version}_{}{SUFFIX}", package::NAME, repo_dir(ARCH)))
 }
 
 /// Не хватает места: (нужно, есть). Прежде убирается всё, кроме недокачанного к этому же пакету.
@@ -37,11 +39,12 @@ pub fn no_room(root: &Path, e: &Entry, space: impl FnOnce(&Path) -> Option<(u64,
     (have < need).then_some((need, have))
 }
 
-/// Пакеты прежних попыток и недокачанное. Не удалось — в журнал: обновлению это не помеха.
+/// Своё от прежних попыток: пакеты и недокачанное. Не удалось — в журнал: обновлению это не помеха.
 pub fn sweep(root: &Path, keep: Option<&Path>) {
+    let ours = |p: &PathBuf| Some(p.as_path()) != keep && p.to_string_lossy().contains(SUFFIX);
     let warn = |e: std::io::Error| log::warn(format_args!("остатки обновления: {e}"));
     match leftovers::downloads(root) {
-        Ok(found) => found.iter().filter(|p| Some(p.as_path()) != keep).filter_map(|p| try_remove(p).map_err(|e| disk::at(p, e)).err()).for_each(warn),
+        Ok(found) => found.iter().filter(|p| ours(p)).filter_map(|p| try_remove(p).map_err(|e| disk::at(p, e)).err()).for_each(warn),
         Err(e) => warn(e),
     }
 }
