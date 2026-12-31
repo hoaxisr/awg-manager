@@ -215,6 +215,7 @@ PR checklist:
 - [ ] No secret in any log line, response, event or argv
 - [ ] No compatibility or migration code in the runtime path
 - [ ] New dependencies justified, with mipsel size delta (or a note that it was not measured)
-- [ ] Module: manifest lists every capability, resource and stream the code uses
+- [ ] Module: manifest lists every capability, resource and stream the code uses, and every key it reads
+      from or opens to other modules (`reads`, `shares`; `MODULES.md` §1)
 - [ ] Frontend touched: `npm run check`, `npm run test`, `npm run lint` pass
 - [ ] Unverified parts are named (RCI forms not confirmed on a router, builds not run)

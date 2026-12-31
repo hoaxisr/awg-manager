@@ -44,6 +44,8 @@ struct PendingOut<'a> {
     sha256: &'a str,
     capabilities: &'a [Capability],
     public: &'a [String],
+    reads: &'a [String],
+    shares: &'a [String],
     #[serde(skip_serializing_if = "Option::is_none")]
     exclusive: Option<&'a Group>,
     requires: &'a Requires,
@@ -72,6 +74,8 @@ fn pending_out<'a>(p: &'a Pending, mods: &Modules, ubifs: bool) -> PendingOut<'a
         sha256: &p.sha256,
         capabilities: &m.capabilities,
         public: &m.public,
+        reads: &m.reads,
+        shares: &m.shares,
         exclusive: m.exclusive.as_ref(),
         requires: &m.requires,
         missing: m.requires.modules.iter().filter(|n| mods.state(n.as_str()).is_none()).collect(),

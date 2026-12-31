@@ -266,6 +266,8 @@
 	"components_third_rights": "Rights",
 	"components_third_rights_none": "none needed",
 	"components_third_public": "Open without sign-in",
+	"components_third_reads": "Reads from other components",
+	"components_third_shares": "Shares with other components",
 	"components_third_requires": "Needs components",
 	"components_third_engine": "Engine",
 	"components_third_engine_alone": "Only one engine can be installed.",

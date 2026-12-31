@@ -99,6 +99,11 @@ impl Core {
         self.call(Method::POST, "/events", Some(p)).await.map(drop)
     }
 
+    /// Открытое соседом; ключ — из `reads` своего манифеста.
+    pub async fn shared<T: DeserializeOwned>(&self, key: &str) -> Result<T, CoreError> {
+        self.json(Method::GET, &format!("{}/{}", crate::SHARED_PATH, path_arg(key)?), None::<&()>).await
+    }
+
     pub async fn tunnels(&self) -> Result<Vec<Tunnel>, CoreError> {
         self.json(Method::GET, "/tunnels", None::<&()>).await
     }

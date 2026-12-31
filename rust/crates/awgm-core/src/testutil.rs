@@ -22,16 +22,28 @@ use crate::auth::Auth;
 use crate::auth::access::Access;
 use crate::auth::limit::Peer;
 use crate::auth::shadow::ShadowFiles;
-use crate::bus::Event;
+use crate::bus::{Bus, Event};
 use crate::http::{self, App};
 use crate::module::disk::empty_catalog;
 use crate::module::exclusive::Exclusive;
 use crate::module::install::Installer;
-use crate::module::{Modules, Registry};
+use crate::module::{Boot, Installed, Modules, Paths, Registry};
 use crate::ndms::hooks::{HOOKS_CAP, Hook, HookKind};
 use crate::sys::sampler::Sampler;
 use crate::tunnel::supervisor::{self, Tunnels};
 use crate::tunnel::world::{World, test_world};
+
+/// Модули из `test_module` под надзором: без туннелей, каталоги — в `d`.
+pub(crate) fn modules_up(d: &Path, mods: Vec<Installed>) -> Modules {
+    let paths = Paths { run: d.join("run"), data: d.join("data"), fetch: d.join("awgm-fetch") };
+    crate::module::spawn(Registry::of(mods), paths, Bus::new("t".into()), None, Boot::Run)
+}
+
+/// Фейковый сервер на сокете модуля; звать после `modules_up`: запуск снимает прежний файл сокета.
+pub(crate) fn serve_module(m: &Modules, name: &str, app: Router) {
+    let l = tokio::net::UnixListener::bind(m.sock(name).unwrap()).unwrap();
+    tokio::spawn(async move { axum::serve(l, app).await });
+}
 
 /// Прод-часть файла без комментариев: до тестового модуля (`#[cfg(test)]`, за которым
 /// строка `… mod tests {` или `… mod tests;`), а не до первого `#[cfg(test)]` — в main.rs он стоит у

@@ -272,6 +272,8 @@
 	"components_third_rights": "Права",
 	"components_third_rights_none": "не нужны",
 	"components_third_public": "Открыто без входа",
+	"components_third_reads": "Читает у других компонентов",
+	"components_third_shares": "Открывает другим компонентам",
 	"components_third_requires": "Нужны компоненты",
 	"components_third_engine": "Движок",
 	"components_third_engine_alone": "Установлен может быть только один движок.",

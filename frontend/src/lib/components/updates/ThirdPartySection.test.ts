@@ -213,6 +213,8 @@ describe('скачанное', () => {
 			modules: [entry('tg', { title: both('Телеграм') }), entry('firc', { title: both('FIRC') })],
 			pending: pending({
 				public: ['/api/m/x-foo/hook'],
+				reads: ['firc.groups', 'x-bar.items'],
+				shares: ['x-foo.items'],
 				requires: { modules: ['firc', 'tg'], kmod: false },
 				missing: ['tg'],
 				installed: '0.4',
@@ -227,10 +229,18 @@ describe('скачанное', () => {
 		expect(value('SHA-256')).toBe(SHA);
 		expect(value('Права')).toBe('видит туннели, меняет настройки роутера, future.right');
 		expect(value('Открыто без входа')).toBe('/api/m/x-foo/hook');
+		expect(value('Читает у других компонентов')).toBe('firc.groups, x-bar.items');
+		expect(value('Открывает другим компонентам')).toBe('x-foo.items');
 		expect(value('Нужны компоненты')).toBe('FIRC, Телеграм');
 		expect(value('Размер')).toBe('2 МБ, распакованный — 5 МБ');
 		expect(screen.getByText('Не хватает: Телеграм. Без этого компонент не запустится.')).toBeTruthy();
 		expect(screen.getByText('Компонент получит полный доступ к роутеру.')).toBeTruthy();
+	});
+
+	it('says nothing about neighbours when there are none', async () => {
+		await show({ pending: pending() });
+		expect(value('Читает у других компонентов')).toBeUndefined();
+		expect(value('Открывает другим компонентам')).toBeUndefined();
 	});
 
 	it('an engine says whom it replaces', async () => {
