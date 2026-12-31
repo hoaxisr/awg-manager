@@ -2000,7 +2000,6 @@
 	"subscriptions_settings_toast_enabled": "Subscription enabled",
 	"subscriptions_settings_toast_disabled": "Subscription disabled",
 	"subscriptions_settings_toggle_failed": "Failed to change the state",
-	"subscriptions_settings_save_failed": "Failed to save the settings",
 	"subscriptions_settings_delete_btn": "Delete subscription",
 	"subscriptions_settings_enabled_title": "Enabled",
 	"subscriptions_settings_enabled_hint_on": "The subscription is enabled and takes part in routing",

@@ -2060,7 +2060,6 @@
 	"subscriptions_settings_toast_enabled": "Подписка включена",
 	"subscriptions_settings_toast_disabled": "Подписка выключена",
 	"subscriptions_settings_toggle_failed": "Не удалось изменить состояние",
-	"subscriptions_settings_save_failed": "Не удалось сохранить настройки",
 	"subscriptions_settings_delete_btn": "Удалить подписку",
 	"subscriptions_settings_enabled_title": "Включена",
 	"subscriptions_settings_enabled_hint_on": "Подписка включена и участвует в маршрутизации",
