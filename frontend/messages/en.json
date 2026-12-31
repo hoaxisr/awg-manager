@@ -2106,7 +2106,7 @@
 	"tunnel_card_check_enabled_help_ping": "The router regularly sends a ping through the tunnel. If there is no connection, it resolves the server address again and reconnects. The tunnel itself stays on.",
 	"tunnel_card_check_ping_target_hint": "IP address or host name. Empty — the host of the common address",
 	"tunnel_card_check_hold": "Remove from access policies while there is no connection",
-	"tunnel_card_check_hold_hint": "Devices of these policies will use the next connection in the list. If that is the ISP, they go directly, without the tunnel. After two successful checks the tunnel returns to its place.",
+	"tunnel_card_check_hold_hint": "Devices of these policies will use the next connection in the list. If that is the ISP, they go directly, without the tunnel; if there is no other connection, they have no internet. After two successful checks the tunnel returns to its place.",
 	"tunnel_card_check_target": "Check address",
 	"tunnel_card_check_target_help": "The page the router opens through the tunnel. Any page that opens without an error will do. Empty: the address shared by all tunnels.",
 	"tunnel_card_check_target_hint": "Now: {target}",
