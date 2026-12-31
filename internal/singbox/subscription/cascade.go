@@ -74,11 +74,7 @@ func (s *Service) CascadeUsers(tags, slotUsers []string) (subs, rest []string) {
 		if (sub.Detour == "" || !slices.Contains(tags, sub.Detour)) && len(rest) == before {
 			continue
 		}
-		name := sub.Label
-		if name == "" {
-			name = sub.SelectorTag
-		}
-		subs = append(subs, name)
+		subs = append(subs, sub.displayName())
 	}
 	return subs, rest
 }

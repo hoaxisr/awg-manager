@@ -19,6 +19,17 @@ describe('singboxErrorText', () => {
 		expect(uiText(singboxErrorText(err))).toBe(text());
 	});
 
+	it('DETOUR_TARGET_MISSING называет, кто и через что подключается', () => {
+		const err = Object.assign(new Error('raw backend text'), {
+			status: 422,
+			body: { code: 'DETOUR_TARGET_MISSING', data: { name: 'Provider', target: 'awg-nl' } },
+		});
+		const text = uiText(singboxErrorText(err));
+		expect(text).toBe(m.singbox_detour_target_missing({ name: 'Provider', target: 'awg-nl' }));
+		expect(text).toContain('Provider');
+		expect(text).toContain('awg-nl');
+	});
+
 	it('другой код — сообщение как есть', () => {
 		const err = Object.assign(new Error('текст бэкенда'), { status: 409, body: { code: 'INSTALL_IN_PROGRESS' } });
 		expect(singboxErrorText(err)).toBe('текст бэкенда');

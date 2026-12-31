@@ -164,6 +164,9 @@ func (h *SubscriptionHandler) respondServiceError(w http.ResponseWriter, action 
 		return
 	}
 	h.log.Debug(action, "", err.Error())
+	if refusedByMissingDetour(w, err) {
+		return
+	}
 	response.ErrorWithStatus(w, status, err.Error(), code)
 }
 
