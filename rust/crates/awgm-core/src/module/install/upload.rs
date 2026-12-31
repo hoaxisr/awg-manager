@@ -29,21 +29,16 @@ pub(super) enum ProbeSource {
     File(TempFile),
 }
 
-/// Зарезервированное место операции `probe` на время приёма тела `POST /api/modules/probe-file`.
-/// Без `finish` снимает операцию и удаляет временный файл в `Drop`.
+/// Слот операции `probe` на время приёма тела `POST /api/modules/probe-file`. Без `finish` временный файл
+/// удаляется в `Drop`, затем освобождается слот.
 pub struct Upload {
-    inner: Arc<Inner>,
-    id: u64,
     path: PathBuf,
-    stop: watch::Receiver<()>,
-    /// Роняется после `drop` выше: ждущий `cancel` видит уже свободный слот и удалённый файл.
-    _gone: oneshot::Sender<()>,
-    done: bool,
+    slot: Reserved,
 }
 
 impl Upload {
     pub fn modules(&self) -> &Path {
-        &self.inner.root
+        &self.slot.inner.root
     }
 
     pub fn path(&self) -> &Path {
@@ -52,45 +47,29 @@ impl Upload {
 
     /// Сигнал отмены (`DELETE /api/modules/pending`) или остановки ядра.
     pub async fn cancelled(&mut self) {
-        let _ = self.stop.changed().await;
+        self.slot.stopped().await;
     }
 
     /// Передать принятый файл задаче установщика.
     pub fn finish(mut self) -> Result<(), Refused> {
         // Под этим замком отменяет `cancel`: проверка и передача неделимы.
-        let hand = lock(&self.inner.hand);
+        let hand = lock(&self.slot.inner.hand);
         let Some(h) = &*hand else { return Err(Refused::Closed) };
-        if !matches!(self.stop.has_changed(), Ok(false)) {
+        if self.slot.stopping() {
             return Err(Refused::Conflict("загрузка отменена"));
         }
-        self.done = true;
+        self.slot.passed = true;
         let source = ProbeSource::File(TempFile::new(self.path.clone()));
-        let _ = h.tx.send(Op::Probe { source, name: None, stop: self.stop.clone() });
+        let _ = h.tx.send(Op::Probe { source, name: None, stop: self.slot.stop.clone() });
         Ok(())
     }
 }
 
 impl Drop for Upload {
     fn drop(&mut self) {
-        if self.done {
-            return;
+        if !self.slot.passed {
+            let _ = std::fs::remove_file(&self.path);
         }
-        let _ = std::fs::remove_file(&self.path);
-        {
-            let mut hand = lock(&self.inner.hand);
-            let mut v = lock(&self.inner.view);
-            if v.id != self.id || v.operation.is_none() {
-                return;
-            }
-            if let Some(h) = &mut *hand {
-                (h.probe, h.upload) = (None, None);
-            }
-            (v.operation, v.title) = (None, None);
-            v.id += 1;
-            v.steps.clear();
-            v.cancellable = false;
-        }
-        self.inner.bus.publish(changed("finished"));
     }
 }
 
@@ -98,23 +77,13 @@ impl Installer {
     /// Занять слот операции `probe` для потокового приёма локального архива (B5). Прежнее
     /// неподтверждённое забыто сразу, как у загрузки по ссылке.
     pub fn begin_upload(&self) -> Result<Upload, Refused> {
-        let x = &self.0;
-        let (id, stop, gone) = {
-            let mut hand = lock(&x.hand);
-            let Some(h) = &mut *hand else { return Err(Refused::Closed) };
-            let mut v = lock(&x.view);
-            if v.operation.is_some() {
-                return Err(Refused::Busy);
-            }
-            (v.operation, v.pending, v.probe_error) = (Some((None, "probe")), None, None);
+        let mut id = 0;
+        let slot = self.hold("probe", |v, h| {
+            (v.pending, v.probe_error, id) = (None, None, v.id);
             let (tx, stop) = watch::channel(());
-            let (gone, gone_rx) = oneshot::channel();
             h.probe = Some(tx);
-            h.upload = Some(gone_rx);
-            (v.id, stop, gone)
-        };
-        x.bus.publish(changed("probe"));
-        let path = x.root.join(format!("{}.{id}", disk::UPLOAD));
-        Ok(Upload { inner: x.clone(), id, path, stop, _gone: gone, done: false })
+            stop
+        })?;
+        Ok(Upload { path: self.0.root.join(format!("{}.{id}", disk::UPLOAD)), slot })
     }
 }
