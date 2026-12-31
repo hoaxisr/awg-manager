@@ -79,7 +79,6 @@
 			settings: get(settings),
 			authDisabled: get(auth).authDisabled,
 			authenticated: get(auth).authenticated,
-			login: get(auth).login,
 			singbox: get(singboxStatus).data,
 			deviceProxy: c.deviceProxy ?? null,
 			deviceProxyRuntime: c.deviceProxyRuntime ?? null,

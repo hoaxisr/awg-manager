@@ -69,6 +69,14 @@ func TestSPAHandler(t *testing.T) {
 			wantCache:   "public, max-age=31536000, immutable",
 			contentType: "text/css",
 		},
+		{
+			name:        "missing bundle chunk is not replaced by index",
+			path:        "/_app/immutable/x.js",
+			wantStatus:  http.StatusNotFound,
+			wantBody:    "404",
+			wantCache:   "no-store",
+			contentType: "text/plain",
+		},
 	}
 
 	for _, tc := range tests {

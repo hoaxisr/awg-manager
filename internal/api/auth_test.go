@@ -136,6 +136,25 @@ func TestAuthStatus_ValidSession(t *testing.T) {
 	if !ok || expires <= 0 {
 		t.Fatalf("expiresIn = %#v, want > 0", body["expiresIn"])
 	}
+	// F1071: живая сессия продлевает cookie теми же атрибутами, что вход.
+	cookies := rr.Result().Cookies()
+	if len(cookies) != 1 {
+		t.Fatalf("cookies = %v, want одну", cookies)
+	}
+	c := cookies[0]
+	if c.Name != auth.SessionCookie || c.Value != token || c.Path != "/" || !c.HttpOnly ||
+		c.SameSite != http.SameSiteStrictMode || c.MaxAge != int(sessions.TTL().Seconds()) || c.MaxAge <= 0 {
+		t.Fatalf("cookie = %+v", c)
+	}
+
+	// Чужой токен cookie не получает.
+	req = httptest.NewRequest(http.MethodGet, "/auth/status", nil)
+	req.AddCookie(&http.Cookie{Name: auth.SessionCookie, Value: "no-such-session"})
+	rr = httptest.NewRecorder()
+	h.Status(rr, req)
+	if got := rr.Result().Cookies(); len(got) != 0 {
+		t.Fatalf("без сессии поставлена cookie: %v", got)
+	}
 }
 
 func TestAuthLogout_WrongMethod(t *testing.T) {

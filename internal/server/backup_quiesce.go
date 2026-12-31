@@ -12,7 +12,7 @@ const backupQuiesceTimeout = 2 * time.Minute
 
 // QuiesceForBackup stops awg-manager child processes (sing-box,
 // WG tunnels) without disabling them in config. The awg-manager daemon itself
-// keeps running so the HTTP handler can finish the export/import response.
+// keeps running so the HTTP handler can finish the restore response.
 func (s *Server) QuiesceForBackup(parent context.Context) error {
 	ctx, cancel := context.WithTimeout(parent, backupQuiesceTimeout)
 	defer cancel()
@@ -43,10 +43,11 @@ func (s *Server) QuiesceForBackup(parent context.Context) error {
 	return nil
 }
 
-// ResumeAfterBackup brings child services back after a successful export quiesce.
-// Restore path relies on daemon restart instead (ScheduleRestart).
+// ResumeAfterBackup brings child services back after a failed restore.
+// A successful restore relies on daemon restart instead (ScheduleRestart).
+// parent — контекст запроса: клиент мог уже уйти, а поднимать надо всё равно.
 func (s *Server) ResumeAfterBackup(parent context.Context) {
-	ctx, cancel := context.WithTimeout(parent, backupQuiesceTimeout)
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(parent), backupQuiesceTimeout)
 	defer cancel()
 
 	if s.orch != nil {

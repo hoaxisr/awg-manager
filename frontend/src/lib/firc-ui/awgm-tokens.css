@@ -21,6 +21,18 @@
 	--shadow-popover: var(--shadow);
 }
 
+/* awgm: у панели фон карточки и поля — один --color-bg-secondary, поля сливались с карточкой.
+   Поднять сам --bg-light нельзя: им же залиты карточки, чипы и кнопки. */
+.firc-ui :is(input, textarea, [data-select-trigger], .segment) {
+	--bg-light: var(--color-bg-tertiary);
+}
+
+/* awgm: mt-c гасит контур списка выбора при фокусе, а у списков в «Настройках» перебит и фон —
+   с клавиатуры не видно, где фокус. */
+.firc-ui [data-select-trigger]:focus-visible {
+	outline: 2px solid var(--accent);
+}
+
 /* awgm: имена классов mt-c совпадают с утилитами Tailwind и Skeleton (@layer
    utilities) и с общими классами панели (app.css, lib/styles). Внутри копии чужие
    правила снимаются до умолчаний браузера — под них mt-c и свёрстан; псевдоэлементы
