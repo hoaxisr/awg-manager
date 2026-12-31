@@ -6,11 +6,11 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use awgm_mod_firc::{
-    Action, Failure, MINIMUM_VERSION, Manager, OpLock, OwnedOpGuard, PackageInfo, PackageOps, UP_TO_DATE, UnsupportedReason,
+    Action, Failure, MINIMUM_VERSION, Manager, OpLock, OwnedOpGuard, Owner, PackageInfo, PackageOps, UP_TO_DATE, UnsupportedReason,
     detect,
 };
 use awgm_mod_firc::proxy::Proxy;
-use awgm_proto::{DIAGNOSTICS_PATH, SHARED_PATH};
+use awgm_proto::{DIAGNOSTICS_PATH, SHARED_PATH, TRAFFIC_PATH};
 use awgm_proto::core::Core;
 use awgm_proto::error::{Code, ErrorBody};
 use awgm_proto::fail::Fail;
@@ -50,7 +50,8 @@ pub fn router(st: St) -> Router {
         .route("/api/m/firc/install", post(api_package::install))
         .route("/api/m/firc/upgrade", post(api_package::upgrade))
         .route("/api/m/firc/v1/{*path}", any(v1))
-        .route(&format!("{SHARED_PATH}/firc.groups"), get(groups));
+        .route(&format!("{SHARED_PATH}/firc.groups"), get(groups))
+        .route(TRAFFIC_PATH, get(traffic));
     same_version(refusals(app)).with_state(st)
 }
 
@@ -96,6 +97,16 @@ async fn v1(State(st): State<St>, req: Request) -> Result<Response, Fail> {
 async fn groups(State(st): State<St>) -> Result<Response, Fail> {
     gate::admit(&package(&st)?, st.manager.owner(), &Method::GET).map_err(to_fail)?;
     Ok(st.proxy.groups().await.map(Json).into_response())
+}
+
+/// B44: зовёт только ядро, раз в 10 с или в минуту. Чужой FIRC не считается: пакет готов, но `fircd` не наш.
+async fn traffic(State(st): State<St>) -> Result<Response, Fail> {
+    let owner = st.manager.owner();
+    gate::admit(&package(&st)?, owner, &Method::GET).map_err(to_fail)?;
+    if owner == Owner::User {
+        return Err(to_fail(Failure::owner_user("учёт трафика прокси")));
+    }
+    Ok(st.proxy.traffic().await.map(Json).into_response())
 }
 
 /// B39.

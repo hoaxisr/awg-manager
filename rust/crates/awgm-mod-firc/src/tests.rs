@@ -17,6 +17,7 @@ use tokio::sync::mpsc;
 
 mod package;
 mod shared;
+mod traffic;
 mod v1;
 mod watch;
 
@@ -234,7 +235,7 @@ fn firc_b39_manifest_is_valid_and_minimal() {
     let menu: Vec<_> = m.menu.iter().map(|i| (i.id.to_string(), i.href.to_string(), i.order)).collect();
     assert_eq!(menu, [("engine".into(), "/engine/firc".into(), 10), ("proxy".into(), "/engine/firc/proxy".into(), 200)]);
     assert_eq!(m.ui.routes.iter().map(ToString::to_string).collect::<Vec<_>>(), ["/engine/firc"]);
-    assert!(m.diagnostics);
+    assert!(m.diagnostics && m.traffic);
     assert_eq!(m.schema, FIRC_SCHEMA);
     let x = m.exclusive.unwrap();
     assert_eq!(x.group, "routing");
