@@ -335,6 +335,7 @@ mod tests {
     mod orphan;
     mod rebound;
     mod bound;
+    mod binding;
     mod parent_hook;
     mod lying;
     mod parent_map;
@@ -364,6 +365,7 @@ mod tests {
     mod restart;
     mod threshold;
     mod relay;
+    mod v6_wan;
 
     use harness::*;
     use super::*;

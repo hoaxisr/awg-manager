@@ -6,6 +6,7 @@ use std::net::SocketAddr;
 use awgm_proto::tunnel::{Tunnel, TunnelId};
 use serde::Serialize;
 
+use crate::cause::Cause;
 use crate::data::{Masking, Params};
 use crate::module::NAME;
 use crate::runner::Phase;
@@ -43,6 +44,7 @@ pub struct View {
     media_clock: Option<u16>,
     state: State,
     reason: Option<String>,
+    reason_code: Option<Cause>,
 }
 
 /// Туннель с реле, созданный этим модулем (B58).
@@ -51,7 +53,7 @@ pub fn own(t: &Tunnel) -> bool {
 }
 
 pub fn view(t: Tunnel, params: Option<&Params>, engine: bool, phase: Option<Phase>) -> View {
-    let (state, reason) = state(&t, params.is_some(), engine, phase);
+    let (state, reason, reason_code) = state(&t, params.is_some(), engine, phase);
     View {
         id: t.id,
         name: t.name,
@@ -69,25 +71,26 @@ pub fn view(t: Tunnel, params: Option<&Params>, engine: bool, phase: Option<Phas
         media_clock: params.and_then(|p| p.media_clock),
         state,
         reason,
+        reason_code,
     }
 }
 
-fn state(t: &Tunnel, params: bool, engine: bool, phase: Option<Phase>) -> (State, Option<String>) {
+fn state(t: &Tunnel, params: bool, engine: bool, phase: Option<Phase>) -> (State, Option<String>, Option<Cause>) {
     if !params {
         let why = "параметров обфускатора нет: импортируйте конфигурацию заново, задайте ключ или удалите туннель";
-        return (State::NoParams, Some(why.to_owned()));
+        return (State::NoParams, Some(why.to_owned()), Some(Cause::ParamsMissing));
     }
     if !t.enabled {
-        return (State::Stopped, None);
+        return (State::Stopped, None, None);
     }
     match phase {
-        Some(Phase::Running) => (State::Running, None),
-        Some(Phase::Starting) => (State::Starting, None),
-        Some(Phase::Failed(why)) => (State::Error, Some(why)),
-        None if !engine => (State::NoEngine, None),
-        // Почему адреса нет, знает ядро.
-        None if t.endpoint.is_none() => (State::NoAddress, t.reason.clone()),
-        None => (State::Starting, None),
+        Some(Phase::Running) => (State::Running, None, None),
+        Some(Phase::Starting) => (State::Starting, None, None),
+        Some(Phase::Failed(cause, why)) => (State::Error, Some(why), Some(cause)),
+        None if !engine => (State::NoEngine, None, None),
+        // Почему адреса нет, знает ядро, и только словами: кода причины оно не отдаёт.
+        None if t.endpoint.is_none() => (State::NoAddress, t.reason.clone(), Some(Cause::NoAddress)),
+        None => (State::Starting, None, None),
     }
 }
 

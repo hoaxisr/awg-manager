@@ -6,7 +6,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-pub(crate) use awgm_devkit::{FakeNdms, Reply, Req, TmpDir, read_req, resp, tunnel_interface};
+pub(crate) use awgm_devkit::{FakeNdms, Reply, Req, TmpDir, by_itself, read_req, resp, tunnel_interface};
 
 use axum::Router;
 use axum::body::Body;
@@ -156,12 +156,6 @@ pub(crate) fn lines(level: &str) -> Vec<String> {
 /// Предупреждения с прошлого вызова.
 pub(crate) fn warns() -> Vec<String> {
     lines("W ")
-}
-
-/// Копию слушателя держит процесс, который параллельный тест сейчас запускает, — до своего `exec`. Ожидание
-/// занимает поток: задачи теста за это время не идут. Попыток меньше, чем мест в очереди `listen`.
-pub(crate) fn by_itself(mut ok: impl FnMut() -> bool) {
-    assert!((0..100).any(|_| ok() || { std::thread::sleep(Duration::from_millis(50)); false }));
 }
 
 /// Маршрутизатор за допуском ядра; файлов панели нет. Концы соединения — `ConnectInfo<Peer>`.

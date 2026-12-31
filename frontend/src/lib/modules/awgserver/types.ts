@@ -48,6 +48,8 @@ export interface ServerView {
 	reason?: Reason;
 	endpoint?: string;
 	foreignAcl?: string[];
+	/** Только когда восстановить нечем: ключа сервера в записи нет. */
+	restorable?: false;
 	peers: PeerView[];
 }
 
@@ -62,6 +64,7 @@ export interface ServerRow {
 	state: ServerState;
 	reason?: Reason;
 	online?: number;
+	restorable?: false;
 	mode?: ServerMode;
 	endpoint?: string;
 }
@@ -117,6 +120,30 @@ export interface ServerOptions {
 	/** LAN-адрес роутера; нет — не определён. */
 	routerDns?: string;
 	modes: ServerMode[];
+}
+
+/** `POST /servers` (B8). Доступа здесь нет: модуль создаёт с «интернет и без сегментов», прочее — `PUT`. */
+export interface NewServer {
+	name: string;
+	mode: ServerMode;
+	address: string;
+	prefix: number;
+	port: number;
+	endpointHost?: string;
+}
+
+/** Строка итога «Применить заново»; `message` — слова модуля, для незнакомого `what`. */
+export interface ApplyNote {
+	what: string;
+	name: string;
+	peer?: string;
+	message?: string;
+}
+
+/** `dropped` — из записи не поставлено, `left` — стоит сверх записи и не тронуто (B26). */
+export interface Applied {
+	dropped: ApplyNote[];
+	left: ApplyNote[];
 }
 
 /** `PUT /servers/{id}` (B14): раздел целиком — не присланное необязательное снимается. */

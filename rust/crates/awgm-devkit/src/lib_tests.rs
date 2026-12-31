@@ -294,7 +294,8 @@ async fn fake_http_and_body_replies() {
 
 // Пиры — как у роутера (стенд KN-1810, NDMS 5.2.2): снятие отсутствующего — отказ своего элемента, остальные
 // применены; отвергнутое поле всё равно заводит пира; ключи — в `show/rc/interface/`, снос записи
-// уносит и их. Мутация: снятие отсутствующего тихое / отказ пира не заводит / снос оставляет пиров → красный.
+// уносит и их. Мутация: снятие отсутствующего тихое / отказ пира не заводит / снос оставляет пиров или привязку к снесённому →
+// красный.
 #[tokio::test]
 async fn fake_peers_follow_router() {
     let f = FakeNdms::start(KN1810).await;
@@ -309,6 +310,15 @@ async fn fake_peers_follow_router() {
     assert_eq!(f.peers("Wireguard5"), [("B".into(), "192.0.2.7".into()), ("C".into(), "0.0.0.0".into())]);
     let keys = async || serde_json::from_str::<Value>(&call(f.addr(), "GET", "/rci/show/rc/interface/", "").await.1).unwrap();
     assert_eq!(keys().await["Wireguard5"]["wireguard"]["peer"], json!([{"key": "B"}, {"key": "C"}]));
+    // Привязка — в настройках; нет поля — подключён без неё; снос того, к кому привязан, её стирает.
+    f.set_iface("Wireguard6", json!({}));
+    let via = async || keys().await["Wireguard5"]["wireguard"]["peer"][0]["connect"].clone();
+    for (c, want) in [(json!({"via": "PPPoE0"}), json!({"via": "PPPoE0"})), (json!(true), Value::Null), (json!({"via": "Wireguard6"}), json!({"via": "Wireguard6"}))] {
+        post(&f, peer(json!({"key": "B", "connect": c}))).await;
+        assert_eq!(via().await, want);
+    }
+    f.drop_iface("Wireguard6");
+    assert_eq!(via().await, Value::Null);
     f.drop_iface("Wireguard5");
     assert_eq!((keys().await["Wireguard5"].clone(), f.peers("Wireguard5").len()), (Value::Null, 0));
 }

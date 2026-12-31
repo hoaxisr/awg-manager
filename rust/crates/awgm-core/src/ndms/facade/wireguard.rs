@@ -21,6 +21,14 @@ impl Ndms {
         let all = rc.as_object_mut().ok_or_else(|| RciError::Body { op: "настройки интерфейсов".into(), msg: "не объект".into() })?;
         Ok(all.iter_mut().filter_map(|(id, v)| Some((id.clone(), conf(v)?))).collect())
     }
+
+    /// К чему привязан пир `key` записи `id` (`connect via`), по настройкам роутера. `None` — подключён без привязки или
+    /// пира нет. Форма — стенд KN-1810, NDMS 5.2.2.
+    pub async fn peer_via(&self, id: &str, key: &str) -> Result<Option<String>, RciError> {
+        let rc = self.rc_interfaces().await?;
+        let peer = rc[id]["wireguard"]["peer"].as_array().into_iter().flatten().find(|p| p["key"] == key);
+        Ok(peer.and_then(|p| p["connect"]["via"].as_str()).map(str::to_owned))
+    }
 }
 
 fn conf(v: &mut Value) -> Option<WgConf> {

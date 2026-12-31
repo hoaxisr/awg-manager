@@ -31,7 +31,7 @@ pub async fn exists(core: &Core, id: &str) -> Result<bool, Fail> {
 
 /// Имя идёт в команду: только политика, которая есть на роутере.
 pub async fn known(core: &Core, id: &str) -> Result<(), Fail> {
-    if exists(core, id).await? { Ok(()) } else { Err(Fail::common(Code::InvalidBody, format!("политики {id:?} на роутере нет"))) }
+    if exists(core, id).await? { Ok(()) } else { Err(Fail::common(Code::InvalidBody, format!("политики {id:?} на роутере нет")).at_field("policy")) }
 }
 
 /// Команда от стоящей привязки `stands` к `wanted`; `None` — менять нечего.

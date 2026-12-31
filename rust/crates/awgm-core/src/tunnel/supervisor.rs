@@ -177,6 +177,7 @@ mod tests {
     mod delete;
     mod boot;
     mod hooks;
+    mod wan_batch;
     mod parent;
     mod native_parent;
     mod lost_hook;

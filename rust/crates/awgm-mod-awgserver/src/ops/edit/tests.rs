@@ -110,23 +110,33 @@ async fn edit_b16_refuses_before_the_first_command() {
     let (file, requests) = (h.file(), h.rig.requests().len());
     let outside = "awgserver.peers_outside_subnet";
     let cases = [
-        (json!({"address": "10.20.0.1", "reissue": true}), 409, outside),
-        (json!({"address": "10.8.0.2", "reissue": true}), 409, outside),
-        (json!({"asc": awgm_proto::asc::fixtures::awg31(), "reissue": true}), 400, "invalid_body"),
-        (json!({"port": 51821}), 409, "conflict"),
-        (json!({"mtu": 1200}), 400, "invalid_body"),
-        (json!({"mode": "3.1"}), 400, "invalid_body"),
-        (json!({"dns": ["1.1.1.1\nPostUp = id"]}), 400, "invalid_body"),
+        (json!({"address": "10.20.0.1", "reissue": true}), 409, outside, "address"),
+        (json!({"address": "10.8.0.2", "reissue": true}), 409, outside, "address"),
+        (json!({"asc": awgm_proto::asc::fixtures::awg31(), "reissue": true}), 400, "invalid_body", "asc"),
+        (json!({"name": " "}), 400, "invalid_body", "name"),
+        (json!({"prefix": 31}), 400, "invalid_body", "prefix"),
+        (json!({"port": 51821}), 409, "conflict", "port"),
+        (json!({"mtu": 1200}), 400, "invalid_body", "mtu"),
+        (json!({"mode": "3.1"}), 400, "invalid_body", ""),
+        (json!({"endpointHost": "a b"}), 400, "invalid_body", "endpointHost"),
+        (json!({"dns": ["1.1.1.1\nPostUp = id"]}), 400, "invalid_body", "dns"),
     ];
-    for (change, status, code) in cases {
+    for (change, status, code, field) in cases {
         let (got, answer) = put(&h, &with(change.clone())).await;
         assert_eq!((got, answer["code"].as_str()), (status, Some(code)), "{change}: {answer}");
+        assert_eq!(answer["details"]["field"].as_str().unwrap_or(""), field, "{change}: {answer}");
         assert_eq!(answer["message"].as_str().unwrap().contains("«Ноутбук» (10.8.0.2)"), code == outside, "{answer}");
     }
     assert_eq!(h.rig.requests().len(), requests, "роутер не спрошен");
     // Занятость видна только по чтению; своя прежняя подсеть новой не мешает.
     let (status, answer) = put(&h, &with(json!({"prefix": 16, "reissue": true}))).await;
     assert_eq!((status, answer["code"].as_str()), (409, Some("awgserver.subnet_occupied")), "{answer}");
+    assert_eq!((&answer["details"]["field"], answer["details"]["net"].is_string()), (&json!("address"), true), "{answer}");
+    // Сегмент и политику проверяют по роутеру.
+    for (change, field) in [(json!({"lanSegments": ["Bridge9"]}), "lanSegments"), (json!({"policy": "Policy9"}), "policy")] {
+        let (status, answer) = put(&h, &with(change)).await;
+        assert_eq!((status, answer["details"]["field"].as_str()), (400, Some(field)), "{answer}");
+    }
     assert_eq!((h.writes(), h.file()), (vec![], file));
     assert_eq!(put(&h, &with(json!({"prefix": 23, "reissue": true}))).await.0, 204);
     assert_eq!(h.rig.call("PUT", "/api/m/awgserver/servers/s-00000009", &with(json!({})).to_string()).await.0, 404);

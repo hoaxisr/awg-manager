@@ -10,38 +10,59 @@ fn others<'d>(d: &'d CoreData, id: &TunnelId) -> Vec<&'d EndpointRoute> {
 /// Не держит ли маршрут до `ip` другой туннель: спросить до остановки работающего.
 pub(in crate::tunnel) fn free(w: &World, id: &TunnelId, ip: IpAddr, wan: Option<WanDev<'_>>, parent: Option<ParentDev<'_>>) -> Result<(), Reason> {
     let snap = w.store.get();
-    let dev = parent.map(|p| p.dev).or(wan.map(|w| w.dev)).ok_or(Reason::WanDown)?;
-    route::check_shared(ip, dev, parent.map(|p| p.id), &others(&snap, id)).map_err(no_route)
+    let new = match (parent, wan) {
+        (Some(p), _) => EndpointRoute::via_parent(ip, p.id, p.dev),
+        (None, Some(w)) => EndpointRoute::via_wan(ip, w.id, w.dev),
+        (None, None) => return Err(Reason::WanDown),
+    };
+    route::check_shared(&new, &others(&snap, id)).map_err(no_route)
 }
 
 /// Через WAN. Прежний свой в другое место снимается до нового. Тот же по записи всё равно ставится
 /// (`replace`): устройство WAN могло пересоздаться и унести строку с собой (PPPoE, финальное ревью C1), а
-/// запись `owned` об этом не знает.
+/// запись `owned` об этом не знает. Новая строка — в запись раньше команды: упади ядро между ними, без записи
+/// снять её было бы некому (R131).
 pub(in crate::tunnel) async fn through_wan(op: &Op<'_>, ip: IpAddr, wan: Option<WanDev<'_>>, k: &str) -> Result<(), Reason> {
     let WanDev { id, dev, src } = wan.ok_or(Reason::WanDown)?;
     let snap = op.w.store.get();
     let others = others(&snap, op.id);
-    if let Some(old) = tunnel(&snap, op.id)?.endpoint_route()
-        && !(old.ip == ip && old.dev == dev && old.wan.as_deref() == Some(id))
-    {
+    let new = EndpointRoute::via_wan(ip, id, dev);
+    let old = tunnel(&snap, op.id)?.endpoint_route();
+    let moved = old != Some(&new);
+    if let Some(old) = old.filter(|_| moved) {
         route::unset(op, old, &others).await.map_err(kernel_route)?;
         save(op, None).await?;
     }
-    let r = route::set(op, ip, id, dev, src, k, &others).await.map_err(no_route)?;
-    save(op, Some(r)).await
+    let line = route::through_wan(op, &new, src, k, &others).await.map_err(no_route)?;
+    if moved {
+        save(op, Some(new)).await?;
+    }
+    if let Err(e) = op.run(&line).await {
+        if moved {
+            save(op, None).await?;
+        }
+        return Err(no_route(e.into()));
+    }
+    Ok(())
 }
 
 /// В родителя. `send` отдаёт адрес пиру — после строки и страховки: раньше их пакеты ушли бы мимо родителя.
 /// Прежний путь снимается последним, а при отказе остаётся — пир ещё на нём. На том же адресе снимать нечего:
-/// строка одна, её заменил `replace`.
+/// строка одна, её заменил `replace`. В запись — раньше команды, как у `through_wan`, кроме смены адреса: на её
+/// время строк две, а запись помнит одну — прежнюю, на которой пир.
 pub(super) async fn into_parent(op: &Op<'_>, ip: IpAddr, p: ParentDev<'_>, send: impl Future<Output = Result<(), Reason>>) -> Result<(), Reason> {
     let snap = op.w.store.get();
     let others = others(&snap, op.id);
     let old = tunnel(&snap, op.id)?.endpoint_route();
     let same = old.is_some_and(|o| o.ip == ip);
-    let new = route::set_via_parent(op, ip, p.id, p.dev, &others).await.map_err(no_route)?;
-    if same {
+    let new = EndpointRoute::via_parent(ip, p.id, p.dev);
+    let line = route::into_parent(&new, &others).map_err(no_route)?;
+    if same || old.is_none() {
         save(op, Some(new.clone())).await?;
+    }
+    if let Err(e) = op.run(&line).await {
+        save(op, old.cloned()).await?;
+        return Err(no_route(e.into()));
     }
     let sent = match route::guard(op, ip).await {
         Ok(()) => send.await,
@@ -52,6 +73,7 @@ pub(super) async fn into_parent(op: &Op<'_>, ip: IpAddr, p: ParentDev<'_>, send:
     }
     if let Err(e) = sent {
         drop_line(op, &new, &others).await;
+        save(op, old.cloned()).await?;
         return Err(e);
     }
     save(op, Some(new)).await?;

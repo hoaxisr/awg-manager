@@ -159,7 +159,9 @@ describe('страница сервера', () => {
 	it('сервера нет на роутере: переключатель заперт, счётчиков нет', async () => {
 		await open(view({ state: 'missing', peers: FOUR }));
 		expect(screen.getByRole<HTMLInputElement>('checkbox', { name: 'Дом' }).disabled).toBe(true);
-		expect(screen.getByText('Клиентов: 4.')).toBeTruthy();
+		// Добавлять некуда; клиенты не переключаются.
+		expect(screen.queryByRole('button', { name: 'Добавить клиента' })).toBeNull();
+		expect(within(line('Телефон')).getByRole<HTMLInputElement>('checkbox').disabled).toBe(true);
 		expect(text('Телефон')).toContain('сервера нет');
 		expect(text('Телефон')).not.toContain('↓');
 	});

@@ -28,8 +28,8 @@ pub async fn fetch(engine: &Engine, link: InstallLink, pin: Option<String>) -> R
     let mut input = serde_json::to_vec(&request).map_err(|e| Fail::common(Code::Internal, e.to_string()))?;
     input.push(b'\n');
 
-    // Один загрузчик на модуль (B11): идущая загрузка движка дождётся.
-    let _one = engine.fetching.lock().await;
+    // Пакеты — по одному (B11); загрузку движка не ждут.
+    let _one = engine.packages.lock().await;
     let mut cmd = Command::new(program);
     cmd.arg("phobos-package");
     // Без своей группы: SIGKILL группе модуля снимает и загрузчик.
@@ -58,17 +58,17 @@ pub async fn fetch(engine: &Engine, link: InstallLink, pin: Option<String>) -> R
         Some(0) => serde_json::from_slice(&done.stdout).map_err(|_| invalid_package()),
         code => {
             log::warn(format_args!("пакет с {host} не получен, код {code:?}: {}", why.trim()));
-            Err(refused(code, &host, &done.stdout))
+            Err(refused(code, &host, port, &done.stdout))
         }
     }
 }
 
 /// Коды загрузчика (B36); при сертификате без причины в stdout — как прочее.
-fn refused(code: Option<u8>, host: &str, stdout: &[u8]) -> Fail {
+fn refused(code: Option<u8>, host: &str, port: u16, stdout: &[u8]) -> Fail {
     match code {
         Some(common::TLS) => match serde_json::from_slice::<CertRefusal>(stdout) {
             Ok(cert) => Fail::module(409, "phobos.cert_unverified", "сертификат панели не проверен")
-                .with_details(serde_json::json!({"host": host, "reason": cert.reason, "sha256": cert.sha256})),
+                .with_details(serde_json::json!({"host": host, "port": port, "reason": cert.reason, "sha256": cert.sha256})),
             Err(_) => unreachable_panel(),
         },
         Some(common::ARCHIVE) => invalid_package(),

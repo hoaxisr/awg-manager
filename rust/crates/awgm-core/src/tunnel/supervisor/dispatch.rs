@@ -78,12 +78,15 @@ impl Inner {
         admin_up(t, map.get(l.ndms()), &netdev::kind(&self.w.sysfs, l.kernel()))
     }
 
-    /// Модель WAN по карте (B26); `own` — id NDMS всех туннелей.
-    pub(super) fn update_wan(&self, map: &BTreeMap<String, Iface>) -> Vec<WanChange> {
+    /// Модель WAN по карте (B26) и пачке хуков, после которой она прочитана; `own` — id NDMS всех туннелей.
+    pub(super) fn update_wan(&self, map: &BTreeMap<String, Iface>, batch: &[Hook]) -> Vec<WanChange> {
         let snap = self.w.store.get();
         let own: BTreeSet<String> = snap.tunnels.iter().filter_map(|(_, t)| t.link().map(|l| l.ndms().to_owned())).collect();
         let ifaces = self.w.ndms.ifaces();
         let mut wan = lock(&self.wan);
+        for h in batch {
+            wan.fell(h, map);
+        }
         let changes = wan.update(map, &own, &|i| ifaces.kernel_name(i));
         let now = wan.global();
         self.wans.send_if_modified(|was| std::mem::replace(was, now.clone()) != now);

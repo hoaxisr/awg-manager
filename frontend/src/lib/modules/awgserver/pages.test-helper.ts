@@ -1,4 +1,5 @@
 // Ответы роутера для тестов страниц: подменён только `fetch`.
+import { tick } from 'svelte';
 import { vi } from 'vitest';
 import type { PeerView, ServerRow, ServerView } from './types';
 
@@ -59,6 +60,14 @@ export const view = (over: Partial<ServerView> = {}): ServerView => ({
 	peers: [peer('p2', 'Телефон'), peer('p3', 'Ноутбук')],
 	...over,
 });
+
+/** Ответы `fetch` разошлись по разметке (настоящие таймеры). */
+export async function settle() {
+	for (let i = 0; i < 5; i++) {
+		await new Promise((r) => setTimeout(r));
+		await tick();
+	}
+}
 
 /** `gets` — ответы по пути от `/api/m/awgserver`, тест их меняет; `sent` — изменяющие запросы. */
 export function router(gets: Record<string, unknown>) {

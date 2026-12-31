@@ -9,6 +9,7 @@
 	import { failureText, reasonText } from '$lib/utils/failure';
 	import { Request } from '$lib/utils/request.svelte';
 	import { addPeer, editPeer, getPeerOptions } from './api';
+	import { elsewhere, errorAt } from './fields';
 	import { isPreset, presetList, routesOf, sameNets, type Routes } from './peerRoutes';
 	import type { PeerOptions, PeerPatch, PeerSignature, PeerView } from './types';
 
@@ -96,13 +97,16 @@
 		return typed ? undefined : m.m_awgserver_address_picked();
 	});
 
-	/** Отказ о занятой сети — под полем сетей, прочие — под окном. */
-	const occupied = $derived(
+	/** Поле «Свой список» есть только у своего пункта. */
+	const shown = $derived(['name', 'address', 'dns', 'remoteSubnets', ...(routes === 'own' ? ['allowedIps'] : [])]);
+	const at = (field: string) => errorAt(request.error, field);
+	/** К занятой сети — подсказка, что делать. */
+	const netsError = $derived(
 		request.error instanceof ApiError && request.error.code === 'awgserver.subnet_occupied'
-			? `${request.error.message}. ${m.m_awgserver_nets_differ()}`
-			: undefined,
+			? `${at('remoteSubnets')}. ${m.m_awgserver_nets_differ()}`
+			: at('remoteSubnets'),
 	);
-	const failed = $derived(request.error && !occupied ? failureText(m.m_awgserver_save_failed(), request.error) : undefined);
+	const failed = $derived(elsewhere(request.error, shown) ? failureText(m.m_awgserver_save_failed(), request.error) : undefined);
 
 	/** Только изменённое: присланные сети модуль заново сверяет с роутером. */
 	function patch(next: typeof fields): PeerPatch {
@@ -146,8 +150,10 @@
 	ondone={save}
 	{onclose}
 >
-	<Input label={m.m_awgserver_name()} bind:value={name} autofocus={!peer} fullWidth />
-	<Input label={m.m_awgserver_address()} hint={addressHint} bind:value={address} oninput={() => (typed = true)} spellcheck={false} fullWidth />
+	<!-- Правка поля снимает отказ: он был о прежнем значении. -->
+	<div class="fields" oninput={() => (request.error = null)}>
+	<Input label={m.m_awgserver_name()} bind:value={name} error={at('name')} autofocus={!peer} fullWidth />
+	<Input label={m.m_awgserver_address()} hint={addressHint} error={at('address')} bind:value={address} oninput={() => (typed = true)} spellcheck={false} fullWidth />
 	<Dropdown
 		label={m.m_awgserver_routes()}
 		value={routes}
@@ -159,20 +165,26 @@
 		fullWidth
 	/>
 	{#if routes === 'own'}
-		<Input label={m.m_awgserver_routes_list()} rows={3} bind:value={allowed} spellcheck={false} fullWidth />
+		<Input label={m.m_awgserver_routes_list()} rows={3} bind:value={allowed} error={at('allowedIps')} spellcheck={false} fullWidth />
 	{/if}
-	<Input label={m.m_awgserver_dns()} hint={m.m_awgserver_dns_hint()} bind:value={dns} spellcheck={false} fullWidth />
+	<Input label={m.m_awgserver_dns()} hint={m.m_awgserver_dns_hint()} error={at('dns')} bind:value={dns} spellcheck={false} fullWidth />
 	<Input
 		label={m.m_awgserver_nets_field()}
 		hint={m.m_awgserver_nets_hint()}
-		error={occupied}
+		error={netsError}
 		rows={2}
 		bind:value={nets}
-		oninput={() => (request.error = null)}
 		spellcheck={false}
 		fullWidth
 	/>
 	{#if failed}
 		<Plate tone="error" role="alert">{failed}</Plate>
 	{/if}
+	</div>
 </EditDrawer>
+
+<style>
+	.fields {
+		display: contents;
+	}
+</style>

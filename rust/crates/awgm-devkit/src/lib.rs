@@ -35,7 +35,7 @@ use tokio::time::Instant;
 pub use auth::seed_key;
 pub use host::{free_port, spawn_lines};
 pub use tmp::{TmpDir, executable, fifo, pipe, pipe_line};
-pub use wait::{LIMIT, assert_reaped, exit_within, soon, within};
+pub use wait::{LIMIT, assert_reaped, by_itself, exit_within, soon, within};
 
 /// Список интерфейсов KN-1810 (`show/interface/`) — фикстура ядра.
 pub const KN1810: &str = include_str!("../../awgm-core/src/ndms/testdata/show_interface_kn1810.json");

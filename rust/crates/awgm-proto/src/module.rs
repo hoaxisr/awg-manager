@@ -75,7 +75,7 @@ mod tests {
     use super::*;
     use crate::log;
     use crate::testkit::FakeCore;
-    use awgm_devkit::TmpDir;
+    use awgm_devkit::{TmpDir, by_itself};
     use std::cell::Cell;
     use std::future::pending;
     use std::path::Path;
@@ -128,8 +128,14 @@ mod tests {
         Module::open("hello", vars(d), |_| Ok::<_, Infallible>(())).ok().unwrap().0
     }
 
-    async fn accepts(sock: &Path) -> bool {
-        tokio::net::UnixStream::connect(sock).await.is_ok()
+    fn accepts(sock: &Path) -> bool {
+        std::os::unix::net::UnixStream::connect(sock).is_ok()
+    }
+
+    /// Сокет закрыт, а файл его остался.
+    fn closed(sock: &Path) {
+        assert!(sock.exists());
+        by_itself(|| !accepts(sock));
     }
 
     // Мутации: по `stop` не 0; код `life` потерян; не закрыть сокет; снять файл сокета → красный.
@@ -137,13 +143,13 @@ mod tests {
     async fn run_ends_by_stop_with_0_and_by_life_with_its_code() {
         let d = TmpDir::new("run");
         let sock = d.join("m.sock");
-        let stop = async { assert!(accepts(&sock).await) };
+        let stop = async { assert!(accepts(&sock)) };
         let no_data = |_: &Env| Ok::<_, Infallible>(());
         assert_eq!(run("hello", vars(&d), stop, no_data, |_, ()| (axum::Router::new(), pending())).await, exit::OK);
-        assert!(sock.exists() && !accepts(&sock).await);
+        closed(&sock);
         let life = async { Err(75) };
         assert_eq!(run("hello", vars(&d), pending(), no_data, |_, ()| (axum::Router::new(), life)).await, 75);
-        assert!(sock.exists() && !accepts(&sock).await);
+        closed(&sock);
     }
 
     // Имя модуля доходит до ядра. Мутация: другое имя → красный.

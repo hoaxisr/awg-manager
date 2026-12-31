@@ -21,6 +21,8 @@ pub struct ServerRow {
     address: Ipv4Addr,
     prefix: u8,
     peers: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    restorable: Option<bool>,
     /// Клиентов на связи; нет — прочитать не удалось.
     #[serde(skip_serializing_if = "Option::is_none")]
     online: Option<usize>,
@@ -62,6 +64,9 @@ pub struct ServerView {
     #[serde(skip_serializing_if = "Option::is_none")]
     endpoint: Option<String>,
     peers: Vec<PeerView>,
+    /// `false` — «Восстановить» нечем (B26); иначе поля нет.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    restorable: Option<bool>,
 }
 
 /// Маскировка без ключа защиты заголовков.
@@ -91,6 +96,11 @@ struct PeerView {
     live: Option<Stat>,
 }
 
+/// Без ключа сервера создавать интерфейс нечем: выданные файлы не заработали бы.
+fn restorable(s: &Server) -> Option<bool> {
+    s.private_key.is_empty().then_some(false)
+}
+
 impl ServerRow {
     pub fn new(st: &St, data: &Data, list: &Listed, s: &Server, endpoint: Option<String>, live: Option<&Stats>) -> ServerRow {
         ServerRow {
@@ -101,6 +111,7 @@ impl ServerRow {
             address: s.address,
             prefix: s.prefix,
             peers: s.peers.len(),
+            restorable: restorable(s),
             online: live.map(|l| l.values().filter(|p| p.online).count()),
             status: status(list, data, &s.id, st.is_mismatched(&s.id)),
             endpoint,
@@ -130,6 +141,7 @@ impl ServerView {
             status: status(list, data, &s.id, st.is_mismatched(&s.id)),
             endpoint,
             peers: s.peers.iter().map(|p| PeerView::new(p, live.as_mut().and_then(|l| l.remove(&p.id)))).collect(),
+            restorable: restorable(s),
         }
     }
 }

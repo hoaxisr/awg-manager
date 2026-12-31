@@ -8,7 +8,7 @@ use crate::subnet::cidr;
 
 /// Пустые элементы пропускаются. На элемент: форма → пересечение внутри списка. Занята ли сеть — `occupied.rs`.
 pub fn parse(list: &[String]) -> Result<Vec<Net>, Fail> {
-    let bad = |message: String| Fail::common(Code::InvalidBody, message);
+    let bad = |message: String| Fail::common(Code::InvalidBody, message).at_field("remoteSubnets");
     let mut out: Vec<Net> = Vec::new();
     for text in list.iter().map(|t| t.trim()).filter(|t| !t.is_empty()) {
         let net = cidr(text)

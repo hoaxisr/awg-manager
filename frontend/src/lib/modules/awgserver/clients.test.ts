@@ -66,7 +66,7 @@ describe('окно клиента', () => {
 		await type('Сети за клиентом', '192.168.1.0/24');
 		const message = 'Сеть 192.168.1.0/24 занята: сеть «Home»';
 		const second = 'Сети по обе стороны должны быть разными.';
-		refuse({ code: 'awgserver.subnet_occupied', message });
+		refuse({ code: 'awgserver.subnet_occupied', message, details: { field: 'remoteSubnets' } });
 		await fireEvent.click(button('Добавить'));
 		await vi.waitFor(() => expect(field('Сети за клиентом').getAttribute('aria-invalid')).toBe('true'));
 		const hint = field('Сети за клиентом').getAttribute('aria-describedby')!;
@@ -74,6 +74,28 @@ describe('окно клиента', () => {
 		expect(screen.queryByRole('alert', { name: /не сохранён/ })).toBeNull();
 		expect(screen.queryByText(/Клиент не сохранён/)).toBeNull();
 		expect(field('Название').value).toBe('Дача');
+	});
+
+	it.each([
+		['name', 'Название'],
+		['address', 'Адрес'],
+		['dns', 'DNS клиента'],
+		['remoteSubnets', 'Сети за клиентом'],
+		['allowedIps', 'Сети, по одной в строке'],
+	])('отказ о поле %s — под ним, правка его снимает', async (name, label) => {
+		await open();
+		await fireEvent.click(button('Добавить клиента'));
+		await type('Название', 'Дача');
+		await fireEvent.click(screen.getByRole('button', { name: /Что клиент пускает/ }));
+		await fireEvent.click(screen.getByRole('option', { name: 'Свой список' }));
+		await type('Сети, по одной в строке', '10.0.0.0/8');
+		refuse({ code: 'invalid_body', message: 'не годится', details: { field: name } });
+		await fireEvent.click(button('Добавить'));
+		await vi.waitFor(() => expect(field(label).getAttribute('aria-invalid')).toBe('true'));
+		expect(document.getElementById(field(label).getAttribute('aria-describedby')!)!.textContent).toBe('не годится');
+		expect(screen.queryByText(/Клиент не сохранён/)).toBeNull();
+		await type('Название', 'Баня');
+		expect(field(label).getAttribute('aria-invalid')).toBeNull();
 	});
 
 	it('прочий отказ — под окном, не под полем сетей', async () => {

@@ -148,7 +148,7 @@ async fn configure(core: &Core, own: &OwnedIface, s: &Server) -> Result<(), Fail
     write(core, "nat", vec![forms::nat(own)]).await?;
     write(core, "up", vec![forms::up(own, true)]).await?;
     let hint = if matches!(s.mode, Mode::V31) { ". Выберите режим 2.0: прошивка могла не знать параметров 3.1" } else { "" };
-    asc_applied(core, own, s, hint).await
+    asc_applied(core, own, s, hint).await.map_err(|e| e.at_field("mode"))
 }
 
 /// Сверка маскировки (B12): прошивка принимает непонятое ею молча, и сервер без обфускации выглядел бы

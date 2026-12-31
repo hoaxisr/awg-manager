@@ -61,5 +61,10 @@ pub fn number(field: &str, s: &str) -> Option<u32> {
         Some(_) => return None,
         None => digits(s)?.parse().ok()?,
     };
+    // Не больше интервала повтора рукопожатия WireGuard (5 с) — сессия сбрасывалась бы раньше повтора (README
+    // автора, «устойчивость клиента»).
+    if field == "in-timeout" && (1..=5).contains(&n) {
+        return None;
+    }
     (min..=max).contains(&n).then_some(n)
 }

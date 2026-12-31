@@ -85,21 +85,31 @@ async fn peers_b17_bad_input_sends_nothing() {
     let m = h.started().await;
     let signature = |i1: &str| json!({"profile": "x", "i1": i1, "i2": "", "i3": "", "i4": "", "i5": ""});
     let cases = [
-        (json!({"name": "  "}), 400),
-        (json!({"name": "a", "address": "10.8.0.2"}), 409),
-        (json!({"name": "a", "address": "10.8.0.1"}), 400),
-        (json!({"name": "a", "address": "10.8.1.5"}), 400),
-        (json!({"name": "a", "dns": ["1.1.1.1\nPostUp = id"]}), 400),
-        (json!({"name": "a", "allowedIps": ["0.0.0.0/0\nPostUp = id"]}), 400),
-        (json!({"name": "a", "signature": signature("<b 0x01>\nPostUp = id")}), 400),
-        (json!({"name": "a", "signature": signature("<r -1>")}), 400),
-        (json!({"name": "a", "signature": signature(&"x".repeat(3501))}), 400),
+        (json!({"name": "  "}), 400, "name"),
+        (json!({"name": "a", "address": "10.8.0.2"}), 409, "address"),
+        (json!({"name": "a", "address": "10.8.0.1"}), 400, "address"),
+        (json!({"name": "a", "address": "10.8.1.5"}), 400, "address"),
+        (json!({"name": "a", "dns": ["1.1.1.1\nPostUp = id"]}), 400, "dns"),
+        (json!({"name": "a", "allowedIps": ["0.0.0.0/0\nPostUp = id"]}), 400, "allowedIps"),
+        (json!({"name": "a", "remoteSubnets": ["дача"]}), 400, "remoteSubnets"),
+        (json!({"name": "a", "signature": signature("<b 0x01>\nPostUp = id")}), 400, "signature"),
+        (json!({"name": "a", "signature": signature("<r -1>")}), 400, "signature"),
+        (json!({"name": "a", "signature": signature(&"x".repeat(3501))}), 400, "signature"),
     ];
-    for (body, status) in cases {
+    for (body, status, field) in cases {
         let (got, answer) = h.rig.call("POST", PEERS, &body.to_string()).await;
-        assert_eq!(got, status, "{body}: {answer}");
+        assert_eq!((got, answer["details"]["field"].as_str()), (status, Some(field)), "{body}: {answer}");
     }
     assert_eq!(h.writes(), [""; 0]);
+    assert_eq!(m.stop().await, exit::OK);
+
+    // /30: сервер и один клиент — адресов больше нет.
+    let mut full = server();
+    full["prefix"] = json!(30);
+    let h = Keenetic::new("full", vec![]).await.with(json!([full]), json!({}));
+    let m = h.started().await;
+    let (_, answer) = h.rig.call("POST", PEERS, &json!({"name": "a"}).to_string()).await;
+    assert_eq!((&answer["code"], &answer["details"]["field"]), (&json!("awgserver.no_free_address"), &json!("address")), "{answer}");
     assert_eq!(m.stop().await, exit::OK);
 }
 

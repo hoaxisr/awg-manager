@@ -2,6 +2,9 @@
 
 use super::*;
 
+mod peers;
+use peers::FakePeer;
+
 /// Что фейк отвечает на запись. Без правила — `Ok`.
 #[derive(Debug, Clone)]
 pub enum Reply {
@@ -68,14 +71,6 @@ pub(super) struct FakeState {
     pub(super) proxies: serde_json::Map<String, Value>,
     /// `booked` и `domain` из `show/ndns` (`FakeNdms::ndns`).
     pub(super) ndns: Option<(String, String)>,
-}
-
-struct FakePeer {
-    iface: String,
-    key: String,
-    address: String,
-    /// Сколько чтений ещё увидят `0.0.0.0`.
-    lag: u32,
 }
 
 type OnCreated = Arc<dyn Fn(&str) + Send + Sync>;
@@ -162,39 +157,7 @@ impl FakeState {
         if let Some(k) = self.key_of(id) {
             self.list.remove(&k);
         }
-        self.peers.retain(|p| p.iface != id);
-    }
-
-    /// Пиры команды, как у роутера (стенд KN-1810, NDMS 5.2.2, 27.12): снятие отсутствующего — отказ; любое
-    /// другое поле заводит пира с этим ключом, и отвергнутое (`ok: false`) тоже — но без адреса.
-    fn peer_cmd(&mut self, cmd: &Value, ok: bool) -> Option<Value> {
-        let mut said = None;
-        for (id, v) in cmd.get("interface")?.as_object()? {
-            for p in v["wireguard"]["peer"].as_array().into_iter().flatten() {
-                let key = p["key"].as_str().unwrap_or_default();
-                let at = self.peers.iter().position(|q| q.iface == *id && q.key == key);
-                if p["no"] == true {
-                    match at {
-                        Some(n) if ok => drop(self.peers.remove(n)),
-                        None if ok => {
-                            let why = json!({"status": "error", "code": "7471107", "ident": "Command::Root", "message": "no input [http/rci 127.0.0.1]."});
-                            said = Some(json!({"interface": {id.as_str(): {"wireguard": {"peer": {"status": [why]}}}}}));
-                        }
-                        _ => {}
-                    }
-                    continue;
-                }
-                let n = at.unwrap_or(self.peers.len());
-                if at.is_none() {
-                    self.peers.push(FakePeer { iface: id.clone(), key: key.into(), address: "0.0.0.0".into(), lag: 0 });
-                }
-                let address = p["endpoint"]["address"].as_str().and_then(|a| a.rsplit_once(':'));
-                if let Some((ip, _)) = address.filter(|_| ok) {
-                    (self.peers[n].address, self.peers[n].lag) = (ip.into(), self.peer_lag);
-                }
-            }
-        }
-        said
+        self.peers_of_gone(id);
     }
 
     /// Команда `ip http proxy`; `None` — команда не о них. Как у роутера (стенд KN-1810, 22.12 и 26.12): поля
@@ -235,24 +198,12 @@ impl FakeState {
         Some(json!({"ip": {"http": {"proxy": {name: of}}}}))
     }
 
-    /// Ответ на `show/interface/<id>/wireguard/peer` (путь — в нижнем регистре); `None` — путь не тот.
-    pub(super) fn peers_at(&mut self, path: &str) -> Option<Value> {
-        let id = path.strip_prefix("/rci/show/interface/")?.strip_suffix("/wireguard/peer")?;
-        let mut out = Vec::new();
-        for p in self.peers.iter_mut().filter(|p| p.iface.to_lowercase() == id) {
-            let address = if p.lag > 0 { "0.0.0.0" } else { &p.address };
-            out.push(json!({"public-key": p.key, "remote-endpoint-address": address}));
-            p.lag = p.lag.saturating_sub(1);
-        }
-        Some(Value::Array(out))
-    }
-
     /// `show/rc/interface/`: интерфейсы списка, привязки к ним и ключи пиров.
     pub(super) fn rc_ifaces(&self) -> Value {
         let mut out = serde_json::Map::new();
         for id in self.list.values().filter_map(|e| e["id"].as_str()) {
             let groups: Vec<Value> = self.acl_in.iter().filter(|(i, _)| i == id).map(|(_, a)| json!({"acl": a, "direction": "in"})).collect();
-            let peers: Vec<Value> = self.peers.iter().filter(|p| p.iface == id).map(|p| json!({"key": p.key})).collect();
+            let peers: Vec<Value> = self.peers.iter().filter(|p| p.iface == id).map(FakePeer::rc).collect();
             let mut rc = if groups.is_empty() { json!({}) } else { json!({"ip": {"access-group": groups}}) };
             if !peers.is_empty() {
                 rc["wireguard"] = json!({"peer": peers});
@@ -459,27 +410,6 @@ impl FakeNdms {
     /// ответ клиент получает уже после действий `f`. Без `on_created` такая форма — `Ok`.
     pub fn on_created(&self, f: impl Fn(&str) + Send + Sync + 'static) {
         self.st.lock().unwrap().on_created = Some(Arc::new(f));
-    }
-
-    /// Пиры записи по порядку: ключ и адрес сервера.
-    pub fn peers(&self, iface: &str) -> Vec<(String, String)> {
-        self.st.lock().unwrap().peers.iter().filter(|p| p.iface == iface).map(|p| (p.key.clone(), p.address.clone())).collect()
-    }
-
-    /// Пиров записи сняли в веб-морде.
-    pub fn drop_peers(&self, iface: &str) {
-        self.st.lock().unwrap().peers.retain(|p| p.iface != iface);
-    }
-
-    /// Пир записи, уже с адресом в ядре.
-    pub fn set_peer(&self, iface: &str, key: &str, address: &str) {
-        self.st.lock().unwrap().peers.push(FakePeer { iface: iface.into(), key: key.into(), address: address.into(), lag: 0 });
-    }
-
-    /// Адрес, поставленный командой дальше, первые `n` чтений ещё `0.0.0.0`: NDMS отвечает на
-    /// команду раньше, чем отдаёт адрес ядру.
-    pub fn peer_lag(&self, n: u32) {
-        self.st.lock().unwrap().peer_lag = n;
     }
 
     pub fn drop_iface(&self, id: &str) {

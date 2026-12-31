@@ -179,7 +179,7 @@ impl Task {
                 if matches!(ev, Event::Boot) {
                     match t.backend() {
                         Backend::Kernel => self.boot_fallen(t).await,
-                        Backend::NativeWg => self.trust_binding(t),
+                        Backend::NativeWg => self.read_binding(t).await,
                     }
                 }
                 // NDMS промолчал — шаг по старой карте сменил бы `Ndms` причиной без повтора по хукам; привязка не
@@ -197,6 +197,9 @@ impl Task {
                 // Подъём мог поставить и ждущую правку.
                 let Some(t) = self.w.store.get().tunnels.get(&self.id).cloned() else { return ControlFlow::Break(()) };
                 self.step(&ev, &t).await;
+                if let Event::ParentUp(p) = &ev {
+                    self.follow_down(p, &t).await;
+                }
                 // Ушёл от упавшего родителя — тот ему больше не путь.
                 if let Some(t) = self.w.store.get().tunnels.get(&self.id) {
                     self.fallen.retain(|p| record::goes_via(t, p));

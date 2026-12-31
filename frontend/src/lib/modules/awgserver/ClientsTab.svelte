@@ -66,9 +66,19 @@
 	}
 </script>
 
-<ListBar {summary} add={m.m_awgserver_add_client()} onadd={() => (editing = {})} />
+<!-- Нет сервера — добавлять некуда; неизвестен — кнопка ждёт. -->
+{#if server.state !== 'missing'}
+	<ListBar
+		{summary}
+		add={m.m_awgserver_add_client()}
+		onadd={server.state === 'unknown' ? undefined : () => (editing = {})}
+	/>
+{/if}
 {#if total === 0}
-	<EmptyState title={m.m_awgserver_no_clients()} />
+	<EmptyState
+		title={m.m_awgserver_no_clients()}
+		description={server.state === 'missing' ? undefined : m.m_awgserver_no_clients_hint()}
+	/>
 {:else}
 	<TunnelTable {columns} {rows} nameLabel={m.m_awgserver_col_client()} ariaLabel={m.m_awgserver_tab_clients()}>
 		{#snippet menu(row, close)}

@@ -43,7 +43,7 @@ export function clientRows(
 			onopen: () => open(p),
 			quick: { label: m.m_awgserver_conf(), icon: QrCode, disabled: p.hasSecret ? undefined : m.m_awgserver_no_secret(), onclick: () => conf(p) },
 			sub: address(p),
-			toggle: { checked: p.enabled, busy: busy[p.id], onchange: () => toggle(p, !p.enabled) },
+			toggle: { checked: p.enabled, busy: busy[p.id], disabled: server === 'missing', onchange: () => toggle(p, !p.enabled) },
 			state: link(p, server),
 			traffic: rate ?? '—',
 			// Прочерк на телефоне занимал бы свою строку.

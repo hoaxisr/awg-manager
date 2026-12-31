@@ -328,8 +328,8 @@ async fn peernets_b38_an_occupied_net_is_refused() {
     for (method, path) in [("POST", PEERS), ("PUT", ONE)] {
         let (status, answer) = h.rig.call(method, path, &body("192.168.77.0/25")).await;
         assert_eq!((status, answer["code"].as_str()), (409, Some("awgserver.subnet_occupied")), "{method}");
-        assert_eq!(answer["details"], json!({"net": "192.168.77.0/24", "label": "маршрут через PPPoE0"}));
-        assert_eq!(h.rig.call(method, path, &body("0.0.0.0/0")).await.0, 400);
+        assert_eq!(answer["details"], json!({"net": "192.168.77.0/24", "label": "маршрут через PPPoE0", "field": "remoteSubnets"}));
+        assert_eq!(h.rig.call(method, path, &body("0.0.0.0/0")).await.1["details"]["field"], "remoteSubnets");
     }
     // Сеть другого клиента занята, своя — нет.
     assert_eq!(h.rig.call("POST", PEERS, &body("192.168.78.0/24")).await.1["details"]["label"], "клиент «Ноутбук» сервера «Дом»");

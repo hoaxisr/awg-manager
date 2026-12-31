@@ -103,7 +103,7 @@ impl Task {
         self.refusal = Some(retry);
         self.set_reason(Some(shown));
         let Some(now) = self.w.store.get().tunnels.get(&self.id).cloned() else { return Some(false) };
-        if let Ok(map) = self.w.ndms.ifaces().snapshot(Duration::MAX).await
+        if let Ok(map) = self.labelled(&now, self.w.ndms.ifaces().snapshot(Duration::MAX).await).await
             && admin_up(&now, now.link().and_then(|l| map.get(l.ndms())), &self.dev(&now))
         {
             self.running(ev, &now, &map).await;
