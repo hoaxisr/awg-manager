@@ -3,6 +3,7 @@
 	import { Button, Badge, ConfirmModal, KvRow, Toggle } from '$lib/components/ui';
 	import type { Tunnel } from '$lib/api/tunnels';
 	import { canCheck } from '$lib/components/tunnels/sections/awgRows';
+	import { phobosTroubles } from '$lib/components/tunnels/phobos/state.svelte';
 	import TunnelDiagModal from '$lib/components/tunnels/TunnelDiagModal.svelte';
 	import TunnelSpeedModal from '$lib/components/tunnels/speed/TunnelSpeedModal.svelte';
 	import { ticking } from '$lib/utils/countdown.svelte';
@@ -30,7 +31,8 @@
 	let diagnosing = $state(false);
 	let measuring = $state(false);
 
-	const st = $derived(tunnelStatus(t));
+	const trouble = phobosTroubles();
+	const st = $derived(trouble(t) ?? tunnelStatus(t));
 	const live = $derived(isLive(t));
 	const clock = ticking(() => (live && t.upSince ? Infinity : 0));
 	const latency = $derived(live ? latencyText(t.check) : '');
@@ -87,7 +89,9 @@
 		{#if canCheck(t)}
 			<Button variant="link" onclick={() => (measuring = true)}>{m.tunnels_menu_speed()}</Button>
 		{/if}
-		<Button variant="link" disabled={acting} onclick={() => void run(downloadConf)}>{m.tunnels_menu_conf()}</Button>
+		{#if t.relayPort === undefined}
+			<Button variant="link" disabled={acting} onclick={() => void run(downloadConf)}>{m.tunnels_menu_conf()}</Button>
+		{/if}
 		{#if t.enabled}
 			<Button variant="link" disabled={acting} onclick={() => void run(restartTunnel)}>{m.tunnels_menu_restart()}</Button>
 		{/if}

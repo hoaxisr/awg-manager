@@ -136,6 +136,8 @@ export interface Tunnel {
 	check: TunnelCheck;
 	/** Модуль-создатель. */
 	createdBy?: string;
+	/** Пир ходит на локальное реле компонента; `peer.endpoint` — сервер за ним. `.conf` такого ядро не отдаёт. */
+	relayPort?: number;
 }
 
 interface Common {

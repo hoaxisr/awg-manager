@@ -13,6 +13,7 @@
 	import TunnelPing from './TunnelPing.svelte';
 	import { rateText, uptimeText } from './tunnelLive';
 	import { tunnels } from '$lib/stores/tunnels';
+	import { phobosTroubles } from '$lib/components/tunnels/phobos/state.svelte';
 	import { backendLabel } from '$lib/utils/backendAvailability';
 	import { ticking } from '$lib/utils/countdown.svelte';
 	import { glueUnits } from '$lib/utils/format';
@@ -28,6 +29,7 @@
 	const clock = ticking(() => (list.some((t) => isLive(t) && t.upSince) ? Infinity : 0));
 	let busy = $state<Record<string, boolean>>({});
 	const logs = checkLogs();
+	const trouble = phobosTroubles();
 	onMount(() => logs.watch());
 
 	async function toggle(t: Tunnel): Promise<void> {
@@ -48,7 +50,8 @@
 {:else}
 	<OverviewList>
 		{#each list as t (t.id)}
-			{@const st = tunnelStatus(t)}
+			{@const broken = trouble(t)}
+			{@const st = broken ?? tunnelStatus(t)}
 			{@const note = stateDetail(t)}
 			{@const live = isLive(t)}
 			{@const state = live ? uptimeText(t, serverNow(clock.now)) : ''}
@@ -69,6 +72,7 @@
 					<Badge state={BADGE[st.tone] ?? 'off'}>{st.text()}</Badge>
 					{#if state}<span class="live">{glueUnits(state)}</span>{/if}
 					{#if note}<span class="note">{note}</span>{/if}
+					{#if broken}<a class="kv-link" href="/tunnels/{t.id}?tab=obfuscation">{m.m_phobos_link_broken()}</a>{/if}
 				{/snippet}
 			</OverviewRow>
 			{#snippet side()}

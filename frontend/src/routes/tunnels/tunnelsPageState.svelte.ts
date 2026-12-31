@@ -7,6 +7,7 @@ import type { RowBusy } from '$lib/components/tunnels/sections/awgRows';
 import { setTunnelEnabled } from '$lib/utils/setTunnelEnabled';
 import { removeTunnel } from '$lib/utils/tunnelActions';
 import { locale } from '$lib/i18n';
+import { phobosTroubles } from '$lib/components/tunnels/phobos/state.svelte';
 
 export class TunnelsPageState {
 	busy = $state<Record<string, RowBusy>>({});
@@ -16,6 +17,8 @@ export class TunnelsPageState {
 
 	// Только названия для метки: не пришли — в метке имя модуля.
 	moduleTitle = (name: string): string => this.#modules.current.data?.find((r) => r.name === name)?.title[locale.current] ?? name;
+
+	trouble = phobosTroubles();
 
 	toggleEndpoint = (id: string): void => {
 		this.endpointVisible[id] = !this.endpointVisible[id];
