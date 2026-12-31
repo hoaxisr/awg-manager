@@ -120,10 +120,14 @@ describe('карточка туннеля PhobosWG', () => {
 	// Мутация: незнакомый код → пустая строка → красный.
 	it('незнакомый reasonCode — общий текст, «Запустить» зовёт компонент', async () => {
 		const p = open({
+			t: own({ state: 'starting' }),
 			data: state([row({ state: 'error', reason: 'E новая беда', reasonCode: 'phobos.from_the_future' })]),
 			answers: { 'POST /api/m/phobos/tunnels/t-aaaaaa/start': undefined },
 		});
 		await screen.findByText(m.m_phobos_cause_unknown());
+		// Мутация: состояние наверху карточки из ядра, а не как в списке → красный.
+		expect(screen.getByText(m.tunnel_state_error())).toBeTruthy();
+		expect(screen.queryByText(m.tunnel_state_connecting())).toBeNull();
 		await fireEvent.click(screen.getByRole('button', { name: m.m_phobos_start() }));
 		await waitFor(() => expect(p.api.calls('/start')).toHaveLength(1));
 	});
