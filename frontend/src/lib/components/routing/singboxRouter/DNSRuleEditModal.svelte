@@ -10,6 +10,7 @@
 		type SegmentedOption,
 	} from '$lib/components/ui';
 	import SingboxSettingsModal from './SingboxSettingsModal.svelte';
+	import RuleLabelField from './RuleLabelField.svelte';
 	import type { SingboxRouterDNSRule, SingboxRouterDNSServer, SingboxRouterRuleSet } from '$lib/types';
 	import { dnsServerSubtitle } from '$lib/components/sb-router/dnsServerDetourDisplay';
 	import { isDnsAddressFilterRuleSet } from '$lib/components/sb-router/emptyStateActions';
@@ -439,10 +440,7 @@
 				return;
 			}
 
-			const trimmedLabel = label.trim();
-			if (trimmedLabel) {
-				built.label = trimmedLabel;
-			}
+			if (label.trim()) built.label = label.trim();
 
 			await onSave(built);
 		} catch (e) {
@@ -484,15 +482,7 @@
 	hasUnsavedChanges={() => isDirty}
 >
 	<div class="form">
-		<label class="field">
-			<div class="lbl">{m.routing_singbox_rule_label_field()}</div>
-			<input
-				bind:value={label}
-				maxlength="128"
-				placeholder={m.routing_singbox_rule_label_placeholder()}
-			/>
-			<div class="hint">{m.routing_singbox_rule_label_hint()}</div>
-		</label>
+		<RuleLabelField bind:value={label} />
 
 		<div class="section-label">{m.routing_singbox_dnsrule_rule_type()}</div>
 		<SegmentedControl

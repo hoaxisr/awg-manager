@@ -338,10 +338,7 @@ export interface SingboxRouterRule {
 	type?: string;
 	mode?: string;
 	rules?: SingboxRouterRule[];
-	/**
-	 * Optional user-defined display name for the rule. Stored in a sidecar file
-	 * on the backend and never written into sing-box JSON.
-	 */
+	/** Название правила для людей; в конфиг sing-box не попадает. */
 	label?: string;
 }
 
@@ -741,7 +738,7 @@ export interface SingboxRouterDNSRule {
 	response_extra?: string[];
 	race?: boolean;
 	speculative?: boolean;
-	/** Optional user-defined display name for the DNS rule (sidecar metadata). */
+	/** Название, как у правила маршрутизации. */
 	label?: string;
 }
 

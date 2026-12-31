@@ -3,6 +3,7 @@
 -->
 
 <script lang="ts">
+  import RuleLabel from '$lib/components/routing/singboxRouter/RuleLabel.svelte';
   import { m } from '$lib/i18n';
   import type {
     SingboxProxyGroup,
@@ -125,7 +126,6 @@
   {@const matchers = dnsMatcherParts(r)}
   {@const shadowed = !ghost && shadowedRuleIdx.has(i)}
   {@const managed = isManagedDnsChainRule(r)}
-  {@const customLabel = !managed ? r.label?.trim() || undefined : undefined}
   <div
     class="rule-row"
     class:shadowed
@@ -158,13 +158,11 @@
       title={managed
         ? undefined
         : shadowed
-        ? m.sb_router_dns_rule_summary_shadowed({ summary: customLabel ? `${customLabel} (${dnsMatcherSummary(r)})` : dnsMatcherSummary(r), target: tgt.label })
-        : `${customLabel ? `${customLabel} (${dnsMatcherSummary(r)})` : dnsMatcherSummary(r)} → ${tgt.label}`}
+        ? m.sb_router_dns_rule_summary_shadowed({ summary: dnsMatcherSummary(r), target: tgt.label })
+        : `${dnsMatcherSummary(r)} → ${tgt.label}`}
     >
       <span class="rule-match">
-        {#if customLabel}
-          <span class="rule-label">{customLabel}</span>
-        {/if}
+        <RuleLabel label={r.label} />
         {#if matchers.length === 0}
           <Badge variant="accent" size="xs">
             {r.action === 'evaluate'
@@ -653,17 +651,6 @@
     color: var(--text);
     font-size: 12px;
     line-height: 1.35;
-  }
-  .rule-label {
-    display: block;
-    font-family: var(--font-sans, inherit);
-    font-size: 12px;
-    font-weight: 600;
-    color: var(--text-primary);
-    margin-bottom: 2px;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
   }
   .m-part {
     display: inline;

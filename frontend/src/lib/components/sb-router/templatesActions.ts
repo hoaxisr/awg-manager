@@ -14,10 +14,10 @@ function findItem(groups: TemplateGroup[], id: string): TemplateItem | undefined
   return undefined;
 }
 
-async function applyOne(item: TemplateItem, outboundOrBlock: string): Promise<void> {
+async function applyOne(item: TemplateItem, outboundOrBlock: string, label?: string): Promise<void> {
   if (item.category === 'services') {
     const outbound = outboundOrBlock === 'block' ? '' : outboundOrBlock;
-    await api.singboxRouterApplyPreset(item.presetId, outbound);
+    await api.singboxRouterApplyPreset(item.presetId, outbound, label);
     return;
   }
   // rulesets
@@ -25,12 +25,14 @@ async function applyOne(item: TemplateItem, outboundOrBlock: string): Promise<vo
     await api.singboxRouterAddRule({
       rule_set: [item.tag],
       action: 'reject',
+      label,
     });
   } else {
     await api.singboxRouterAddRule({
       rule_set: [item.tag],
       outbound: outboundOrBlock,
       action: 'route',
+      label,
     });
   }
 }
@@ -39,6 +41,8 @@ export async function submitTemplates(
   selection: string[],
   outboundOrBlock: string,
   groups: TemplateGroup[],
+  /** Название правила — только когда шаблон выбран один. */
+  label?: string,
 ): Promise<SubmitResult> {
   // Последовательно: каждый ApplyPreset — read/modify/write конфига без блокировки.
   // Параллельные вызовы гоняются и в конфиге остаётся только последний пресет.
@@ -52,7 +56,7 @@ export async function submitTemplates(
       continue;
     }
     try {
-      await applyOne(item, outboundOrBlock);
+      await applyOne(item, outboundOrBlock, label?.trim() || undefined);
       successes.push(id);
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);

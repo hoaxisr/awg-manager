@@ -19,6 +19,7 @@
   import OutboundToneIcon from './OutboundToneIcon.svelte';
   import { displayTone, toneClass } from './outboundTileTone';
   import { Button, SegmentedControl, type SegmentedOption } from '$lib/components/ui';
+  import RuleLabelField from '$lib/components/routing/singboxRouter/RuleLabelField.svelte';
   import StepPill from './StepPill.svelte';
   import WizardStep from './WizardStep.svelte';
   import OutboundOption from './OutboundOption.svelte';
@@ -85,6 +86,7 @@
 
   const hasTemplates = $derived($templatesSelection.size > 0);
   const hasCustom = $derived(!isInlineRuleListEmpty($wizardCustom.rulesList));
+  const newRulesCount = $derived(isEditMode ? 1 : $templatesSelection.size + (hasCustom ? 1 : 0));
   const step1Ok = $derived.by(() => {
     if (isEditMode && editMode === 'external') return hasTemplates;
     if (isEditMode && editMode === 'inline') return hasCustom;
@@ -202,7 +204,7 @@
       const result = await submitWizard({
         selectedTemplates: Array.from(get(templatesSelection)),
         customFields: get(wizardCustom),
-        ruleLabel: get(wizardRuleLabel),
+        ruleLabel: newRulesCount > 1 ? '' : get(wizardRuleLabel),
         outboundCategory: get(wizardOutboundCategory)!,
         tunnelTags: get(wizardTunnelTags),
         compositeMode: get(wizardCompositeMode),
@@ -385,20 +387,9 @@
     </WizardStep>
 
     <WizardStep n={3} title={m.sb_router_wizard_step_preview()} active={step1Ok && step2Ok}>
-      {#if isEditMode || hasCustom}
-        <label class="label-field">
-          <span class="label-field-title">{m.routing_singbox_rule_label_field()}</span>
-          <input
-            type="text"
-            class="label-field-input"
-            value={$wizardRuleLabel}
-            maxlength="128"
-            placeholder={m.routing_singbox_rule_label_placeholder()}
-            oninput={(e) => setWizardRuleLabel((e.currentTarget as HTMLInputElement).value)}
-          />
-          <span class="label-field-hint">{m.routing_singbox_rule_label_hint()}</span>
-        </label>
-      {/if}
+      <div class="rule-name">
+        <RuleLabelField bind:value={() => $wizardRuleLabel, setWizardRuleLabel} many={newRulesCount > 1} />
+      </div>
       {#if $wizardOutboundCategory === 'tunnel' && $wizardTunnelTags.length >= 2}
         <div class="composite-mode-card">
           <div class="composite-mode-header">
@@ -424,7 +415,7 @@
         <div class="preview-info">
           <Info size={14} />
           <span>
-            {m.sb_router_wizard_will_create({ count: $templatesSelection.size + (hasCustom ? 1 : 0) })}
+            {m.sb_router_wizard_will_create({ count: newRulesCount })}
           </span>
         </div>
       {/if}
@@ -611,31 +602,8 @@
     font-size: 13px;
     color: var(--text-secondary);
   }
-  .label-field {
-    display: flex;
-    flex-direction: column;
-    gap: 4px;
+  .rule-name {
     margin-bottom: 12px;
-  }
-  .label-field-title {
-    font-size: 12px;
-    font-weight: 600;
-    color: var(--text-secondary);
-  }
-  .label-field-input {
-    width: 100%;
-    padding: 8px 10px;
-    border-radius: var(--radius-sm);
-    border: 1px solid var(--border);
-    background: var(--bg-primary);
-    color: var(--text-primary);
-    font: inherit;
-    font-size: 13px;
-    box-sizing: border-box;
-  }
-  .label-field-hint {
-    font-size: 11px;
-    color: var(--text-muted);
   }
   .composite-mode-card {
     background: var(--bg-secondary);

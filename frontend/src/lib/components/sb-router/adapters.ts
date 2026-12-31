@@ -442,12 +442,9 @@ export function singboxRuleToCard(
   );
   const matchers = extractMatchersForCard(rule, simplicity, rulesetLabels, ruleSets);
   const isSystem = isSystemRule(rule);
-  const customLabel = !isSystem ? rule.label?.trim() : undefined;
-  const title = customLabel
-    ? customLabel
-    : customInlineFirstDomain
-      ? customInlineFirstDomain
-      : fallbackTitle(rule, serviceKey, index, detected.displayName);
+  const title = rule.label
+    || customInlineFirstDomain
+    || fallbackTitle(rule, serviceKey, index, detected.displayName);
   const subtitle = isSystem
     ? systemSubtitle(rule)
     : matchers.length > 4

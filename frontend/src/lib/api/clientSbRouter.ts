@@ -281,10 +281,10 @@ export class SbRouterClient extends SingboxClient {
 		};
 	}
 
-	async singboxRouterApplyPreset(id: string, outbound: string): Promise<void> {
+	async singboxRouterApplyPreset(id: string, outbound: string, label?: string): Promise<void> {
 		await this.request('/singbox/router/presets/apply', {
 			method: 'POST',
-			body: JSON.stringify({ id, outbound }),
+			body: JSON.stringify({ id, outbound, label }),
 		});
 	}
 

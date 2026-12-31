@@ -4,6 +4,7 @@
 -->
 
 <script lang="ts">
+  import RuleLabel from '$lib/components/routing/singboxRouter/RuleLabel.svelte';
   import { m } from '$lib/i18n';
   import type {
     SingboxProxyGroup,
@@ -134,7 +135,7 @@
       return {
         idx,
         sys,
-        label: !sys ? r.label?.trim() || undefined : undefined,
+        label: r.label,
         actionLabel: a.label,
         actionVariant: a.variant,
         matchers: compileMatchers(r),
@@ -204,9 +205,7 @@
       </div>
       <div class="matchers" title={row.label ? `${row.label} — ${row.matchers}` : row.matchers}>
         <span class="mobile-label">{m.sb_router_table_col_conditions()}</span>
-        {#if row.label}
-          <span class="rule-label">{row.label}</span>
-        {/if}
+        <RuleLabel label={row.label} />
         <span class="matcher-text">{row.matchers}</span>
       </div>
       <div class="outbound-cell">
@@ -348,15 +347,6 @@
   }
   .matcher-text {
     display: contents;
-  }
-  .rule-label {
-    display: block;
-    font-family: inherit;
-    font-size: 12.5px;
-    font-weight: 600;
-    color: var(--text-primary);
-    line-height: 1.3;
-    margin-bottom: 2px;
   }
   .action-badge-cell {
     min-width: 0;

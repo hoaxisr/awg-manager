@@ -187,6 +187,15 @@ describe('RuleEditModal', () => {
 		expect(saved.source_mac_address).toEqual(['aa:bb:cc:dd:ee:01']);
 	});
 
+	it('в форме «Домены и адреса» название видно и правится', async () => {
+		const onSave = vi.fn();
+		const rule: SingboxRouterRule = { domain_suffix: ['example.com'], action: 'route', outbound: 'vpn', label: 'Работа' };
+		render(RuleEditModal, { props: { ...baseProps, rule, matchersOnly: true, onSave } });
+		await fireEvent.input(screen.getByLabelText('Название правила'), { target: { value: 'Дом' } });
+		await fireEvent.click(screen.getByText('Сохранить'));
+		expect(onSave.mock.calls[0][0]).toMatchObject({ label: 'Дом', outbound: 'vpn' });
+	});
+
 	it('saves and clears optional custom rule label', async () => {
 		const onSave = vi.fn();
 		const rule: SingboxRouterRule = {

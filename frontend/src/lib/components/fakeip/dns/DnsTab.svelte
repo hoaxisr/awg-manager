@@ -30,6 +30,7 @@
   поддерживают (общий DNSRewritesList без грипа). MoveDNSServer — в бэкенде.
 -->
 <script lang="ts">
+	import RuleLabel from '$lib/components/routing/singboxRouter/RuleLabel.svelte';
 	import { onDestroy, onMount } from 'svelte';
 	import { get } from 'svelte/store';
 	import { m } from '$lib/i18n';
@@ -374,7 +375,6 @@
 	{@const tgt = dnsRuleTarget(r)}
 	{@const matchers = dnsMatcherParts(r)}
 	{@const shadowed = !ghost && shadowedDnsRuleIdx.has(i)}
-	{@const customLabel = r.label?.trim() || undefined}
 	<div class="rrow" class:dragging={!ghost && ruleDrag.draggingIndex === i} class:shadowed>
 		<button
 			type="button"
@@ -393,12 +393,10 @@
 			class="match-btn"
 			onclick={() => (dnsRuleEdit = { index: i, rule: $storeDnsRules[i] })}
 			title={shadowed
-				? m.sb_router_dns_rule_summary_shadowed({ summary: customLabel ? `${customLabel} (${dnsMatcherSummary(r)})` : dnsMatcherSummary(r), target: tgt.label })
-				: `${customLabel ? `${customLabel} (${dnsMatcherSummary(r)})` : dnsMatcherSummary(r)} → ${tgt.label}`}
+				? m.sb_router_dns_rule_summary_shadowed({ summary: dnsMatcherSummary(r), target: tgt.label })
+				: `${dnsMatcherSummary(r)} → ${tgt.label}`}
 		>
-			{#if customLabel}
-				<span class="rule-label">{customLabel}</span>
-			{/if}
+			<RuleLabel label={r.label} />
 			{#if matchers.length === 0}
 				<Badge variant="accent" size="xs">
 					{r.action === 'evaluate'
@@ -1009,12 +1007,6 @@
 	}
 	.m-sep {
 		color: var(--text-muted);
-	}
-	.rule-label {
-		width: 100%;
-		font-weight: 600;
-		color: var(--text-primary);
-		line-height: 1.25;
 	}
 	.mtag {
 		background: var(--color-bg-tertiary, var(--bg-tertiary));

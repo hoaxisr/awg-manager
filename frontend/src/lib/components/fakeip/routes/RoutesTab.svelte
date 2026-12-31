@@ -28,6 +28,7 @@
   Движок-гейт: route-правила — это конфиг, рендерится при любом состоянии движка.
 -->
 <script lang="ts">
+	import RuleLabel from '$lib/components/routing/singboxRouter/RuleLabel.svelte';
 	import { m } from '$lib/i18n';
 	import { outboundGroupLabel } from '$lib/components/routing/singboxRouter/outboundOptions';
 	import { onDestroy, onMount } from 'svelte';
@@ -421,9 +422,7 @@
 			{/if}
 		</span>
 		<div class="match">
-			{#if !card.isSystem && $storeRules[i]?.label?.trim()}
-				<span class="rule-label">{$storeRules[i].label!.trim()}</span>
-			{/if}
+			<RuleLabel label={$storeRules[i]?.label} />
 			{#if visibleChips.length === 0}
 				<span class="m-none">—</span>
 			{:else}
@@ -961,13 +960,6 @@
 	}
 	.m-none {
 		color: var(--text-muted);
-	}
-	.rule-label {
-		width: 100%;
-		font-size: 12.5px;
-		font-weight: 600;
-		color: var(--text-primary);
-		line-height: 1.25;
 	}
 	.more {
 		display: inline-flex;

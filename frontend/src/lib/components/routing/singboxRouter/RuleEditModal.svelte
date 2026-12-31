@@ -2,6 +2,7 @@
 	import { m } from '$lib/i18n';
 	import { onMount } from 'svelte';
 	import SingboxSettingsModal from './SingboxSettingsModal.svelte';
+	import RuleLabelField from './RuleLabelField.svelte';
 	import {
 		Button,
 		Dropdown,
@@ -168,7 +169,7 @@
 	$effect(() => {
 		const src = flat(rule);
 		if (src) {
-			initialLabel = src.label ?? '';
+			initialLabel = rule?.label ?? '';
 			initialDomainSuffixStr = (src.domain_suffix ?? []).join('\n');
 			initialIpCidrStr = (src.ip_cidr ?? []).join('\n');
 			initialSourceIpCidrStr = (src.source_ip_cidr ?? []).join('\n');
@@ -280,14 +281,13 @@
 				protocol: src?.protocol || undefined,
 				ip_is_private: src?.ip_is_private ? true : undefined,
 				inbound: src?.inbound?.length ? src.inbound : undefined,
+				label: label.trim() || undefined,
 			};
 
-			const trimmedLabel = label.trim();
 			let built: SingboxRouterRule;
 			if (matchersOnly && src) {
 				built = {
 					...carried,
-					label: src.label?.trim() || undefined,
 					domain_suffix: domain_suffix.length ? domain_suffix : undefined,
 					ip_cidr: ip_cidr.length ? ip_cidr : undefined,
 					action: src.action === 'reject' ? 'reject' : 'route',
@@ -296,7 +296,6 @@
 			} else {
 				built = {
 					...carried,
-					label: trimmedLabel || undefined,
 					domain_suffix: domain_suffix.length ? domain_suffix : undefined,
 					ip_cidr: ip_cidr.length ? ip_cidr : undefined,
 					source_ip_cidr: source_ip_cidr.length ? source_ip_cidr : undefined,
@@ -338,17 +337,7 @@
 			</div>
 		{/if}
 
-		{#if !matchersOnly}
-			<label class="field">
-				<div class="lbl">{m.routing_singbox_rule_label_field()}</div>
-				<input
-					bind:value={label}
-					maxlength="128"
-					placeholder={m.routing_singbox_rule_label_placeholder()}
-				/>
-				<div class="hint">{m.routing_singbox_rule_label_hint()}</div>
-			</label>
-		{/if}
+		<RuleLabelField bind:value={label} />
 
 		<div class="section-label">{m.routing_singbox_dnsrule_matchers_min()}</div>
 

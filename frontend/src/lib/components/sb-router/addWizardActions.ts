@@ -97,6 +97,7 @@ async function addRuleSetForRule(rs: SingboxRouterRuleSet, writeRule: () => Prom
 export interface SubmitWizardArgs {
   selectedTemplates: string[];
   customFields: CustomMatcherFields;
+  /** Название правила; когда создаётся несколько, его нет. */
   ruleLabel?: string;
   outboundCategory: OutboundCategory;
   tunnelTags: string[];
@@ -126,25 +127,14 @@ export async function submitWizard(args: SubmitWizardArgs): Promise<SubmitResult
   let combined: SubmitResult = { successes: [], failures: [] };
 
   if (args.selectedTemplates.length > 0) {
-    combined = await submitTemplates(args.selectedTemplates, outbound, args.groups);
+    combined = await submitTemplates(args.selectedTemplates, outbound, args.groups, args.ruleLabel);
   }
 
   if (customRules) {
     try {
       const tag = nextCustomRuleSetTag(args.existingRuleSetTags);
       const rs: SingboxRouterRuleSet = { tag, type: 'inline', rules: customRules };
-      const rule: Partial<SingboxRouterRule> = { rule_set: [tag] };
-      const trimmedLabel = args.ruleLabel?.trim();
-      if (trimmedLabel) {
-        rule.label = trimmedLabel;
-      }
-      if (outbound === 'block') {
-        rule.action = 'reject';
-      } else {
-        rule.outbound = outbound;
-        rule.action = 'route';
-      }
-      await addRuleSetForRule(rs, () => api.singboxRouterAddRule(rule));
+      await addRuleSetForRule(rs, () => api.singboxRouterAddRule(buildRoutedRule(outbound, [tag], args.ruleLabel)));
       combined.successes.push('custom');
     } catch (e) {
       combined.failures.push({ id: 'custom', error: e instanceof Error ? e.message : String(e) });
@@ -175,14 +165,10 @@ function ruleSetTagFromTemplateId(
 }
 
 function buildRoutedRule(outbound: string, ruleSetTags: string[], label?: string): SingboxRouterRule {
-  const trimmedLabel = label?.trim();
-  const base: SingboxRouterRule = outbound === 'block'
+  const rule: SingboxRouterRule = outbound === 'block'
     ? { rule_set: ruleSetTags, action: 'reject' }
     : { rule_set: ruleSetTags, action: 'route', outbound };
-  if (trimmedLabel) {
-    base.label = trimmedLabel;
-  }
-  return base;
+  return label?.trim() ? { ...rule, label: label.trim() } : rule;
 }
 
 export interface SubmitWizardEditArgs {
@@ -194,6 +180,7 @@ export interface SubmitWizardEditArgs {
   editMode: WizardEditMode;
   selectedTemplates: string[];
   customFields: CustomMatcherFields;
+  /** Название правила; когда создаётся несколько, его нет. */
   ruleLabel?: string;
   outboundCategory: OutboundCategory;
   tunnelTags: string[];

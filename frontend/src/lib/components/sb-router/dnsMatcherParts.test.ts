@@ -37,6 +37,7 @@ describe('dnsMatcherParts', () => {
 
 	it('empty rule → dash summary', () => {
 		expect(dnsMatcherSummary({})).toBe('—');
+		expect(dnsMatcherSummary({ label: 'Работа', domain: ['a.example'] })).toBe('Работа (domain: a.example)');
 		expect(dnsMatcherParts({})).toEqual([]);
 	});
 });
