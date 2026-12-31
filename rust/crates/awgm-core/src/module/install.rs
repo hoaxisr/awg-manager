@@ -19,6 +19,7 @@ pub use reserve::Reserved;
 pub use upload::Upload;
 use check::*;
 use download::*;
+pub use download::{fetch_exit, fetch_overdue};
 use apply::*;
 use remove::*;
 use replace::*;

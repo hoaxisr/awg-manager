@@ -528,6 +528,7 @@ fn rci_b5_ndmc_only_from_token() {
             at("sys/exec.rs", "tokio::process"),
             at("update/apply.rs", "process::Command"),
             at("update/apply.rs", "tokio::process"),
+            at("update/install.rs", "tokio::process"),
         ]
     );
     // Сам вырезатель: `//` внутри литерала — не комментарий.

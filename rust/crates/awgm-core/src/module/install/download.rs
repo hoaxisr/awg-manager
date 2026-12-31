@@ -57,15 +57,20 @@ pub(super) async fn download(ctx: &Ctx, name: Option<&ModuleName>, req: &fetch::
         let _ = stop.changed().await;
     };
     match launch.run(stopped, &mut why, steps).await {
-        Ok(done) => exit(done.status.map_err(internal)?, why).map(|()| done.stdout),
+        Ok(done) => fetch_exit(done.status.map_err(internal)?, why).map(|()| done.stdout),
         Err(Cut::Spawn(e)) => Err(internal(e)),
         Err(Cut::Stopped) => Err(action_error("", ActionError::Closed).into()),
-        Err(Cut::Timeout) => Err(OpError::new(Code::DownloadFailed, format!("загрузка не закончилась за {} мин", FETCH_BOUND.as_secs() / 60))),
+        Err(Cut::Timeout) => Err(fetch_overdue()),
     }
 }
 
+/// Не уложилась в `FETCH_BOUND`.
+pub fn fetch_overdue() -> OpError {
+    OpError::new(Code::DownloadFailed, format!("загрузка не закончилась за {} мин", FETCH_BOUND.as_secs() / 60))
+}
+
 /// Код выхода помощника (B17); причина — его stderr.
-fn exit(status: std::process::ExitStatus, why: Vec<u8>) -> Result<(), OpError> {
+pub fn fetch_exit(status: std::process::ExitStatus, why: Vec<u8>) -> Result<(), OpError> {
     if status.success() {
         return Ok(());
     }
