@@ -36,6 +36,7 @@ pub mod ndns;
 pub mod net;
 pub mod package;
 pub mod ports;
+pub mod proxy_traffic;
 pub mod publications;
 #[cfg(feature = "start")]
 pub mod routes;
@@ -71,6 +72,8 @@ pub const HEADER_CORE_VERSION: &str = "Awgm-Core-Version";
 pub const DIAGNOSTICS_PATH: &str = "/diagnostics";
 /// Туннели модуля: список, а под ним — `/{id}/enabled`; зовёт только ядро (MODULES.md §6).
 pub const TUNNELS_PATH: &str = "/tunnels";
+/// Трафик прокси модуля; зовёт только ядро (MODULES.md §6).
+pub const TRAFFIC_PATH: &str = "/traffic";
 /// Открытое соседям: `<SHARED_PATH>/<ключ>` на сокете модуля и на `core.sock` (MODULES.md §1).
 pub const SHARED_PATH: &str = "/shared";
 

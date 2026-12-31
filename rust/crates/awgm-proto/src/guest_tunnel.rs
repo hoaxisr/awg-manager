@@ -4,6 +4,7 @@
 use std::fmt;
 use std::str::FromStr;
 
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use crate::card::Text;
@@ -88,13 +89,26 @@ pub struct SetEnabled {
     pub enabled: bool,
 }
 
+/// Ответ модуля на вопрос ядра, не длиннее [`BODY_MAX`].
+pub(crate) fn from_body<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, String> {
+    if bytes.len() > BODY_MAX {
+        return Err(format!("ответ {} байт, предел {BODY_MAX}", bytes.len()));
+    }
+    serde_json::from_slice(bytes).map_err(|e| e.to_string())
+}
+
+pub(crate) fn check_text(field: &str, s: &str) -> Result<(), String> {
+    if text_ok(s, NAME_MAX) { Ok(()) } else { Err(format!("{field} = {s:?}: длина — 1…{NAME_MAX}, {NAME_RULE}")) }
+}
+
+pub(crate) fn check_href(m: &Manifest, h: &str) -> Result<(), String> {
+    page_addr(&m.name, h).map_err(|why| format!("href = {h:?}: {why}"))
+}
+
 impl GuestTunnels {
     /// Ответ модуля `m`; негодный не принимается целиком. Отказ — текстом для журнала, с именем поля.
     pub fn parse(bytes: &[u8], m: &Manifest) -> Result<GuestTunnels, String> {
-        if bytes.len() > BODY_MAX {
-            return Err(format!("ответ {} байт, предел {BODY_MAX}", bytes.len()));
-        }
-        let list: GuestTunnels = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
+        let list: GuestTunnels = from_body(bytes)?;
         if list.tunnels.len() > TUNNELS_MAX {
             return Err(format!("tunnels: {} туннелей, предел {TUNNELS_MAX}", list.tunnels.len()));
         }
@@ -111,9 +125,7 @@ impl GuestTunnel {
             return Err(format!("id = {:?}: повтор", self.id.as_str()));
         }
         for (field, s) in [("name", &self.name), ("kind", &self.kind)] {
-            if !text_ok(s, NAME_MAX) {
-                return Err(format!("{field} = {s:?}: длина — 1…{NAME_MAX}, {NAME_RULE}"));
-            }
+            check_text(field, s)?;
         }
         let note = match &self.note {
             None => [None, None],
@@ -127,7 +139,7 @@ impl GuestTunnel {
             return Err("note: при state error обязательно".to_owned());
         }
         if let Some(h) = &self.href {
-            page_addr(&m.name, h).map_err(|why| format!("href = {h:?}: {why}"))?;
+            check_href(m, h)?;
         }
         if let Some(i) = self.interface.as_ref().filter(|_| before.iter().any(|t| t.interface == self.interface)) {
             return Err(format!("interface = {i:?}: назван у двух туннелей"));
@@ -137,19 +149,23 @@ impl GuestTunnel {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::tunnel::{AnyTunnelId, TunnelId};
     use serde_json::{Value, json};
 
-    /// Пример ответа из документа.
-    fn example() -> Value {
+    /// Пример JSON из документа, начинающийся с `head`.
+    pub(crate) fn doc_example(head: &str) -> Value {
         let doc = include_str!("../../../MODULES.md");
-        let at = doc.find("{\"tunnels\":[\n").unwrap();
+        let at = doc.find(head).unwrap();
         serde_json::from_str(doc[at..].split_once("```").unwrap().0).unwrap()
     }
 
-    fn module(name: &str) -> Manifest {
+    fn example() -> Value {
+        doc_example("{\"tunnels\":[\n")
+    }
+
+    pub(crate) fn module(name: &str) -> Manifest {
         serde_json::from_value(json!({
             "name": name, "version": "1", "title": {"ru": "П", "en": "H"}, "description": {"ru": "", "en": ""}, "bin": "b", "executors": [],
             "requires": {"modules": [], "kmod": false}, "capabilities": [], "resources": [], "streams": [], "menu": [], "ui": {"routes": []}, "schema": 1

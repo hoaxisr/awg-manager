@@ -56,6 +56,9 @@ pub struct Manifest {
     /// Модуль отвечает на `TUNNELS_PATH`: его туннели стоят на странице «Туннели».
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub tunnels: bool,
+    /// Модуль отвечает на `TRAFFIC_PATH`: трафик его прокси виден рядом с трафиком туннелей.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub traffic: bool,
     /// Модуль понимает `bin release`: ядро зовёт его после конца без перезапуска (§4).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub release: bool,
@@ -300,6 +303,10 @@ impl Manifest {
                 return Err(ManifestError::Invalid(format!("{field}: нужен ресурс {res:?} в resources")));
             }
         }
+        // Ключ ряда у обоих — `<модуль>:<id>`: одинаковые id двух списков дали бы чужие счётчики.
+        if self.traffic && self.tunnels {
+            return Err(ManifestError::Invalid("traffic: вместе с tunnels нельзя".to_owned()));
+        }
         if let Some(x) = &self.exclusive {
             if !engine_group_ok(&x.group) {
                 return bad("exclusive.group".to_owned(), &x.group, "группа — [a-z0-9-], до 64 символов");
@@ -330,13 +337,15 @@ const TEXT_MAX: usize = 256;
 /// Чего ещё требует `text_ok` — для текста отказа.
 pub(crate) const NAME_RULE: &str = "не одни пробелы, без управляющих и невидимых";
 
+/// Символа не видно либо он меняет вид соседних.
+pub(crate) fn hidden(c: char) -> bool {
+    c.is_control()
+        || matches!(c, '\u{AD}' | '\u{61C}' | '\u{200B}'..='\u{200F}' | '\u{2028}'..='\u{202E}' | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{2069}' | '\u{FEFF}')
+}
+
 /// Строка для панели видна целиком, не рвётся и не меняет вид соседних (мягкий перенос, символы
 /// нулевой ширины, направляющие, разделители строк — отказ).
 pub(crate) fn text_ok(s: &str, max: usize) -> bool {
-    let hidden = |c: char| {
-        c.is_control()
-            || matches!(c, '\u{AD}' | '\u{61C}' | '\u{200B}'..='\u{200F}' | '\u{2028}'..='\u{202E}' | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{2069}' | '\u{FEFF}')
-    };
     !s.trim().is_empty() && s.chars().count() <= max && !s.chars().any(hidden)
 }
 
