@@ -2,7 +2,7 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import { LoadError } from '$lib/components/layout';
-	import { Badge, type StatusDotVariant } from '$lib/components/ui';
+	import { Badge } from '$lib/components/ui';
 	import { awgKind, stateDetail, trafficText } from '$lib/components/tunnels/sections/awgRows';
 	import { traffic } from '$lib/stores/traffic.svelte';
 	import CardActions from './CardActions.svelte';
@@ -10,7 +10,7 @@
 	import OverviewList from './OverviewList.svelte';
 	import OverviewRow from './OverviewRow.svelte';
 	import { checkLogs } from './checkLogs';
-	import TunnelPing from './TunnelPing.svelte';
+	import RowSide from './RowSide.svelte';
 	import { rateText, uptimeText } from './tunnelLive';
 	import { tunnels } from '$lib/stores/tunnels';
 	import { phobosTroubles } from '$lib/components/tunnels/phobos/state.svelte';
@@ -19,13 +19,14 @@
 	import { glueUnits } from '$lib/utils/format';
 	import { serverNow } from '$lib/utils/serverClock';
 	import { setTunnelEnabled } from '$lib/utils/setTunnelEnabled';
-	import { isLive, tunnelStatus } from '$lib/utils/tunnelState';
+	import { badgeState, isLive, tunnelStatus } from '$lib/utils/tunnelState';
+	import ModuleRows from './ModuleRows.svelte';
+	import { moduleTunnels } from '$lib/stores/moduleTunnels';
 	import { m } from '$lib/i18n';
 	import type { Tunnel } from '$lib/api/tunnels';
 
-	const BADGE: Partial<Record<StatusDotVariant, 'ok' | 'warn' | 'err'>> = { success: 'ok', warning: 'warn', error: 'err' };
-
 	const list = $derived($tunnels.data ?? []);
+	const guests = $derived($moduleTunnels.data ?? []);
 	const clock = ticking(() => (list.some((t) => isLive(t) && t.upSince) ? Infinity : 0));
 	let busy = $state<Record<string, boolean>>({});
 	const logs = checkLogs();
@@ -45,7 +46,7 @@
 	{:else}
 		<CardEmpty text={m.tunnels_loading()} />
 	{/if}
-{:else if list.length === 0}
+{:else if list.length === 0 && guests.length === 0}
 	<CardEmpty text={m.overview_tunnels_empty()} />
 {:else}
 	<OverviewList>
@@ -69,23 +70,21 @@
 				side={check || volume ? side : undefined}
 			>
 				{#snippet status()}
-					<Badge state={BADGE[st.tone] ?? 'off'}>{st.text()}</Badge>
+					<Badge state={badgeState(st.tone)}>{st.text()}</Badge>
 					{#if state}<span class="live">{glueUnits(state)}</span>{/if}
 					{#if note}<span class="note">{note}</span>{/if}
 					{#if broken}<a class="kv-link" href="/tunnels/{t.id}?tab=obfuscation">{m.m_phobos_link_broken()}</a>{/if}
 				{/snippet}
 			</OverviewRow>
 			{#snippet side()}
-				{#if check}<TunnelPing {check} entries={logs.data ? (logs.data[t.id] ?? []) : undefined} />{/if}
-				{#if volume}
-					<div class="rates">
-						{#if rate}<div class="now">{glueUnits(rate)}</div>{/if}
-						{glueUnits(m.tunnel_traffic_total({ volume }))}
-					</div>
-				{/if}
+				<RowSide {check} entries={logs.data ? (logs.data[t.id] ?? []) : undefined} {rate} {volume} />
 			{/snippet}
 		{/each}
+		<ModuleRows list={guests} logs={logs.data} />
 	</OverviewList>
+{/if}
+{#if $moduleTunnels.error}
+	<LoadError title={m.tunnels_module_load_failed()} error={$moduleTunnels.error} onretry={() => moduleTunnels.refetch()} />
 {/if}
 <CardActions add="/tunnels/new" addText={m.overview_tunnels_add()} href="/tunnels" text={m.overview_tunnels_all()} />
 
@@ -98,15 +97,5 @@
 	.note {
 		color: var(--color-text-muted);
 		font-size: 0.75rem;
-	}
-	.rates {
-		color: var(--color-text-muted);
-		font-size: 0.75rem;
-		font-variant-numeric: tabular-nums;
-		text-align: right;
-	}
-	.now {
-		color: var(--color-text-primary);
-		font-size: 0.8125rem;
 	}
 </style>

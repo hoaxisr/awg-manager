@@ -1,19 +1,24 @@
-<!-- Вкладка «Проверка» карточки туннеля: настройки проверки связи. -->
-<script lang="ts">
+<!-- Настройки проверки связи: вкладка карточки туннеля ядра и карточка туннеля компонента. -->
+<script lang="ts" generics="F extends CheckFormFields">
 	import { Dropdown, Input, Toggle } from '$lib/components/ui';
 	import type { CheckMethod } from '$lib/api/tunnels';
-	import { numberOf, type TunnelForm, type TunnelFormErrors } from './model';
+	import { numberOf, type CheckFormFields } from './checkFields';
 	import { m } from '$lib/i18n';
 
 	interface Props {
-		form: TunnelForm;
-		errors: TunnelFormErrors;
+		form: F;
+		errors: Partial<Record<string, string[]>>;
 		/** Адрес, по которому проверка идёт на деле; `''` — он от другого способа (у ping это не ссылка). */
 		target: string;
 	}
 
 	let { form = $bindable(), errors, target }: Props = $props();
 
+	// Нет `checkHold` — туннель компонента: подключением управляет он, ядро его не лечит.
+	const guest = $derived(form.checkHold === undefined);
+	const enabledHelp = $derived(
+		guest ? m.tunnels_module_check_help() : form.checkMethod === 'icmp' ? m.tunnel_card_check_enabled_help_ping() : m.tunnel_card_check_enabled_help(),
+	);
 	const methods = $derived([
 		{ value: 'http' as CheckMethod, label: m.tunnel_card_check_http() },
 		{ value: 'warp' as CheckMethod, label: m.tunnel_card_check_warp() },
@@ -31,7 +36,7 @@
 	<section class="kv-section">
 		<h2 class="kv-title">{m.tunnel_card_check_section()}</h2>
 		<div class="kv-fields">
-			<Toggle checked={form.checkEnabled} onchange={(on) => (form.checkEnabled = on)} label={m.tunnel_card_check_enabled()} help={form.checkMethod === 'icmp' ? m.tunnel_card_check_enabled_help_ping() : m.tunnel_card_check_enabled_help()} spinner="none" />
+			<Toggle checked={form.checkEnabled} onchange={(on) => (form.checkEnabled = on)} label={m.tunnel_card_check_enabled()} help={enabledHelp} spinner="none" />
 			<Dropdown
 				label={m.tunnel_card_check_method()}
 				value={form.checkMethod}
@@ -50,8 +55,10 @@
 				<Input id="check-colos" label={m.tunnel_card_check_colos()} hint={m.tunnel_card_check_colos_hint()} error={err('excludeColos')} fullWidth bind:value={form.excludeColos} />
 			{/if}
 			<Input id="check-interval" type="number" label={m.tunnel_card_check_interval()} error={err('checkInterval')} fullWidth value={String(form.checkInterval ?? '')} oninput={(v) => (form.checkInterval = numberOf(v))} />
-			<Input id="check-threshold" type="number" label={m.tunnel_card_check_threshold()} help={m.tunnel_card_check_threshold_help()} error={err('checkThreshold')} fullWidth value={String(form.checkThreshold ?? '')} oninput={(v) => (form.checkThreshold = numberOf(v))} />
-			<Toggle checked={form.checkHold} onchange={(on) => (form.checkHold = on)} label={m.tunnel_card_check_hold()} hint={m.tunnel_card_check_hold_hint()} disabled={!form.checkEnabled} spinner="none" />
+			<Input id="check-threshold" type="number" label={m.tunnel_card_check_threshold()} help={guest ? m.tunnels_module_check_threshold_help() : m.tunnel_card_check_threshold_help()} error={err('checkThreshold')} fullWidth value={String(form.checkThreshold ?? '')} oninput={(v) => (form.checkThreshold = numberOf(v))} />
+			{#if !guest}
+				<Toggle checked={form.checkHold ?? false} onchange={(on) => (form.checkHold = on)} label={m.tunnel_card_check_hold()} hint={m.tunnel_card_check_hold_hint()} disabled={!form.checkEnabled} spinner="none" />
+			{/if}
 		</div>
 	</section>
 </div>

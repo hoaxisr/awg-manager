@@ -11,7 +11,7 @@ export function uptimeText(t: Tunnel, now: number): string {
 }
 
 /** Скорость за последний интервал; пусто — истории туннеля нет. */
-export function rateText(t: Tunnel, data: TrafficOut | null): string {
+export function rateText(t: Pick<Tunnel, 'id'>, data: TrafficOut | null): string {
 	if (!data?.tunnels[t.id]) return '';
 	const { rx, tx } = current(data, [t.id]);
 	return `↓ ${formatBitRate(rx)} ↑ ${formatBitRate(tx)}`;

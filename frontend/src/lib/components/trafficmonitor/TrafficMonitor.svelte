@@ -6,6 +6,8 @@
 	import NoTunnels from '$lib/components/tunnels/NoTunnels.svelte';
 	import { m } from '$lib/i18n';
 	import { tunnels } from '$lib/stores/tunnels';
+	import { moduleTunnels } from '$lib/stores/moduleTunnels';
+	import { moduleTunnelHref } from '$lib/components/tunnels/sections/moduleRows';
 	import { BAR, view, type Mode } from './series';
 	import PeriodSelect, { PERIODS } from './PeriodSelect.svelte';
 	import StackedBars from './StackedBars.svelte';
@@ -22,10 +24,19 @@
 		{ value: 'volume' as const, label: m.traffic_mode_volume() },
 	]);
 
-	const list = $derived($tunnels.data);
+	// Туннели компонентов — после туннелей ядра; не прочитались — монитор без них и говорит об этом.
+	const list = $derived(
+		$tunnels.data && [
+			...$tunnels.data.map((t) => ({ id: t.id, name: t.name, href: `/tunnels/${t.id}` })),
+			...($moduleTunnels.data ?? []).map((t) => ({ id: t.id, name: t.name, href: moduleTunnelHref(t.id) })),
+		],
+	);
 	const shown = $derived(list && history.data ? view(history.data.out, list, BAR[history.data.period]) : null);
 </script>
 
+{#if list && $moduleTunnels.error}
+	<LoadError title={m.tunnels_module_load_failed()} error={$moduleTunnels.error} onretry={() => moduleTunnels.refetch()} />
+{/if}
 {#if !list}
 	{#if $tunnels.status === 'error'}
 		<LoadError title={m.tunnels_load_error_title()} error={$tunnels.error} onretry={() => tunnels.refetch()} />

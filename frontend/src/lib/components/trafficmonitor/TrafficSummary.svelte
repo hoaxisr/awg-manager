@@ -38,7 +38,7 @@
 			<li>
 				<i style:background-color={t.color}></i>
 				<span class="name">
-					{#if t.rest}{lineName(t)}{:else}<a class="kv-link" href="/tunnels/{t.id}">{t.name}</a>{/if}
+					{#if t.rest}{lineName(t)}{:else}<a class="kv-link" href={t.href}>{t.name}</a>{/if}
 				</span>
 				{#if volume(t) > 0}
 					<span>{share(t)}</span>
