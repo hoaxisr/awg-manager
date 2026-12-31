@@ -13,6 +13,7 @@
 	import { api } from '$lib/api/client';
 	import { notifications } from '$lib/stores/notifications';
 	import { resolveGroupPreview } from '$lib/utils/subscriptionGroupPreview';
+	import { showOutboundReferencedError } from '$lib/utils/outboundReferenced';
 	import { Button, Modal } from '$lib/components/ui';
 
 	interface Props {
@@ -111,6 +112,7 @@
 			onsaved();
 			onclose();
 		} catch (e) {
+			if (showOutboundReferencedError(e, group?.label ?? '', m.subscriptions_group_entity())) return;
 			error = e instanceof Error ? e.message : m.subscriptions_group_modal_save_failed();
 		} finally {
 			saving = false;

@@ -16,8 +16,8 @@
 
   - «Прокси устройств» (EDITABLE) = инстансы device-proxy. ПЕРЕИСПОЛЬЗУЕМ фичу
     device-proxy целиком (карточки с редактированием/удалением/toggle):
-      • api.listDeviceProxyInstances / getDeviceProxyListenChoices /
-        getDeviceProxyInstanceRuntime / saveDeviceProxyInstance;
+      • стор deviceProxyStates (инстансы + runtime, обновляется событиями),
+        api.getDeviceProxyListenChoices / saveDeviceProxyInstance;
       • InboundSettingsDrawer (sb-router) — модал правки;
       • newDeviceProxyInstance / deleteDeviceProxyInstanceWithNotice (utils).
     Конфиг-инстансы видны всегда; статус-точка деградирует по runtime.alive.
@@ -45,9 +45,11 @@
 	import { api } from '$lib/api/client';
 	import { notifications } from '$lib/stores/notifications';
 	import InboundSettingsDrawer from '$lib/components/sb-router/InboundSettingsDrawer.svelte';
+	import { deviceProxyStates } from '$lib/stores/deviceProxyStates';
+	import { outboundDegradedText, outboundLostText } from '$lib/utils/deviceProxyOutboundLabel';
 	import { newDeviceProxyInstance } from '$lib/utils/deviceProxyInstance';
 	import { deleteDeviceProxyInstanceWithNotice } from '$lib/utils/deviceProxyDeleteNotice';
-	import type { DeviceProxyInstance, DeviceProxyRuntime, SingboxInboundEntry } from '$lib/types';
+	import type { DeviceProxyInstance, SingboxInboundEntry } from '$lib/types';
 	import type { FakeIPEngineState } from '../engineState';
 	import TunInboundCard from './TunInboundCard.svelte';
 	import DeviceProxyInboundCard from './DeviceProxyInboundCard.svelte';
@@ -76,35 +78,12 @@
 	// DNS клиентам — из status (адрес для ручной настройки в fakeip-режиме).
 	const tunDns = $derived($status?.fakeipDns ?? '');
 
-	let instances = $state<DeviceProxyInstance[]>([]);
-	let runtimes = $state<Record<string, DeviceProxyRuntime>>({});
+	const states = $derived($deviceProxyStates.data ?? []);
+	const loadError = $derived($deviceProxyStates.error);
 	let listenChoices = $state<ListenChoices | null>(null);
-	let loadError = $state<string | null>(null);
-	let loaded = $state(false);
 
-	async function loadDeviceProxy(): Promise<void> {
-		try {
-			const [ins, choices] = await Promise.all([
-				api.listDeviceProxyInstances(),
-				api.getDeviceProxyListenChoices().catch(() => null),
-			]);
-			instances = ins;
-			listenChoices = choices;
-			const entries = await Promise.all(
-				ins.map(async (in_) => {
-					const rt = await api
-						.getDeviceProxyInstanceRuntime(in_.id)
-						.catch((): DeviceProxyRuntime => ({ alive: false, activeTag: '', defaultTag: '' }));
-					return [in_.id, rt] as const;
-				}),
-			);
-			runtimes = Object.fromEntries(entries);
-			loadError = null;
-		} catch (e) {
-			loadError = e instanceof Error ? e.message : String(e);
-		} finally {
-			loaded = true;
-		}
+	async function loadListenChoices(): Promise<void> {
+		listenChoices = await api.getDeviceProxyListenChoices().catch(() => null);
 	}
 
 	// ── Зеркало всех inbound'ов merged-конфига ──────────────────
@@ -136,12 +115,8 @@
 	);
 
 	onMount(async () => {
-		await Promise.all([loadDeviceProxy(), loadAllInbounds()]);
+		await Promise.all([loadListenChoices(), loadAllInbounds()]);
 	});
-
-	function runtimeFor(id: string): DeviceProxyRuntime {
-		return runtimes[id] ?? { alive: false, activeTag: '', defaultTag: '' };
-	}
 
 	// Подпись listen-хоста: listenAll → lanIP/0.0.0.0, иначе IP моста.
 	function listenLabel(in_: DeviceProxyInstance): string {
@@ -181,7 +156,7 @@
 
 	function onDrawerSaved(): void {
 		drawerOpen = false;
-		void loadDeviceProxy();
+		void deviceProxyStates.refetch();
 		void loadAllInbounds();
 	}
 
@@ -193,7 +168,7 @@
 		togglingId = in_.id;
 		try {
 			await api.saveDeviceProxyInstance({ ...in_, enabled: next });
-			await loadDeviceProxy();
+			await deviceProxyStates.refetch();
 			await loadAllInbounds();
 		} catch (e) {
 			const message = e instanceof Error ? e.message : String(e);
@@ -213,7 +188,7 @@
 				successMessage: m.sb_router_expert_inbound_deleted(),
 				pendingApplyMessage: m.sb_router_expert_inbound_deleted_pending(),
 			});
-			await loadDeviceProxy();
+			await deviceProxyStates.refetch();
 			await loadAllInbounds();
 		} catch (e) {
 			notifications.error(
@@ -228,10 +203,10 @@
 	// endpoint недоступен.
 	const inboundsTotal = $derived(
 		allInbounds === null
-			? 1 + instances.length
+			? 1 + states.length
 			: inboundsPanelTotal(
 					allInbounds,
-					instances.map((in_) => in_.id),
+					states.map(({ instance }) => instance.id),
 				),
 	);
 </script>
@@ -266,15 +241,17 @@
 	{/if}
 
 	<div class="grp-h">{m.fakeip_inbounds_group_device_proxy()}</div>
-	{#if instances.length > 0}
+	{#if states.length > 0}
 		<div class="icards">
-			{#each instances as in_ (in_.id)}
+			{#each states as { instance: in_, runtime } (in_.id)}
 				<DeviceProxyInboundCard
 					name={in_.name || in_.id}
 					listen={listenLabel(in_)}
 					authEnabled={in_.auth?.enabled ?? false}
 					enabled={in_.enabled}
-					alive={runtimeFor(in_.id).alive}
+					alive={runtime.alive}
+					warning={outboundLostText(in_) ??
+						(in_.enabled ? outboundDegradedText({ selectedOutbound: in_.selectedOutbound, runtime }) : null)}
 					{live}
 					toggling={togglingId === in_.id}
 					onEdit={() => openEdit(in_)}
@@ -287,7 +264,7 @@
 
 	{#if loadError}
 		<p class="load-error">{m.fakeip_inbounds_load_failed({ message: loadError })}</p>
-	{:else if loaded && instances.length === 0}
+	{:else if $deviceProxyStates.data && states.length === 0}
 		<p class="empty-note">
 			{m.fakeip_inbounds_empty()}
 		</p>

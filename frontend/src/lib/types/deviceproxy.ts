@@ -26,6 +26,8 @@ export interface DeviceProxyConfig {
 export interface DeviceProxyInstance extends DeviceProxyConfig {
 	id: string;
 	name: string;
+	/** Только чтение: имя пропавшего выхода, из-за которого прокси выключен. */
+	missingOutbound?: string;
 }
 
 export type DeviceProxyOutboundKind = 'direct' | 'singbox' | 'subscription' | 'group' | 'awg' | 'router';

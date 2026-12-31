@@ -2,10 +2,12 @@ import { describe, expect, it } from 'vitest';
 import {
 	outboundDegradedText,
 	outboundDisplayLabel,
+	outboundLostText,
 	outboundName,
 	outboundNowTag,
 } from './deviceProxyOutboundLabel';
-import { GENERAL_RULES_OUTBOUND, type DeviceProxyRuntime } from '$lib/types';
+import { GENERAL_RULES_OUTBOUND } from '$lib/types';
+import type { DeviceProxyRuntime } from '$lib/types';
 
 function rt(partial: Partial<DeviceProxyRuntime> = {}): DeviceProxyRuntime {
 	return { alive: false, activeTag: '', defaultTag: '', ...partial };
@@ -73,9 +75,26 @@ describe('outboundDegradedText', () => {
 		expect(outboundDegradedText(input)).toBe('выход недоступен — через direct');
 	});
 
+	it('«по общим правилам» при выключенной маршрутизации — своя пометка', () => {
+		const input = {
+			selectedOutbound: GENERAL_RULES_OUTBOUND,
+			runtime: rt({ degradedOutbound: GENERAL_RULES_OUTBOUND, fallbackTag: 'direct' }),
+		};
+		expect(outboundDegradedText(input)).toBe('маршрутизация sing-box выключена — идёт напрямую');
+	});
+
 	it('нет деградации — null', () => {
 		expect(outboundDegradedText({ selectedOutbound: 'vpn', runtime: rt() })).toBeNull();
 		expect(outboundDegradedText({ selectedOutbound: 'vpn' })).toBeNull();
+	});
+});
+
+describe('outboundLostText', () => {
+	it('называет пропавший выход; без причины — null', () => {
+		expect(outboundLostText({ missingOutbound: 'Европа' })).toBe(
+			'выход «Европа» пропал — прокси выключен, выберите другой',
+		);
+		expect(outboundLostText({})).toBeNull();
 	});
 });
 

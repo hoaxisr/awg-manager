@@ -1,15 +1,15 @@
 import { browser } from '$app/environment';
-import {
-	GENERAL_RULES_OUTBOUND,
-	type AccessPolicy,
-	type DeviceProxyConfig,
-	type DeviceProxyRuntime,
-	type DnsCheckStartResponse,
-	type PolicyDevice,
-	type Settings,
-	type SingboxStatus,
-	type Subscription,
-	type SystemInfo,
+import { GENERAL_RULES_OUTBOUND } from '$lib/types';
+import type {
+	AccessPolicy,
+	DeviceProxyConfig,
+	DeviceProxyRuntime,
+	DnsCheckStartResponse,
+	PolicyDevice,
+	Settings,
+	SingboxStatus,
+	Subscription,
+	SystemInfo,
 } from '$lib/types';
 import type { UsageLevel } from '$lib/types/usageLevel';
 import { usageLevelLabel } from '$lib/types/usageLevel';

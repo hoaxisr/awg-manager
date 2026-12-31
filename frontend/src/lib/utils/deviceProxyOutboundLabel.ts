@@ -7,7 +7,8 @@
 // первичен, activeTag — отдельная пометка «активный: X»).
 
 import { m } from '$lib/i18n';
-import { GENERAL_RULES_OUTBOUND, type DeviceProxyOutbound, type DeviceProxyRuntime } from '$lib/types';
+import { GENERAL_RULES_OUTBOUND } from '$lib/types';
+import type { DeviceProxyInstance, DeviceProxyOutbound, DeviceProxyRuntime } from '$lib/types';
 
 export interface OutboundLabelInput {
 	/** Настроенный outbound инстанса (instance.selectedOutbound). */
@@ -50,8 +51,16 @@ export function outboundDegradedText(
 ): string | null {
 	const rt = input.runtime;
 	if (!rt?.degradedOutbound) return null;
+	if (rt.degradedOutbound === GENERAL_RULES_OUTBOUND) return m.device_proxy_rules_off();
 	const via = outboundDisplayLabel(rt.fallbackTag || 'direct', outbounds);
 	return m.device_proxy_outbound_unavailable_via({ via });
+}
+
+/** Почему прокси выключен: его выход пропал. null — причина не в этом. */
+export function outboundLostText(instance: Pick<DeviceProxyInstance, 'missingOutbound'>): string | null {
+	return instance.missingOutbound
+		? m.device_proxy_outbound_lost({ name: instance.missingOutbound })
+		: null;
 }
 
 /**

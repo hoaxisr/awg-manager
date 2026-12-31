@@ -129,10 +129,15 @@ export class SubscriptionsClient extends SbRouterClient {
 			);
 			return data.deleted ? null : (data.subscription ?? null);
 		} catch (e) {
-			const body = (e as { body?: { error?: unknown } }).body;
-			if (body?.error === 'tunnel_referenced') this.throwTunnelReferencedFrom409(body, id);
-			throw e;
+			this.rethrowReferenced(e, id);
 		}
+	}
+
+	/** Отказ «на выход ещё ссылаются» — в вид, который понимает общее окно ссылок. */
+	private rethrowReferenced(e: unknown, id: string): never {
+		const body = (e as { body?: { error?: unknown } }).body;
+		if (body?.error === 'tunnel_referenced') this.throwTunnelReferencedFrom409(body, id);
+		throw e;
 	}
 
 	async excludeSubscriptionMembers(id: string, memberTags: string[]): Promise<Subscription> {
@@ -200,14 +205,14 @@ export class SubscriptionsClient extends SbRouterClient {
 				method: 'PUT',
 				body: JSON.stringify(patch),
 			},
-		);
+		).catch((e) => this.rethrowReferenced(e, id));
 	}
 
 	async deleteSubscriptionGroup(id: string): Promise<void> {
 		await this.request(`/singbox/subscriptions/groups/delete`, {
 			method: 'POST',
 			body: JSON.stringify({ id }),
-		});
+		}).catch((e) => this.rethrowReferenced(e, id));
 	}
 
 	// Happ RSA keys configuration

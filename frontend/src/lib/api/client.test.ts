@@ -213,6 +213,22 @@ describe('deleteTunnel: два смысла 409', () => {
 		);
 	});
 
+	it.each([
+		['удаление', () => api.deleteSubscriptionGroup('g1')],
+		['выключение', () => api.updateSubscriptionGroup('g1', { enabled: false })],
+	])('%s сводной группы со ссылками даёт details для модалки', async (_name, call) => {
+		globalThis.fetch = reply({
+			error: 'tunnel_referenced',
+			details: { tunnelId: 'g1', deviceProxy: true, routerRules: [], routerOther: [] },
+		});
+
+		const err = await (call() as Promise<unknown>).catch((e: unknown) => e);
+		expect((err as Error).message).toBe('tunnel_referenced');
+		expect((err as Error & { details?: { deviceProxy?: boolean } }).details?.deviceProxy).toBe(
+			true,
+		);
+	});
+
 	it('снятие последнего члена подписки со ссылками даёт details для модалки', async () => {
 		globalThis.fetch = reply({
 			error: 'tunnel_referenced',
