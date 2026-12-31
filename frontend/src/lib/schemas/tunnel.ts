@@ -46,6 +46,9 @@ export const checkTarget = () =>
         { error: () => m.validation_check_target() },
     );
 
+/** Цель ping — IPv4 или имя узла: без схемы, порта и пути. Остальное в имени проверит ядро. */
+const isHost = (v: string) => !/[\s:/?#]/.test(v);
+
 export const listOf = (v: string) => v.split(',').map((s) => s.trim()).filter(Boolean);
 
 function isPrefix(v: string): boolean {
@@ -128,7 +131,9 @@ export const editTunnelSchema = z.object({
     keepaliveTimeout: u16RangeField(),
     maxHandshakeAttempts: u16RangeField(),
     // Проверка связи.
-    checkTarget: checkTarget(),
+    // Правило адреса зависит от способа — проверки ниже.
+    checkMethod: z.string().default('http'),
+    checkTarget: z.string().trim().default(''),
     checkInterval: intField(10, 3600),
     checkThreshold: intField(1, 10),
     excludeColos: z.string().default('').refine(
@@ -142,4 +147,10 @@ export const editTunnelSchema = z.object({
         [data.s1, data.s2, data.s3, data.s4].every(v => v >= HEADER_PROTECTION_MIN_PADDING), {
         error: () => m.validation_header_protection_padding({ min: HEADER_PROTECTION_MIN_PADDING }),
         path: ['headerProtectionKey'],
+    })
+    .refine((data) => data.checkMethod === 'icmp' || checkTarget().safeParse(data.checkTarget).success, {
+        error: () => m.validation_check_target(), path: ['checkTarget'],
+    })
+    .refine((data) => data.checkMethod !== 'icmp' || isHost(String(data.checkTarget ?? '').trim()), {
+        error: () => m.validation_check_host(), path: ['checkTarget'],
     });

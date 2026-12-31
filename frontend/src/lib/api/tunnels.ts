@@ -6,7 +6,7 @@ export type Backend = 'kernel' | 'nativewg';
 /** `external` — выключен, но интерфейс поднят не ядром. */
 export type TunnelState = 'stopped' | 'starting' | 'running' | 'external' | 'error';
 export type WanRef = 'auto' | { iface: string } | { tunnel: string };
-export type CheckMethod = 'http' | 'warp';
+export type CheckMethod = 'http' | 'warp' | 'icmp';
 /** `paused` — туннель не поднят или у роутера нет интернета; `waiting` — удачи после старта или смены сервера ещё не было. */
 export type CheckState = 'off' | 'paused' | 'waiting' | 'ok' | 'failing' | 'down';
 /** `skipped_place` и `not_warp` — связь есть, но не та. */
@@ -15,12 +15,14 @@ export type CheckCause = 'no_link' | 'skipped_place' | 'not_warp';
 export interface CheckSettings {
 	enabled: boolean;
 	method: CheckMethod;
-	/** Пусто — общий адрес. */
+	/** `http` — URL, `icmp` — IPv4 или имя узла; пусто — общий адрес. */
 	target: string;
 	intervalSec: number;
 	/** Неудач подряд до `down`. */
 	failThreshold: number;
 	excludeColos: string[];
+	/** Убирать из политик доступа, пока нет связи. Выключенное ядро не пишет. */
+	hold?: boolean;
 }
 
 export interface CheckProbe {
@@ -42,6 +44,8 @@ export interface TunnelCheck {
 	/** Адрес, по которому проверка идёт на деле. */
 	target: string;
 	last?: CheckProbe;
+	/** Описания политик доступа, из которых туннель убран до восстановления связи; нет таких — ключа нет. */
+	holds?: string[];
 }
 
 /** Запись журнала проверок: проба или пауза. */
@@ -136,6 +140,8 @@ export interface Tunnel {
 	check: TunnelCheck;
 	/** Модуль-создатель. */
 	createdBy?: string;
+	/** Пир ходит на локальное реле компонента; `peer.endpoint` — сервер за ним. `.conf` такого ядро не отдаёт. */
+	relayPort?: number;
 }
 
 interface Common {

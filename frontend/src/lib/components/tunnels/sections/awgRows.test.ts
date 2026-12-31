@@ -26,3 +26,10 @@ describe('пометка «Не для политик доступа»', () => {
 		expect(marked(tunnel('kernel', true))).toBe(false);
 	});
 });
+
+it('в строке списка — и «не применено», и удержание', () => {
+	const t = { ...tunnel('kernel', true), stale: true, check: { state: 'ok', holds: ['Гости'] } } as Tunnel;
+	const [row] = awgRows([t], {} as never, { busy: {}, endpointVisible: {}, moduleTitle: (n: string) => n });
+	expect(row.state.sub).toContain('Изменения не применены');
+	expect(row.state.sub).toContain('Исключён из политики «Гости»');
+});

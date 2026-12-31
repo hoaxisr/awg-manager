@@ -55,6 +55,7 @@ export function formOf(t: Tunnel) {
 		checkInterval: c.intervalSec,
 		checkThreshold: c.failThreshold,
 		excludeColos: c.excludeColos.join(', '),
+		checkHold: c.hold ?? false,
 	};
 }
 
@@ -145,6 +146,7 @@ export function editBody(form: TunnelForm, base: TunnelForm, t: Tunnel): TunnelE
 	if (changed('checkInterval')) check.intervalSec = Number(form.checkInterval);
 	if (changed('checkThreshold')) check.failThreshold = Number(form.checkThreshold);
 	if (changed('excludeColos')) check.excludeColos = listOf(form.excludeColos.toUpperCase());
+	if (changed('checkHold')) check.hold = form.checkHold;
 	if (Object.keys(check).length) body.check = check;
 	return body;
 }
@@ -192,6 +194,8 @@ function selfAndChildren(list: Tunnel[], id: string): Set<string> {
 
 /** Туннели, через которые можно вести `t`. У `nativewg` — только `nativewg`: другого ядро не примет. */
 export function parentsFor(list: Tunnel[], t: Tunnel): Tunnel[] {
+	// Через туннель реле не ходит: ядро такую правку отвергает всегда.
+	if (t.relayPort !== undefined) return [];
 	const excluded = selfAndChildren(list, t.id);
 	return list.filter((p) => !excluded.has(p.id) && (t.backend !== 'nativewg' || p.backend === 'nativewg'));
 }

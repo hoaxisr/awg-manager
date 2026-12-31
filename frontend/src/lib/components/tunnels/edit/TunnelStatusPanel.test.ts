@@ -1,6 +1,6 @@
 // Верх карточки: связь словами и действия — только те, что ядро примет.
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen, waitFor } from '@testing-library/svelte';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte';
 import type { Tunnel } from '$lib/api/tunnels';
 
 const h = vi.hoisted(() => ({ remove: vi.fn(), restart: vi.fn(), error: vi.fn(), success: vi.fn() }));
@@ -52,6 +52,16 @@ describe('TunnelStatusPanel', () => {
 		expect(value('На связи')).toBeNull();
 		expect(value('Задержка')).toBeNull();
 		expect(actions()).toEqual(['Найти неисправность', 'Скачать .conf с ключами', 'Удалить']);
+	});
+
+	it('удержание — строкой под состоянием, вместе с «не применено»; нет удержания — нет строки', () => {
+		const line = () => screen.queryByText(/^Исключён из/)?.textContent ?? null;
+		show();
+		expect(line()).toBeNull();
+		cleanup();
+		show({ stale: true, check: { ...tunnel().check, holds: ['Гости', 'Дети'] } });
+		expect(line()).toBe('Исключён из политик «Гости», «Дети» до восстановления связи');
+		expect(screen.getByText('Изменения не применены')).toBeTruthy();
 	});
 
 	it('удаление: после отказа карточка остаётся, после успеха — уходим', async () => {
