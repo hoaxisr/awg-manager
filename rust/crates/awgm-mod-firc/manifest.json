@@ -23,5 +23,6 @@
   ],
   "ui": {"routes": ["/engine/firc"]},
   "diagnostics": true,
+  "traffic": true,
   "schema": 1
 }

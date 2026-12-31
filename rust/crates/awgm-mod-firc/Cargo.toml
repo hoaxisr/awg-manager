@@ -13,7 +13,7 @@ libc = "0.2"
 awgm-proto = { path = "../awgm-proto", features = ["start", "client"] }
 awgm-store = { path = "../awgm-store" }
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
-tokio = { version = "1", default-features = false, features = ["rt", "net", "sync", "io-util", "macros"] }
+tokio = { version = "1", default-features = false, features = ["rt", "net", "sync", "time", "io-util", "macros"] }
 serde = { version = "1", default-features = false, features = ["std", "derive"] }
 serde_json = { version = "1", default-features = false, features = ["std"] }
 hyper = { version = "1", default-features = false, features = ["client", "http1"] }
