@@ -61,7 +61,7 @@ impl Daemon {
 }
 
 fn config() -> Value {
-    json!({"tunnels": [{"id": "nl", "device": "tunvless0", "description": "", "uplink": {"kind": "auto", "ref": ""}}]})
+    json!({"tunnels": [{"id": "nl", "device": "tunvless0", "description": "", "uplink": {"kind": "auto", "ref": ""}, "sources": []}]})
 }
 
 // Мутации: ответ странице не учтён; учтён дважды; отказ `fircd` стирает счёт или даёт прежние числа вместо отказа.
@@ -140,7 +140,7 @@ async fn state_is_asked_one_at_a_time() {
     assert_eq!(paths(), ["/api/v1/groups", "/api/v1/tunnels/state"]);
 }
 
-// Мутации: имя — как есть; пустое — не устройство; `tunnel` и `iface` перепутаны; ссылка на строку, которой нет, осталась;
+// Мутации: имя — как есть; пустое — сразу устройство; узел с учётными данными или обычным портом; `tunnel` и `iface` перепутаны; ссылка на строку, которой нет, осталась;
 // поле с источниками в типе.
 #[tokio::test]
 async fn core_gets_names_and_uplinks() {
@@ -148,16 +148,23 @@ async fn core_gets_names_and_uplinks() {
         json!({"id": id, "device": format!("tun-{id}"), "description": description, "enable": true, "uplink": uplink, "sources": [{"id": "s", "kind": "link", "link": "vless://SECRET"}]})
     };
     let auto = json!({"kind": "auto", "ref": ""});
+    let sub = |id: &str, url: &str| {
+        let mut t = one(id, "", json!({"kind": "auto", "ref": ""}));
+        t["sources"].as_array_mut().unwrap().push(json!({"id": "s2", "kind": "subscription", "name": "", "url": url}));
+        t
+    };
     let list = json!({"tunnels": [
         one("nl", "Нидерланды", auto.clone()),
         one("TV_1", "Кино \u{1F468}\u{200D}\u{1F469}", json!({"kind": "iface", "ref": "nwg0"})),
         one("b", "", json!({"kind": "tunnel", "ref": "TV_1"})),
         one("c", " ", json!({"kind": "tunnel", "ref": "gone"})),
+        sub("d", "https://u:SECRET@sub.example:8443/SECRET?k=SECRET"),
+        sub("e", "https://sub.example:443/SECRET#SECRET"),
         // Удалён между двумя вопросами: в состоянии его уже нет.
         one("gone", "Ушёл", auto),
     ]});
     let x = fx("names", move |r| {
-        let state = rates(&[("nl", 0, 0), ("TV_1", 0, 0), ("b", 0, 0), ("c", 0, 0), ("new", 0, 0)]);
+        let state = rates(&[("nl", 0, 0), ("TV_1", 0, 0), ("b", 0, 0), ("c", 0, 0), ("d", 0, 0), ("e", 0, 0), ("new", 0, 0)]);
         Response::new(Body::from(if r.uri().path().ends_with("/state") { state } else { list.to_string().into_bytes() }))
     })
     .await;
@@ -167,6 +174,8 @@ async fn core_gets_names_and_uplinks() {
         {"id": "TV_1", "name": "Кино \u{1F468}\u{1F469}", "rx": 0, "tx": 0, "uplink": {"device": "nwg0"}},
         {"id": "b", "name": "tun-b", "rx": 0, "tx": 0, "uplink": {"line": "TV_1"}},
         {"id": "c", "name": "tun-c", "rx": 0, "tx": 0},
+        {"id": "d", "name": "sub.example:8443", "rx": 0, "tx": 0},
+        {"id": "e", "name": "sub.example", "rx": 0, "tx": 0},
     ]}));
     let manifest = Manifest::parse(&stamp(include_bytes!("../../../manifest.json"), awgm_proto::VERSION).unwrap()).unwrap();
     ProxyTraffic::parse(got.to_string().as_bytes(), &manifest).unwrap();

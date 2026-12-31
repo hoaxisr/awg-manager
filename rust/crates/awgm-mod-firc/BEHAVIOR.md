@@ -845,7 +845,8 @@ Go-источник: `internal/fircpkg`, `internal/api/fircpkg_handler.go`,
 - **B44 — Трафик прокси виден рядом с туннелями.** Источник: R142; манифест
   `traffic`, `MODULES.md` §6. Результат: на `GET /traffic` своего сокета (зовёт
   только ядро, раз в 10 с со зрителем панели и раз в минуту без него) модуль
-  отдаёт каждый прокси FIRC: `id`, `name` — `description`, пустое — `device`,
+  отдаёт каждый прокси FIRC: `id`, `name` — как на странице прокси: `description`,
+  пустое — узел адреса подписки без учётных данных, нет его — `device`,
   накопленные `rx` и `tx`, `uplink` — устройство при `kind: iface`, другой прокси
   при `kind: tunnel`, иначе поля нет. `href` — `/engine/firc/proxy`.
   Байтов `fircd` не называет: `rxBps` и `txBps` в `GET /api/v1/tunnels/state` —

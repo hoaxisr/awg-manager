@@ -9,6 +9,7 @@ use std::collections::BTreeMap;
 
 use awgm_proto::proxy_traffic::{LineId, ProxyLine, ProxyTraffic, Uplink, line_name};
 use axum::body::{Body, Bytes};
+use axum::http::Uri;
 use axum::http::response::Parts;
 use axum::response::Response;
 use http_body_util::BodyExt;
@@ -112,6 +113,14 @@ struct Tunnel {
     device: String,
     description: String,
     uplink: Way,
+    sources: Vec<Source>,
+}
+
+/// У ссылки `url` нет: только у подписки. Дальше `host_of` он не идёт.
+#[derive(Deserialize)]
+struct Source {
+    #[serde(default)]
+    url: String,
 }
 
 #[derive(Deserialize)]
@@ -120,10 +129,20 @@ struct Way {
     r#ref: String,
 }
 
+/// Узел подписки, как его пишет панель (`hostOf` в `tunnelCards.ts`): без пути, запроса и учётных данных.
+fn host_of(url: &str) -> Option<String> {
+    let u: Uri = url.parse().ok()?;
+    let default = if u.scheme_str() == Some("https") { 443 } else { 80 };
+    let host = u.host()?;
+    Some(u.port_u16().filter(|p| *p != default).map_or_else(|| host.to_owned(), |p| format!("{host}:{p}")))
+}
+
 impl Tunnel {
+    /// Имя — то же, что на странице прокси (`titleOf` в `tunnelCards.ts`).
     fn line(self, count: &Count) -> ProxyLine {
         let [rx, tx] = count.total;
-        let name = [&self.description, &self.device].into_iter().find_map(|s| line_name(s)).unwrap_or_else(|| self.id.to_string());
+        let host = self.sources.iter().find(|s| !s.url.is_empty()).and_then(|s| host_of(&s.url)).unwrap_or_default();
+        let name = [&self.description, &host, &self.device].into_iter().find_map(|s| line_name(s)).unwrap_or_else(|| self.id.to_string());
         let uplink = match self.uplink.kind.as_str() {
             "iface" => Some(Uplink::Device(self.uplink.r#ref)),
             "tunnel" => self.uplink.r#ref.parse().ok().map(Uplink::Line),
