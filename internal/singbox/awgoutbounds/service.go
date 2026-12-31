@@ -93,6 +93,23 @@ func (s *ServiceImpl) OutboundsBoundTo(iface string) ([]string, error) {
 	return out, nil
 }
 
+// OutboundDNS — выходы файла: тег → тег DNS-сервера, который резолвит его
+// домены через него же ("" — такого нет).
+func (s *ServiceImpl) OutboundDNS() (map[string]string, error) {
+	f, err := s.load()
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]string, len(f.Outbounds))
+	for _, o := range f.Outbounds {
+		out[o.Tag] = ""
+		if o.dnsOn() {
+			out[o.Tag] = DNSTag(o.Tag)
+		}
+	}
+	return out, nil
+}
+
 // Create добавляет outbound.
 func (s *ServiceImpl) Create(ctx context.Context, in Input) error {
 	s.mu.Lock()
@@ -156,7 +173,7 @@ func (s *ServiceImpl) Update(ctx context.Context, tag string, in Input) error {
 		guarded = append(guarded, tag)
 	}
 	if cur.dnsOn() && (in.Tag != tag || !on) {
-		guarded = append(guarded, dnsTag(tag))
+		guarded = append(guarded, DNSTag(tag))
 	}
 	if err := s.checkReferenced(guarded); err != nil {
 		return err
@@ -173,7 +190,7 @@ func (s *ServiceImpl) Update(ctx context.Context, tag string, in Input) error {
 func (s *ServiceImpl) Delete(ctx context.Context, tag string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if err := s.checkReferenced([]string{tag, dnsTag(tag)}); err != nil {
+	if err := s.checkReferenced([]string{tag, DNSTag(tag)}); err != nil {
 		return err
 	}
 	if err := s.mutate(func(f *fileShape) error { return f.remove(tag) }); err != nil {
@@ -244,8 +261,8 @@ func (s *ServiceImpl) checkTaken(tag string, withDNS bool) error {
 	if taken.Outbounds[tag] {
 		return fmt.Errorf("%w: %q", ErrTagConflict, tag)
 	}
-	if withDNS && taken.DNSServers[dnsTag(tag)] {
-		return fmt.Errorf("%w: dns server %q", ErrTagConflict, dnsTag(tag))
+	if withDNS && taken.DNSServers[DNSTag(tag)] {
+		return fmt.Errorf("%w: dns server %q", ErrTagConflict, DNSTag(tag))
 	}
 	return nil
 }

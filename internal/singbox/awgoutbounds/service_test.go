@@ -3,6 +3,7 @@ package awgoutbounds
 import (
 	"context"
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -464,5 +465,20 @@ func TestOutboundsBoundTo(t *testing.T) {
 	slot.data = []byte("{broken")
 	if _, err := s.OutboundsBoundTo("nwg0"); err == nil {
 		t.Fatal("битый файл — ждали ошибку (fail-closed)")
+	}
+}
+
+func TestOutboundDNS(t *testing.T) {
+	s, slot := newTestService(t)
+	ctx := context.Background()
+	_ = s.Create(ctx, Input{Tag: "nl", BindInterface: "nwg0", DNSViaInterface: boolp(true)})
+	_ = s.Create(ctx, Input{Tag: "native", BindInterface: "nwg5"})
+	got, err := s.OutboundDNS()
+	if want := (map[string]string{"nl": "dns-nl", "native": ""}); err != nil || !maps.Equal(got, want) {
+		t.Fatalf("got %v %v, want %v", got, err, want)
+	}
+	slot.data = []byte("{broken")
+	if _, err := s.OutboundDNS(); err == nil {
+		t.Fatal("битый файл — ждали ошибку")
 	}
 }

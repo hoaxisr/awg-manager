@@ -92,6 +92,7 @@ type SingboxTunnelDTO struct {
 	SNI             string                    `json:"sni,omitempty" example:"cdn.example.com"`
 	Fingerprint     string                    `json:"fingerprint,omitempty" example:"chrome"`
 	Username        string                    `json:"username,omitempty" example:"user"`
+	Detour          string                    `json:"detour,omitempty" example:"awg-nl"` // каскад: тег outbound'а, через который туннель ходит до своего сервера
 	KernelInterface string                    `json:"kernelInterface,omitempty" example:"t2s0"`
 	Connectivity    SingboxTunnelConnectivity `json:"connectivity"`
 	Running         bool                      `json:"running" example:"true"`
@@ -110,6 +111,7 @@ func tunnelInfoToDTO(t singbox.TunnelInfo) SingboxTunnelDTO {
 		SNI:             t.SNI,
 		Fingerprint:     t.Fingerprint,
 		Username:        t.Username,
+		Detour:          t.Detour,
 		KernelInterface: t.KernelInterface,
 		Running:         t.Running,
 	}
@@ -210,8 +212,10 @@ func (h *SingboxHandler) validateOutboundBind(ctx context.Context, raw json.RawM
 	}
 	var peek struct {
 		BindInterface string `json:"bind_interface"`
+		Detour        string `json:"detour"`
 	}
-	if err := json.Unmarshal(raw, &peek); err != nil || peek.BindInterface == "" {
+	// С каскадом привязка снимается (singbox.SetDetour) — проверять нечего.
+	if err := json.Unmarshal(raw, &peek); err != nil || peek.BindInterface == "" || peek.Detour != "" {
 		return nil
 	}
 	if err := h.bindValidator(ctx, peek.BindInterface); err != nil {
@@ -808,6 +812,10 @@ func (h *SingboxHandler) UpdateTunnel(w http.ResponseWriter, r *http.Request) {
 
 	h.log.Info("single-update", tag, "requested via API")
 	if err := h.op.UpdateTunnel(r.Context(), tag, body.Outbound); err != nil {
+		if code := detourErrorCode(err); code != "" {
+			response.ErrorWithStatus(w, http.StatusBadRequest, err.Error(), code)
+			return
+		}
 		response.InternalError(w, err.Error())
 		return
 	}

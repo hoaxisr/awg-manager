@@ -352,6 +352,7 @@ func (a *app) setupDeviceProxy() {
 		AppLog:    logging.NewScopedLogger(a.loggingService, logging.GroupRouting, logging.SubAWGOutbounds),
 		Bus:       a.eventBus,
 	})
+	a.singboxOp.SetAWGOutbounds(a.awgoutboundsSvc.OutboundDNS)
 	if a.subStore != nil {
 		if err := a.subSvc.HealMemberDial(context.Background()); err != nil {
 			a.bootLog.Warn("subscription-adapter", "heal-member-dial", err.Error())

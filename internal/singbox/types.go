@@ -23,6 +23,9 @@ type TunnelInfo struct {
 	Username        string `json:"username,omitempty"`
 	KernelInterface string `json:"kernelInterface,omitempty"`
 
+	// Detour — тег outbound'а, через который туннель ходит до своего сервера.
+	Detour string `json:"detour,omitempty"`
+
 	// Running reports whether this specific tunnel is actually operational:
 	// the sing-box process is alive AND the expected TUN interface exists
 	// in the kernel. Computed at ListTunnels time (not persisted in config).

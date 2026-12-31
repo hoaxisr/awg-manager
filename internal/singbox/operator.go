@@ -265,6 +265,9 @@ type Operator struct {
 	// so we can't pass it through OperatorDeps without a cycle.
 	orch *orchestrator.Orchestrator
 
+	// awgOutbounds — выходы AWG как цели каскада (cascade.go).
+	awgOutbounds func() (map[string]string, error)
+
 	// inst is the managed-binary installer. Wired post-construction via
 	// SetInstaller so existing tests that build an Operator without an
 	// installer still work for non-install-related code paths.

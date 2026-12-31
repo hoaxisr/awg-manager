@@ -59,8 +59,8 @@ type Input struct {
 	DNSViaInterface *bool  `json:"dns_via_interface,omitempty"`
 }
 
-// dnsTag — тег DNS-сервера «DNS через этот интерфейс» у outbound'а tag.
-func dnsTag(tag string) string { return "dns-" + tag }
+// DNSTag — тег DNS-сервера «DNS через этот интерфейс» у outbound'а tag.
+func DNSTag(tag string) string { return "dns-" + tag }
 
 func parseFile(raw []byte) (fileShape, error) {
 	var f fileShape
@@ -93,13 +93,13 @@ func (f *fileShape) outboundIndex(tag string) int {
 // сам outbound.
 func (f *fileShape) ownServerIndex(tag string) int {
 	return slices.IndexFunc(f.DNS.Servers, func(s dnsServer) bool {
-		return s.Tag == dnsTag(tag) && s.Detour == tag
+		return s.Tag == DNSTag(tag) && s.Detour == tag
 	})
 }
 
 // dnsOn — включён ли у outbound'а флажок «DNS через этот интерфейс».
 func (o outbound) dnsOn() bool {
-	return o.DomainResolver != nil && o.DomainResolver.Server == dnsTag(o.Tag)
+	return o.DomainResolver != nil && o.DomainResolver.Server == DNSTag(o.Tag)
 }
 
 // tagTaken — занят ли тег outbound'ом или DNS-сервером файла (кроме except).
@@ -148,8 +148,8 @@ func (f *fileShape) setDNS(i int, on bool, resolver string) {
 		}
 		return
 	}
-	o.DomainResolver = &domainResolver{Server: dnsTag(o.Tag)}
-	srv := dnsServer{Type: "udp", Tag: dnsTag(o.Tag), Server: resolverOr(resolver), Detour: o.Tag}
+	o.DomainResolver = &domainResolver{Server: DNSTag(o.Tag)}
+	srv := dnsServer{Type: "udp", Tag: DNSTag(o.Tag), Server: resolverOr(resolver), Detour: o.Tag}
 	if si >= 0 {
 		f.DNS.Servers[si] = srv
 		return
@@ -162,7 +162,7 @@ func (f *fileShape) add(in Input, resolver string) error {
 	if err := validateInput(in); err != nil {
 		return err
 	}
-	if f.tagTaken(in.Tag, "") || f.tagTaken(dnsTag(in.Tag), "") {
+	if f.tagTaken(in.Tag, "") || f.tagTaken(DNSTag(in.Tag), "") {
 		return fmt.Errorf("%w: %q", ErrTagConflict, in.Tag)
 	}
 	if err := f.checkIface(in.BindInterface, ""); err != nil {
@@ -191,7 +191,7 @@ func (f *fileShape) update(tag string, in Input, resolver string) error {
 		on = *in.DNSViaInterface
 	}
 	if in.Tag != tag {
-		if f.tagTaken(in.Tag, tag) || f.tagTaken(dnsTag(in.Tag), tag) {
+		if f.tagTaken(in.Tag, tag) || f.tagTaken(DNSTag(in.Tag), tag) {
 			return fmt.Errorf("%w: %q", ErrTagConflict, in.Tag)
 		}
 		f.setDNS(i, false, "")

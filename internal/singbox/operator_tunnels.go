@@ -527,6 +527,9 @@ func (o *Operator) UpdateTunnel(ctx context.Context, tag string, outbound json.R
 		}
 		return err
 	}
+	if outbound, err = o.withTunnelDetour(cfg, tag, outbound); err != nil {
+		return err
+	}
 	if err := cfg.UpdateTunnel(tag, outbound); err != nil {
 		if o.runtimeLogger != nil {
 			o.runtimeLogger.Warn("single-update", tag, "update outbound failed: "+err.Error())
