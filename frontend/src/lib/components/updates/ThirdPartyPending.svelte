@@ -52,7 +52,7 @@
 		>
 	{/if}
 	<Button variant="secondary" size="md" disabled={busy} onclick={oncancel}>
-		{m.components_third_cancel()}
+		{m.common_cancel_action()}
 	</Button>
 </div>
 

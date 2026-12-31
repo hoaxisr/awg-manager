@@ -78,6 +78,20 @@ export function formatDate(timestamp: string): string {
     });
 }
 
+/** «28 декабря, 16:10», с `year` — «28 декабря 2026, 16:10». Секунды Unix. */
+export function formatDayTime(sec: number, year = false): string {
+    return `${formatDay(sec, year)}, ${formatHourMinute(new Date(sec * 1000))}`;
+}
+
+/** «28 декабря». */
+export function formatDay(sec: number, year = false): string {
+    const format = new Intl.DateTimeFormat(formatLocale(), { day: 'numeric', month: 'long', year: year ? 'numeric' : undefined });
+    const parts = format.formatToParts(new Date(sec * 1000));
+    // Всё после года в русском — «г.», на макете его нет.
+    const last = parts.findIndex((p) => p.type === 'year');
+    return parts.slice(0, last < 0 ? undefined : last + 1).map((p) => p.value).join('');
+}
+
 /** Время записи журнала, секунды Unix: не сегодняшняя — с датой. */
 export function formatLogTime(sec: number): string {
     const at = new Date(sec * 1000);
