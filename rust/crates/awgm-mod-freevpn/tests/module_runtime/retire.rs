@@ -862,7 +862,7 @@ async fn freevpn_core_failure_skips_retire_and_keeps_records() {
 
 // B62: файл данных из резервной копии, туннелей которой на роутере нет. Регистрация рабочего слота не снимается, хотя
 // на неё ссылаются пропавший туннель и незаконченное создание; ядру модуль ничего не пишет.
-// Мутации: `push_pending_retire` без сверки с рабочим слотом; не смотреть `temp_created` → красный.
+// Мутация: `push_pending_retire` без сверки с рабочим слотом → красный.
 #[tokio::test]
 async fn freevpn_b62_restored_data_of_missing_tunnels_keeps_the_primary_account() {
     let h = H::new("fv-restored").await;
