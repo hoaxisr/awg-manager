@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 use super::link::Link;
 use super::probe::{DEFAULT_URL, effective_target};
 use crate::data::CoreData;
+use crate::ndms::write::escape;
 
 mod edit;
 mod relay;
@@ -127,6 +128,12 @@ pub(in crate::tunnel) struct PolicyHold {
     pub policy: String,
     pub name: String,
     pub order: u32,
+}
+
+/// Хвост строки журнала: запись NDMS уже не наша, вернуть разрешения может только человек.
+pub(in crate::tunnel) fn not_returned<'a>(holds: impl IntoIterator<Item = &'a PolicyHold>) -> String {
+    let names: Vec<String> = holds.into_iter().map(|h| format!("«{}»", escape(&h.name))).collect();
+    format!("разрешение в политиках доступа {} не возвращено, верните вручную", names.join(", "))
 }
 
 /// Часть записи, которую kernel применяет только холодным стартом (Р14), а nativewg — целиком или никак.

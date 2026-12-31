@@ -40,7 +40,7 @@ impl Fx {
         self.posts().iter().filter(|v| v.pointer("/ip/policy").is_some() && v.to_string().contains(pat)).count()
     }
 
-    fn policy_reads(&self) -> usize {
+    pub(super) fn policy_reads(&self) -> usize {
         self.f.gets("/rci/show/rc/ip/policy")
     }
 

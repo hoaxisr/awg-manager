@@ -55,7 +55,7 @@ impl Task {
         }
     }
 
-    /// Вернуть разрешения. Политики нет или разрешение уже стоит — строка стирается без команды.
+    /// Вернуть разрешения. Политики нет, разрешение уже стоит или запись чужая — строка стирается без команды.
     pub(super) async fn unhold(&self) {
         let held = || self.w.store.get().tunnels.get(&self.id).filter(|t| !t.holds().is_empty()).cloned();
         if held().is_none() {
@@ -70,25 +70,31 @@ impl Task {
         let mut save = !standing.is_empty();
         let mut left = Vec::new();
         if !absent.is_empty() {
-            let own = match self.proved(&t, l).await {
-                Ok((own, _)) => own,
-                Err(e) => return crate::log::warn(format_args!("туннель {}: в политики доступа не возвращён: {e}", self.id)),
-            };
-            for (h, p) in absent {
-                let before = self.others(p).into_iter().filter(|o| *o < h.order).count();
-                // Дальше конца списка роутер не ставит вовсе.
-                let order = (h.order as usize).saturating_sub(before).min(p.permits.len());
-                let name = escape(title(p));
-                match self.w.ndms.write_unsaved(&own.policy_permit(&p.name, order), tolerate_none).await {
-                    Ok(_) => {
-                        save = true;
-                        crate::log::info(format_args!("туннель {}: возвращён в политику «{name}»", self.id));
-                    }
-                    Err(e) => {
-                        crate::log::warn(format_args!("туннель {}: не возвращён в политику «{name}»: {e}", self.id));
-                        left.push(h.clone());
+            match self.proved(&t, l).await {
+                Ok((own, _)) => {
+                    for (h, p) in absent {
+                        let before = self.others(p).into_iter().filter(|o| *o < h.order).count();
+                        // Дальше конца списка роутер не ставит вовсе.
+                        let order = (h.order as usize).saturating_sub(before).min(p.permits.len());
+                        let name = escape(title(p));
+                        match self.w.ndms.write_unsaved(&own.policy_permit(&p.name, order), tolerate_none).await {
+                            Ok(_) => {
+                                save = true;
+                                crate::log::info(format_args!("туннель {}: возвращён в политику «{name}»", self.id));
+                            }
+                            Err(e) => {
+                                crate::log::warn(format_args!("туннель {}: не возвращён в политику «{name}»: {e}", self.id));
+                                left.push(h.clone());
+                            }
+                        }
                     }
                 }
+                // Своей запись сама уже не станет: повторять нечего, удержания стираются.
+                Err(Reason::Foreign(n)) => {
+                    let lost = record::not_returned(absent.iter().map(|(h, _)| *h));
+                    crate::log::warn(format_args!("туннель {}: запись {n} больше не наша; {lost}", self.id));
+                }
+                Err(e) => return crate::log::warn(format_args!("туннель {}: в политики доступа не возвращён: {e}", self.id)),
             }
         }
         // Отвергнутый возврат сохранения не заказывает: он повторяется на каждой удаче.

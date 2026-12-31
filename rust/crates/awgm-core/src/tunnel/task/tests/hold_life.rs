@@ -163,27 +163,40 @@ async fn deleted_tunnel_is_not_returned() {
     }
 }
 
-// Интерфейс удалили мимо нас — удержание ушло с ним. Завели другой под тем же именем раньше, чем дошёл хук, — чужому
-// команд нет. Мутация: `set_link(None)` оставляет удержания; команда без доказательства владения не собирается.
+// Интерфейс удалили мимо нас — удержание ушло с ним. Мутация: `set_link(None)` оставляет удержания → красный.
 #[tokio::test(start_paused = true)]
-async fn removed_iface_drops_hold_and_foreign_gets_no_command() {
-    let (x, p) = held(Be::N).await;
+async fn removed_iface_drops_hold() {
+    let (x, _p) = held(Be::N).await;
     x.f.drop_iface("Wireguard2");
     let gone = Hook { kind: HookKind::IfDestroyed, layer: String::new(), level: String::new(), ..x.own_hook() };
     x.hooks(vec![(Duration::ZERO, gone)], false).await;
     assert_eq!((x.holds(), x.t().link()), (vec![], None));
-    drop((x, p));
+}
 
-    let (x, p) = held(Be::N).await;
-    x.iface("Wireguard2", "Home VPN", "running");
-    p.answer(secs(1), None);
-    x.pass(90).await;
-    x.assert_held("чужой");
-    assert_eq!(x.policy_posts(PERMIT), 0);
-    // Метку вернули — вернётся и место.
-    x.conf("running");
-    x.pass(45).await;
-    x.assert_back("свой");
+// Роутер промолчал — удержание цело, следующая удача повторит. Интерфейс переименовал человек или завёл под тем же
+// именем свой — возврата не будет: одна запись, одна строка с политиками, дальше политик не читают, и вернувшаяся метка
+// ничего не меняет. Мутации: `Foreign` как прочие отказы; прочие как `Foreign`; строка без политик → красный.
+#[tokio::test(start_paused = true)]
+async fn foreign_record_drops_hold_once() {
+    for be in [Be::K, Be::N] {
+        let (x, p) = held(be).await;
+        x.f.rule("", Reply::FailList);
+        p.answer(secs(1), None);
+        x.pass(90).await;
+        x.assert_held("молчит");
+        x.f.clear_rules();
+
+        x.iface(be.ndms(), "Home VPN [awgm:t-zzzzzz]", "running");
+        crate::log::take_lines();
+        let reads = x.policy_reads();
+        x.pass(45 * 3).await;
+        x.conf("running");
+        x.pass(45).await;
+        let w = logged("W ", "больше не наша");
+        assert!(w.len() == 1 && w[0].contains(be.ndms()) && w[0].contains("«Гости»"), "{be:?} {w:?}");
+        assert_eq!((x.policy_reads() - reads, x.policy_posts(PERMIT)), (1, 0), "{be:?}");
+        assert_eq!((x.permits(P0), x.holds()), (vec![LTE.to_owned(), WAN.to_owned()], vec![]), "{be:?}");
+    }
 }
 
 // Задачу сняли посреди команды: роутер её выполнил, ответа не дождались. Мутации: строка пишется после снятия;
