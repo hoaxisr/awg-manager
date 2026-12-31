@@ -5,9 +5,13 @@ import { deferred } from '$lib/test-utils/deferred';
 
 const getTraffic = vi.hoisted(() => vi.fn());
 const list = vi.hoisted(() => ({ set: (_: unknown) => {} }));
+// Подписка стора туннелей компонентов — на всю жизнь приложения, а не компонента.
+vi.mock('$lib/stores/checkStream', () => ({ followChecks: () => {} }));
 vi.mock('$app/navigation', () => ({ goto: vi.fn() }));
 vi.mock('$lib/api/events', async () => (await import('$lib/stores/fakeStream')).eventsMock);
 vi.mock('$lib/api/system', () => ({ getTraffic }));
+const listGuests = vi.hoisted(() => vi.fn());
+vi.mock('$lib/api/moduleTunnels', () => ({ listModuleTunnels: listGuests }));
 vi.mock('$lib/stores/tunnels', async () => {
 	const { writable } = await import('svelte/store');
 	const tunnels = writable<unknown>({ data: [] });
@@ -15,6 +19,8 @@ vi.mock('$lib/stores/tunnels', async () => {
 	return { tunnels };
 });
 
+import { moduleTunnels } from '$lib/stores/moduleTunnels';
+import { moduleTunnel } from '$lib/test-utils/moduleTunnel.test-helper';
 import { fakeStream } from '$lib/stores/fakeStream';
 import TrafficMonitor from './TrafficMonitor.svelte';
 
@@ -48,6 +54,10 @@ beforeEach(() => {
 	list.set({ data: [{ id: 'a', name: 'WARP' }, { id: 'b', name: 'Дом' }, { id: 'c', name: 'Дача' }] });
 });
 afterEach(cleanup);
+beforeEach(() => {
+	listGuests.mockReset().mockResolvedValue([]);
+	moduleTunnels.applyMutationResponse([]);
+});
 
 describe('что показано', () => {
 	it('speed is an average over the period, traffic is a total', async () => {
@@ -60,6 +70,15 @@ describe('что показано', () => {
 		expect(screen.getByRole('heading').textContent).toBe('Всего за 1 ч');
 		expect(rows()).toEqual(['WARP 90 % ↓ 18 МБ ↑ 0 Б', 'Дом 10 % ↓ 0 Б ↑ 2 МБ', 'Дача Нет трафика']);
 		expect(screen.getByRole('link', { name: 'Дом' }).getAttribute('href')).toBe('/tunnels/b');
+	});
+
+	it('туннели компонентов не прочитались — монитор это говорит', async () => {
+		await shown();
+		expect(screen.queryByText(/Туннели компонентов не прочитаны/)).toBeNull();
+		listGuests.mockRejectedValue(new Error('нет связи'));
+		await moduleTunnels.refetch();
+		expect(await screen.findByText(/Туннели компонентов не прочитаны/)).toBeTruthy();
+		expect(slider()).toBeTruthy();
 	});
 
 	it('a share under one percent is not zero', async () => {
@@ -83,6 +102,15 @@ describe('что показано', () => {
 		expect(screen.getByRole('button', { name: 'Добавить туннель' })).toBeTruthy();
 		expect(screen.queryByRole('button', { name: 'Скорость' })).toBeNull();
 	});
+});
+
+// Мутация: названия только из стора туннелей ядра → красный.
+it('туннель компонента — в легенде под своим названием, со ссылкой на свою карточку', async () => {
+	moduleTunnels.applyMutationResponse([moduleTunnel({ id: 'b', name: 'Гость' })]);
+	list.set({ data: [{ id: 'a', name: 'WARP' }] });
+	await shown();
+	expect(screen.getByRole('link', { name: 'Гость' }).getAttribute('href')).toBe('/tunnels/module/b');
+	expect(screen.getByRole('link', { name: 'WARP' }).getAttribute('href')).toBe('/tunnels/a');
 });
 
 describe('подсказка', () => {

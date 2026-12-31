@@ -1,9 +1,10 @@
 // Форма карточки туннеля ядра: запись → поля, поля → тело `PUT`, свежая запись поверх ввода.
 // Значения — только простые (строки, числа, флаги): поле сравнивается с пришедшим одним `!==`.
-import type { CheckSettings, Tunnel, TunnelEdit, WanEntry, WanRef } from '$lib/api/tunnels';
+import type { Tunnel, TunnelEdit, WanEntry, WanRef } from '$lib/api/tunnels';
 import type { DropdownOption } from '$lib/components/ui';
 import { m } from '$lib/i18n';
 import { editTunnelSchema, listOf } from '$lib/schemas/tunnel';
+import { checkEdit, checkFields, touchedErrors } from './checkFields';
 
 export function formOf(t: Tunnel) {
 	const { addresses, mtu, dns, awg } = t.interface;
@@ -49,18 +50,10 @@ export function formOf(t: Tunnel) {
 		// Только из импортированного .conf, здесь не правятся.
 		randomTrailers: awg.randomTrailers ?? false,
 		disableCookies: awg.disableCookies ?? false,
-		checkEnabled: c.enabled,
-		checkMethod: c.method,
-		checkTarget: c.target,
-		checkInterval: c.intervalSec,
-		checkThreshold: c.failThreshold,
-		excludeColos: c.excludeColos.join(', '),
+		...checkFields(c),
 		checkHold: c.hold ?? false,
 	};
 }
-
-/** Числовое поле: пустое — `null`, как у `bind:value` на `type="number"`. */
-export const numberOf = (v: string) => (v === '' ? null : Number(v)) as number;
 
 export type TunnelForm = ReturnType<typeof formOf>;
 export type TunnelFormErrors = Partial<Record<string, string[]>>;
@@ -139,14 +132,7 @@ export function editBody(form: TunnelForm, base: TunnelForm, t: Tunnel): TunnelE
 			...(form.pskRemove ? { presharedKey: '' } : psk && { presharedKey: psk }),
 		};
 	}
-	const check: Partial<CheckSettings> = {};
-	if (changed('checkEnabled')) check.enabled = form.checkEnabled;
-	if (changed('checkMethod')) check.method = form.checkMethod;
-	if (changed('checkTarget')) check.target = form.checkTarget.trim();
-	if (changed('checkInterval')) check.intervalSec = Number(form.checkInterval);
-	if (changed('checkThreshold')) check.failThreshold = Number(form.checkThreshold);
-	if (changed('excludeColos')) check.excludeColos = listOf(form.excludeColos.toUpperCase());
-	if (changed('checkHold')) check.hold = form.checkHold;
+	const check = checkEdit(form, base);
 	if (Object.keys(check).length) body.check = check;
 	return body;
 }
@@ -158,17 +144,8 @@ const DEPENDS: Record<string, Key[]> = {
 };
 
 /** Ошибки тронутых полей: пришедшее с туннелем сохранять не мешает. */
-export function formErrors(form: TunnelForm, base: TunnelForm): TunnelFormErrors {
-	const result = editTunnelSchema.safeParse(form);
-	if (result.success) return {};
-	const errors: TunnelFormErrors = {};
-	for (const issue of result.error.issues) {
-		const field = String(issue.path[0]) as Key;
-		if (!(DEPENDS[field] ?? [field]).some((f) => form[f] !== base[f])) continue;
-		(errors[field] ??= []).push(issue.message);
-	}
-	return errors;
-}
+export const formErrors = (form: TunnelForm, base: TunnelForm): TunnelFormErrors =>
+	touchedErrors(editTunnelSchema, form, base, DEPENDS);
 
 export type CardTab = 'basic' | 'obfuscation' | 'routing' | 'check';
 

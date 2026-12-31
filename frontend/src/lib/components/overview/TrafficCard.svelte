@@ -1,10 +1,11 @@
-<!-- «Обзор» → Трафик туннелей: сумма по включённым туннелям за час, под графиком — скорость
+<!-- «Обзор» → Трафик туннелей: сумма по включённым туннелям, своим и компонентов, за час, под графиком — скорость
      за последний интервал и счётчики байт. -->
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import { LoadError } from '$lib/components/layout';
 	import { TrafficChart } from '$lib/components/ui';
 	import { counters, current, endOf, peaks, total, traffic } from '$lib/stores/traffic.svelte';
+	import { moduleTunnels } from '$lib/stores/moduleTunnels';
 	import { tunnels } from '$lib/stores/tunnels';
 	import { formatBitRate, formatBytes, formatHourMinute } from '$lib/utils/format';
 	import CardEmpty from './CardEmpty.svelte';
@@ -12,7 +13,7 @@
 
 	onMount(() => traffic.watch());
 
-	const ids = $derived(($tunnels.data ?? []).filter((t) => t.enabled).map((t) => t.id));
+	const ids = $derived([...($tunnels.data ?? []), ...($moduleTunnels.data ?? [])].filter((t) => t.enabled).map((t) => t.id));
 	const data = $derived(traffic.data);
 	const rates = $derived(total(data, ids));
 	const now = $derived(current(data, ids));
