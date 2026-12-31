@@ -162,7 +162,8 @@ async fn skip(secs: u64) {
     tokio::time::resume();
 }
 
-// Мутации: причина — только из stderr или только из stdout; в тексте — вся строка команды или весь stderr.
+// Мутации: причина — только из stderr или только из stdout; в тексте — вся строка команды или весь stderr;
+// занятость не отмечена или отмечена у другого отказа (R141).
 #[tokio::test]
 async fn failures_are_told_in_words() {
     let x = sx().await;
@@ -173,7 +174,8 @@ async fn failures_are_told_in_words() {
         ("env >&2; exit 7", "iperf3 завершился с ошибкой (код 7)"),
         ("kill -SEGV $$", "iperf3 завершился с ошибкой (код 139)"),
     ] {
-        assert_eq!(x.outcome("upload", body).await["error"], want, "{body}");
+        let end = x.outcome("upload", body).await;
+        assert_eq!((&end["error"], &end["busy"]), (&json!(want), &if want == busy { json!(true) } else { Value::Null }), "{body}");
     }
     // Право запуска есть, а запускать нечего.
     awgm_devkit::executable(&x.d.join("root/opt/bin/iperf3"), "#!/nonexistent/sh\n");

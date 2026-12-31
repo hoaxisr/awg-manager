@@ -45,6 +45,9 @@ struct Done {
     done: bool,
     #[serde(flatten)]
     end: End,
+    /// Только с `error`: сервер занят.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    busy: bool,
 }
 
 /// Одно поле итога.
@@ -168,8 +171,8 @@ impl Claim {
     pub fn start(self, goal: &Goal, dev: &str) {
         let cmd = Cmd { program: "iperf3", args: goal.args(dev), stdin: None };
         tokio::spawn(async move {
-            let end = self.measure(&cmd).await;
-            let done = Done { id: self.id.clone(), direction: self.direction, done: true, end };
+            let (end, busy) = self.measure(&cmd).await;
+            let done = Done { id: self.id.clone(), direction: self.direction, done: true, end, busy };
             let speed = self.speed.clone();
             // Раньше итога: увидевший его вправе сразу начать следующий замер.
             drop(self);
@@ -177,7 +180,8 @@ impl Claim {
         });
     }
 
-    async fn measure(&self, cmd: &Cmd) -> End {
+    /// Итог и занят ли сервер.
+    async fn measure(&self, cmd: &Cmd) -> (End, bool) {
         let mut stopped = self.stopped.clone();
         let cut = async {
             tokio::select! {
@@ -198,19 +202,23 @@ impl Claim {
         let failed = match r {
             Ok(()) => {
                 let total = received.or(sent.filter(|_| self.direction == Direction::Upload));
-                return total.map_or_else(|| End::Error("iperf3 не сообщил итог замера".to_owned()), End::Mbps);
+                return (total.map_or_else(|| End::Error("iperf3 не сообщил итог замера".to_owned()), End::Mbps), false);
             }
             Err(e) => e,
         };
-        End::Error(match (*self.stopped.borrow(), failed) {
-            (Some(Stop::User), _) => return End::Cancelled(true),
+        let mut busy = false;
+        let why = match (*self.stopped.borrow(), failed) {
+            (Some(Stop::User), _) => return (End::Cancelled(true), false),
             (Some(Stop::Tunnel), _) => "Туннель остановлен во время замера".to_owned(),
             (None, ExecError::Timeout { .. }) => format!("Замер не закончился за {} секунд", BOUND.as_secs()),
             (None, ExecError::Failed { code, stderr, .. }) => {
-                error.as_deref().or(iperf::error(&stderr)).map_or_else(|| format!("iperf3 завершился с ошибкой (код {code})"), iperf::words)
+                let said = error.as_deref().or(iperf::error(&stderr));
+                busy = said.is_some_and(iperf::busy);
+                said.map_or_else(|| format!("iperf3 завершился с ошибкой (код {code})"), iperf::words)
             }
             (None, ExecError::Spawn { .. } | ExecError::TooLong { .. }) => "iperf3 не запускается: установите его заново".to_owned(),
-        })
+        };
+        (End::Error(why), busy)
     }
 
     fn second(&self, last: Second) {

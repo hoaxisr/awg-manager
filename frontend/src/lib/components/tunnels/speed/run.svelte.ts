@@ -63,10 +63,19 @@ export class SpeedRun {
 		try {
 			this.phase = 'ping';
 			this.latency = (await testConnectivity(this.#id, this.#owner)).latencyMs;
+			// Удачный порт остаётся и для отдачи.
+			let port = server.port;
+			const ports = (server.last ?? server.port) - server.port + 1;
 			for (const direction of ['download', 'upload'] as const) {
 				if (this.#stopped) return;
 				this.phase = direction;
-				const end = await this.#measure(server, direction);
+				let end = await this.#measure({ host: server.host, port }, direction);
+				// Занят — следующий порт диапазона, по кругу, без пауз.
+				for (let left = ports - 1; end.busy && left > 0 && !this.#stopped; left--) {
+					port = port === server.last ? server.port : port + 1;
+					end = await this.#measure({ host: server.host, port }, direction);
+				}
+				if (end.busy && this.#stopped) return;
 				// Без итога скорость последней секунды за него не выдавать.
 				this.rates[direction] = end.mbps;
 				if (end.error !== undefined) throw new Error(end.error);

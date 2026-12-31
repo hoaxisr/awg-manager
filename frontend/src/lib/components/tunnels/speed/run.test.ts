@@ -153,4 +153,69 @@ describe('SpeedRun', () => {
 		await over;
 		expect(String(run.error)).toContain('итог замера не дошёл');
 	});
+
+	const RANGE = { host: 's.example', port: 5201, last: 5203 };
+	const busy = (direction: string) => speed({ direction, done: true, error: 'Сервер занят', busy: true });
+	const asked = () => h.start.mock.calls.map((c) => `${c[2]} ${c[1].port}`);
+	const nth = (n: number) => vi.waitFor(() => expect(h.start).toHaveBeenCalledTimes(n));
+
+	it('сервер занят: следующий порт без ошибки на экране, отдача — с удачного, по кругу', async () => {
+		const run = new SpeedRun('t1');
+		run.watch();
+		const over = run.start(RANGE);
+		await nth(1);
+		busy('download');
+		await nth(2);
+		expect(run.error).toBeNull();
+		expect(run.phase).toBe('download');
+		speed({ direction: 'download', done: true, mbps: 91 });
+		await nth(3);
+		busy('upload');
+		await nth(4);
+		busy('upload');
+		await nth(5);
+		speed({ direction: 'upload', done: true, mbps: 14 });
+		await over;
+		expect(asked()).toEqual(['download 5201', 'download 5202', 'upload 5202', 'upload 5203', 'upload 5201']);
+		expect(h.start.mock.calls[0][1]).toEqual({ host: 's.example', port: 5201 });
+		expect(run.error).toBeNull();
+		expect(run.rates).toEqual({ download: 91, upload: 14 });
+	});
+
+	it('заняты все порты: прежнее сообщение после последнего', async () => {
+		const run = new SpeedRun('t1');
+		run.watch();
+		const over = run.start(RANGE);
+		for (const n of [1, 2, 3]) {
+			await nth(n);
+			expect(run.error).toBeNull();
+			busy('download');
+		}
+		await over;
+		expect(run.error).toMatchObject({ message: 'Сервер занят' });
+		expect(h.start).toHaveBeenCalledTimes(3);
+	});
+
+	it('«Остановить» прерывает перебор', async () => {
+		const run = new SpeedRun('t1');
+		run.watch();
+		const over = run.start(RANGE);
+		await nth(1);
+		h.cancel.mockImplementation(async () => busy('download'));
+		await run.stop();
+		await over;
+		expect(h.start).toHaveBeenCalledTimes(1);
+		expect(run.error).toBeNull();
+		expect(run.phase).toBe('idle');
+	});
+
+	it('другая ошибка порт не меняет', async () => {
+		const run = new SpeedRun('t1');
+		run.watch();
+		const over = run.start(RANGE);
+		await nth(1);
+		speed({ direction: 'download', done: true, error: 'Не удалось подключиться к серверу' });
+		await over;
+		expect(h.start).toHaveBeenCalledTimes(1);
+	});
 });
