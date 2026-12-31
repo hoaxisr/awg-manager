@@ -28,6 +28,18 @@ async fn server_time_is_kept() {
     }
 }
 
+// Так отвечает `cp.cloudflare.com` через WARP. Мутация: запрос без `User-Agent` → красный.
+#[tokio::test]
+async fn request_names_an_agent() {
+    let url = serve_with(|head| {
+        let named = head.contains("\r\nuser-agent: mozilla/5.0\r\n");
+        resp(if named { "204 No Content" } else { "403 Forbidden" }, "", "")
+    })
+    .await;
+    let o = run(spec(CheckMethod::Http, url)).await;
+    assert_eq!((o.ok, o.error.as_str()), (true, ""));
+}
+
 // B7. Мутация: успех до 500 → красный.
 #[tokio::test]
 async fn http_400_fails_no_link() {

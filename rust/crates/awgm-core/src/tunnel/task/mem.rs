@@ -10,6 +10,7 @@ impl Task {
     /// Отчёт шага: ушла хоть одна команда — своё окно с этого момента и проба в его конце.
     pub(super) fn stepped(&mut self, sent: Sent, t: &Tunnel) {
         let now = Instant::now();
+        self.prebound &= !sent.any;
         if let Some(g) = self.window.stepped(sent, now) {
             self.rev = t.intent_rev();
             self.settle_at = Some((now + OWN_WINDOW, g));

@@ -1,5 +1,5 @@
-//! Одна проба туннеля (pingcheck B1, B7, B7а, B9): запрос по HTTP через интерфейс туннеля, только IPv4.
-//! Счёт и порог — в `check`.
+//! Одна проба туннеля (pingcheck B1, B7, B7а, B8, B9): запрос по HTTP или ping через интерфейс туннеля, только
+//! IPv4. Счёт и порог — в `check`.
 
 use std::future::Future;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
@@ -21,6 +21,8 @@ use super::route::Resolve;
 /// Срок пробы целиком и срок соединения с каждым адресом внутри него (B7).
 pub const PROBE_BOUND: Duration = Duration::from_secs(7);
 pub const CONNECT_BOUND: Duration = Duration::from_secs(3);
+/// Срок ping (два запроса по половине срока) внутри [`PROBE_BOUND`].
+const PING_BOUND: Duration = Duration::from_secs(5);
 pub const DEFAULT_URL: &str = "http://cp.cloudflare.com/generate_204";
 /// Страница способа `warp`: город выхода и признак WARP одним ответом.
 pub const TRACE_URL: &str = "http://cp.cloudflare.com/cdn-cgi/trace";
@@ -30,6 +32,10 @@ const WARP_DNS: [IpAddr; 2] = [IpAddr::V4(Ipv4Addr::new(1, 1, 1, 1)), IpAddr::V4
 /// Пределы ответа: адрес проверки задаёт пользователь, а отвечать может кто угодно на пути.
 const BODY_MAX: usize = 4 << 10;
 const HEAD_MAX: usize = 16 << 10;
+
+/// Без `User-Agent` узел общего адреса отвечает через WARP 403 на живой связи (KN-1810, 31.12). Имя панели
+/// чужим узлам не называется.
+const AGENT: &str = "Mozilla/5.0";
 
 const UNRECOGNIZED: &str = "ответ проверки не распознан";
 
@@ -42,8 +48,8 @@ pub struct ProbeSpec {
     /// Серверы имён туннеля; пусто — системный резолвер. Способу `warp` не нужны.
     pub dns: Vec<IpAddr>,
     pub method: CheckMethod,
-    /// Итог [`effective_url`].
-    pub url: String,
+    /// Итог [`effective_target`].
+    pub target: String,
     pub exclude_colos: Vec<String>,
 }
 
@@ -55,7 +61,7 @@ impl ProbeSpec {
 
     /// Проба через устройство `iface` с системным резолвером.
     pub fn direct(iface: String, s: &CheckSettings, common: &str) -> ProbeSpec {
-        ProbeSpec { iface, dns: Vec::new(), method: s.method, url: effective_url(s, common), exclude_colos: s.exclude_colos.clone() }
+        ProbeSpec { iface, dns: Vec::new(), method: s.method, target: effective_target(s, common), exclude_colos: s.exclude_colos.clone() }
     }
 }
 
@@ -97,12 +103,18 @@ impl Probe for NetProbe {
         let (dns, port) = (self.dns.clone(), self.dns_port);
         Box::pin(async move {
             let ips = match spec.method {
-                CheckMethod::Http => spec.dns.as_slice(),
+                CheckMethod::Http | CheckMethod::Icmp => spec.dns.as_slice(),
                 CheckMethod::Warp => &WARP_DNS,
             };
             let servers: Vec<SocketAddr> = ips.iter().map(|ip| SocketAddr::new(*ip, port)).collect();
-            match timeout_at(deadline, exchange(&spec, &servers, &*dns, deadline)).await {
-                Ok(Ok(a)) => judge(&spec, a),
+            let probe = async {
+                match spec.method {
+                    CheckMethod::Icmp => ping(&spec, &servers, &*dns, deadline).await.map(reached),
+                    CheckMethod::Http | CheckMethod::Warp => exchange(&spec, &servers, &*dns, deadline).await.map(|a| judge(&spec, a)),
+                }
+            };
+            match timeout_at(deadline, probe).await {
+                Ok(Ok(o)) => o,
                 Ok(Err(e)) => no_link(None, e),
                 Err(_) => no_link(None, "нет ответа за срок".into()),
             }
@@ -110,12 +122,15 @@ impl Probe for NetProbe {
     }
 }
 
-/// Адрес, по которому проверка идёт на деле (F749); `common` — общий (`settings.checks.url`). Голый IP —
-/// тоже он: умолчания 2.x разложили по записям `8.8.8.8`, а веб-сервера там нет.
-pub fn effective_url(s: &CheckSettings, common: &str) -> String {
+/// Адрес, по которому проверка идёт на деле (F749); `common` — общий (`settings.checks.url`). У `http` голый IP —
+/// тоже он: умолчания 2.x разложили по записям `8.8.8.8`, а веб-сервера там нет. У `icmp` — узел без схемы и пути,
+/// пустой — узел общего адреса.
+pub fn effective_target(s: &CheckSettings, common: &str) -> String {
     let target = s.target.trim();
     match s.method {
         CheckMethod::Warp => TRACE_URL.into(),
+        CheckMethod::Icmp if target.is_empty() => common.parse::<Uri>().ok().and_then(|u| u.host().map(str::to_owned)).unwrap_or_default(),
+        CheckMethod::Icmp => target.into(),
         CheckMethod::Http if target.is_empty() || target.parse::<IpAddr>().is_ok() => common.into(),
         CheckMethod::Http if target.contains("://") => target.into(),
         CheckMethod::Http => format!("http://{target}"),
@@ -132,16 +147,11 @@ struct Answer {
 
 /// Запрос по HTTP. Перенаправления не выполняются: 3xx — уже ответ.
 async fn exchange(spec: &ProbeSpec, servers: &[SocketAddr], dns: &dyn Resolve, deadline: Instant) -> Result<Answer, String> {
-    let uri: Uri = spec.url.parse().map_err(|_| "негодный адрес проверки")?;
+    let uri: Uri = spec.target.parse().map_err(|_| "негодный адрес проверки")?;
     let (host, port) = (uri.host().unwrap_or_default(), uri.port_u16().unwrap_or(80));
-    let mut addrs = if servers.is_empty() && host.parse::<IpAddr>().is_err() {
-        dns.resolve(host).await?.into_iter().map(|ip| SocketAddr::new(ip, port)).collect()
-    } else {
-        awgm_net::resolve_v4_via_dns(host, port, Some(&spec.iface), servers, deadline).await.map_err(|e| format!("{host}: {e}"))?
-    };
-    addrs.retain(SocketAddr::is_ipv4);
+    let addrs = addresses(spec, host, port, servers, dns, deadline).await?;
     // Срок и задержка — у каждого адреса свои: молчащий сосед не съедает срок остальных и в задержку не входит.
-    let mut connected = Err(format!("{host}: нет адресов IPv4"));
+    let mut connected = Err(no_addresses(host));
     for addr in addrs {
         let start = Instant::now();
         let s = awgm_net::connect_tcp_addrs(&[addr], Some(&spec.iface), start + CONNECT_BOUND).await;
@@ -154,7 +164,7 @@ async fn exchange(spec: &ProbeSpec, servers: &[SocketAddr], dns: &dyn Resolve, d
 
     let path = uri.path_and_query().map_or("/", |p| p.as_str());
     let host = uri.authority().map_or("", |a| a.as_str());
-    let req = Request::get(path).header(header::HOST, host).header(header::CONNECTION, "close").body(Empty::<Bytes>::new());
+    let req = Request::get(path).header(header::HOST, host).header(header::USER_AGENT, AGENT).header(header::CONNECTION, "close").body(Empty::<Bytes>::new());
     let req = req.map_err(|_| "негодный адрес проверки")?;
     let broken = |_| "соединение оборвалось до ответа".to_owned();
     let (mut tx, conn) = http1::Builder::new().max_buf_size(HEAD_MAX).handshake(TokioIo::new(s)).await.map_err(broken)?;
@@ -165,10 +175,39 @@ async fn exchange(spec: &ProbeSpec, servers: &[SocketAddr], dns: &dyn Resolve, d
     let date = r.headers().get(header::DATE).and_then(|v| httpdate::parse_http_date(v.to_str().ok()?).ok());
     let date = date.and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_secs());
     let body = match spec.method {
-        CheckMethod::Http => None,
+        CheckMethod::Http | CheckMethod::Icmp => None,
         CheckMethod::Warp => Limited::new(r.into_body(), BODY_MAX).collect().await.ok().map(|b| b.to_bytes()),
     };
     Ok(Answer { status, latency_ms, date, body })
+}
+
+/// Адреса IPv4 узла проверки: у серверов имён пробы; их нет — системный резолвер.
+async fn addresses(spec: &ProbeSpec, host: &str, port: u16, servers: &[SocketAddr], dns: &dyn Resolve, deadline: Instant) -> Result<Vec<SocketAddr>, String> {
+    let mut addrs = if servers.is_empty() && host.parse::<IpAddr>().is_err() {
+        dns.resolve(host).await?.into_iter().map(|ip| SocketAddr::new(ip, port)).collect()
+    } else {
+        awgm_net::resolve_v4_via_dns(host, port, Some(&spec.iface), servers, deadline).await.map_err(|e| format!("{host}: {e}"))?
+    };
+    addrs.retain(SocketAddr::is_ipv4);
+    Ok(addrs)
+}
+
+fn no_addresses(host: &str) -> String {
+    format!("{host}: нет адресов IPv4")
+}
+
+/// Ping первого адреса узла: задержка ответа, мс.
+async fn ping(spec: &ProbeSpec, servers: &[SocketAddr], dns: &dyn Resolve, deadline: Instant) -> Result<u32, String> {
+    let host = spec.target.as_str();
+    let addrs = addresses(spec, host, 0, servers, dns, deadline).await?;
+    let Some(IpAddr::V4(ip)) = addrs.first().map(SocketAddr::ip) else { return Err(no_addresses(host)) };
+    let got = awgm_net::ping_v4(&[ip], Some(&spec.iface), PING_BOUND).await.map_err(|e| format!("ping: {e}"))?;
+    got.get(&ip).copied().ok_or_else(|| "нет ответа на ping".into())
+}
+
+/// Связь есть: ответ за `latency_ms`.
+fn reached(latency_ms: u32) -> Outcome {
+    Outcome { ok: true, latency_ms: Some(latency_ms), colo: String::new(), loc: String::new(), cause: None, error: String::new(), date: None }
 }
 
 fn judge(spec: &ProbeSpec, a: Answer) -> Outcome {
@@ -180,7 +219,7 @@ fn verdict(spec: &ProbeSpec, a: Answer) -> Outcome {
     let latency_ms = Some(a.latency_ms);
     if spec.method == CheckMethod::Http {
         return match a.status.as_u16() {
-            200..=399 => Outcome { ok: true, latency_ms, colo: String::new(), loc: String::new(), cause: None, error: String::new(), date: None },
+            200..=399 => reached(a.latency_ms),
             code => no_link(latency_ms, format!("ответ HTTP {code}")),
         };
     }
@@ -293,6 +332,7 @@ mod tests {
     mod harness;
     mod answers;
     mod names;
+    mod icmp;
 
     use harness::*;
     use crate::testutil::{read_req, resp};

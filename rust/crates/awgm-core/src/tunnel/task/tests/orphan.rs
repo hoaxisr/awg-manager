@@ -28,7 +28,7 @@ impl Fx {
     }
 
     /// Первая команда — `down`, и до неё список прочитан один раз.
-    fn assert_down_first(&self, case: &str) {
+    pub(super) fn assert_down_first(&self, case: &str) {
         let r = self.f.requests();
         let down = r.iter().position(|r| r.body.to_string().contains("\"up\":false")).unwrap_or_else(|| panic!("{case}: {r:?}"));
         assert_eq!(r[..down].iter().filter(|r| r.path.starts_with("/rci/show/interface")).count(), 1, "{case}");
