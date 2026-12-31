@@ -1054,6 +1054,8 @@ definitions:
         example: 1080
         type: integer
       selectedOutbound:
+        description: Тег выхода из /proxy/outbounds либо __rules__ — по общим правилам
+          маршрутизации sing-box.
         example: proxy-01
         type: string
     type: object
@@ -1073,6 +1075,11 @@ definitions:
       listenInterface:
         example: br0
         type: string
+      missingOutbound:
+        description: 'Только чтение: имя пропавшего выхода, из-за которого прокси
+          выключен.'
+        example: Европа
+        type: string
       name:
         example: Прокси
         type: string
@@ -1080,6 +1087,8 @@ definitions:
         example: 1099
         type: integer
       selectedOutbound:
+        description: Тег выхода из /proxy/outbounds либо __rules__ — по общим правилам
+          маршрутизации sing-box.
         example: proxy-01
         type: string
     type: object
@@ -1112,6 +1121,13 @@ definitions:
         example: proxy.example.com:443
         type: string
       kind:
+        enum:
+        - direct
+        - singbox
+        - subscription
+        - group
+        - awg
+        - router
         example: singbox
         type: string
       label:
@@ -18890,7 +18906,8 @@ paths:
       consumes:
       - application/json
       description: Removes the group outbound, its mixed inbound / route rule and
-        the NDMS ProxyN, then drops the group from storage.
+        the NDMS ProxyN, then drops the group from storage. Refused with 409 and the
+        reference list while device proxy or router rules use the group.
       parameters:
       - description: group id
         in: body
@@ -18913,6 +18930,10 @@ paths:
           description: Not Found
           schema:
             $ref: '#/definitions/api.APIErrorEnvelope'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/api.TunnelReferencedResponse'
         "500":
           description: Internal Server Error
           schema:
@@ -18925,7 +18946,9 @@ paths:
       consumes:
       - application/json
       description: Applies a partial patch (label, mode, urltest, subscriptions, filters,
-        enabled) and re-materializes the group with a single reload.
+        enabled) and re-materializes the group with a single reload. Disabling a group
+        that device proxy or router rules still reference is refused with 409 and
+        the reference list.
       parameters:
       - description: group id
         in: query
@@ -18953,6 +18976,10 @@ paths:
           description: Not Found
           schema:
             $ref: '#/definitions/api.APIErrorEnvelope'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/api.TunnelReferencedResponse'
         "412":
           description: installed awgm-box does not support bandwidth tests
           schema:

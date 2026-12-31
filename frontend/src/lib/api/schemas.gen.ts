@@ -351,6 +351,7 @@ const api_DeviceProxyInstanceData: v.GenericSchema = v.looseObject({
 	id: v.optional(v.nullable(v.string())),
 	listenAll: v.optional(v.nullable(v.boolean())),
 	listenInterface: v.optional(v.nullable(v.string())),
+	missingOutbound: v.optional(v.nullable(v.string())),
 	name: v.optional(v.nullable(v.string())),
 	port: v.optional(v.nullable(v.number())),
 	selectedOutbound: v.optional(v.nullable(v.string())),

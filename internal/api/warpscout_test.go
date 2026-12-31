@@ -108,6 +108,17 @@ func TestWarpFallbackClients_DeviceProxy(t *testing.T) {
 	}
 	clients[0].Close()
 
+	// «По общим правилам» может оказаться прямым — в обход он не годится.
+	if err := store.Save(deviceproxy.Config{Enabled: true, Port: port, SelectedOutbound: deviceproxy.GeneralRulesOutbound}); err != nil {
+		t.Fatal(err)
+	}
+	if none := WarpFallbackClients(context.Background(), dp, nil); len(none) != 0 {
+		t.Fatalf("прокси «по общим правилам» попал в fallback: %d", len(none))
+	}
+	if err := store.Save(deviceproxy.Config{Enabled: true, Port: port, SelectedOutbound: "vless-main"}); err != nil {
+		t.Fatal(err)
+	}
+
 	_ = ln.Close()
 	if none := WarpFallbackClients(context.Background(), dp, nil); len(none) != 0 {
 		t.Fatalf("закрытый порт прокси не должен попадать в fallback, получили %d", len(none))

@@ -411,7 +411,7 @@ func (h *SubscriptionHandler) Delete(w http.ResponseWriter, r *http.Request) {
 		if sub.Label != "" {
 			label = sub.Label
 		}
-		if h.refusedReferenced(w, "subscription-delete", id, sub) {
+		if h.refusedReferenced(w, "subscription-delete", id, h.svc.OwnedOutboundTags(sub)) {
 			return
 		}
 		owned = h.svc.OwnedOutboundTags(sub)
@@ -433,11 +433,12 @@ func (h *SubscriptionHandler) Delete(w http.ResponseWriter, r *http.Request) {
 	}{true})
 }
 
-// refusedReferenced отвечает 409, если на outbound'ы подписки есть ссылки.
-// Проверяются все outbound'ы подписки в слоте, а не только группа и члены:
-// сироты и исключённые остаются там именно из-за ссылок (F761).
-func (h *SubscriptionHandler) refusedReferenced(w http.ResponseWriter, op, id string, sub *subscription.Subscription) bool {
-	err := tunnelservice.CheckOutboundTagsReferenced(id, h.svc.OwnedOutboundTags(sub), h.deviceProxyRefs, h.routerRefs)
+// refusedReferenced отвечает 409, если на outbound'ы tags подписки или сводной
+// группы есть ссылки. У подписки это все её outbound'ы в слоте
+// (OwnedOutboundTags), а не только группа и члены: сироты и исключённые
+// остаются там именно из-за ссылок (F761).
+func (h *SubscriptionHandler) refusedReferenced(w http.ResponseWriter, op, id string, tags []string) bool {
+	err := tunnelservice.CheckOutboundTagsReferenced(id, tags, h.deviceProxyRefs, h.routerRefs)
 	var refErr tunnelservice.ErrTunnelReferenced
 	if !errors.As(err, &refErr) {
 		return false

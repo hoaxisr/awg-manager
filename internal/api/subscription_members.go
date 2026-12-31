@@ -355,7 +355,7 @@ func (h *SubscriptionHandler) RemoveMember(w http.ResponseWriter, r *http.Reques
 	// же, что у Delete (F761).
 	if cur, err := h.svc.Get(id); err == nil && cur.IsInline() &&
 		len(cur.Members) == 1 && cur.Members[0].Tag == req.MemberTag &&
-		h.refusedReferenced(w, "subscription-member-remove", id, cur) {
+		h.refusedReferenced(w, "subscription-member-remove", id, h.svc.OwnedOutboundTags(cur)) {
 		return
 	}
 	sub, err := h.svc.RemoveMember(r.Context(), id, req.MemberTag)

@@ -352,3 +352,54 @@ func TestSubscriptionDTO_FilterFields(t *testing.T) {
 		t.Errorf("filteredMembers: %+v", dto.FilteredMembers)
 	}
 }
+
+// Группа, на которую ссылается прокси, не удаляется и не выключается: иначе её
+// outbound исчез бы из-под прокси. Правка без выключения не отклоняется.
+func TestSubscriptionGroupHandler_ReferencedRefused(t *testing.T) {
+	update := func(h *SubscriptionHandler, id, body string) *httptest.ResponseRecorder {
+		rr := httptest.NewRecorder()
+		h.UpdateGroup(rr, httptest.NewRequest(http.MethodPut, "/api/singbox/subscriptions/groups/update?id="+id, strings.NewReader(body)))
+		return rr
+	}
+	remove := func(h *SubscriptionHandler, id string) *httptest.ResponseRecorder {
+		rr := httptest.NewRecorder()
+		h.DeleteGroup(rr, httptest.NewRequest(http.MethodPost, "/api/singbox/subscriptions/groups/delete", strings.NewReader(`{"id":"`+id+`"}`)))
+		return rr
+	}
+	svc, subID := seedSubscriptionWithGroups(t, 2)
+	h := NewSubscriptionHandler(svc, &fakePresenceProbe{installed: true})
+	create := func(enabled bool) string {
+		g, err := svc.CreateGroup(context.Background(), subscription.GroupCreateInput{Label: "Европа", UseSubscriptionIDs: []string{subID}, Enabled: enabled})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return g.ID
+	}
+	on, off := create(true), create(false)
+	h.SetOutboundRefCheckers(fakeDPRefs{ref: true}, nil)
+
+	for name, rr := range map[string]*httptest.ResponseRecorder{
+		"удаление":   remove(h, on),
+		"выключение": update(h, on, `{"enabled":false}`),
+	} {
+		if rr.Code != http.StatusConflict || !strings.Contains(rr.Body.String(), "tunnel_referenced") {
+			t.Fatalf("%s: %d %s, want 409 tunnel_referenced", name, rr.Code, rr.Body.String())
+		}
+	}
+	if g, err := svc.GetGroup(on); err != nil || !g.Enabled {
+		t.Fatalf("после отказа группа = %+v (%v), want прежняя включённая", g, err)
+	}
+	for name, rr := range map[string]*httptest.ResponseRecorder{
+		"переименование":                update(h, on, `{"label":"EU","enabled":true}`),
+		"правка уже выключенной группы": update(h, off, `{"label":"EU","enabled":false}`),
+	} {
+		if rr.Code != http.StatusOK {
+			t.Fatalf("%s: %d %s, want 200", name, rr.Code, rr.Body.String())
+		}
+	}
+
+	h.SetOutboundRefCheckers(fakeDPRefs{ref: false}, nil)
+	if rr := update(h, on, `{"enabled":false}`); rr.Code != http.StatusOK {
+		t.Fatalf("выключение без ссылок: %d %s", rr.Code, rr.Body.String())
+	}
+}

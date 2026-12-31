@@ -245,7 +245,7 @@ func (h *SubscriptionHandler) CreateGroup(w http.ResponseWriter, r *http.Request
 // UpdateGroup handles PUT /api/singbox/subscriptions/groups/update?id=
 //
 //	@Summary		Update aggregate subscription group
-//	@Description	Applies a partial patch (label, mode, urltest, subscriptions, filters, enabled) and re-materializes the group with a single reload.
+//	@Description	Applies a partial patch (label, mode, urltest, subscriptions, filters, enabled) and re-materializes the group with a single reload. Disabling a group that device proxy or router rules still reference is refused with 409 and the reference list.
 //	@Tags			subscriptions
 //	@Accept			json
 //	@Produce		json
@@ -254,6 +254,7 @@ func (h *SubscriptionHandler) CreateGroup(w http.ResponseWriter, r *http.Request
 //	@Success		200	{object}	SubscriptionGroupResponse
 //	@Failure		400	{object}	APIErrorEnvelope
 //	@Failure		404	{object}	APIErrorEnvelope
+//	@Failure		409	{object}	TunnelReferencedResponse
 //	@Failure		412	{object}	APIErrorEnvelope	"installed awgm-box does not support bandwidth tests"
 //	@Failure		422	{object}	APIErrorEnvelope	"sing-box validation rejected the group"
 //	@Failure		500	{object}	APIErrorEnvelope
@@ -300,6 +301,13 @@ func (h *SubscriptionHandler) UpdateGroup(w http.ResponseWriter, r *http.Request
 		}
 		patch.URLTest = urlTestDTOToConfig(req.URLTest)
 	}
+	// Выключение снимает outbound группы так же, как удаление.
+	if req.Enabled != nil && !*req.Enabled {
+		if cur, err := h.svc.GetGroup(id); err == nil && cur.Enabled &&
+			h.refusedReferenced(w, "subscription-group-update", id, []string{cur.Tag}) {
+			return
+		}
+	}
 	g, err := h.svc.UpdateGroup(r.Context(), id, patch)
 	if err != nil {
 		h.respondGroupServiceError(w, "subscription-group-update", err)
@@ -312,7 +320,7 @@ func (h *SubscriptionHandler) UpdateGroup(w http.ResponseWriter, r *http.Request
 // DeleteGroup handles POST /api/singbox/subscriptions/groups/delete
 //
 //	@Summary		Delete aggregate subscription group
-//	@Description	Removes the group outbound, its mixed inbound / route rule and the NDMS ProxyN, then drops the group from storage.
+//	@Description	Removes the group outbound, its mixed inbound / route rule and the NDMS ProxyN, then drops the group from storage. Refused with 409 and the reference list while device proxy or router rules use the group.
 //	@Tags			subscriptions
 //	@Accept			json
 //	@Produce		json
@@ -320,6 +328,7 @@ func (h *SubscriptionHandler) UpdateGroup(w http.ResponseWriter, r *http.Request
 //	@Success		200	{object}	APIEnvelope
 //	@Failure		400	{object}	APIErrorEnvelope
 //	@Failure		404	{object}	APIErrorEnvelope
+//	@Failure		409	{object}	TunnelReferencedResponse
 //	@Failure		500	{object}	APIErrorEnvelope
 //	@Router			/singbox/subscriptions/groups/delete [post]
 func (h *SubscriptionHandler) DeleteGroup(w http.ResponseWriter, r *http.Request) {
@@ -337,8 +346,13 @@ func (h *SubscriptionHandler) DeleteGroup(w http.ResponseWriter, r *http.Request
 		return
 	}
 	label := req.ID
-	if g, err := h.svc.GetGroup(req.ID); err == nil && g.Label != "" {
-		label = g.Label
+	if g, err := h.svc.GetGroup(req.ID); err == nil {
+		if g.Label != "" {
+			label = g.Label
+		}
+		if h.refusedReferenced(w, "subscription-group-delete", req.ID, []string{g.Tag}) {
+			return
+		}
 	}
 	if err := h.svc.DeleteGroup(r.Context(), req.ID); err != nil {
 		h.respondGroupServiceError(w, "subscription-group-delete", err)
