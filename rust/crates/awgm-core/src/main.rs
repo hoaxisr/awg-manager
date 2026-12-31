@@ -396,7 +396,7 @@ pub(crate) async fn serve_with(
         }
         Ok(cl) => {
             let icfg = install::Cfg { modules: env.modules_dir, ndm, data: env.paths.data.clone(), catalog: Arc::new(env.catalog), fetch: env.paths.fetch.clone(), space: disk::free_space };
-            let updates = update::spawn(env.root.clone(), env.paths.fetch.clone(), bus.clone(), tunnels.wan_ups(), unix_now);
+            let updates = update::spawn(env.root.clone(), env.paths.fetch.clone(), update::Via(tunnels.clone()), bus.clone(), tunnels.wan_ups(), unix_now);
             let run = env.paths.run.clone();
             let modules = module::spawn(env.modules, env.paths, bus.clone(), Some(tunnels.clone()), Boot::Run);
             let ports = Ports::new(store.clone(), bus.clone(), ndms.clone(), modules.clone(), proc.clone(), tunnels.wans());
@@ -414,7 +414,7 @@ pub(crate) async fn serve_with(
             let nginx = Nginx::new(env.root, run.clone(), Arc::new(SysRunner { timeout: EXEC_TIMEOUT }));
             let publications = Publications::new(store.clone(), bus.clone(), ndms.clone(), modules.clone(), publications::Cfg { proc, ingress: ingress.clone(), nginx, fixed });
             let publications_task = publications.start(env.modules_read);
-            let installer = install::spawn(install::Ctx { cfg: icfg, modules: modules.clone(), exclusive: exclusive.clone(), ports: ports.clone(), publications: publications.clone(), guests: guests.clone(), unrestored: backup.unrestored().clone(), ndms: ndms.clone(), bus: bus.clone() }, tunnels.wan_ups());
+            let installer = install::spawn(install::Ctx { cfg: icfg, modules: modules.clone(), exclusive: exclusive.clone(), ports: ports.clone(), publications: publications.clone(), guests: guests.clone(), unrestored: backup.unrestored().clone(), ndms: ndms.clone(), bus: bus.clone(), via: Some(update::Via(tunnels.clone())) }, updates.ready());
             let r = coresock::router(CoreSock { tunnels: Some(tunnels.clone()), guests: Some(guests.clone()), ndms, store, bus: bus.clone(), modules: modules.clone(), exclusive: exclusive.clone(), ports: ports.clone(), publications: publications.clone() });
             // Подключения модулей до `serve` ждут в очереди `listen`.
             let cs = Server::spawn(|rx| {

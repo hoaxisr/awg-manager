@@ -8,18 +8,22 @@ use serde_json::{Value, json};
 
 use super::*;
 use crate::bus::SubKind;
-use crate::testutil::TmpDir;
+use crate::testutil::{FakeNdms, TmpDir, tunnels_on};
+use crate::tunnel::world::World;
 
 pub(crate) const NOW: u64 = 1_798_723_456;
 
 pub(crate) struct Rig {
     /// Раньше каталога: поток ответов кончается, пока тот на месте.
-    server: FetchServer,
+    pub server: FetchServer,
     pub d: TmpDir,
     pub bus: Bus,
     pub tap: mpsc::UnboundedReceiver<Arc<Event>>,
     pub updates: Updates,
     wan: watch::Sender<u64>,
+    /// Роутер и туннели: сначала их нет.
+    pub f: FakeNdms,
+    pub w: World,
 }
 
 /// Индекс с одной записью `awgm` версии `v`.
@@ -29,16 +33,18 @@ pub(crate) fn index_of(v: &str) -> FakeReply {
 }
 
 /// Первая проверка уже заказана, но до первого ожидания теста не начинается.
-pub(crate) fn rig(conf: Option<&str>, reply: impl Fn(&Value) -> FakeReply + Send + 'static) -> Rig {
+pub(crate) async fn rig(conf: Option<&str>, reply: impl Fn(&Value) -> FakeReply + Send + 'static) -> Rig {
     let d = TmpDir::new("update");
     if let Some(url) = conf {
         d.file("root/opt/etc/opkg/awgm.conf", format!("src/gz awgm {url}\n"));
     }
     let server = FetchServer::start(&d, reply);
-    let (bus, wan) = (Bus::new("x".into()), watch::channel(0).0);
+    let f = FakeNdms::start(include_str!("../ndms/testdata/show_interface_kn1810.json")).await;
+    let (w, _hooks, tunnels) = tunnels_on(&f, &d, None).await;
+    let (bus, wan) = (w.bus.clone(), watch::channel(0).0);
     let tap = bus.tap();
-    let updates = spawn(d.join("root"), server.script.clone(), bus.clone(), wan.subscribe(), || NOW);
-    Rig { server, d, bus, tap, updates, wan }
+    let updates = spawn(d.join("root"), server.script.clone(), Via(tunnels), bus.clone(), wan.subscribe(), || NOW);
+    Rig { server, d, bus, tap, updates, wan, f, w }
 }
 
 impl Rig {
@@ -56,7 +62,9 @@ impl Rig {
 
     /// Проверок `n`, и час без повода новой не начал: часы идут сами, когда рантайму нечего делать. Начало видно по
     /// подсказке: запроса, который пишет процесс, прыжок часов не ждёт.
-    async fn quiet(&mut self, n: usize) {
+    pub(crate) async fn quiet(&mut self, n: usize) {
+        // Список интерфейсов, если он устарел, — до прыжка часов: иначе запрос оборвёт его срок.
+        self.json().await;
         tokio::time::pause();
         tokio::time::sleep(Duration::from_secs(3600)).await;
         tokio::time::resume();
@@ -65,7 +73,7 @@ impl Rig {
         assert_eq!(self.server.calls().len(), n);
     }
 
-    async fn json(&self) -> Value {
+    pub(crate) async fn json(&self) -> Value {
         serde_json::to_value(self.updates.view().await).unwrap()
     }
 
@@ -81,7 +89,7 @@ impl Rig {
 // чему не ведёт → красный.
 #[tokio::test]
 async fn b28_one_check_per_reason() {
-    let mut r = rig(None, |_| FakeReply::refused(10, "h: таймаут"));
+    let mut r = rig(None, |_| FakeReply::refused(10, "h: таймаут")).await;
     // До начала первой проверки: она и на эту просьбу.
     r.updates.check();
     for n in 1..=3 {
@@ -106,7 +114,7 @@ async fn b28_reasons_during_a_check_make_one_more() {
         at.send(()).unwrap();
         gate.recv().unwrap();
         index_of("999.0.0")
-    });
+    }).await;
     soon(started.recv()).await.unwrap();
     assert_eq!(r.json().await["checking"], true);
     for _ in 0..3 {
@@ -127,7 +135,7 @@ async fn b28_reasons_during_a_check_make_one_more() {
 // B28: повод — первый зритель, а не каждый и не уход последнего. Мутация: `Viewers` без `present` → красный.
 #[tokio::test]
 async fn b28_first_viewer_is_a_reason() {
-    let mut r = rig(None, |_| index_of("1.0"));
+    let mut r = rig(None, |_| index_of("1.0")).await;
     r.told("checked").await;
     let a = r.bus.subscribe(SubKind::Panel).unwrap();
     r.told("checked").await;
@@ -145,7 +153,7 @@ async fn b28_first_viewer_is_a_reason() {
 #[tokio::test]
 async fn b26_outcomes() {
     let url = "http://192.168.1.10/awgm/";
-    let base = json!({"current": crate::VERSION, "channel": null, "checking": false, "checkedAt": NOW});
+    let base = json!({"current": crate::VERSION, "channel": null, "via": null, "checking": false, "checkedAt": NOW});
     let bad = |message: &str| json!({"checkError": {"code": "bad_index", "message": message}});
     for (reply, more) in [
         (index_of("999.0.0~beta1"), json!({"latest": {"version": "999.0.0~beta1", "size": 7}})),
@@ -156,7 +164,7 @@ async fn b26_outcomes() {
         (FakeReply::ok(404, ""), bad("вместо списка пакетов сервер ответил кодом 404")),
         (FakeReply::refused(10, "h: таймаут"), json!({"checkError": {"code": "download_failed", "message": "h: таймаут"}})),
     ] {
-        let mut r = rig(Some(url), move |_| reply.clone());
+        let mut r = rig(Some(url), move |_| reply.clone()).await;
         r.told("checked").await;
         let mut want = base.clone();
         want.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
@@ -170,7 +178,7 @@ async fn b26_outcomes() {
 // Негодный `awgm.conf`: без загрузки, с причиной. Мутация: проверить канал по сборке → красный.
 #[tokio::test]
 async fn b27_unusable_conf_is_reported() {
-    let mut r = rig(Some("ftp://h/x"), |_| index_of("999.0.0"));
+    let mut r = rig(Some("ftp://h/x"), |_| index_of("999.0.0")).await;
     r.told("checked").await;
     let v = r.json().await;
     assert_eq!((&v["channel"], &v["checkError"]["code"], &v["latest"]), (&Value::Null, &json!("bad_index"), &Value::Null));
@@ -187,13 +195,13 @@ async fn b27_channel_change_drops_the_result() {
     let mut r = rig(Some("http://h/x"), move |_| {
         gate.recv().unwrap();
         index_of("999.0.0")
-    });
+    }).await;
     assert_eq!(r.latest_after(&go).await, "999.0.0");
-    r.updates.set_channel(Channel::Stable).await.unwrap();
+    r.updates.edit(Some(Channel::Stable), None).await.unwrap();
     assert_eq!(r.told("checking").await, ["settings changed", "update settings", "update checking"]);
-    assert_eq!(r.json().await, json!({"current": crate::VERSION, "channel": "stable", "checking": true}));
+    assert_eq!(r.json().await, json!({"current": crate::VERSION, "channel": "stable", "via": null, "checking": true}));
     assert_eq!(r.latest_after(&go).await, "999.0.0");
-    r.updates.set_channel(Channel::Stable).await.unwrap();
+    r.updates.edit(Some(Channel::Stable), None).await.unwrap();
     r.quiet(2).await;
     assert_eq!(r.server.calls()[1]["url"], Feed::Ours(Channel::Stable).index_url());
     r.updates.shutdown().await;
@@ -202,10 +210,10 @@ async fn b27_channel_change_drops_the_result() {
 // Отказ записи — ошибка ручки, канал прежний. Мутация: отказ проглочен → красный.
 #[tokio::test]
 async fn b27_channel_write_failure() {
-    let mut r = rig(Some("http://h/x"), |_| index_of("1.0"));
+    let mut r = rig(Some("http://h/x"), |_| index_of("1.0")).await;
     r.told("checked").await;
     r.d.file("root/opt/var/opkg-lists/awgm/x", "");
-    let e = r.updates.set_channel(Channel::Beta).await.unwrap_err();
+    let e = r.updates.edit(Some(Channel::Beta), None).await.unwrap_err();
     assert!(e.message().contains("канал обновлений не записан"), "{}", e.message());
     assert_eq!(r.updates.channel().await, None);
     r.quiet(1).await;
@@ -221,7 +229,7 @@ async fn shutdown_cuts_a_check() {
         at.send(()).unwrap();
         let _ = gate.recv();
         index_of("999.0.0")
-    });
+    }).await;
     soon(started.recv()).await.unwrap();
     soon(r.updates.shutdown()).await;
     assert_eq!(r.json().await.get("checkedAt"), None);

@@ -39,8 +39,7 @@ impl Hx {
 
     /// Интерфейс `UP` опустили мимо ядра; запись остаётся включённой.
     pub(super) fn lower(&self) {
-        self._f.set_iface("Wireguard2", json!({"state": "down", "summary": {"layer": {"conf": "disabled"}}, "conf-layer": "disabled"}));
-        self.w.ndms.ifaces().mark_dirty();
+        crate::update::via_kit::lower(&self.w, &self._f);
     }
 
     pub(super) async fn run_check(&self, body: Value) {

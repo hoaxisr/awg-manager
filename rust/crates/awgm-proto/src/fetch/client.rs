@@ -85,6 +85,7 @@ pub struct FetchRequest<'a> {
 pub struct FetchClient {
     program: Option<PathBuf>,
     serial: Arc<Mutex<()>>,
+    interface: Option<String>,
     stop: Option<watch::Receiver<bool>>,
 }
 
@@ -93,8 +94,14 @@ impl FetchClient {
         Self {
             program,
             serial: Arc::new(Mutex::new(())),
+            interface: None,
             stop,
         }
+    }
+
+    /// Тот же клиент, чьи запросы без своего `route` идут через `interface`; имя узла разрешает система.
+    pub fn bound(&self, interface: Option<String>) -> Self {
+        Self { interface, ..self.clone() }
     }
 
     /// Проверяет, задан ли валидный абсолютный исполняемый `AWGM_FETCH` (без поиска по `PATH`).
@@ -155,7 +162,7 @@ impl FetchClient {
                 };
                 (Some(iface), Some(dns))
             }
-            None => (None, None),
+            None => (self.interface.clone(), None),
         };
 
         let mut hdr_map = BTreeMap::new();

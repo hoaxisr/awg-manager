@@ -143,6 +143,14 @@ async fn request_reason_and_cancel() {
     let echoed: Value = serde_json::from_str(&body).unwrap();
     assert_eq!(echoed["redirects"], 5);
 
+    // Привязанный клиент: интерфейс без dns; свой `route` запроса главнее. Мутация: `bound` не доходит до запроса → красный.
+    let bound = c_ok.bound(Some("nwg1".to_owned()));
+    for (route, interface, dns) in [(None, "nwg1", None), (Some(&route), "wg0", Some(&json!(["1.1.1.1"])))] {
+        let (_, _, body) = bound.request(FetchRequest { route, ..get }).await.unwrap();
+        let echoed: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!((&echoed["interface"], echoed.get("dns")), (&json!(interface), dns));
+    }
+
     let (started_fifo, started_rw) = dir.pipe("slow-started.fifo");
     let slow_script = write_script(
         &dir,

@@ -47,10 +47,10 @@ impl CoreData {
 }
 
 impl Settings {
-    /// Хэш ключа API не уходит и не возвращается (решение В2): ключ выпускают заново. Меняется здесь —
-    /// вместе с `restore` ниже.
+    /// Хэш ключа API не уходит и не возвращается (решение В2): ключ выпускают заново. Как и туннель загрузок: после
+    /// восстановления его может не быть. Меняется здесь — вместе с `restore` ниже.
     fn backup(&self) -> SettingsBackup {
-        let Settings { auth: AuthSettings { session_ttl_hours, api_key_hash: _ }, checks } = self;
+        let Settings { auth: AuthSettings { session_ttl_hours, api_key_hash: _ }, checks, updates: _ } = self;
         SettingsBackup { auth: AuthBackup { session_ttl_hours: *session_ttl_hours }, checks: checks.clone() }
     }
 
@@ -101,7 +101,7 @@ mod tests {
         });
         serde_json::from_value(json!({
             "schema": CORE_SCHEMA,
-            "settings": {"auth": {"sessionTtlHours": 48, "apiKeyHash": "cafebabe"}, "checks": {"url": "http://b/"}},
+            "settings": {"auth": {"sessionTtlHours": 48, "apiKeyHash": "cafebabe"}, "checks": {"url": "http://b/"}, "updates": {"via": "t-bbbbbb"}},
             "listen": {"port": 2223, "interfaces": ["Bridge1"]},
             "tunnels": {"t-aaaaaa": t},
             "guestTunnels": {"x-foo:de-1": {"name": "Берлин", "kind": "WDTT", "check": intent()["check"]}},
@@ -114,13 +114,13 @@ mod tests {
     }
 
     // B2: в архив — только намерение. Мутации: добавить в `TunnelBackup` `intent_rev`; не положить `relay_port`;
-    // положить `api_key_hash`; взять интерфейс из `working` → красный.
+    // положить `api_key_hash` или `updates`; взять интерфейс из `working` → красный.
     #[test]
     fn backup_is_intent_only() {
         let mut v = serde_json::to_value(full().backup()).unwrap();
         let settings = json!({"auth": {"sessionTtlHours": 48}, "checks": {"url": "http://b/"}});
         assert_eq!(v, json!({"schema": CORE_SCHEMA, "tunnels": {"t-aaaaaa": intent()}, "settings": settings, "exclusive": {"routing": "shoes"}, "guestChecks": {"x-foo:de-1": intent()["check"]}}));
-        for hidden in [OLD, "cafebabe", "Wireguard3", "Policy0", "Bridge1", "2053", "cloud", "Берлин", "awgserver"] {
+        for hidden in [OLD, "cafebabe", "Wireguard3", "Policy0", "Bridge1", "2053", "cloud", "Берлин", "awgserver", "t-bbbbbb"] {
             assert!(!v.to_string().contains(hidden), "{hidden}");
         }
         assert!(serde_json::from_value::<CoreBackup>(v.clone()).unwrap() == full().backup());
@@ -129,15 +129,16 @@ mod tests {
         assert!(serde_json::from_value::<CoreBackup>(v).unwrap().guest_checks.is_empty());
     }
 
-    // Мутации: снять `deserialize_with` → `0` принят, красный; `restore` трогает хэш ключа API → красный.
+    // Мутации: снять `deserialize_with` → `0` принят, красный; `restore` трогает хэш ключа API или туннель загрузок → красный.
     #[test]
     fn settings_restore_checks_ttl_and_keeps_key() {
         let mut v = serde_json::to_value(full().backup()).unwrap();
         v["settings"]["auth"]["sessionTtlHours"] = json!(0);
         assert!(serde_json::from_value::<CoreBackup>(v).is_err());
 
-        let mut s = Settings { auth: AuthSettings { session_ttl_hours: 1, api_key_hash: Some("ab".into()) }, checks: ChecksSettings::default() };
+        let mut s = Settings { auth: AuthSettings { session_ttl_hours: 1, api_key_hash: Some("ab".into()) }, checks: ChecksSettings::default(), updates: UpdatesSettings { via: "t-cccccc".parse().ok() } };
         s.restore(full().backup().settings);
         assert_eq!((s.auth.session_ttl_hours, s.auth.api_key_hash.as_deref(), &*s.checks.url), (48, Some("ab"), "http://b/"));
+        assert_eq!(s.updates.via, "t-cccccc".parse().ok());
     }
 }

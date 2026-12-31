@@ -142,6 +142,23 @@ async fn tunnels_is_up_ignores_handshake() {
     assert!(!x.t().is_up(&id(B)).await);
 }
 
+// Q6: загрузкам годен поднятый туннель модуля ядра и до рукопожатия, а «Старт», чьё устройство ещё не создано, — нет,
+// хотя оба `starting`. Мутации: годен всякий `Starting`; ждать `Running` → красный.
+#[tokio::test(start_paused = true)]
+async fn q6_downloads_wait_for_the_interface() {
+    let mut x = sx().await;
+    x.add(A, Backend::Kernel, 3, "disabled", None, |c| c.enabled = false).await;
+    x.go();
+    x.sync().await;
+    x.t().set_enabled(&id(A), true).await.unwrap();
+    let via = crate::update::Via(x.t().clone());
+    let route = async || (x.state(A).await, via.interface(Some(&id(A))).await.map_err(|e| e.to_string()));
+    assert_eq!(route().await, (State::Starting, Err("туннель «tun» не работает".to_owned())));
+    x.dev("opkgtun3", "amneziawg");
+    x.w.ndms.ifaces().apply(layer("OpkgTun3", "opkgtun3", "conf", "running"));
+    assert_eq!(route().await, (State::Starting, Ok(Some("opkgtun3".to_owned()))));
+}
+
 fn fresh_peer() -> Vec<PeerStat> {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
     vec![PeerStat { public_key: [0; 32], endpoint: None, last_handshake: Some(now - 5), rx: 0, tx: 0, allowed_ips: vec![] }]

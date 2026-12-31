@@ -206,13 +206,13 @@ pub(crate) fn app(w: &World, dir: &Path, tunnels: Tunnels, modules: Modules, acc
         saver: w.ndms.saver().clone(),
         diag: Default::default(),
         backup: crate::backup::Backup::new(dir.join("root"), modules.unrestored(w.store.clone())),
+        updates: crate::update::Updates::idle(dir.join("root"), crate::update::Via(tunnels.clone()), w.bus.clone()),
         tunnels,
         guests: Guests::new(w.clone(), modules.clone()),
         modules,
         access,
         listen: crate::listen::Listen::idle(),
         restart: Default::default(),
-        updates: crate::update::Updates::idle(dir.join("root"), w.bus.clone()),
         run: dir.join("run").into(),
     }
 }
