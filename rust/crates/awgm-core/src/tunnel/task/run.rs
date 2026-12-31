@@ -184,7 +184,7 @@ impl Task {
                 }
                 // NDMS промолчал — шаг по старой карте сменил бы `Ndms` причиной без повтора по хукам; привязка не
                 // встала — «Включить» не пробует её второй раз. Правку не пропускаем.
-                if self.asks_parent(&ev)
+                if self.asks_parent(&ev, t)
                     && self.orphaned(t).await
                     && (matches!(ev, Event::Boot | Event::World | Event::Hook(_)) || !(self.mem.borrow().reason == Some(Reason::ParentGone) || matches!(ev, Event::Edited(_))))
                 {

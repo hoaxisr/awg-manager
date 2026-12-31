@@ -333,6 +333,7 @@ mod tests {
     mod bare_peer;
     mod native_parent;
     mod orphan;
+    mod web_raise;
     mod rebound;
     mod bound;
     mod binding;

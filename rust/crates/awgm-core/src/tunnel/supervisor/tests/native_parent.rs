@@ -54,3 +54,19 @@ async fn tunnels_b18_native_parent_destroyed_and_back() {
     let raised = |p: &Value| [r#""connect":{"via":"Wireguard7"}"#, "Wireguard3", r#""up":true"#].iter().all(|w| p.to_string().contains(w));
     assert!(x.posts().iter().any(raised), "{:?}", x.posts());
 }
+
+// Хук о сносе родителя потерян, а выключенного ребёнка включили в веб-морде: `down` один и сразу. Мутация: спрашивать о
+// родителе только у включённого → красный.
+#[tokio::test(start_paused = true)]
+async fn tunnels_b18_web_raise_finds_lost_parent() {
+    let mut x = family(N).await;
+    x.both_up(N).await;
+    x.turn(A, false).await;
+    x.conf(N, 3, false).await;
+    x.f.drop_iface(&names(N, PARENT).0);
+    x.reset();
+    x.conf(N, 3, true).await;
+    x.sync().await;
+    x.sync().await;
+    assert_eq!((x.ups(), x.reason(), x.rec_of(A).unwrap().enabled()), (vec![false], Some(Reason::ParentGone), true));
+}
