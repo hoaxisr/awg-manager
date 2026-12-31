@@ -96,6 +96,7 @@ impl Task {
                 return;
             }
             self.sync_check().await;
+            self.sync_holds().await;
             // П2: очередь опустела — `busy` снят, состояние могло смениться. Кончившаяся
             // задача (снос) не шлёт: о ней скажет `tunnel.deleted`.
             if drained {

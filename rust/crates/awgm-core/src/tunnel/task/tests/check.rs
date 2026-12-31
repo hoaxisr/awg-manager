@@ -44,7 +44,7 @@ impl Fx {
         self.sync().await;
     }
 
-    fn new_endpoint(&self) -> record::TunnelEdit {
+    pub(super) fn new_endpoint(&self) -> record::TunnelEdit {
         peer_edit(&self.t(), |p| p.endpoint = "192.0.2.9:51820".into())
     }
 }
@@ -59,7 +59,11 @@ pub(super) fn dev_of(be: Be) -> Option<&'static str> {
 
 /// Поднятый туннель принят, первая проба — в полёте.
 pub(super) async fn probed(be: Be, after: u64, cause: Option<CheckCause>) -> (Fx, Arc<FakeProbe>) {
-    let mut x = fx(be, "running", dev_of(be), |_| {}).await;
+    probed_with(be, after, cause, |_| {}).await
+}
+
+pub(super) async fn probed_with(be: Be, after: u64, cause: Option<CheckCause>, edit: impl FnOnce(&mut TunnelCreate)) -> (Fx, Arc<FakeProbe>) {
+    let mut x = fx(be, "running", dev_of(be), edit).await;
     let p = x.fake_probe().await;
     p.answer(secs(after), cause);
     x.adopted().await;
@@ -367,7 +371,7 @@ async fn fail_without_wan_not_counted() {
     assert_eq!((x.check().state, x.check().fails), (CheckState::Waiting, 1));
 }
 
-fn parent_check(cause: Option<CheckCause>) -> TunnelCheck {
+pub(super) fn parent_check(cause: Option<CheckCause>) -> TunnelCheck {
     let last = CheckProbe { at: 1, ok: cause.is_none(), latency_ms: None, colo: String::new(), loc: String::new(), cause, error: String::new() };
     let state = if cause.is_none() { CheckState::Ok } else { CheckState::Failing };
     TunnelCheck { settings: CheckSettings::default(), state, fails: 0, failing_since: None, target: String::new(), last: Some(last), holds: vec![] }

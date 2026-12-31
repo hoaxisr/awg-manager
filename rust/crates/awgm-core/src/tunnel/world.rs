@@ -58,6 +58,8 @@ pub struct World {
     pub probe: Arc<dyn Probe>,
     pub checks: Checks,
     pub speed: Speed,
+    /// Очередь к политикам доступа: чтение, команды по нему и запись об удержании — одним куском.
+    pub policy_lock: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl World {
@@ -77,6 +79,7 @@ impl World {
             probe: Arc::new(NetProbe::new(Arc::new(SysResolve))),
             checks: Checks::default(),
             speed,
+            policy_lock: Arc::default(),
         }
     }
 }
@@ -134,6 +137,7 @@ pub(crate) async fn test_world(
         probe: Arc::new(super::probe::FakeProbe::default()),
         checks: Checks::default(),
         speed: Speed::new(&dir.join("root"), bus),
+        policy_lock: Arc::default(),
     };
     (w, rec, dns, wg)
 }

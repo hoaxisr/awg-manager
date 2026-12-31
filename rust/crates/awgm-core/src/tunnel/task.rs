@@ -44,6 +44,7 @@ use awgm_net::wgnl::{Family, PeerStat};
 
 mod run;
 mod health;
+mod hold;
 mod mem;
 mod step;
 mod start;
@@ -368,6 +369,9 @@ mod tests {
     mod check;
     mod restart;
     mod threshold;
+    mod hold;
+    mod hold_order;
+    mod hold_life;
     mod relay;
     mod v6_wan;
 

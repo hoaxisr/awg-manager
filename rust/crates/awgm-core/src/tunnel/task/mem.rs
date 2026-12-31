@@ -88,11 +88,10 @@ impl Task {
         self.save("признак «не применено» не записан", move |d, id| record::set_stale(d, id, on)).await;
     }
 
-    /// Запись своего раздела; отказ — W `what`.
-    pub(super) async fn save(&self, what: &str, f: impl FnOnce(&mut CoreData, &TunnelId) -> Result<(), RecordError> + Send + 'static) {
+    /// Запись своего раздела; отказ — W `what` и `false`.
+    pub(super) async fn save(&self, what: &str, f: impl FnOnce(&mut CoreData, &TunnelId) -> Result<(), RecordError> + Send + 'static) -> bool {
         let id = self.id.clone();
-        if let Err(e) = self.w.store.update(move |d| f(d, &id)).await {
-            crate::log::warn(format_args!("туннель {}: {what}: {e}", self.id));
-        }
+        let r = self.w.store.update(move |d| f(d, &id)).await;
+        r.inspect_err(|e| crate::log::warn(format_args!("туннель {}: {what}: {e}", self.id))).is_ok()
     }
 }

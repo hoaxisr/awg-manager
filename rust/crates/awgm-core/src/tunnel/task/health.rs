@@ -69,14 +69,20 @@ impl Task {
         let Some(t) = self.still_checked() else { return };
         let before = self.checker.clone();
         let Some(step) = self.checker.result(generation, o, path_ok, crate::unix_now(), t.check().fail_threshold) else { return };
-        if step.action == Some(CheckEvent::Failed) && step.entry.cause == Some(CheckCause::NoLink) {
-            self.repair(&t).await;
-            if self.still_checked().is_none() {
-                // Этого провала не было: иначе ответ нового сервера дал бы `recovered` без `failed`.
-                self.checker = before;
-                self.undo_repair_reason();
-                return;
+        if step.action == Some(CheckEvent::Failed) {
+            self.hold(&t).await;
+            if step.entry.cause == Some(CheckCause::NoLink) && self.still_checked().is_some() {
+                self.repair(&t).await;
             }
+        } else if self.checker.steady() {
+            self.unhold().await;
+        }
+        if self.still_checked().is_none() {
+            // Этого итога не было: провал дал бы новому серверу `recovered` без `failed`, а удача — `recovered` прежнего.
+            // Снятое разрешение остаётся в записи: вернут его удачи новой проверки или само выключение.
+            self.checker = before;
+            self.undo_repair_reason();
+            return;
         }
         tell(&step.entry, before.state(), self.checker.state());
         self.note(Some(step.entry));
