@@ -8,6 +8,7 @@
   import { m } from '$lib/i18n';
   import { api } from '$lib/api/client';
   import { awgTags } from '$lib/stores/awgTags';
+  import { showOutboundReferencedError } from '$lib/utils/outboundReferenced';
   import { notifications } from '$lib/stores/notifications';
   import { Badge, ConfirmModal } from '$lib/components/ui';
   import { Edit3, Trash2 } from 'lucide-svelte';
@@ -31,7 +32,11 @@
 
   async function saveEdit(o: AWGOutboundInput): Promise<void> {
     if (editTag === null) return;
-    await api.updateAWGOutbound(editTag, o);
+    try {
+      await api.updateAWGOutbound(editTag, o);
+    } catch (e) {
+      if (!showOutboundReferencedError(e, editTag, m.tunnels_entity_outbound())) throw e;
+    }
     editTag = null;
     await awgTags.refetch();
   }
@@ -44,7 +49,9 @@
       await awgTags.refetch();
       notifications.success(m.sb_router_awg_outbound_deleted());
     } catch (e) {
-      notifications.error(m.sb_router_common_error({ message: e instanceof Error ? e.message : String(e) }));
+      if (!showOutboundReferencedError(e, deleteTag, m.tunnels_entity_outbound())) {
+        notifications.error(m.sb_router_common_error({ message: e instanceof Error ? e.message : String(e) }));
+      }
     } finally {
       deleteBusy = false;
       deleteTag = null;

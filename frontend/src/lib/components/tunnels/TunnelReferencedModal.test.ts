@@ -23,6 +23,7 @@ vi.mock('$app/navigation', () => ({ goto: vi.fn() }));
 import TunnelReferencedModal from './TunnelReferencedModal.svelte';
 import { setSettings } from '$lib/stores/settings';
 import { usageLevelLabel } from '$lib/types/usageLevel';
+import { m } from '$lib/i18n';
 
 // Правило TProxy и ссылка из FakeIP-слота — обе плоскости в одной модалке.
 const details = {
@@ -71,4 +72,20 @@ describe('TunnelReferencedModal: ссылки по уровню', () => {
 		await show('advanced', 'tproxy');
 		expect(reloadSettings).not.toHaveBeenCalled();
 	});
+});
+
+it('называет подписки и туннели sing-box, идущие через выход', async () => {
+	render(TunnelReferencedModal, {
+		props: {
+			open: true,
+			onclose: () => {},
+			details: {
+				tunnelId: 'x', deviceProxy: false, routerRules: null, routerOther: null,
+				subscriptions: ['Провайдер', 'Запас'], singboxTunnels: ['nl-1'],
+			} as TunnelReferencedError,
+		},
+	});
+	await tick();
+	expect(screen.getByText(m.tunnels_referenced_subscriptions({ names: 'Провайдер, Запас' }))).toBeTruthy();
+	expect(screen.getByText(m.tunnels_referenced_singbox_tunnels({ names: 'nl-1' }))).toBeTruthy();
 });

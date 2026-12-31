@@ -188,7 +188,7 @@ export class SbRouterClient extends SingboxClient {
 		await this.request('/singbox/router/outbounds/delete', {
 			method: 'POST',
 			body: JSON.stringify({ tag, force }),
-		});
+		}).catch((e) => this.rethrowReferenced(e, tag));
 	}
 
 	async singboxRouterDesyncProbe(
@@ -680,7 +680,7 @@ export class SbRouterClient extends SingboxClient {
 		await this.request('/singbox/fakeip/config/outbounds/delete', {
 			method: 'POST',
 			body: JSON.stringify({ tag, force }),
-		});
+		}).catch((e) => this.rethrowReferenced(e, tag));
 	}
 
 	// #endregion

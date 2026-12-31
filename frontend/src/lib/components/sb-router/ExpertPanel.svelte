@@ -25,6 +25,7 @@
   import { singboxTrafficLive } from '$lib/stores/singboxEngineStats';
   import { formatBytes, formatByteRate } from '$lib/utils/format';
   import { notifications } from '$lib/stores/notifications';
+  import { showOutboundReferencedError } from '$lib/utils/outboundReferenced';
   import { api } from '$lib/api/client';
   import {
     computeRuleSetUsage,
@@ -833,7 +834,9 @@
           await singboxRouterStore.loadAll();
           notifications.success(m.sb_router_expert_outbound_deleted());
         } catch (e) {
-          notifications.error(m.sb_router_common_error({ message: e instanceof Error ? e.message : String(e) }));
+          if (!showOutboundReferencedError(e, tag, m.tunnels_entity_outbound())) {
+            notifications.error(m.sb_router_common_error({ message: e instanceof Error ? e.message : String(e) }));
+          }
         }
       },
     };

@@ -83,6 +83,13 @@ export class TunnelsClient extends CoreClient {
 		throw err;
 	}
 
+	/** Отказ «на выход ещё ссылаются» — в вид, который понимает общее окно ссылок. */
+	protected rethrowReferenced(e: unknown, id: string): never {
+		const body = (e as { body?: { error?: unknown } }).body;
+		if (body?.error === 'tunnel_referenced') this.throwTunnelReferencedFrom409(body, id);
+		throw e;
+	}
+
 	protected async fetchDelete<T>(url: string, options: RequestInit, fallbackId: string): Promise<T> {
 		let res: Response;
 		try {
@@ -159,11 +166,13 @@ export class TunnelsClient extends CoreClient {
 		await this.request('/singbox/awg-outbounds/update', {
 			method: 'POST',
 			body: JSON.stringify({ tag, outbound: o }),
-		});
+		}).catch((e) => this.rethrowReferenced(e, tag));
 	}
 
 	async deleteAWGOutbound(tag: string): Promise<void> {
-		await this.request('/singbox/awg-outbounds/delete', { method: 'POST', body: JSON.stringify({ tag }) });
+		await this.request('/singbox/awg-outbounds/delete', { method: 'POST', body: JSON.stringify({ tag }) }).catch((e) =>
+			this.rethrowReferenced(e, tag),
+		);
 	}
 
 	async exportTunnel(id: string): Promise<Blob> {

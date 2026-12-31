@@ -8933,5 +8933,15 @@
 	"firc_mig_lost_done_title": "Потеряно",
 	"singbox_detour_target_invalid": "Через этот выход подключаться нельзя: выберите выход AWG или отдельный туннель sing-box, который есть в списке.",
 	"singbox_detour_cycle": "Туннели замкнулись по кругу: выбранный выход сам подключается через этот туннель.",
-	"singbox_detour_with_bind": "Выберите что-то одно: подключаться через интерфейс роутера или через другой выход."
+	"singbox_detour_with_bind": "Выберите что-то одно: подключаться через интерфейс роутера или через другой выход.",
+	"singbox_via_label": "Подключаться через",
+	"singbox_via_direct": "Напрямую",
+	"singbox_via_manual": "{tag} (вручную)",
+	"singbox_via_hint": "Соединения с сервером идут через выбранный выход. Не работает выход — напрямую не пойдут.",
+	"singbox_via_badge": "через {name}",
+	"singbox_via_badge_title": "Подключается через другой выход",
+	"singbox_via_badge_down": "Выход «{name}» не работает: соединения ждут его и напрямую не идут.",
+	"tunnels_referenced_subscriptions": "Подписки подключаются через него: {names}",
+	"tunnels_referenced_singbox_tunnels": "Туннели Sing-box подключаются через него: {names}",
+	"tunnels_entity_outbound": "Выход"
 }

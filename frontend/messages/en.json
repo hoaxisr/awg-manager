@@ -8547,5 +8547,15 @@
 	"firc_mig_lost_done_title": "Lost",
 	"singbox_detour_target_invalid": "Cannot connect through this outbound: choose an AWG outbound or a standalone sing-box tunnel from the list.",
 	"singbox_detour_cycle": "The tunnels form a loop: the selected outbound itself connects through this tunnel.",
-	"singbox_detour_with_bind": "Choose one: connect through a router interface or through another outbound."
+	"singbox_detour_with_bind": "Choose one: connect through a router interface or through another outbound.",
+	"singbox_via_label": "Connect through",
+	"singbox_via_direct": "Directly",
+	"singbox_via_manual": "{tag} (set by hand)",
+	"singbox_via_hint": "Server connections go through the chosen exit. If it is down, they do not go directly.",
+	"singbox_via_badge": "via {name}",
+	"singbox_via_badge_title": "Connects through another exit",
+	"singbox_via_badge_down": "Exit “{name}” is down: connections wait for it and do not go directly.",
+	"tunnels_referenced_subscriptions": "Subscriptions connecting through it: {names}",
+	"tunnels_referenced_singbox_tunnels": "Sing-box tunnels connecting through it: {names}",
+	"tunnels_entity_outbound": "Exit"
 }

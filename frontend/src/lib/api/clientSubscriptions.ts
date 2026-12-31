@@ -133,13 +133,6 @@ export class SubscriptionsClient extends SbRouterClient {
 		}
 	}
 
-	/** Отказ «на выход ещё ссылаются» — в вид, который понимает общее окно ссылок. */
-	private rethrowReferenced(e: unknown, id: string): never {
-		const body = (e as { body?: { error?: unknown } }).body;
-		if (body?.error === 'tunnel_referenced') this.throwTunnelReferencedFrom409(body, id);
-		throw e;
-	}
-
 	async excludeSubscriptionMembers(id: string, memberTags: string[]): Promise<Subscription> {
 		return this.request<Subscription>(
 			`/singbox/subscriptions/members/exclude?id=${encodeURIComponent(id)}`,

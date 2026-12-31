@@ -121,6 +121,8 @@ export interface Subscription {
 	filteredMembers?: SubscriptionMember[];
 	/** Kernel iface для dial всех member-outbound'ов (#709). */
 	bindInterface?: string;
+	/** Выход, через который ходят серверы подписки; "" в update — снять. */
+	detour?: string;
 	/** X25519MLKEM768 всем Reality-серверам подписки. */
 	realityMlkemOff?: boolean;
 }
@@ -154,6 +156,8 @@ export interface CreateSubscriptionInput {
 	filterInclude?: string;
 	filterExclude?: string;
 	bindInterface?: string;
+	/** Выход, через который ходят серверы подписки; "" в update — снять. */
+	detour?: string;
 	realityMlkemOff?: boolean;
 }
 
@@ -168,6 +172,8 @@ export interface UpdateSubscriptionInput {
 	filterInclude?: string;
 	filterExclude?: string;
 	bindInterface?: string;
+	/** Выход, через который ходят серверы подписки; "" в update — снять. */
+	detour?: string;
 	realityMlkemOff?: boolean;
 }
 

@@ -20,6 +20,8 @@ export interface SingboxTunnel {
 		latency: number | null;
 	};
 	kernelInterface?: string;
+	/** Выход, через который туннель ходит до своего сервера. */
+	detour?: string;
 	/**
 	 * True when sing-box process is alive AND the TUN interface (t2sX)
 	 * exists in the kernel. Distinct from connectivity.connected, which

@@ -3,6 +3,7 @@
 	import { bandwidthSupported } from '$lib/stores/memberBandwidth.svelte';
 	import { subscriptionModeLabel } from '$lib/utils/subscriptionMode';
 	import { m } from '$lib/i18n';
+	import CascadeBadge from '$lib/components/singbox/CascadeBadge.svelte';
 	import type { Subscription } from '$lib/types';
 	import type { SingboxLayoutMode } from '$lib/constants/singboxLayout';
 	import { goto } from '$app/navigation';
@@ -232,6 +233,7 @@
 						{/if}
 						<span>{modeLabel}</span>
 					</TunnelMetaText>
+					{#if subscription.detour}<CascadeBadge detour={subscription.detour} />{/if}
 				</div>
 			</td>
 			<td class="tunnel-list-cell tunnel-list-cell--endpoint lc lc-endpoint">
@@ -321,6 +323,7 @@
 			<div class="inactive-title-row">
 				<h3 class="inactive-title">{subscriptionName(subscription)}</h3>
 				<Badge variant="accent" size="sm">{sourceKindLabel}</Badge>
+				{#if subscription.detour}<CascadeBadge detour={subscription.detour} />{/if}
 			</div>
 			<div class="inactive-meta-dense mono">
 				{#if proxyIface}
@@ -413,6 +416,7 @@
 			</div>
 			<div class="inactive-note">
 				<Badge variant="accent" size="sm">{sourceKindLabel}</Badge>
+				{#if subscription.detour}<CascadeBadge detour={subscription.detour} />{/if}
 				<span class="meta-dot" aria-hidden="true">·</span>
 				:{subscription.listenPort}
 			</div>
