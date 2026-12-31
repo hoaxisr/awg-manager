@@ -32,9 +32,12 @@ async fn put(h: &Keenetic, path: &str, changes: Value) -> (u16, Value) {
     h.rig.call("PUT", path, &body.to_string()).await
 }
 
+/// Пары на вход, за `|` — на выход.
 fn pairs(set: &Value) -> String {
     let one = |p: &Value| format!("{}→{}", p["from"].as_str().unwrap(), p["to"].as_str().unwrap());
-    set["permit"].as_array().unwrap().iter().map(one).collect::<Vec<_>>().join(" ")
+    let side = |v: &Value| v.as_array().into_iter().flatten().map(one).collect::<Vec<_>>().join(" ");
+    let (to_home, to_clients) = (side(&set["permit"]), side(&set["permitOut"]));
+    if to_clients.is_empty() { to_home } else { format!("{to_home} | {to_clients}").trim_start().to_owned() }
 }
 
 /// Команды по порядку: набор доступа — парами, прочие — видом.
@@ -208,5 +211,70 @@ async fn acl_b24_the_card_names_foreign_lists() {
     h.stand().refuse = vec![("show/rc/interface", 502)];
     let (status, card) = h.rig.call("GET", SERVER, "").await;
     assert_eq!((status, card.get("foreignAcl")), (200, None));
+    assert_eq!(m.stop().await, exit::OK);
+}
+
+/// Пары на выход: из каждой `from` в каждую `to`.
+fn cross(from: &[&str], to: &[&str]) -> String {
+    from.iter().flat_map(|f| to.iter().map(move |t| format!("{f}→{t}"))).collect::<Vec<_>>().join(" ")
+}
+
+// B46: выключено у старого файла; включённое даёт выход {сегменты, подсеть, сети за клиентами} × {подсеть, сети за
+// клиентами} при 0, 1 и 2 сегментах; повтор не шлёт ничего; выключение — набор без выхода. Мутации: выход без
+// сегментов или без подсети сервера; сети за клиентом не в наборе; переключатель не пересчитывает набор; карточка
+// или диагностика без поля: красный.
+#[tokio::test]
+async fn acl_b46_access_to_clients() {
+    let h = stand("clients", &[]).await;
+    let m = h.started().await;
+    assert_eq!(h.rig.call("GET", SERVER, "").await.1["clientsAccess"], json!(false));
+    let (net, one, two) = ("10.8.0.0/24", "192.168.1.0/24", "192.168.2.0/24");
+    for (change, want) in [
+        (json!({"clientsAccess": true}), format!("acl | {}", cross(&[net], &[net]))),
+        (json!({"lanSegments": ["Bridge0"]}), format!("acl {HOME} | {}", cross(&[net, one], &[net]))),
+        (json!({"lanSegments": ["Bridge0", "Bridge1"]}), format!("acl {HOME} {net}→{two} | {}", cross(&[net, one, two], &[net]))),
+    ] {
+        let before = h.writes().len();
+        assert_eq!(put(&h, SERVER, change.clone()).await, (204, Value::Null), "{change}");
+        assert_eq!(told(&h)[before..], [want], "{change}");
+    }
+    assert_eq!(h.file()["servers"][0]["clientsAccess"], json!(true));
+    assert_eq!(h.rig.call("GET", SERVER, "").await.1["clientsAccess"], json!(true));
+    let before = h.writes().len();
+    assert_eq!(put(&h, SERVER, json!({})).await.0, 204);
+    assert_eq!(h.writes().len(), before, "повтор");
+    assert_eq!(put(&h, SERVER, json!({"clientsAccess": false, "lanSegments": ["Bridge0"]})).await.0, 204);
+    assert_eq!(told(&h)[before..], [format!("acl {HOME}")]);
+    assert!(h.file()["servers"][0].get("clientsAccess").is_none());
+    assert_eq!(m.stop().await, exit::OK);
+}
+
+// B46: без сегментов сети за клиентом всё равно в наборе, и удаление клиента их из него убирает. Мутации: набор
+// при пустых сегментах не считается в правке клиента или в удалении: красный.
+#[tokio::test]
+async fn acl_b46_nets_without_segments() {
+    let h = stand("lonely", &[]).await;
+    let m = h.started().await;
+    assert_eq!(put(&h, SERVER, json!({"clientsAccess": true})).await.0, 204);
+    assert_eq!(put(&h, ONE, json!({"remoteSubnets": ["192.168.77.0/24"]})).await.0, 204);
+    let both = ["10.8.0.0/24", "192.168.77.0/24"];
+    assert_eq!(told(&h)[1..], ["allow-ips", "route", &format!("acl | {}", cross(&both, &both))]);
+    assert_eq!(h.rig.call("DELETE", ONE, "").await.0, 204);
+    assert_eq!(told(&h)[4..], [format!("acl | {}", cross(&both[..1], &both[..1])).as_str(), "route-", "peer-"]);
+    assert_eq!(m.stop().await, exit::OK);
+}
+
+// B46: предел 64 и на выход — отказ до первой команды тем же кодом. Мутация: предел только на вход → красный.
+#[tokio::test]
+async fn acl_b46_too_many_pairs() {
+    let h = stand("wide", &["Bridge0", "Bridge1"]).await;
+    let m = h.started().await;
+    assert_eq!(put(&h, SERVER, json!({"clientsAccess": true})).await.0, 204);
+    let nets = |n: usize| json!({"remoteSubnets": (0..n).map(|i| format!("172.20.{i}.0/24")).collect::<Vec<_>>()});
+    let before = h.writes().len();
+    let (status, answer) = put(&h, ONE, nets(7)).await;
+    assert!(status == 400 && answer["message"].as_str().unwrap().contains("80"), "{answer}");
+    assert_eq!(h.writes().len(), before);
+    assert_eq!(put(&h, ONE, nets(6)).await.0, 204);
     assert_eq!(m.stop().await, exit::OK);
 }

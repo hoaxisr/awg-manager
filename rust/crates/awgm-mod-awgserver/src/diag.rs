@@ -102,6 +102,7 @@ fn section(st: &St, data: &Data, list: &Listed, s: &Server, now: u64) -> Value {
         "nat": s.nat,
         "exits": owned.map(|o| &o.static_nat),
         "lanSegments": s.lan_segments,
+        "clientsAccess": s.clients_access,
         "policy": s.policy,
         "state": status(list, data, &s.id, st.is_mismatched(&s.id)).state,
         "endpoint": endpoint,

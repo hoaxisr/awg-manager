@@ -65,6 +65,7 @@ impl NewServer {
             dns,
             nat: Nat::Full,
             lan_segments: Vec::new(),
+            clients_access: false,
             policy: None,
             peers: Vec::new(),
         })

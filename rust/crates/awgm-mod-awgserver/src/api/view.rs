@@ -51,6 +51,7 @@ pub struct ServerView {
     dns: Vec<String>,
     nat: Nat,
     lan_segments: Vec<String>,
+    clients_access: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     policy: Option<String>,
     /// Списки доступа, привязанные к интерфейсу человеком (B24); нет — не прочитались.
@@ -135,6 +136,7 @@ impl ServerView {
             dns: s.dns.clone(),
             nat: s.nat,
             lan_segments: s.lan_segments.clone(),
+            clients_access: s.clients_access,
             policy: s.policy.clone(),
             foreign_acl: None,
             link: data.owned.get(&s.id).map(|o| o.link.clone()),

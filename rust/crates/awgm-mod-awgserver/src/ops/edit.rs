@@ -38,6 +38,8 @@ pub struct Settings {
     nat: Nat,
     lan_segments: Vec<String>,
     #[serde(default)]
+    clients_access: bool,
+    #[serde(default)]
     policy: Option<String>,
     /// Человек предупреждён, что выданные файлы перестанут работать (B15).
     #[serde(default)]
@@ -58,6 +60,7 @@ impl Settings {
         new.dns = check::ips(&self.dns)?;
         new.nat = self.nat;
         new.lan_segments = self.lan_segments;
+        new.clients_access = self.clients_access;
         new.policy = self.policy.filter(|p| !p.is_empty());
         Ok(new)
     }
@@ -147,7 +150,7 @@ async fn tell(st: &St, data: &Data, old: &Server, new: &Server, trail: &mut Trai
     Ok(exits)
 }
 
-/// Новый набор доступа (B24); `None` — правка его не меняет.
+/// Новый набор доступа (B24, B46); `None` — правка его не меняет.
 fn access(old: &Server, new: &Server, list: &[IfaceOut]) -> Result<Option<AclSet>, Fail> {
     let missing = acl::missing(new, list);
     if let Some(unknown) = missing.iter().find(|id| old.lan_segments.iter().all(|o| o != *id)) {

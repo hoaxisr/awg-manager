@@ -40,7 +40,7 @@ async fn servers_b7_card_has_no_secrets() {
     assert_eq!(
         card,
         json!({"id": "s-0a1b2c3d", "name": "Дом", "mode": "2.0", "address": "10.8.0.1", "prefix": 24, "port": 51820, "mtu": 1376,
-               "publicKey": "SERVER-PUBLIC", "asc": asc, "dns": [], "nat": "internet-only", "lanSegments": ["Bridge0"],
+               "publicKey": "SERVER-PUBLIC", "asc": asc, "dns": [], "nat": "internet-only", "lanSegments": ["Bridge0"], "clientsAccess": false,
                "link": {"ndms": "Wireguard2", "kernel": "nwg3"}, "state": "running", "endpoint": "93.184.216.34:51820", "foreignAcl": [],
                "peers": [peer("p-1", true), peer("p-2", false)]})
     );

@@ -70,7 +70,7 @@ async fn diag_b37_holds_no_secrets() {
         section,
         json!({
             "id": "s-0a1b2c3d", "link": {"ndms": "Wireguard2", "kernel": "nwg3"}, "mode": "2.0", "port": 51820,
-            "subnet": "10.8.0.0/24", "mtu": 1376, "nat": "internet-only", "exits": [], "lanSegments": ["Bridge0"],
+            "subnet": "10.8.0.0/24", "mtu": 1376, "nat": "internet-only", "exits": [], "lanSegments": ["Bridge0"], "clientsAccess": false,
             "policy": null, "state": "stopped", "endpoint": "set",
             "peers": {"total": 1, "enabled": 1, "withoutSecret": 0, "online": 1}, "remoteSubnets": 1,
         })
