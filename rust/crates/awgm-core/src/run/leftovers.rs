@@ -13,8 +13,8 @@ use crate::sys::flock;
 use crate::sys::process::files_in_args;
 
 const OPKG_INFO: &str = "/opt/lib/opkg/info";
-const CORE_BIN: &str = "/opt/bin/awgm-core";
-const INIT: &str = "/opt/etc/init.d/S99awgm";
+pub(crate) const CORE_BIN: &str = "/opt/bin/awgm-core";
+pub(crate) const INIT: &str = "/opt/etc/init.d/S99awgm";
 
 /// Файлы пакета вне `PACKAGE_DIRS`. Состав IPK с ними сверяет `scripts/build-ipk.test.sh`.
 pub const PACKAGE_FILES: &[&str] = &[CORE_BIN, "/opt/bin/awgm-fetch", "/opt/sbin/awg", INIT, CATALOG_FILE, "/opt/lib/awgm/panel-terminal.sh"];

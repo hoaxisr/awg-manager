@@ -138,6 +138,7 @@ fn main() -> ExitCode {
             Ok(code) => return code,
             Err(e) => Err(e),
         },
+        ["self-update", rest @ ..] => update::apply::run(rest),
         ["ndms", rest @ ..] => cli::run(rest),
         ["api", rest @ ..] => apiclient::run(rest),
         _ => Err(USAGE.to_owned()),

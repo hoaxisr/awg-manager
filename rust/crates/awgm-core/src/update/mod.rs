@@ -1,8 +1,10 @@
 //! Обновление ядра (package.md B26–B28): где лежит новая версия, есть ли она и через какой туннель её качать (Q6).
 
+pub mod apply;
 mod check;
 mod feed;
 mod index;
+mod outcome;
 mod ready;
 mod via;
 

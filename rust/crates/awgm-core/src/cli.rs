@@ -31,6 +31,7 @@ macro_rules! usage {
        awgm-core start [--data-dir <dir>] [--rci <addr>] [--sys-root <dir>]
        awgm-core stop [--sys-root <dir>]
        awgm-core status [--sys-root <dir>]
+       awgm-core self-update --version <версия> --ipk <файл> [--sys-root <dir>]
        awgm-core cleanup [--data-dir <dir>] [--rci <addr>] [--sys-root <dir>]
        awgm-core api --listen <addr> [--key-file <file>] <METHOD> <path> [json]
        awgm-core ndms get <path> [--rci <addr>] [--token]
