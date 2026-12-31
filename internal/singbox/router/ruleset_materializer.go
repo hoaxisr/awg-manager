@@ -185,7 +185,6 @@ func (m ruleSetMaterializer) materializeConfig(slot orchestrator.Slot, cfg *Rout
 	applyHTTPClients(&out)
 	applyRuleSetFetch(slot, &out)
 	applyDNSRuleSetMatchSource(&out)
-	stripRuleLabels(&out)
 	out.Route.Rules = append([]Rule{mdnsDropRule()}, withoutMDNSDrop(out.Route.Rules)...)
 	return &out, nil
 }
@@ -206,9 +205,7 @@ func mdnsDropRule() Rule {
 func withoutMDNSDrop(rules []Rule) []Rule {
 	out := make([]Rule, 0, len(rules))
 	for _, r := range rules {
-		cmp := r
-		cmp.Label = ""
-		if !reflect.DeepEqual(cmp, mdnsDropRule()) {
+		if !reflect.DeepEqual(r, mdnsDropRule()) {
 			out = append(out, r)
 		}
 	}

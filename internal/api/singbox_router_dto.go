@@ -653,6 +653,7 @@ type SingboxRouterOutboundDeleteRequest struct {
 type SingboxRouterApplyPresetRequest struct {
 	ID       string `json:"id" example:"china-direct"`
 	Outbound string `json:"outbound" example:"awg-vpn0"`
+	Label    string `json:"label,omitempty" example:"Work VPN"`
 }
 
 // SingboxRouterCreatePolicyRequest is the body for POST /singbox/router/policies.

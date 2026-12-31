@@ -50,7 +50,7 @@ func (s *ServiceImpl) RenameExternalOutboundTag(ctx context.Context, oldTag, new
 	pendingPath := filepath.Join(configDir, "pending", "20-router.json")
 	changed, fakeipChanged := false, false
 
-	if data, ok, err := rewriteRouterConfigOutboundRefs(activePath, oldTag, newTag); err != nil {
+	if data, ok, err := s.rewriteRouterConfigOutboundRefs(orchestrator.SlotRouter, activePath, oldTag, newTag); err != nil {
 		return err
 	} else if ok {
 		if err := s.deps.Orch.Save(orchestrator.SlotRouter, data); err != nil {
@@ -58,7 +58,7 @@ func (s *ServiceImpl) RenameExternalOutboundTag(ctx context.Context, oldTag, new
 		}
 		changed = true
 	}
-	if data, ok, err := rewriteRouterConfigOutboundRefs(disabledPath, oldTag, newTag); err != nil {
+	if data, ok, err := s.rewriteRouterConfigOutboundRefs(orchestrator.SlotRouter, disabledPath, oldTag, newTag); err != nil {
 		return err
 	} else if ok {
 		if err := storage.AtomicWrite(disabledPath, data); err != nil {
@@ -66,7 +66,7 @@ func (s *ServiceImpl) RenameExternalOutboundTag(ctx context.Context, oldTag, new
 		}
 		changed = true
 	}
-	if data, ok, err := rewriteRouterConfigOutboundRefs(pendingPath, oldTag, newTag); err != nil {
+	if data, ok, err := s.rewriteRouterConfigOutboundRefs(orchestrator.SlotRouter, pendingPath, oldTag, newTag); err != nil {
 		return err
 	} else if ok {
 		if err := s.deps.Orch.SaveDraft(orchestrator.SlotRouter, data); err != nil {
@@ -81,7 +81,7 @@ func (s *ServiceImpl) RenameExternalOutboundTag(ctx context.Context, oldTag, new
 	fakeipActive := filepath.Join(configDir, "21-fakeip.json")
 	fakeipDisabled := filepath.Join(configDir, "disabled", "21-fakeip.json")
 	fakeipPending := filepath.Join(configDir, "pending", "21-fakeip.json")
-	if data, ok, err := rewriteRouterConfigOutboundRefs(fakeipActive, oldTag, newTag); err != nil {
+	if data, ok, err := s.rewriteRouterConfigOutboundRefs(orchestrator.SlotFakeIP, fakeipActive, oldTag, newTag); err != nil {
 		return err
 	} else if ok {
 		// Через Orch.Save: активный слот мерджится в живой конфиг — запись
@@ -91,7 +91,7 @@ func (s *ServiceImpl) RenameExternalOutboundTag(ctx context.Context, oldTag, new
 		}
 		fakeipChanged = true
 	}
-	if data, ok, err := rewriteRouterConfigOutboundRefs(fakeipDisabled, oldTag, newTag); err != nil {
+	if data, ok, err := s.rewriteRouterConfigOutboundRefs(orchestrator.SlotFakeIP, fakeipDisabled, oldTag, newTag); err != nil {
 		return err
 	} else if ok {
 		if err := storage.AtomicWrite(fakeipDisabled, data); err != nil {
@@ -99,7 +99,7 @@ func (s *ServiceImpl) RenameExternalOutboundTag(ctx context.Context, oldTag, new
 		}
 		fakeipChanged = true
 	}
-	if data, ok, err := rewriteRouterConfigOutboundRefs(fakeipPending, oldTag, newTag); err != nil {
+	if data, ok, err := s.rewriteRouterConfigOutboundRefs(orchestrator.SlotFakeIP, fakeipPending, oldTag, newTag); err != nil {
 		return err
 	} else if ok {
 		if err := storage.AtomicWrite(fakeipPending, data); err != nil {
@@ -118,7 +118,7 @@ func (s *ServiceImpl) RenameExternalOutboundTag(ctx context.Context, oldTag, new
 	return nil
 }
 
-func rewriteRouterConfigOutboundRefs(path, oldTag, newTag string) ([]byte, bool, error) {
+func (s *ServiceImpl) rewriteRouterConfigOutboundRefs(slot orchestrator.Slot, path, oldTag, newTag string) ([]byte, bool, error) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -133,7 +133,12 @@ func rewriteRouterConfigOutboundRefs(path, oldTag, newTag string) ([]byte, bool,
 	if len(cfg.outboundReferences(oldTag)) == 0 {
 		return nil, false, nil
 	}
+	// Смена outbound меняет отпечаток правила — названия переходят на новый.
+	s.attachRuleLabels(slot, cfg)
 	cfg.renameOutboundReferences(oldTag, newTag)
+	if err := s.saveRuleLabels(slot, cfg); err != nil {
+		return nil, false, err
+	}
 	data, err := json.MarshalIndent(cfg, "", "  ")
 	if err != nil {
 		return nil, false, err

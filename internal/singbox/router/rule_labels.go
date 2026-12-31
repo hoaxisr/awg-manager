@@ -1,346 +1,185 @@
 package router
 
 import (
+	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
-	"unicode"
 	"unicode/utf8"
 
 	"github.com/hoaxisr/awg-manager/internal/singbox/orchestrator"
 	"github.com/hoaxisr/awg-manager/internal/storage"
 )
 
-const (
-	ruleLabelsVersion = 1
-	ruleLabelsSubdir  = "rule-labels"
-	maxRuleLabelRunes = 128
-)
+// Названия правил лежат рядом с конфигом, а не в нём: незнакомое поле sing-box
+// отвергает. Ключ — отпечаток самого правила, а не его номер: перестановка,
+// правка 20-router.json руками и возврат его из копии могут оставить правило
+// без названия, но не отдать ему чужое.
 
-// ruleLabelsDoc is the on-disk sidecar storing optional user-defined display
-// labels for route and DNS rules indexed by their 0-based position in the
-// restored config. It lives outside sing-box's top-level config.d/*.json scan
-// so 20-router.json / 21-fakeip.json stay 100% pure valid sing-box JSON.
-type ruleLabelsDoc struct {
-	Version int            `json:"version"`
-	Route   map[int]string `json:"route,omitempty"`
-	DNS     map[int]string `json:"dns,omitempty"`
-}
+const maxRuleLabelRunes = 128
 
-func (d ruleLabelsDoc) isEmpty() bool {
-	return len(d.Route) == 0 && len(d.DNS) == 0
-}
+// ruleLabels — ключ правила (eachRuleLabel) → название.
+type ruleLabels map[string]string
 
-func normalizeRuleLabel(s string) string {
-	s = strings.TrimSpace(s)
-	if s == "" {
-		return ""
-	}
-	var b strings.Builder
-	b.Grow(len(s))
-	for _, r := range s {
-		if r == '\r' || r == '\n' || r == '\t' {
-			b.WriteByte(' ')
-			continue
-		}
-		if unicode.IsControl(r) {
-			continue
-		}
-		b.WriteRune(r)
-	}
-	return strings.TrimSpace(b.String())
-}
+func cleanRuleLabel(label string) string { return strings.Join(strings.Fields(label), " ") }
 
-func validateRuleLabel(s string) error {
-	if utf8.RuneCountInString(s) > maxRuleLabelRunes {
-		return fmt.Errorf("rule label exceeds maximum length of %d characters", maxRuleLabelRunes)
+func validateRuleLabel(label string) error {
+	if utf8.RuneCountInString(label) > maxRuleLabelRunes {
+		return fmt.Errorf("название правила длиннее %d символов", maxRuleLabelRunes)
 	}
 	return nil
 }
 
-func ruleLabelsEqual(a, b ruleLabelsDoc) bool {
-	return maps.Equal(a.Route, b.Route) && maps.Equal(a.DNS, b.DNS)
+// withCleanLabel — r с приведённым названием; у системного правила его нет.
+func withCleanLabel(r Rule) Rule {
+	label := r.Label
+	r.Label = ""
+	if !isSystemRule(r) {
+		r.Label = cleanRuleLabel(label)
+	}
+	return r
 }
 
-func extractRuleLabels(cfg *RouterConfig) ruleLabelsDoc {
-	doc := ruleLabelsDoc{Version: ruleLabelsVersion}
-	if cfg == nil {
-		return doc
+func withoutRuleLabels(rules []Rule) []Rule {
+	out := cloneRules(rules)
+	for i := range out {
+		out[i].Label = ""
+		out[i].Rules = withoutRuleLabels(out[i].Rules)
 	}
-	for i, r := range cfg.Route.Rules {
-		if isSystemRule(r) {
-			continue
-		}
-		if label := normalizeRuleLabel(r.Label); label != "" {
-			if doc.Route == nil {
-				doc.Route = make(map[int]string)
-			}
-			doc.Route[i] = label
-		}
+	return out
+}
+
+// MarshalJSON — запись для sing-box: названий в ней нет, кто бы её ни делал.
+func (c RouterConfig) MarshalJSON() ([]byte, error) {
+	type plain RouterConfig
+	c.Route.Rules = withoutRuleLabels(c.Route.Rules)
+	c.DNS.Rules = slices.Clone(c.DNS.Rules)
+	for i := range c.DNS.Rules {
+		c.DNS.Rules[i].Label = ""
+	}
+	return json.Marshal(plain(c))
+}
+
+// eachRuleLabel обходит правила cfg в форме слота на диске: ключ и место
+// названия. Одинаковые правила различает «какое по счёту из скольких»: стало
+// их другое число — чьё название было чьим, уже не узнать, и его нет ни у
+// одного.
+func eachRuleLabel(cfg *RouterConfig, visit func(key string, label *string)) {
+	type entry struct {
+		print string
+		label *string
+	}
+	var entries []entry
+	total, seen := map[string]int{}, map[string]int{}
+	add := func(kind string, rule any, label *string) {
+		// Ошибки быть не может: то же правило уже прочитано из JSON либо
+		// записывается в него вместе с конфигом.
+		raw, _ := json.Marshal(rule)
+		print := fmt.Sprintf("%s %x", kind, sha256.Sum256(raw))
+		entries = append(entries, entry{print, label})
+		total[print]++
+	}
+	bare := withoutRuleLabels(cfg.Route.Rules)
+	for i := range bare {
+		add("route", bare[i], &cfg.Route.Rules[i].Label)
 	}
 	for i, r := range cfg.DNS.Rules {
-		if isManagedDNSChainRule(r) {
-			continue
-		}
-		if label := normalizeRuleLabel(r.Label); label != "" {
-			if doc.DNS == nil {
-				doc.DNS = make(map[int]string)
-			}
-			doc.DNS[i] = label
-		}
+		r.Label = ""
+		add("dns", r, &cfg.DNS.Rules[i].Label)
 	}
-	return doc
-}
-
-func attachRuleLabels(cfg *RouterConfig, doc ruleLabelsDoc) {
-	if cfg == nil {
-		return
-	}
-	for i := range cfg.Route.Rules {
-		if isSystemRule(cfg.Route.Rules[i]) {
-			cfg.Route.Rules[i].Label = ""
-			continue
-		}
-		cfg.Route.Rules[i].Label = normalizeRuleLabel(doc.Route[i])
-	}
-	for i := range cfg.DNS.Rules {
-		if isManagedDNSChainRule(cfg.DNS.Rules[i]) {
-			cfg.DNS.Rules[i].Label = ""
-			continue
-		}
-		cfg.DNS.Rules[i].Label = normalizeRuleLabel(doc.DNS[i])
+	for _, e := range entries {
+		seen[e.print]++
+		visit(fmt.Sprintf("%s %d/%d", e.print, seen[e.print], total[e.print]), e.label)
 	}
 }
 
-func stripRuleLabels(cfg *RouterConfig) {
-	if cfg == nil {
-		return
-	}
-	stripRouteRuleLabels(cfg.Route.Rules)
-	for i := range cfg.DNS.Rules {
-		cfg.DNS.Rules[i].Label = ""
-	}
+func (s *ServiceImpl) ruleLabelsPath(slot orchestrator.Slot) string {
+	return filepath.Join(s.configDir(), "rule-labels", string(slot)+".json")
 }
 
-func stripRouteRuleLabels(rules []Rule) {
-	for i := range rules {
-		rules[i].Label = ""
-		if len(rules[i].Rules) > 0 {
-			stripRouteRuleLabels(rules[i].Rules)
-		}
-	}
-}
-
-func appliedRuleLabelsPath(configDir string, slot orchestrator.Slot) string {
-	if configDir == "" {
-		return ""
-	}
-	return filepath.Join(configDir, ruleLabelsSubdir, string(slot)+".json")
-}
-
-func pendingRuleLabelsPath(configDir string, slot orchestrator.Slot) string {
-	if configDir == "" {
-		return ""
-	}
-	return filepath.Join(configDir, ruleLabelsSubdir, string(slot)+".pending.json")
-}
-
-func readRuleLabelsFile(path string) (ruleLabelsDoc, bool, error) {
-	empty := ruleLabelsDoc{Version: ruleLabelsVersion}
-	if path == "" {
-		return empty, false, nil
-	}
+func readRuleLabels(path string) (ruleLabels, error) {
 	raw, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
 	if err != nil {
-		if os.IsNotExist(err) {
-			return empty, false, nil
-		}
-		return empty, false, err
+		return nil, fmt.Errorf("названия правил не прочитаны: %w", err)
 	}
-	var doc ruleLabelsDoc
-	if err := json.Unmarshal(raw, &doc); err != nil {
-		return empty, true, fmt.Errorf("parse rule labels %s: %w", path, err)
+	var labels ruleLabels
+	if err := json.Unmarshal(raw, &labels); err != nil {
+		return nil, fmt.Errorf("файл названий правил %s повреждён, исправьте или удалите его: %w", path, err)
 	}
-	doc.Version = ruleLabelsVersion
-	if len(doc.Route) > 0 {
-		clean := make(map[int]string, len(doc.Route))
-		for idx, val := range doc.Route {
-			if idx < 0 {
-				continue
-			}
-			if norm := normalizeRuleLabel(val); norm != "" {
-				clean[idx] = norm
-			}
-		}
-		if len(clean) > 0 {
-			doc.Route = clean
-		} else {
-			doc.Route = nil
-		}
-	}
-	if len(doc.DNS) > 0 {
-		clean := make(map[int]string, len(doc.DNS))
-		for idx, val := range doc.DNS {
-			if idx < 0 {
-				continue
-			}
-			if norm := normalizeRuleLabel(val); norm != "" {
-				clean[idx] = norm
-			}
-		}
-		if len(clean) > 0 {
-			doc.DNS = clean
-		} else {
-			doc.DNS = nil
-		}
-	}
-	return doc, true, nil
+	return labels, nil
 }
 
-func writeRuleLabelsFile(path string, doc ruleLabelsDoc) error {
-	if path == "" {
-		return nil
-	}
-	doc.Version = ruleLabelsVersion
-	data, err := json.MarshalIndent(doc, "", "  ")
+// attachRuleLabels ставит правилам cfg, только что прочитанным из слота, их
+// названия. Нечитаемый файл названий маршрутизации не мешает: правила остаются
+// без них, причина — в журнале.
+func (s *ServiceImpl) attachRuleLabels(slot orchestrator.Slot, cfg *RouterConfig) {
+	labels, err := readRuleLabels(s.ruleLabelsPath(slot))
 	if err != nil {
-		return fmt.Errorf("marshal rule labels: %w", err)
+		s.appLog.Warn("rule-labels", string(slot), err.Error())
 	}
-	data = append(data, '\n')
-	return storage.AtomicWrite(path, data)
+	eachRuleLabel(cfg, func(key string, label *string) { *label = labels[key] })
 }
 
-func removeRuleLabelsFile(path string) error {
-	if path == "" {
+// saveRuleLabels записывает названия правил cfg — в форме, в которой он ляжет
+// в слот. Зовётся ДО записи слота: отказ здесь честно отменяет всю правку, а
+// обрыв между записями безвреден — названия правил, которые ещё на диске
+// (применённых и черновика), остаются в файле до следующей записи.
+func (s *ServiceImpl) saveRuleLabels(slot orchestrator.Slot, cfg *RouterConfig) error {
+	if s.deps.Orch == nil {
 		return nil
 	}
-	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+	path := s.ruleLabelsPath(slot)
+	named := false
+	eachRuleLabel(cfg, func(_ string, label *string) { named = named || *label != "" })
+	saved, err := readRuleLabels(path)
+	if !named && len(saved) == 0 {
+		// Повреждённый файл не затираем, но и правку без названий он не держит.
+		return nil
+	}
+	if err != nil {
 		return err
+	}
+	next := ruleLabels{}
+	for _, load := range []func(orchestrator.Slot) ([]byte, error){s.deps.Orch.LoadApplied, s.deps.Orch.LoadEffective} {
+		data, err := load(slot)
+		if err != nil {
+			return err
+		}
+		onDisk, err := parseRouterConfigBytes(data)
+		if err != nil {
+			next = maps.Clone(saved) // чьи названия ещё нужны, не узнать — держим все
+			break
+		}
+		eachRuleLabel(onDisk, func(key string, _ *string) {
+			if label := saved[key]; label != "" {
+				next[key] = label
+			}
+		})
+	}
+	eachRuleLabel(cfg, func(key string, label *string) {
+		if *label == "" {
+			delete(next, key)
+		} else {
+			next[key] = *label
+		}
+	})
+	if maps.Equal(saved, next) {
+		return nil
+	}
+	data, err := json.MarshalIndent(next, "", "  ")
+	if err != nil {
+		return err
+	}
+	if err := storage.AtomicWrite(path, append(data, '\n')); err != nil {
+		return fmt.Errorf("названия правил не записаны: %w", err)
 	}
 	return nil
-}
-
-func (s *ServiceImpl) loadAppliedRuleLabels(slot orchestrator.Slot) ruleLabelsDoc {
-	path := appliedRuleLabelsPath(s.configDir(), slot)
-	doc, _, err := readRuleLabelsFile(path)
-	if err != nil && s.appLog != nil {
-		s.appLog.Warn("rule-labels", string(slot), "load applied rule labels: "+err.Error())
-	}
-	return doc
-}
-
-func (s *ServiceImpl) loadEffectiveRuleLabels(slot orchestrator.Slot) ruleLabelsDoc {
-	dir := s.configDir()
-	if slot == orchestrator.SlotRouter && s.deps.Orch != nil && s.deps.Orch.HasDraft(slot) {
-		doc, exists, err := readRuleLabelsFile(pendingRuleLabelsPath(dir, slot))
-		if err != nil && s.appLog != nil {
-			s.appLog.Warn("rule-labels", string(slot), "load pending rule labels: "+err.Error())
-		}
-		if exists {
-			return doc
-		}
-	}
-	return s.loadAppliedRuleLabels(slot)
-}
-
-func (s *ServiceImpl) saveAppliedRuleLabels(slot orchestrator.Slot, doc ruleLabelsDoc) error {
-	path := appliedRuleLabelsPath(s.configDir(), slot)
-	if path == "" {
-		return nil
-	}
-	if doc.isEmpty() {
-		return removeRuleLabelsFile(path)
-	}
-	return writeRuleLabelsFile(path, doc)
-}
-
-func (s *ServiceImpl) savePendingRuleLabels(slot orchestrator.Slot, doc ruleLabelsDoc) error {
-	path := pendingRuleLabelsPath(s.configDir(), slot)
-	if path == "" {
-		return nil
-	}
-	// Always write the pending file (even when empty) so that a draft clearing
-	// all labels overrides the applied sidecar until Apply/Discard.
-	return writeRuleLabelsFile(path, doc)
-}
-
-func (s *ServiceImpl) commitPendingRuleLabels(slot orchestrator.Slot) error {
-	dir := s.configDir()
-	pendingPath := pendingRuleLabelsPath(dir, slot)
-	if pendingPath == "" {
-		return nil
-	}
-	doc, exists, err := readRuleLabelsFile(pendingPath)
-	if err != nil {
-		return err
-	}
-	if !exists {
-		return nil
-	}
-	if err := s.saveAppliedRuleLabels(slot, doc); err != nil {
-		return err
-	}
-	return removeRuleLabelsFile(pendingPath)
-}
-
-func (s *ServiceImpl) discardPendingRuleLabels(slot orchestrator.Slot) error {
-	return removeRuleLabelsFile(pendingRuleLabelsPath(s.configDir(), slot))
-}
-
-// isMDNSDropDraftMap reports a raw JSON route rule matching mdnsDropRule().
-func isMDNSDropDraftMap(m map[string]any) bool {
-	if m["action"] != "reject" || len(m) != 2 {
-		return false
-	}
-	cidrs, ok := m["ip_cidr"].([]any)
-	if !ok || len(cidrs) != 2 {
-		return false
-	}
-	return cidrs[0] == "224.0.0.0/4" && cidrs[1] == "ff00::/8"
-}
-
-// remapPendingRouteLabelsForSniff adjusts pending route rule label indices when
-// syncDraftSniffRule prepends or removes system sniff rule(s) in raw draft JSON.
-func (s *ServiceImpl) remapPendingRouteLabelsForSniff(beforeRaw []any, added bool) error {
-	dir := s.configDir()
-	if dir == "" {
-		return nil
-	}
-	doc := s.loadEffectiveRuleLabels(orchestrator.SlotRouter)
-	if len(doc.Route) == 0 {
-		return nil
-	}
-	next := make(map[int]string, len(doc.Route))
-	if added {
-		for idx, label := range doc.Route {
-			next[idx+1] = label
-		}
-	} else {
-		oldIdx := 0
-		newIdx := 0
-		for _, v := range beforeRaw {
-			m, ok := v.(map[string]any)
-			if ok && isMDNSDropDraftMap(m) {
-				continue
-			}
-			if ok && isSystemSniffDraftMap(m) {
-				oldIdx++
-				continue
-			}
-			if label, exists := doc.Route[oldIdx]; exists {
-				next[newIdx] = label
-			}
-			oldIdx++
-			newIdx++
-		}
-	}
-	if len(next) == 0 {
-		doc.Route = nil
-	} else {
-		doc.Route = next
-	}
-	return s.savePendingRuleLabels(orchestrator.SlotRouter, doc)
 }

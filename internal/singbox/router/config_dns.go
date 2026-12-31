@@ -569,7 +569,7 @@ func (c *RouterConfig) dnsChainRuleManaged(index int) error {
 }
 
 func (c *RouterConfig) AddDNSRule(r DNSRule) error {
-	r.Label = normalizeRuleLabel(r.Label)
+	r.Label = cleanRuleLabel(r.Label)
 	if err := dnsChainTagReserved(r); err != nil {
 		return err
 	}
@@ -585,10 +585,10 @@ func (c *RouterConfig) AddDNSRule(r DNSRule) error {
 }
 
 func (c *RouterConfig) UpdateDNSRule(index int, r DNSRule) error {
+	r.Label = cleanRuleLabel(r.Label)
 	if index < 0 || index >= len(c.DNS.Rules) {
 		return ErrDNSRuleIndexOutOfRange
 	}
-	r.Label = normalizeRuleLabel(r.Label)
 	if err := c.dnsChainRuleManaged(index); err != nil {
 		return err
 	}

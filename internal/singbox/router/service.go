@@ -106,7 +106,7 @@ type Service interface {
 	SetCompositeOutboundMembers(ctx context.Context, tag string, members []string) error
 	DeleteCompositeOutbound(ctx context.Context, tag string, force bool) error
 
-	ApplyPreset(ctx context.Context, presetID, outboundTag string) error
+	ApplyPreset(ctx context.Context, presetID, outboundTag, label string) error
 	ListPresets() ([]Preset, error)
 
 	ListPolicies(ctx context.Context) ([]PolicyInfo, error)
@@ -981,31 +981,16 @@ func (s *ServiceImpl) loadRouterConfig() (*RouterConfig, error) {
 		if err != nil {
 			return nil, fmt.Errorf("load router config: %w", err)
 		}
-		cfg, err := parseRouterConfigBytes(data)
-		if err != nil {
-			return nil, err
-		}
-		attachRuleLabels(cfg, s.loadEffectiveRuleLabels(orchestrator.SlotRouter))
-		return cfg, nil
+		return s.parseSlotConfig(orchestrator.SlotRouter, data)
 	}
 	// Legacy fallback (no orchestrator): read from active path directly.
 	activePath := s.routerConfigPath()
-	var (
-		cfg *RouterConfig
-		err error
-	)
 	if _, statErr := os.Stat(activePath); statErr == nil {
-		cfg, err = LoadConfig(activePath)
+		return LoadConfig(activePath)
 	} else if !os.IsNotExist(statErr) {
 		return nil, statErr
-	} else {
-		cfg, err = LoadConfig(activePath) // returns NewEmptyConfig per contract
 	}
-	if err != nil {
-		return nil, err
-	}
-	attachRuleLabels(cfg, s.loadEffectiveRuleLabels(orchestrator.SlotRouter))
-	return cfg, nil
+	return LoadConfig(activePath) // returns NewEmptyConfig per contract
 }
 
 // loadAppliedRouterConfig returns the APPLIED router config (active/, then
@@ -1018,14 +1003,21 @@ func (s *ServiceImpl) loadAppliedRouterConfig() (*RouterConfig, error) {
 		if err != nil {
 			return nil, fmt.Errorf("load applied router config: %w", err)
 		}
-		cfg, err := parseRouterConfigBytes(data)
-		if err != nil {
-			return nil, err
-		}
-		attachRuleLabels(cfg, s.loadAppliedRuleLabels(orchestrator.SlotRouter))
-		return cfg, nil
+		return s.parseSlotConfig(orchestrator.SlotRouter, data)
 	}
 	return s.loadRouterConfig()
+}
+
+// parseSlotConfig — parseRouterConfigBytes с названиями правил слота. Конфиг,
+// который потом записывают, читать только так: пустое название при записи
+// значит «названия нет».
+func (s *ServiceImpl) parseSlotConfig(slot orchestrator.Slot, data []byte) (*RouterConfig, error) {
+	cfg, err := parseRouterConfigBytes(data)
+	if err != nil {
+		return nil, err
+	}
+	s.attachRuleLabels(slot, cfg)
+	return cfg, nil
 }
 
 // parseRouterConfigBytes unmarshals slot bytes into a RouterConfig with all
@@ -1102,7 +1094,6 @@ func (s *ServiceImpl) persistConfigDirect(ctx context.Context, cfg *RouterConfig
 // guard before writing. Orch must be non-nil; the caller must have arranged for
 // the slot to be enabled. Shared by persistConfigDirect and persistFakeIPConfig.
 func (s *ServiceImpl) persistSlotDirect(slot orchestrator.Slot, cfg *RouterConfig, checkCycles bool) error {
-	nextLabels := extractRuleLabels(cfg)
 	materialized, err := s.ruleSetMaterializer().materializeConfig(slot, cfg)
 	if err != nil {
 		return err
@@ -1116,22 +1107,17 @@ func (s *ServiceImpl) persistSlotDirect(slot orchestrator.Slot, cfg *RouterConfi
 	if err != nil {
 		return fmt.Errorf("marshal %s config: %w", slot, err)
 	}
+	if err := s.saveRuleLabels(slot, materialized); err != nil {
+		return err
+	}
 	activePath, err := s.deps.Orch.ActivePath(slot)
 	if err != nil {
 		return err
 	}
 	if existing, err := os.ReadFile(activePath); err == nil && bytes.Equal(existing, data) {
-		if !ruleLabelsEqual(s.loadAppliedRuleLabels(slot), nextLabels) {
-			if err := s.saveAppliedRuleLabels(slot, nextLabels); err != nil {
-				return err
-			}
-		}
 		return nil
 	}
 	if err := s.deps.Orch.Save(slot, data); err != nil {
-		return err
-	}
-	if err := s.saveAppliedRuleLabels(slot, nextLabels); err != nil {
 		return err
 	}
 	s.InvalidateCoverageIndex()
@@ -1164,7 +1150,6 @@ func (s *ServiceImpl) orchestratorApplyNow() error {
 }
 
 func (s *ServiceImpl) persistConfig(ctx context.Context, cfg *RouterConfig) error {
-	nextLabels := extractRuleLabels(cfg)
 	materialized, err := s.ruleSetMaterializer().materializeConfig(orchestrator.SlotRouter, cfg)
 	if err != nil {
 		return err
@@ -1184,7 +1169,9 @@ func (s *ServiceImpl) persistConfig(ctx context.Context, cfg *RouterConfig) erro
 		if err != nil {
 			return fmt.Errorf("marshal router config: %w", err)
 		}
-		appliedLabels := s.loadAppliedRuleLabels(orchestrator.SlotRouter)
+		if err := s.saveRuleLabels(orchestrator.SlotRouter, materialized); err != nil {
+			return err
+		}
 		// Phantom-draft guard: an inline rule-set's rules live in sidecar
 		// artifacts, not in 20-router.json (which carries only a
 		// {type:local,format:binary,path} reference). Editing only the rules
@@ -1199,11 +1186,8 @@ func (s *ServiceImpl) persistConfig(ctx context.Context, cfg *RouterConfig) erro
 		// byte-equal. Сравнение — с применённой копией (active/ или disabled/
 		// у выключенного слота, куда его кладёт ApplyDraft, F936); её
 		// отсутствие (первое включение) не равно — правка уходит в черновик.
-		if existing, rerr := s.deps.Orch.LoadApplied(orchestrator.SlotRouter); rerr == nil && existing != nil && bytes.Equal(existing, data) && ruleLabelsEqual(appliedLabels, nextLabels) {
+		if existing, rerr := s.deps.Orch.LoadApplied(orchestrator.SlotRouter); rerr == nil && existing != nil && bytes.Equal(existing, data) {
 			if err := s.deps.Orch.DiscardDraft(orchestrator.SlotRouter); err != nil {
-				return err
-			}
-			if err := s.discardPendingRuleLabels(orchestrator.SlotRouter); err != nil {
 				return err
 			}
 			s.emitStagingEvent("discarded")
@@ -1214,9 +1198,6 @@ func (s *ServiceImpl) persistConfig(ctx context.Context, cfg *RouterConfig) erro
 			return nil
 		}
 		if err := s.deps.Orch.SaveDraft(orchestrator.SlotRouter, data); err != nil {
-			return err
-		}
-		if err := s.savePendingRuleLabels(orchestrator.SlotRouter, nextLabels); err != nil {
 			return err
 		}
 		s.emitStagingEvent("staged")
@@ -1259,9 +1240,6 @@ func (s *ServiceImpl) persistConfig(ctx context.Context, cfg *RouterConfig) erro
 	}
 	if hadExisting == nil {
 		_ = os.Remove(backupPath)
-	}
-	if err := s.saveAppliedRuleLabels(orchestrator.SlotRouter, nextLabels); err != nil {
-		return err
 	}
 	return nil
 }

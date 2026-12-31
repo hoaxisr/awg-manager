@@ -84,7 +84,7 @@ func findRouterPreset(cat *presets.Catalog, id string) (Preset, error) {
 	return Preset{}, fmt.Errorf("preset %q not found", id)
 }
 
-func ApplyPresetToConfig(cfg *RouterConfig, p Preset, outboundTag string) error {
+func ApplyPresetToConfig(cfg *RouterConfig, p Preset, outboundTag, label string) error {
 	for _, rs := range p.RuleSets {
 		if hasRuleSet(cfg.Route.RuleSet, rs.Tag) {
 			continue
@@ -101,6 +101,7 @@ func ApplyPresetToConfig(cfg *RouterConfig, p Preset, outboundTag string) error 
 		rule := Rule{
 			RuleSet: []string{pr.RuleSetRef},
 			Action:  actionFor(pr.ActionTarget),
+			Label:   label,
 		}
 		if pr.ActionTarget == "tunnel" {
 			if outboundTag == "" {

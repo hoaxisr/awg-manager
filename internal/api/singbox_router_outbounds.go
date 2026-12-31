@@ -192,12 +192,13 @@ func (h *SingboxRouterHandler) ApplyPreset(w http.ResponseWriter, r *http.Reques
 	var body struct {
 		ID       string `json:"id"`
 		Outbound string `json:"outbound"`
+		Label    string `json:"label"`
 	}
 	if err := decodeBody(r, &body); err != nil {
 		response.BadRequest(w, err.Error())
 		return
 	}
-	if err := h.svc.ApplyPreset(r.Context(), body.ID, body.Outbound); err != nil {
+	if err := h.svc.ApplyPreset(r.Context(), body.ID, body.Outbound, body.Label); err != nil {
 		h.handleErr(w, "request", err)
 		return
 	}

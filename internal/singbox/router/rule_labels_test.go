@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -12,502 +13,381 @@ import (
 	"github.com/hoaxisr/awg-manager/internal/storage"
 )
 
-func assertJSONHasNoLabelKey(t *testing.T, path string) {
+func siteRule(site, label string) Rule {
+	return Rule{DomainSuffix: []string{site}, Action: "route", Outbound: "direct", Label: label}
+}
+
+func must(t *testing.T, err error) {
 	t.Helper()
-	raw, err := os.ReadFile(path)
 	if err != nil {
-		if os.IsNotExist(err) {
-			return
-		}
-		t.Fatalf("read %s: %v", path, err)
+		t.Fatal(err)
 	}
-	var doc any
-	if err := json.Unmarshal(raw, &doc); err != nil {
-		t.Fatalf("unmarshal %s: %v", path, err)
-	}
-	var walk func(v any)
-	walk = func(v any) {
-		switch x := v.(type) {
-		case map[string]any:
-			if _, ok := x["label"]; ok {
-				t.Fatalf("sing-box config %s must never contain non-standard \"label\" key:\n%s", path, string(raw))
-			}
-			for _, child := range x {
-				walk(child)
-			}
-		case []any:
-			for _, item := range x {
-				walk(item)
-			}
-		}
-	}
-	walk(doc)
 }
 
-func TestSaveConfig_NeverWritesRuleLabels(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "20-router.json")
+func applyDraft(t *testing.T, svc *ServiceImpl) {
+	t.Helper()
+	if res, err := svc.ApplyStaging(context.Background()); err != nil || !res.Ok() {
+		t.Fatalf("ApplyStaging: %+v, %v", res, err)
+	}
+}
+
+func labelsOf(rules []Rule) []string {
+	out := []string{}
+	for _, r := range rules {
+		site := r.Action
+		if len(r.DomainSuffix) > 0 {
+			site = r.DomainSuffix[0]
+		}
+		out = append(out, site+"="+r.Label)
+	}
+	return out
+}
+
+// wantLabels — список правил, каким его видит панель: «сайт=название».
+func wantLabels(t *testing.T, svc *ServiceImpl, want ...string) []Rule {
+	t.Helper()
+	rules, err := svc.ListRules(context.Background())
+	must(t, err)
+	if got := labelsOf(rules); !slices.Equal(got, want) {
+		t.Fatalf("правила и названия:\n получено %q\n ожидалось %q", got, want)
+	}
+	return rules
+}
+
+// namedService — применённый конфиг с двумя названными правилами; path — его
+// файл (слот в тестах выключен).
+func namedService(t *testing.T) (svc *ServiceImpl, dir, path string) {
+	t.Helper()
+	svc, dir = newOrchedTestService(t)
+	must(t, svc.AddRule(context.Background(), siteRule("bank.example", " Мой \t Банк ")))
+	must(t, svc.AddRule(context.Background(), siteRule("torrent.example", "Торренты")))
+	applyDraft(t, svc)
+	return svc, dir, filepath.Join(dir, "disabled", "20-router.json")
+}
+
+func labelsFile(dir string) string {
+	return filepath.Join(dir, "rule-labels", string(orchestrator.SlotRouter)+".json")
+}
+
+func readFile(t *testing.T, path string) []byte {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	must(t, err)
+	return data
+}
+
+// editRules правит route.rules файла конфига руками, мимо панели.
+func editRules(t *testing.T, path string, edit func([]any) []any) {
+	t.Helper()
+	var doc map[string]any
+	must(t, json.Unmarshal(readFile(t, path), &doc))
+	route := doc["route"].(map[string]any)
+	route["rules"] = edit(route["rules"].([]any))
+	data, err := json.Marshal(doc)
+	must(t, err)
+	must(t, os.WriteFile(path, data, 0o644))
+}
+
+func TestRuleLabels_NeverInSingboxConfig(t *testing.T) {
 	cfg := NewEmptyConfig()
+	nested := siteRule("a.example", "внутри")
 	cfg.Route.Rules = []Rule{
-		{DomainSuffix: []string{"example.com"}, Action: "route", Outbound: "direct", Label: "Work"},
-		{
-			Type:     "logical",
-			Mode:     "or",
-			Label:    "Logical Label",
-			Action:   "route",
-			Outbound: "direct",
-			Rules: []Rule{
-				{DomainSuffix: []string{"a.example"}, Label: "Nested Label"},
-				{IPCIDR: []string{"1.1.1.1/32"}},
-			},
+		siteRule("b.example", "Работа"),
+		{Type: "logical", Mode: "or", Action: "reject", Label: "Снаружи", Rules: []Rule{nested}},
+	}
+	cfg.DNS.Rules = []DNSRule{{DomainSuffix: []string{"b.example"}, Server: "cf", Label: "DNS"}}
+	data, err := json.MarshalIndent(cfg, "", "  ")
+	must(t, err)
+	if strings.Contains(string(data), "label") {
+		t.Fatalf("sing-box отвергнет поле label:\n%s", data)
+	}
+	if cfg.Route.Rules[0].Label != "Работа" || cfg.Route.Rules[1].Rules[0].Label != "внутри" || cfg.DNS.Rules[0].Label != "DNS" {
+		t.Fatal("запись испортила названия у вызывающего")
+	}
+}
+
+func TestRuleLabels_FollowPanelEdits(t *testing.T) {
+	svc, dir, path := namedService(t)
+	ctx := context.Background()
+	rules := wantLabels(t, svc, "bank.example=Мой Банк", "torrent.example=Торренты")
+
+	must(t, svc.AddRule(ctx, siteRule("plain.example", "")))
+	must(t, svc.MoveRule(ctx, 1, 0, &rules[1]))
+	wantLabels(t, svc, "torrent.example=Торренты", "bank.example=Мой Банк", "plain.example=")
+
+	must(t, svc.AddCompositeOutbound(ctx, Outbound{Type: "selector", Tag: "vpn", Outbounds: []string{"direct"}}))
+	must(t, svc.BulkSetRuleOutbound(ctx, []int{0, 1}, "vpn", nil))
+	edited := wantLabels(t, svc, "torrent.example=Торренты", "bank.example=Мой Банк", "plain.example=")[1]
+	edited.DomainSuffix = []string{"bank2.example"}
+	must(t, svc.UpdateRule(ctx, 1, edited, nil))
+	wantLabels(t, svc, "torrent.example=Торренты", "bank2.example=Мой Банк", "plain.example=")
+
+	must(t, svc.DeleteRule(ctx, 0, nil))
+	applyDraft(t, svc)
+	wantLabels(t, svc, "bank2.example=Мой Банк", "plain.example=")
+	if strings.Contains(string(readFile(t, path)), "label") {
+		t.Fatal("название попало в конфиг sing-box")
+	}
+
+	// Название сняли — его нет; прежние отпечатки файл не копит.
+	must(t, svc.UpdateRule(ctx, 1, siteRule("plain.example", "Прочее"), nil))
+	edited.Label = "  "
+	must(t, svc.UpdateRule(ctx, 0, edited, nil))
+	wantLabels(t, svc, "bank2.example=", "plain.example=Прочее")
+	var saved map[string]string
+	must(t, json.Unmarshal(readFile(t, labelsFile(dir)), &saved))
+	if len(saved) != 1 {
+		t.Fatalf("лишние названия в файле: %v", saved)
+	}
+}
+
+func TestRuleLabels_DraftDiscardKeepsAppliedName(t *testing.T) {
+	svc, _, _ := namedService(t)
+	ctx := context.Background()
+	must(t, svc.UpdateRule(ctx, 0, siteRule("casino.example", "Казино"), nil))
+	wantLabels(t, svc, "casino.example=Казино", "torrent.example=Торренты")
+	must(t, svc.DiscardStaging(ctx))
+	wantLabels(t, svc, "bank.example=Мой Банк", "torrent.example=Торренты")
+
+	// Одно название — не правка маршрутизации: действует сразу, без черновика.
+	must(t, svc.UpdateRule(ctx, 0, siteRule("bank.example", "Сбережения"), nil))
+	if svc.StagingStatus(ctx).HasDraft {
+		t.Fatal("смена названия подняла черновик")
+	}
+	wantLabels(t, svc, "bank.example=Сбережения", "torrent.example=Торренты")
+}
+
+func TestRuleLabels_HandEditedConfigNeverGetsForeignName(t *testing.T) {
+	other := map[string]any{"domain_suffix": []any{"other.example"}, "action": "route", "outbound": "direct"}
+	// rules[0] — служебное правило mDNS, оно есть только на диске.
+	for name, tc := range map[string]struct {
+		edit func([]any) []any
+		want []string
+	}{
+		"вставка":  {func(r []any) []any { return slices.Insert(r, 1, any(other)) }, []string{"other.example=", "bank.example=Мой Банк", "torrent.example=Торренты"}},
+		"удаление": {func(r []any) []any { return slices.Delete(r, 1, 2) }, []string{"torrent.example=Торренты"}},
+		"замена":   {func(r []any) []any { r[1] = other; return r }, []string{"other.example=", "torrent.example=Торренты"}},
+		"повтор":   {func(r []any) []any { return append(r, r[1]) }, []string{"bank.example=", "torrent.example=Торренты", "bank.example="}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			svc, _, path := namedService(t)
+			editRules(t, path, tc.edit)
+			wantLabels(t, svc, tc.want...)
+			// И следующая правка из панели чужого не закрепляет.
+			must(t, svc.AddRule(context.Background(), siteRule("new.example", "")))
+			wantLabels(t, svc, append(tc.want, "new.example=")...)
+		})
+	}
+}
+
+func TestRuleLabels_OneFileFromBackup(t *testing.T) {
+	svc, dir, path := namedService(t)
+	ctx := context.Background()
+	oldConfig, oldLabels := readFile(t, path), readFile(t, labelsFile(dir))
+	must(t, svc.UpdateRule(ctx, 0, siteRule("casino.example", "Казино"), nil))
+	applyDraft(t, svc)
+	newConfig := readFile(t, path)
+
+	// Он же — обрыв после записи названий, до записи конфига.
+	must(t, os.WriteFile(path, oldConfig, 0o644))
+	wantLabels(t, svc, "bank.example=Мой Банк", "torrent.example=Торренты")
+
+	must(t, os.WriteFile(path, newConfig, 0o644))
+	must(t, os.WriteFile(labelsFile(dir), oldLabels, 0o644))
+	wantLabels(t, svc, "casino.example=", "torrent.example=Торренты")
+}
+
+func TestRuleLabels_IdenticalRules(t *testing.T) {
+	svc, _, path := namedService(t)
+	ctx := context.Background()
+	must(t, svc.AddRule(ctx, siteRule("bank.example", "Запасной")))
+	wantLabels(t, svc, "bank.example=Мой Банк", "torrent.example=Торренты", "bank.example=Запасной")
+	applyDraft(t, svc)
+	must(t, svc.MoveRule(ctx, 2, 0, nil))
+	applyDraft(t, svc)
+	wantLabels(t, svc, "bank.example=Запасной", "bank.example=Мой Банк", "torrent.example=Торренты")
+	editRules(t, path, func(r []any) []any { return slices.Delete(r, 1, 2) })
+	wantLabels(t, svc, "bank.example=", "torrent.example=Торренты")
+}
+
+func TestRuleLabels_SnifferAndServiceRules(t *testing.T) {
+	svc, _, path := namedService(t)
+	ctx := context.Background()
+	setSniffer := func(on bool) {
+		must(t, svc.deps.Settings.Update(func(cur *storage.Settings) error {
+			cur.SingboxRouter.SnifferEnabled = on
+			return nil
+		}))
+	}
+	// Три набора с разными выходами загрузки — три служебных правила в начале.
+	for _, tag := range []string{"v1", "v2", "v3"} {
+		must(t, svc.AddCompositeOutbound(ctx, Outbound{Type: "selector", Tag: tag, Outbounds: []string{"direct"}}))
+		must(t, svc.AddRuleSet(ctx, RuleSet{Tag: "rs-" + tag, URL: "https://example.com/" + tag + ".srs", DownloadDetour: tag}))
+	}
+	setSniffer(true)
+	applyDraft(t, svc)
+	if n := strings.Count(string(readFile(t, path)), "auth_user"); n != 3 {
+		t.Fatalf("служебных правил %d, а не 3", n)
+	}
+	wantLabels(t, svc, "sniff=", "bank.example=Мой Банк", "torrent.example=Торренты")
+	must(t, svc.AddRule(ctx, siteRule("new.example", "Новое")))
+	setSniffer(false)
+	applyDraft(t, svc)
+	wantLabels(t, svc, "bank.example=Мой Банк", "torrent.example=Торренты", "new.example=Новое")
+}
+
+func TestRuleLabels_OutboundRenameKeepsNames(t *testing.T) {
+	svc, dir, path := namedService(t)
+	ctx := context.Background()
+	must(t, svc.UpdateRule(ctx, 0, Rule{DomainSuffix: []string{"bank.example"}, Outbound: "tun-old", Label: "Мой Банк"}, nil))
+	// Туннеля tun-old в тесте нет, и применение его отвергло бы.
+	must(t, os.Rename(filepath.Join(dir, "pending", "20-router.json"), path))
+	must(t, svc.UpdateRule(ctx, 1, Rule{DomainSuffix: []string{"torrent.example"}, Outbound: "tun-old", Label: "Раздачи"}, nil))
+
+	must(t, svc.RenameExternalOutboundTag(ctx, "tun-old", "tun-new"))
+	if rules := wantLabels(t, svc, "bank.example=Мой Банк", "torrent.example=Раздачи"); rules[0].Outbound != "tun-new" {
+		t.Fatalf("ссылка не переписана: %+v", rules[0])
+	}
+	must(t, svc.DiscardStaging(ctx))
+	wantLabels(t, svc, "bank.example=Мой Банк", "torrent.example=Торренты")
+}
+
+func TestApplyPreset_Label(t *testing.T) {
+	cfg := NewEmptyConfig()
+	preset := Preset{RuleSets: []RuleRef{{Tag: "yt", URL: "https://example.com/yt.srs"}}, Rules: []RuleLink{{RuleSetRef: "yt", ActionTarget: "tunnel"}}}
+	must(t, ApplyPresetToConfig(cfg, preset, "vpn", " Видео "))
+	if got := cfg.Route.Rules[0].Label; got != "Видео" {
+		t.Fatalf("название правила из каталога: %q", got)
+	}
+}
+
+func TestReplaceUserRule_KeepsLabel(t *testing.T) {
+	svc, _, _ := namedService(t)
+	must(t, svc.ReplaceUserRule(context.Background(), 0, siteRule("bank2.example", ""), nil))
+	wantLabels(t, svc, "bank2.example=Мой Банк", "torrent.example=Торренты")
+}
+
+func TestRuleLabels_BrokenFile(t *testing.T) {
+	ctx := context.Background()
+	// Файл битый либо не пишется (на месте каталога — файл).
+	for name, breakFile := range map[string]func(dir string) string{
+		"повреждён": func(dir string) string { return labelsFile(dir) },
+		"не пишется": func(dir string) string {
+			must(t, os.RemoveAll(filepath.Join(dir, "rule-labels")))
+			return filepath.Join(dir, "rule-labels")
 		},
-	}
-	cfg.DNS.Rules = []DNSRule{
-		{DomainSuffix: []string{"example.com"}, Action: "route", Server: "dns-1", Label: "Work DNS"},
-	}
+	} {
+		t.Run(name, func(t *testing.T) {
+			svc, dir, _ := namedService(t)
+			broken := breakFile(dir)
+			must(t, os.WriteFile(broken, []byte("{битый"), 0o644))
 
-	if err := SaveConfig(path, cfg); err != nil {
-		t.Fatalf("SaveConfig: %v", err)
-	}
-	assertJSONHasNoLabelKey(t, path)
-
-	// Caller's in-memory structs must not be mutated by SaveConfig.
-	if cfg.Route.Rules[0].Label != "Work" {
-		t.Fatalf("caller route label mutated: got %q", cfg.Route.Rules[0].Label)
-	}
-	if cfg.DNS.Rules[0].Label != "Work DNS" {
-		t.Fatalf("caller dns label mutated: got %q", cfg.DNS.Rules[0].Label)
+			// Название записать некуда — отказ всей правки, конфиг не тронут.
+			if err := svc.UpdateRule(ctx, 0, siteRule("casino.example", "Казино"), nil); err == nil || !strings.Contains(err.Error(), "названи") {
+				t.Fatalf("ожидался отказ с причиной, получено %v", err)
+			}
+			if svc.StagingStatus(ctx).HasDraft {
+				t.Fatal("отказ, а черновик записан")
+			}
+			// Маршрутизацию без названий он не держит, и файл цел.
+			must(t, svc.UpdateRule(ctx, 0, siteRule("casino.example", ""), nil))
+			applyDraft(t, svc)
+			wantLabels(t, svc, "casino.example=", "torrent.example=")
+			if got := string(readFile(t, broken)); got != "{битый" {
+				t.Fatalf("файл названий затёрт: %q", got)
+			}
+		})
 	}
 }
 
-func TestRuleLabels_CRUD_IndexShiftsAndPureSingboxJSON(t *testing.T) {
-	svc, dir := newOrchedTestService(t)
-	ctx := context.Background()
-
-	// Seed three rules: two labeled, one unlabeled.
-	if err := svc.AddRule(ctx, Rule{DomainSuffix: []string{"alpha.example"}, Action: "route", Outbound: "direct", Label: "  Alpha Rule  "}); err != nil {
-		t.Fatalf("AddRule alpha: %v", err)
-	}
-	if err := svc.AddRule(ctx, Rule{DomainSuffix: []string{"beta.example"}, Action: "route", Outbound: "direct"}); err != nil {
-		t.Fatalf("AddRule beta: %v", err)
-	}
-	if err := svc.AddRule(ctx, Rule{DomainSuffix: []string{"gamma.example"}, Action: "route", Outbound: "direct", Label: "Gamma\tRule"}); err != nil {
-		t.Fatalf("AddRule gamma: %v", err)
-	}
-
-	assertJSONHasNoLabelKey(t, filepath.Join(dir, "pending", "20-router.json"))
-
-	rules, err := svc.ListRules(ctx)
-	if err != nil {
-		t.Fatalf("ListRules: %v", err)
-	}
-	if len(rules) != 3 {
-		t.Fatalf("expected 3 rules, got %d", len(rules))
-	}
-	if rules[0].Label != "Alpha Rule" || rules[1].Label != "" || rules[2].Label != "Gamma Rule" {
-		t.Fatalf("unexpected initial labels: [%q, %q, %q]", rules[0].Label, rules[1].Label, rules[2].Label)
-	}
-
-	// Move gamma (2) -> 0: order becomes [gamma, alpha, beta].
-	if err := svc.MoveRule(ctx, 2, 0, &rules[2]); err != nil {
-		t.Fatalf("MoveRule 2->0: %v", err)
-	}
-	rules, err = svc.ListRules(ctx)
-	if err != nil {
-		t.Fatalf("ListRules after move: %v", err)
-	}
-	if rules[0].DomainSuffix[0] != "gamma.example" || rules[0].Label != "Gamma Rule" {
-		t.Fatalf("index 0 after move: %+v", rules[0])
-	}
-	if rules[1].DomainSuffix[0] != "alpha.example" || rules[1].Label != "Alpha Rule" {
-		t.Fatalf("index 1 after move: %+v", rules[1])
-	}
-	if rules[2].DomainSuffix[0] != "beta.example" || rules[2].Label != "" {
-		t.Fatalf("index 2 after move: %+v", rules[2])
-	}
-
-	// Move gamma (0) -> 2: order becomes [alpha, beta, gamma].
-	if err := svc.MoveRule(ctx, 0, 2, &rules[0]); err != nil {
-		t.Fatalf("MoveRule 0->2: %v", err)
-	}
-	rules, err = svc.ListRules(ctx)
-	if err != nil {
-		t.Fatalf("ListRules after move down: %v", err)
-	}
-	if rules[0].Label != "Alpha Rule" || rules[1].Label != "" || rules[2].Label != "Gamma Rule" {
-		t.Fatalf("labels after move down: [%q, %q, %q]", rules[0].Label, rules[1].Label, rules[2].Label)
-	}
-
-	// BulkSetRuleOutbound must preserve labels.
-	if err := svc.BulkSetRuleOutbound(ctx, []int{0, 2}, "direct", []Rule{rules[0], rules[2]}); err != nil {
-		t.Fatalf("BulkSetRuleOutbound: %v", err)
-	}
-	rules, err = svc.ListRules(ctx)
-	if err != nil {
-		t.Fatalf("ListRules after bulk: %v", err)
-	}
-	if rules[0].Label != "Alpha Rule" || rules[2].Label != "Gamma Rule" {
-		t.Fatalf("labels lost on bulk outbound: [%q, %q]", rules[0].Label, rules[2].Label)
-	}
-
-	// UpdateRule: rename index 0, clear label on index 2.
-	upd0 := rules[0]
-	upd0.Label = "Alpha Renamed"
-	if err := svc.UpdateRule(ctx, 0, upd0, &rules[0]); err != nil {
-		t.Fatalf("UpdateRule rename: %v", err)
-	}
-	rules, _ = svc.ListRules(ctx)
-	upd2 := rules[2]
-	upd2.Label = "   "
-	if err := svc.UpdateRule(ctx, 2, upd2, &rules[2]); err != nil {
-		t.Fatalf("UpdateRule clear: %v", err)
-	}
-	rules, _ = svc.ListRules(ctx)
-	if rules[0].Label != "Alpha Renamed" || rules[2].Label != "" {
-		t.Fatalf("labels after update/clear: [%q, %q]", rules[0].Label, rules[2].Label)
-	}
-
-	// DeleteRule at index 0: remaining rules shift down, add label on new index 1 first.
-	upd1 := rules[1]
-	upd1.Label = "Beta Labeled"
-	if err := svc.UpdateRule(ctx, 1, upd1, &rules[1]); err != nil {
-		t.Fatalf("UpdateRule beta: %v", err)
-	}
-	rules, _ = svc.ListRules(ctx)
-	if err := svc.DeleteRule(ctx, 0, &rules[0]); err != nil {
-		t.Fatalf("DeleteRule 0: %v", err)
-	}
-	rules, err = svc.ListRules(ctx)
-	if err != nil {
-		t.Fatalf("ListRules after delete: %v", err)
-	}
-	if len(rules) != 2 {
-		t.Fatalf("expected 2 rules after delete, got %d", len(rules))
-	}
-	if rules[0].DomainSuffix[0] != "beta.example" || rules[0].Label != "Beta Labeled" {
-		t.Fatalf("index 0 after delete: %+v", rules[0])
-	}
-	if rules[1].DomainSuffix[0] != "gamma.example" || rules[1].Label != "" {
-		t.Fatalf("index 1 after delete: %+v", rules[1])
-	}
-
-	// Apply and verify active 20-router.json stays pure sing-box JSON.
-	if res, err := svc.ApplyStaging(ctx); err != nil || !res.Ok() {
-		t.Fatalf("ApplyStaging: res=%+v err=%v", res, err)
-	}
-	assertJSONHasNoLabelKey(t, filepath.Join(dir, "20-router.json"))
-	assertJSONHasNoLabelKey(t, filepath.Join(dir, "disabled", "20-router.json"))
-}
-
-func TestRuleLabels_StagingApplyAndDiscard(t *testing.T) {
-	svc, dir := newOrchedTestService(t)
-	ctx := context.Background()
-
-	// Stage and apply initial labeled rule.
-	if err := svc.AddRule(ctx, Rule{
-		DomainSuffix: []string{"work.example"},
-		Action:       "route",
-		Outbound:     "direct",
-		Label:        "Initial Label",
-	}); err != nil {
-		t.Fatalf("AddRule: %v", err)
-	}
-	if res, err := svc.ApplyStaging(ctx); err != nil || !res.Ok() {
-		t.Fatalf("ApplyStaging initial: res=%+v err=%v", res, err)
-	}
-	if _, err := os.Stat(pendingRuleLabelsPath(dir, orchestrator.SlotRouter)); !os.IsNotExist(err) {
-		t.Fatalf("pending sidecar should be removed after apply, stat err=%v", err)
-	}
-	if _, err := os.Stat(appliedRuleLabelsPath(dir, orchestrator.SlotRouter)); err != nil {
-		t.Fatalf("applied sidecar should exist after apply: %v", err)
-	}
-
-	// Edit ONLY the label (20-router.json bytes are identical to applied).
-	rules, _ := svc.ListRules(ctx)
-	renamed := rules[0]
-	renamed.Label = "Draft Label"
-	if err := svc.UpdateRule(ctx, 0, renamed, &rules[0]); err != nil {
-		t.Fatalf("UpdateRule label-only: %v", err)
-	}
-	if !svc.StagingStatus(ctx).HasDraft {
-		t.Fatalf("expected staging draft for label-only edit")
-	}
-	rules, _ = svc.ListRules(ctx)
-	if rules[0].Label != "Draft Label" {
-		t.Fatalf("effective label while staged: got %q, want %q", rules[0].Label, "Draft Label")
-	}
-
-	// DiscardStaging must revert the label back to applied.
-	if err := svc.DiscardStaging(ctx); err != nil {
-		t.Fatalf("DiscardStaging: %v", err)
-	}
-	if svc.StagingStatus(ctx).HasDraft {
-		t.Fatalf("expected no draft after discard")
-	}
-	rules, _ = svc.ListRules(ctx)
-	if rules[0].Label != "Initial Label" {
-		t.Fatalf("label after discard: got %q, want %q", rules[0].Label, "Initial Label")
-	}
-
-	// Edit label again, then edit it back to exact applied value -> phantom draft discarded.
-	renamed2 := rules[0]
-	renamed2.Label = "Temporary"
-	if err := svc.UpdateRule(ctx, 0, renamed2, &rules[0]); err != nil {
-		t.Fatalf("UpdateRule temporary: %v", err)
-	}
-	if !svc.StagingStatus(ctx).HasDraft {
-		t.Fatalf("expected draft after temporary rename")
-	}
-	rules, _ = svc.ListRules(ctx)
-	reverted := rules[0]
-	reverted.Label = "Initial Label"
-	if err := svc.UpdateRule(ctx, 0, reverted, &rules[0]); err != nil {
-		t.Fatalf("UpdateRule revert: %v", err)
-	}
-	if svc.StagingStatus(ctx).HasDraft {
-		t.Fatalf("expected phantom draft to be discarded when reverted to applied state")
-	}
-
-	// Clear label in draft and apply -> applied sidecar cleaned up.
-	rules, _ = svc.ListRules(ctx)
-	cleared := rules[0]
-	cleared.Label = ""
-	if err := svc.UpdateRule(ctx, 0, cleared, &rules[0]); err != nil {
-		t.Fatalf("UpdateRule clear: %v", err)
-	}
-	rules, _ = svc.ListRules(ctx)
-	if rules[0].Label != "" {
-		t.Fatalf("staged cleared label should be empty, got %q", rules[0].Label)
-	}
-	if res, err := svc.ApplyStaging(ctx); err != nil || !res.Ok() {
-		t.Fatalf("ApplyStaging clear: res=%+v err=%v", res, err)
-	}
-	rules, _ = svc.ListRules(ctx)
-	if rules[0].Label != "" {
-		t.Fatalf("applied cleared label should be empty, got %q", rules[0].Label)
-	}
-	if _, err := os.Stat(appliedRuleLabelsPath(dir, orchestrator.SlotRouter)); !os.IsNotExist(err) {
-		t.Fatalf("applied sidecar should be removed when empty, stat err=%v", err)
-	}
-}
-
-func TestRuleLabels_DNSRulesAndStaging(t *testing.T) {
-	svc, dir := newOrchedTestService(t)
-	ctx := context.Background()
-
-	if err := svc.AddDNSServer(ctx, DNSServer{Tag: "cf", Type: "udp", Server: "1.1.1.1"}); err != nil {
-		t.Fatalf("AddDNSServer: %v", err)
-	}
-	if err := svc.AddDNSRule(ctx, DNSRule{DomainSuffix: []string{"one.example"}, Action: "route", Server: "cf", Label: "DNS One"}); err != nil {
-		t.Fatalf("AddDNSRule 1: %v", err)
-	}
-	if err := svc.AddDNSRule(ctx, DNSRule{DomainSuffix: []string{"two.example"}, Action: "route", Server: "cf", Label: "DNS Two"}); err != nil {
-		t.Fatalf("AddDNSRule 2: %v", err)
-	}
-	if res, err := svc.ApplyStaging(ctx); err != nil || !res.Ok() {
-		t.Fatalf("ApplyStaging: res=%+v err=%v", res, err)
-	}
-	assertJSONHasNoLabelKey(t, filepath.Join(dir, "20-router.json"))
-	assertJSONHasNoLabelKey(t, filepath.Join(dir, "disabled", "20-router.json"))
-
-	// Move DNS rule 1 -> 0 in draft.
-	dnsRules, err := svc.ListDNSRules(ctx)
-	if err != nil {
-		t.Fatalf("ListDNSRules: %v", err)
-	}
-	if len(dnsRules) != 2 || dnsRules[0].Label != "DNS One" || dnsRules[1].Label != "DNS Two" {
-		t.Fatalf("initial dns rules: %+v", dnsRules)
-	}
-	if err := svc.MoveDNSRule(ctx, 1, 0, &dnsRules[1]); err != nil {
-		t.Fatalf("MoveDNSRule: %v", err)
-	}
-	dnsRules, _ = svc.ListDNSRules(ctx)
-	if dnsRules[0].Label != "DNS Two" || dnsRules[1].Label != "DNS One" {
-		t.Fatalf("dns rules after move: [%q, %q]", dnsRules[0].Label, dnsRules[1].Label)
-	}
-
-	// Discard reverts DNS rule order and labels.
-	if err := svc.DiscardStaging(ctx); err != nil {
-		t.Fatalf("DiscardStaging: %v", err)
-	}
-	dnsRules, _ = svc.ListDNSRules(ctx)
-	if dnsRules[0].Label != "DNS One" || dnsRules[1].Label != "DNS Two" {
-		t.Fatalf("dns rules after discard: [%q, %q]", dnsRules[0].Label, dnsRules[1].Label)
-	}
-
-	// Delete DNS rule 0 and apply -> rule 1 shifts to 0 with its label.
-	if err := svc.DeleteDNSRule(ctx, 0, &dnsRules[0]); err != nil {
-		t.Fatalf("DeleteDNSRule: %v", err)
-	}
-	if res, err := svc.ApplyStaging(ctx); err != nil || !res.Ok() {
-		t.Fatalf("ApplyStaging delete: res=%+v err=%v", res, err)
-	}
-	dnsRules, _ = svc.ListDNSRules(ctx)
-	if len(dnsRules) != 1 || dnsRules[0].DomainSuffix[0] != "two.example" || dnsRules[0].Label != "DNS Two" {
-		t.Fatalf("dns rules after delete+apply: %+v", dnsRules)
-	}
-}
-
-func TestRuleLabels_AutolistOwnerAndLogicalNormalize(t *testing.T) {
+func TestRuleLabels_DNSRules(t *testing.T) {
 	svc, _ := newOrchedTestService(t)
 	ctx := context.Background()
-
-	// Seed a remote rule_set so normalizeAddressOrRule rewrites rule_set + domain_suffix into logical(or).
-	if err := svc.AddRuleSet(ctx, RuleSet{
-		Tag:  "rs-work",
-		Type: "remote",
-		URL:  "https://example.com/work.srs",
-	}); err != nil {
-		t.Fatalf("AddRuleSet: %v", err)
-	}
-	// Add autolist owner rule first.
-	if err := svc.AddRule(ctx, Rule{RuleSet: []string{"awgm-autolist"}, Action: "route", Outbound: "direct"}); err != nil {
-		t.Fatalf("AddRule autolist: %v", err)
-	}
-	// Add labeled user rule with rule_set + domain_suffix: AddRule swaps it above autolist owner
-	// and normalizes it into logical(or).
-	if err := svc.AddRule(ctx, Rule{
-		RuleSet:      []string{"rs-work"},
-		DomainSuffix: []string{"corp.example"},
-		Action:       "route",
-		Outbound:     "direct",
-		Label:        "Corporate Hybrid",
-	}); err != nil {
-		t.Fatalf("AddRule hybrid: %v", err)
-	}
-
-	rules, err := svc.ListRules(ctx)
-	if err != nil {
-		t.Fatalf("ListRules: %v", err)
-	}
-	if len(rules) != 2 {
-		t.Fatalf("expected 2 rules, got %d", len(rules))
-	}
-	if rules[0].Type != "logical" || rules[0].Label != "Corporate Hybrid" {
-		t.Fatalf("expected normalized logical rule with label at 0, got %+v", rules[0])
-	}
-	if !isAutolistOwnerRule(rules[1]) || rules[1].Label != "" {
-		t.Fatalf("expected unlabeled autolist owner at 1, got %+v", rules[1])
-	}
-
-	// Force-deleting rs-work collapses logical(or) down to its domain_suffix branch, keeping the label.
-	if err := svc.DeleteRuleSet(ctx, "rs-work", true); err != nil {
-		t.Fatalf("DeleteRuleSet force: %v", err)
-	}
-	rules, _ = svc.ListRules(ctx)
-	if rules[0].Type != "" || len(rules[0].DomainSuffix) != 1 || rules[0].Label != "Corporate Hybrid" {
-		t.Fatalf("expected collapsed rule to preserve label, got %+v", rules[0])
+	must(t, svc.AddRuleSet(ctx, RuleSet{Tag: "geo", URL: "https://example.com/geo.srs"}))
+	must(t, svc.AddDNSServer(ctx, DNSServer{Tag: "cf", Type: "udp", Server: "1.1.1.1"}))
+	must(t, svc.AddDNSRule(ctx, DNSRule{RuleSet: []string{"geo"}, Server: "cf", Label: " По  списку "}))
+	must(t, svc.AddDNSRule(ctx, DNSRule{DomainSuffix: []string{"two.example"}, Server: "cf", Label: "Второе"}))
+	must(t, svc.MoveDNSRule(ctx, 1, 0, nil))
+	applyDraft(t, svc)
+	rules, err := svc.ListDNSRules(ctx)
+	must(t, err)
+	if rules[0].Label != "Второе" || rules[1].Label != "По списку" {
+		t.Fatalf("названия DNS-правил: %q, %q", rules[0].Label, rules[1].Label)
 	}
 }
 
-func TestRuleLabels_SyncDraftSniffShiftsPendingLabels(t *testing.T) {
-	svc, _ := newOrchedTestService(t)
-	ctx := context.Background()
-
-	// Start with sniffer disabled in settings, apply one labeled user rule at index 0.
-	if err := svc.deps.Settings.Update(func(cur *storage.Settings) error {
-		cur.SingboxRouter.SnifferEnabled = false
-		return nil
-	}); err != nil {
-		t.Fatalf("update settings: %v", err)
-	}
-	if err := svc.AddRule(ctx, Rule{DomainSuffix: []string{"a.example"}, Action: "route", Outbound: "direct", Label: "Rule A"}); err != nil {
-		t.Fatalf("AddRule A: %v", err)
-	}
-	if res, err := svc.ApplyStaging(ctx); err != nil || !res.Ok() {
-		t.Fatalf("ApplyStaging initial: res=%+v err=%v", res, err)
-	}
-
-	// Stage a second labeled rule at index 1 while sniffer is still off.
-	if err := svc.AddRule(ctx, Rule{DomainSuffix: []string{"b.example"}, Action: "route", Outbound: "direct", Label: "Rule B"}); err != nil {
-		t.Fatalf("AddRule B: %v", err)
-	}
-
-	// Enable sniffer in settings before ApplyStaging -> syncDraftSniffRule prepends sniff at index 0.
-	if err := svc.deps.Settings.Update(func(cur *storage.Settings) error {
-		cur.SingboxRouter.SnifferEnabled = true
-		return nil
-	}); err != nil {
-		t.Fatalf("enable sniffer: %v", err)
-	}
-	if res, err := svc.ApplyStaging(ctx); err != nil || !res.Ok() {
-		t.Fatalf("ApplyStaging with sniff: res=%+v err=%v", res, err)
-	}
-
-	rules, err := svc.ListRules(ctx)
-	if err != nil {
-		t.Fatalf("ListRules: %v", err)
-	}
-	if len(rules) != 3 || rules[0].Action != "sniff" || rules[0].Label != "" {
-		t.Fatalf("expected sniff at 0, got %+v", rules)
-	}
-	if rules[1].DomainSuffix[0] != "a.example" || rules[1].Label != "Rule A" {
-		t.Fatalf("expected Rule A shifted to 1, got %+v", rules[1])
-	}
-	if rules[2].DomainSuffix[0] != "b.example" || rules[2].Label != "Rule B" {
-		t.Fatalf("expected Rule B shifted to 2, got %+v", rules[2])
-	}
-}
-
-func TestRuleLabels_FakeIPSlotPersistence(t *testing.T) {
+func TestRuleLabels_FakeIP(t *testing.T) {
 	svc, dir := newOrchedTestService(t)
 	ctx := context.Background()
 	provisionFakeIP(t, svc)
-	if err := svc.deps.Orch.SetEnabled(orchestrator.SlotFakeIP, true); err != nil {
-		t.Fatalf("SetEnabled SlotFakeIP: %v", err)
+	must(t, svc.deps.Orch.SetEnabled(orchestrator.SlotFakeIP, true))
+	must(t, svc.FakeIPAddRule(ctx, siteRule("one.example", "Первое")))
+	last := func() (int, Rule) {
+		rules, err := svc.FakeIPListRules(ctx)
+		must(t, err)
+		return len(rules) - 1, rules[len(rules)-1]
 	}
-
-	if err := svc.FakeIPAddRule(ctx, Rule{DomainSuffix: []string{"fake1.example"}, Action: "route", Outbound: "direct", Label: "Fake One"}); err != nil {
-		t.Fatalf("FakeIPAddRule 1: %v", err)
+	i, rule := last()
+	if rule.Label != "Первое" {
+		t.Fatalf("название не сохранено: %+v", rule)
 	}
-	if err := svc.FakeIPAddRule(ctx, Rule{DomainSuffix: []string{"fake2.example"}, Action: "route", Outbound: "direct", Label: "Fake Two"}); err != nil {
-		t.Fatalf("FakeIPAddRule 2: %v", err)
+	rule.Label = "Другое"
+	must(t, svc.FakeIPUpdateRule(ctx, i, rule, nil))
+	if _, rule = last(); rule.Label != "Другое" {
+		t.Fatalf("название без правки конфига не сохранено: %+v", rule)
 	}
-	assertJSONHasNoLabelKey(t, filepath.Join(dir, "21-fakeip.json"))
-	assertJSONHasNoLabelKey(t, filepath.Join(dir, "disabled", "21-fakeip.json"))
-
-	rules, err := svc.FakeIPListRules(ctx)
-	if err != nil {
-		t.Fatalf("FakeIPListRules: %v", err)
+	if strings.Contains(string(readFile(t, filepath.Join(dir, "21-fakeip.json"))), "label") {
+		t.Fatal("название попало в конфиг sing-box")
 	}
-	idx1, idx2 := -1, -1
-	for i, r := range rules {
-		if len(r.DomainSuffix) == 1 && r.DomainSuffix[0] == "fake1.example" {
-			idx1 = i
-		}
-		if len(r.DomainSuffix) == 1 && r.DomainSuffix[0] == "fake2.example" {
-			idx2 = i
-		}
-	}
-	if idx1 < 0 || idx2 < 0 {
-		t.Fatalf("fakeip rules not found: %+v", rules)
-	}
-	if rules[idx1].Label != "Fake One" || rules[idx2].Label != "Fake Two" {
-		t.Fatalf("unexpected fakeip labels: %q, %q", rules[idx1].Label, rules[idx2].Label)
-	}
-
-	// Label-only update in FakeIP slot must persist even though 21-fakeip.json bytes don't change.
-	upd := rules[idx1]
-	upd.Label = "Fake One Renamed"
-	if err := svc.FakeIPUpdateRule(ctx, idx1, upd, &rules[idx1]); err != nil {
-		t.Fatalf("FakeIPUpdateRule label-only: %v", err)
-	}
-	rules, _ = svc.FakeIPListRules(ctx)
-	if rules[idx1].Label != "Fake One Renamed" {
-		t.Fatalf("fakeip label-only update did not persist: got %q", rules[idx1].Label)
-	}
-	assertJSONHasNoLabelKey(t, filepath.Join(dir, "21-fakeip.json"))
 }
 
-func TestRuleLabels_ValidationAndSystemRuleGuard(t *testing.T) {
+// Лечение слота перечитывает и переписывает его само, без правки из панели.
+func TestRuleLabels_SurviveSlotHeal(t *testing.T) {
+	h := newFakeIPEnableHarness(t, "")
+	provisionForDisable(t, h)
+	ctx := context.Background()
+	must(t, h.svc.FakeIPAddRule(ctx, siteRule("one.example", "Первое")))
+	path := filepath.Join(h.dir, "21-fakeip.json")
+	wantHealed := func(what string, before []byte) {
+		t.Helper()
+		if string(readFile(t, path)) == string(before) {
+			t.Fatalf("%s: слот не переписан, проверять нечего", what)
+		}
+		rules, err := h.svc.FakeIPListRules(ctx)
+		must(t, err)
+		if !slices.Contains(labelsOf(rules), "one.example=Первое") {
+			t.Fatalf("%s: название потеряно: %q", what, labelsOf(rules))
+		}
+	}
+
+	all, err := h.store.Load()
+	must(t, err)
+	sr, err := NormalizeSingboxRouterSettings(all.SingboxRouter)
+	must(t, err)
+	sr.UDPNATMax = 777
+	before := readFile(t, path)
+	h.svc.healTunSettings(ctx, orchestrator.SlotFakeIP, sr)
+	wantHealed("healTunSettings", before)
+
+	before = []byte(strings.ReplaceAll(string(readFile(t, path)), `"default_http_client"`, `"old_http_client"`))
+	must(t, os.WriteFile(path, before, 0o644))
+	h.svc.heal1140SlotMigration(ctx, orchestrator.SlotFakeIP)
+	wantHealed("heal1140SlotMigration", before)
+}
+
+func TestRuleLabels_LogicalSystemAndLength(t *testing.T) {
 	cfg := NewEmptyConfig()
-	tooLong := strings.Repeat("a", maxRuleLabelRunes+1)
-	if err := cfg.AddRule(Rule{DomainSuffix: []string{"example.com"}, Action: "route", Outbound: "direct", Label: tooLong}); err == nil {
-		t.Fatalf("expected error for label longer than %d runes", maxRuleLabelRunes)
+	if err := cfg.AddRule(siteRule("a.example", strings.Repeat("я", maxRuleLabelRunes+1))); err == nil {
+		t.Fatal("слишком длинное название принято")
 	}
-	if err := cfg.AddRule(Rule{Action: "sniff", Label: "Should Be Ignored"}); err != nil {
-		t.Fatalf("AddRule sniff: %v", err)
+	must(t, cfg.AddRule(Rule{Action: "sniff", Label: "Системное"}))
+	hybrid := siteRule("a.example", "Составное")
+	hybrid.RuleSet = []string{"geo"}
+	must(t, cfg.AddRule(hybrid))
+	if got := cfg.Route.Rules; got[0].Label != "" || got[1].Type != "logical" || got[1].Label != "Составное" {
+		t.Fatalf("название системного или составного правила: %+v", got)
 	}
-	if cfg.Route.Rules[0].Label != "" {
-		t.Fatalf("system rule label should be stripped, got %q", cfg.Route.Rules[0].Label)
+	if got := collapseNestedRules(Rule{Type: "logical", Mode: "or", Label: "Составное", Rules: []Rule{siteRule("a.example", "")}}); got.Label != "Составное" {
+		t.Fatalf("название потеряно при сворачивании: %+v", got)
 	}
 }

@@ -61,7 +61,7 @@ func TestApplyPresetBackwardCompat(t *testing.T) {
 		t.Fatalf("find youtube: %v", err)
 	}
 	cfg := &RouterConfig{}
-	if err := ApplyPresetToConfig(cfg, yt, "myout"); err != nil {
+	if err := ApplyPresetToConfig(cfg, yt, "myout", ""); err != nil {
 		t.Fatalf("apply youtube: %v", err)
 	}
 	if len(cfg.Route.RuleSet) != 1 || cfg.Route.RuleSet[0].Tag != "geosite-youtube" ||
@@ -79,7 +79,7 @@ func TestApplyPresetBackwardCompat(t *testing.T) {
 		t.Fatalf("find ads: %v", err)
 	}
 	cfg2 := &RouterConfig{}
-	if err := ApplyPresetToConfig(cfg2, ads, ""); err != nil {
+	if err := ApplyPresetToConfig(cfg2, ads, "", ""); err != nil {
 		t.Fatalf("apply ads: %v", err)
 	}
 	if cfg2.Route.RuleSet[0].Tag != "geosite-category-ads-all" {
@@ -93,7 +93,7 @@ func TestApplyPresetBackwardCompat(t *testing.T) {
 func TestApplyPresetTunnelBlockOverride(t *testing.T) {
 	yt, _ := findRouterPreset(testCatalog(t), "youtube")
 	cfg := &RouterConfig{}
-	if err := ApplyPresetToConfig(cfg, yt, ""); err != nil {
+	if err := ApplyPresetToConfig(cfg, yt, "", ""); err != nil {
 		t.Fatalf("tunnel preset with empty outbound (block) should succeed: %v", err)
 	}
 	if len(cfg.Route.Rules) != 1 || cfg.Route.Rules[0].Action != "reject" ||

@@ -3,6 +3,7 @@ package router
 import (
 	"encoding/json"
 	"errors"
+	"github.com/hoaxisr/awg-manager/internal/singbox/orchestrator"
 	"os"
 	"path/filepath"
 	"strings"
@@ -163,12 +164,13 @@ func TestRewriteRouterConfigOutboundRefs_MaterializedHTTPClients(t *testing.T) {
 		{Tag: "geo", Type: "remote", URL: "https://example.com/geo.srs", HTTPClient: &RuleSetHTTPClient{Detour: "vpn"}},
 	}
 
-	path := filepath.Join(t.TempDir(), "20-router.json")
+	svc, dir := newOrchedTestService(t)
+	path := filepath.Join(dir, "20-router.json")
 	if err := SaveConfig(path, cfg); err != nil {
 		t.Fatal(err)
 	}
 
-	data, ok, err := rewriteRouterConfigOutboundRefs(path, "vpn", "vpn2")
+	data, ok, err := svc.rewriteRouterConfigOutboundRefs(orchestrator.SlotRouter, path, "vpn", "vpn2")
 	if err != nil {
 		t.Fatal(err)
 	}

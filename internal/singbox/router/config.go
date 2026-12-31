@@ -10,7 +10,6 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -108,11 +107,6 @@ func SaveConfig(path string, cfg *RouterConfig) error {
 		for i := range cfg.Outbounds {
 			ensureSafeIdleTimeout(&cfg.Outbounds[i])
 		}
-		stripped := *cfg
-		stripped.Route.Rules = cloneRules(cfg.Route.Rules)
-		stripped.DNS.Rules = slices.Clone(cfg.DNS.Rules)
-		stripRuleLabels(&stripped)
-		cfg = &stripped
 	}
 	raw, err := json.MarshalIndent(cfg, "", "  ")
 	if err != nil {
@@ -418,10 +412,7 @@ func normalizeAddressOrRule(r Rule) Rule {
 }
 
 func (c *RouterConfig) AddRule(r Rule) error {
-	r.Label = normalizeRuleLabel(r.Label)
-	if isSystemRule(r) {
-		r.Label = ""
-	}
+	r = withCleanLabel(r)
 	if !r.hasAnyMatcher() && r.Action != "sniff" && r.Action != "hijack-dns" {
 		return ErrInvalidMatchers
 	}
@@ -436,10 +427,7 @@ func (c *RouterConfig) UpdateRule(index int, r Rule) error {
 	if index < 0 || index >= len(c.Route.Rules) {
 		return ErrRuleIndexOutOfRange
 	}
-	r.Label = normalizeRuleLabel(r.Label)
-	if isSystemRule(r) {
-		r.Label = ""
-	}
+	r = withCleanLabel(r)
 	if !r.hasAnyMatcher() && r.Action != "sniff" && r.Action != "hijack-dns" {
 		return ErrInvalidMatchers
 	}
@@ -1148,7 +1136,7 @@ func isAutolistOwnerRule(r Rule) bool {
 	if len(r.RuleSet) != 1 || r.RuleSet[0] != "awgm-autolist" || !r.ActionIsRoute() || r.Outbound == "" {
 		return false
 	}
-	r.RuleSet, r.Action, r.Outbound, r.Label = nil, "", "", ""
+	r.RuleSet, r.Action, r.Outbound = nil, "", ""
 	return reflect.DeepEqual(r, Rule{})
 }
 

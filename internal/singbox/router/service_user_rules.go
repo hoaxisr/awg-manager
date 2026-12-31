@@ -110,7 +110,8 @@ func (s *ServiceImpl) InsertRule(ctx context.Context, index int, r Rule, check R
 	})
 }
 
-// ReplaceUserRule заменяет правило пользователя index на r целиком.
+// ReplaceUserRule заменяет правило пользователя index на r целиком, кроме
+// названия: его вызывающий не видит и задать не может.
 func (s *ServiceImpl) ReplaceUserRule(ctx context.Context, index int, r Rule, check RuleCheck) error {
 	return s.withConfig(ctx, "rules", func(c *RouterConfig) error {
 		if err := userRuleAt(c, index, check); err != nil {
@@ -119,6 +120,7 @@ func (s *ServiceImpl) ReplaceUserRule(ctx context.Context, index int, r Rule, ch
 		if err := s.checkRuleTarget(ctx, r, c); err != nil {
 			return err
 		}
+		r.Label = c.Route.Rules[index].Label
 		return c.UpdateRule(index, r)
 	})
 }

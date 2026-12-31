@@ -199,7 +199,7 @@ func (m *mockRouterSvc) SetUserRuleOutbound(ctx context.Context, index int, outb
 func (m *mockRouterSvc) DeleteCompositeOutbound(ctx context.Context, tag string, force bool) error {
 	return nil
 }
-func (m *mockRouterSvc) ApplyPreset(ctx context.Context, presetID, outboundTag string) error {
+func (m *mockRouterSvc) ApplyPreset(ctx context.Context, presetID, outboundTag, label string) error {
 	return nil
 }
 func (m *mockRouterSvc) ListPresets() ([]router.Preset, error) { return nil, nil }

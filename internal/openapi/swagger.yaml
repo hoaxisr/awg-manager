@@ -4423,6 +4423,9 @@ definitions:
       id:
         example: china-direct
         type: string
+      label:
+        example: Work VPN
+        type: string
       outbound:
         example: awg-vpn0
         type: string

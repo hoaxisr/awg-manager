@@ -319,7 +319,7 @@ func TestApplyPresetToConfig_NoDuplicateOnCustomizedRule(t *testing.T) {
 		RuleSets: []RuleRef{{Tag: "geosite-discord", URL: "https://x/discord.srs"}},
 		Rules:    []RuleLink{{RuleSetRef: "geosite-discord", ActionTarget: "tunnel"}},
 	}
-	if err := ApplyPresetToConfig(c, preset, "vpn"); err != nil {
+	if err := ApplyPresetToConfig(c, preset, "vpn", ""); err != nil {
 		t.Fatalf("ApplyPresetToConfig: %v", err)
 	}
 	if len(c.Route.Rules) != 1 {
@@ -332,7 +332,7 @@ func TestApplyPresetToConfig_NoDuplicateOnCustomizedRule(t *testing.T) {
 		t.Fatalf("UpdateRule: %v", err)
 	}
 
-	if err := ApplyPresetToConfig(c, preset, "vpn"); err != nil {
+	if err := ApplyPresetToConfig(c, preset, "vpn", ""); err != nil {
 		t.Fatalf("повторное применение: %v", err)
 	}
 	if len(c.Route.Rules) != 1 {
@@ -345,7 +345,7 @@ func TestApplyPresetToConfig_NoDuplicateOnCustomizedRule(t *testing.T) {
 		Port: []int{443}, Action: "route", Outbound: "vpn"}); err != nil {
 		t.Fatalf("AddRule: %v", err)
 	}
-	if err := ApplyPresetToConfig(c2, preset, "vpn"); err != nil {
+	if err := ApplyPresetToConfig(c2, preset, "vpn", ""); err != nil {
 		t.Fatalf("ApplyPresetToConfig: %v", err)
 	}
 	if len(c2.Route.Rules) != 2 {
