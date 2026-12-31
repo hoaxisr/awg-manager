@@ -3887,6 +3887,18 @@
 			}
 		}
 	],
+	"tunnels_module_section_title": "Component tunnels",
+	"tunnels_module_section_desc": "Connections run by installed components. The component switches and configures them; the panel counts traffic and checks the link",
+	"tunnels_module_load_failed": "Component tunnels could not be read",
+	"tunnels_module_component": "component {name}",
+	"tunnels_module_down": "Component “{name}” is not running",
+	"tunnels_module_no_list": "The component did not return its tunnel list",
+	"tunnels_module_no_data": "No data",
+	"tunnels_module_reconnecting": "Reconnecting",
+	"tunnels_module_open": "Open in component",
+	"tunnels_module_check_count": "{fails} of {total}",
+	"tunnels_module_check_help": "The router regularly checks the link through the tunnel. The component runs the connection; the panel only shows whether it works.",
+	"tunnels_module_check_threshold_help": "After this many failures the tunnel counts as not working. Usually 3. It counts as working again after two successes in a row.",
 	"update_desc": "Tunnels keep working during an update. Routing and other components stop for about a minute.",
 	"update_installed": "Installed",
 	"update_row": "Update",

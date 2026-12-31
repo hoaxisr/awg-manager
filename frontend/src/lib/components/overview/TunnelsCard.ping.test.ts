@@ -7,6 +7,9 @@ import { entry } from '$lib/utils/checks.test-helper';
 
 const { log } = vi.hoisted(() => ({ log: vi.fn<() => Promise<{ entries: CheckEntry[]; next: number }>>() }));
 
+// Подписка стора туннелей компонентов — на всю жизнь приложения, а не компонента.
+vi.mock('$lib/stores/checkStream', () => ({ followChecks: () => {} }));
+vi.mock('$lib/api/moduleTunnels', () => ({ listModuleTunnels: async () => [] }));
 vi.mock('$lib/api/tunnels', () => ({ getCheckLog: log }));
 vi.mock('$lib/api/events', async () => (await import('$lib/stores/fakeStream')).eventsMock);
 vi.mock('$lib/stores/traffic.svelte', async (original) => ({ ...(await original<object>()), traffic: { data: null } }));

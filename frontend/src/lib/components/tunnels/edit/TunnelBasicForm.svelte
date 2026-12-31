@@ -3,7 +3,8 @@
 	import { Button, Input } from '$lib/components/ui';
 	import type { Tunnel } from '$lib/api/tunnels';
 	import { keepaliveHint } from '$lib/utils/keepalive';
-	import { numberOf, type TunnelForm, type TunnelFormErrors } from './model';
+	import { numberOf } from './checkFields';
+	import { type TunnelForm, type TunnelFormErrors } from './model';
 	import { m } from '$lib/i18n';
 
 	interface Props {

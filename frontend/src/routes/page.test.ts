@@ -14,6 +14,7 @@ vi.mock('$app/stores', async () => {
 });
 vi.mock('$lib/api/tunnels', () => ({ list: () => new Promise(() => {}), system: () => new Promise(() => {}) }));
 vi.mock('$lib/api/system', () => ({ getSystemStats: () => new Promise(() => {}), getTraffic: () => new Promise(() => {}) }));
+vi.mock('$lib/api/moduleTunnels', () => ({ listModuleTunnels: () => new Promise(() => {}) }));
 
 const module = (name: string, title?: string) => ({
 	name,

@@ -1,11 +1,9 @@
 <!-- Раздел «Туннели роутера» на странице «Туннели»: только таблица, правка — в карточке. -->
 <script lang="ts">
 	import type { RouterTunnel } from '$lib/api/routerTunnels';
-	import { LoadError } from '$lib/components/layout';
 	import { m } from '$lib/i18n';
-	import TunnelSection from '../table/TunnelSection.svelte';
-	import TunnelTable from '../table/TunnelTable.svelte';
 	import type { TunnelColumn } from '../table/types';
+	import ListSection from './ListSection.svelte';
 	import { routerRows, sortFilterRouter } from './routerRows';
 
 	interface Props {
@@ -19,7 +17,6 @@
 
 	let { list, error, query, onretry }: Props = $props();
 
-	let asc = $state(true);
 	let visible = $state<Record<string, boolean>>({});
 
 	const columns: TunnelColumn[] = $derived([
@@ -29,29 +26,16 @@
 		{ id: 'text', key: 'handshake', label: m.tunnels_col_handshake() },
 		{ id: 'traffic', label: m.tunnels_col_traffic() },
 	]);
-	const shown = $derived(sortFilterRouter(list ?? [], query, asc));
-	const rows = $derived(routerRows(shown, { visible, toggle: (id) => (visible[id] = !visible[id]) }));
+	const rows = (asc: boolean) =>
+		routerRows(sortFilterRouter(list ?? [], query, asc), { visible, toggle: (id) => (visible[id] = !visible[id]) });
 </script>
 
-{#if shown.length > 0 || error}
-	<TunnelSection
-		title={m.tunnels_router_section_title()}
-		description={m.tunnels_router_section_desc()}
-		count={error && shown.length === 0 ? undefined : shown.length}
-	>
-		{#if error}
-			<LoadError title={m.tunnels_router_load_failed()} {error} {onretry} />
-		{/if}
-		{#if shown.length > 0}
-			<TunnelTable
-				{columns}
-				{rows}
-				nameSortKey="name"
-				sortBy="name"
-				sortAsc={asc}
-				onsort={() => (asc = !asc)}
-				ariaLabel={m.tunnels_router_section_title()}
-			/>
-		{/if}
-	</TunnelSection>
-{/if}
+<ListSection
+	title={m.tunnels_router_section_title()}
+	description={m.tunnels_router_section_desc()}
+	failed={m.tunnels_router_load_failed()}
+	{columns}
+	{rows}
+	{error}
+	{onretry}
+/>

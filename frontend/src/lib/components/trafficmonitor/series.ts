@@ -15,6 +15,8 @@ export const TOP = 5;
 export interface Line {
 	id: string;
 	name: string;
+	/** Карточка туннеля; у «Остальных» нет. */
+	href?: string;
 	rest?: number;
 	color: string;
 	rx: number;
@@ -36,14 +38,14 @@ export interface View {
 }
 
 
-export function view(out: TrafficOut, tunnels: { id: string; name: string }[], width: number): View {
+export function view(out: TrafficOut, tunnels: { id: string; name: string; href?: string }[], width: number): View {
 	const end = endOf(out);
 	const n = (end - out.start) / out.step;
 	const zeros = new Array<number>(n).fill(0);
-	const all = tunnels.map(({ id, name }) => {
+	const all = tunnels.map(({ id, name, href }) => {
 		// Туннель, который ещё не включали, ядро не отдаёт.
 		const { rx, tx } = out.tunnels[id] ?? { rx: zeros, tx: zeros };
-		return { id, name, rx: sum(rx), tx: sum(tx), both: rx.map((v, i) => v + tx[i]) };
+		return { id, name, href, rx: sum(rx), tx: sum(tx), both: rx.map((v, i) => v + tx[i]) };
 	});
 
 	const top = new Set(all.length > TOP ? [...all].sort((a, b) => volume(b) - volume(a)).slice(0, TOP) : all);
