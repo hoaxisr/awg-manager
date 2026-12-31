@@ -17,10 +17,12 @@ use super::probe::{DEFAULT_URL, effective_target};
 use crate::data::CoreData;
 use crate::ndms::write::escape;
 
+mod backup;
 mod edit;
 mod relay;
 mod validate;
 
+pub use backup::TunnelBackup;
 pub use edit::{EnabledProof, create, disable_external, edit, enable_external, enabled_proof, remove, set_enabled};
 pub(in crate::tunnel) use edit::{goes_via, release, set_creating, set_dns, set_endpoint_route, set_holds, set_link, set_stale, set_working};
 pub use validate::public_key;

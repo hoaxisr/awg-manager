@@ -1,0 +1,132 @@
+//! Часть ядра в резервной копии (backup B2, B3): что уходит в архив из `core.json` и что из него
+//! возвращается. Разборы без `..`: новое поле не компилируется, пока его не отнесли сюда или к забытым.
+
+use super::*;
+use crate::tunnel::record::{TunnelBackup, TunnelId};
+
+/// Без `Debug`: внутри ключи туннелей.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CoreBackup {
+    pub schema: u32,
+    pub tunnels: BTreeMap<TunnelId, TunnelBackup>,
+    pub settings: SettingsBackup,
+    pub exclusive: BTreeMap<String, ModuleName>,
+}
+
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SettingsBackup {
+    pub auth: AuthBackup,
+    pub checks: ChecksSettings,
+}
+
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct AuthBackup {
+    #[serde(deserialize_with = "ttl_hours")]
+    pub session_ttl_hours: u16,
+}
+
+impl CoreData {
+    pub fn backup(&self) -> CoreBackup {
+        let CoreData { schema, settings, listen: _, tunnels, exclusive, ports: _, publications: _ } = self;
+        CoreBackup {
+            schema: *schema,
+            tunnels: tunnels.iter().map(|(id, t)| (id.clone(), t.backup())).collect(),
+            settings: settings.backup(),
+            exclusive: exclusive.clone(),
+        }
+    }
+}
+
+impl Settings {
+    /// Хэш ключа API не уходит и не возвращается (решение В2): ключ выпускают заново. Меняется здесь —
+    /// вместе с `restore` ниже.
+    fn backup(&self) -> SettingsBackup {
+        let Settings { auth: AuthSettings { session_ttl_hours, api_key_hash: _ }, checks } = self;
+        SettingsBackup { auth: AuthBackup { session_ttl_hours: *session_ttl_hours }, checks: checks.clone() }
+    }
+
+    pub fn restore(&mut self, b: SettingsBackup) {
+        let SettingsBackup { auth: AuthBackup { session_ttl_hours }, checks } = b;
+        self.auth.session_ttl_hours = session_ttl_hours;
+        self.checks = checks;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::{Value, json};
+
+    const KEY: &str = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+    const PSK: &str = "CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCA=";
+    /// Ключ прежней конфигурации — только в `owned.working`.
+    const OLD: &str = "DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDA=";
+
+    fn interface(key: &str) -> Value {
+        let awg = json!({"qlen": 0, "jc": 4, "jmin": 0, "jmax": 0, "s1": 0, "s2": 0, "s3": 0, "s4": 0, "h1": "1", "h2": "", "h3": "", "h4": ""});
+        json!({"privateKey": key, "addresses": ["10.0.0.2/32"], "mtu": 1420, "dns": ["1.1.1.1"], "awg": awg})
+    }
+
+    fn peer() -> Value {
+        json!({"publicKey": KEY, "presharedKey": PSK, "endpoint": "vpn.example.net:51820", "allowedIps": ["0.0.0.0/0"], "persistentKeepalive": "25"})
+    }
+
+    /// Намерение о туннеле: все поля.
+    fn intent() -> Value {
+        let check = json!({"enabled": true, "method": "http", "target": "http://a/", "intervalSec": 60, "failThreshold": 3, "excludeColos": ["DME"], "hold": true});
+        json!({
+            "name": "Финляндия", "enabled": true, "backend": "nativewg", "defaultRoute": false, "wan": {"iface": "PPPoE0"},
+            "interface": interface(KEY), "peer": peer(), "relayPort": 20000, "check": check, "createdAt": 1798000000, "createdBy": "freevpn",
+        })
+    }
+
+    /// `core.json` со всеми разделами.
+    fn full() -> CoreData {
+        let mut t = intent();
+        t["intentRev"] = json!(7);
+        t["owned"] = json!({
+            "link": {"backend": "nativewg", "ndms": "Wireguard3", "kernel": "nwg3"},
+            "stale": true,
+            "working": {"interface": interface(OLD), "peer": peer(), "wan": "auto"},
+            "holds": [{"policy": "Policy0", "name": "Дом", "order": 1}],
+        });
+        serde_json::from_value(json!({
+            "schema": CORE_SCHEMA,
+            "settings": {"auth": {"sessionTtlHours": 48, "apiKeyHash": "cafebabe"}, "checks": {"url": "http://b/"}},
+            "listen": {"port": 2223, "interfaces": ["Bridge1"]},
+            "tunnels": {"t-aaaaaa": t},
+            "exclusive": {"routing": "shoes"},
+            "ports": {"tcp/2053": {"module": "shoes", "on": ["PPPoE0"], "closed": []}},
+            "publications": {"owned": ["cloud"], "claims": {"cloud": {"shoes": [{"pathPrefix": "/", "target": {"port": 8080}}]}}},
+        }))
+        .unwrap()
+    }
+
+    // B2: в архив — только намерение. Мутации: добавить в `TunnelBackup` `intent_rev`; не положить `relay_port`;
+    // положить `api_key_hash`; взять интерфейс из `working` → красный.
+    #[test]
+    fn backup_is_intent_only() {
+        let v = serde_json::to_value(full().backup()).unwrap();
+        let settings = json!({"auth": {"sessionTtlHours": 48}, "checks": {"url": "http://b/"}});
+        assert_eq!(v, json!({"schema": CORE_SCHEMA, "tunnels": {"t-aaaaaa": intent()}, "settings": settings, "exclusive": {"routing": "shoes"}}));
+        for hidden in [OLD, "cafebabe", "Wireguard3", "Policy0", "Bridge1", "2053", "cloud"] {
+            assert!(!v.to_string().contains(hidden), "{hidden}");
+        }
+        assert!(serde_json::from_value::<CoreBackup>(v).unwrap() == full().backup());
+    }
+
+    // Мутации: снять `deserialize_with` → `0` принят, красный; `restore` трогает хэш ключа API → красный.
+    #[test]
+    fn settings_restore_checks_ttl_and_keeps_key() {
+        let mut v = serde_json::to_value(full().backup()).unwrap();
+        v["settings"]["auth"]["sessionTtlHours"] = json!(0);
+        assert!(serde_json::from_value::<CoreBackup>(v).is_err());
+
+        let mut s = Settings { auth: AuthSettings { session_ttl_hours: 1, api_key_hash: Some("ab".into()) }, checks: ChecksSettings::default() };
+        s.restore(full().backup().settings);
+        assert_eq!((s.auth.session_ttl_hours, s.auth.api_key_hash.as_deref(), &*s.checks.url), (48, Some("ab"), "http://b/"));
+    }
+}
