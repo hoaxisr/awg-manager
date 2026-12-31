@@ -1,4 +1,4 @@
-<!-- «Монитор трафика»: что и за какое время показать, график по туннелям и сводка. -->
+<!-- «Монитор трафика»: что и за какое время показать, график по туннелям и прокси и сводка. -->
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import { LoadError, LoadingSpinner } from '$lib/components/layout';
@@ -6,6 +6,8 @@
 	import NoTunnels from '$lib/components/tunnels/NoTunnels.svelte';
 	import { m } from '$lib/i18n';
 	import { tunnels } from '$lib/stores/tunnels';
+	import { moduleTunnels } from '$lib/stores/moduleTunnels';
+	import { moduleTunnelHref } from '$lib/components/tunnels/sections/moduleRows';
 	import { BAR, view, type Mode } from './series';
 	import PeriodSelect, { PERIODS } from './PeriodSelect.svelte';
 	import StackedBars from './StackedBars.svelte';
@@ -22,18 +24,30 @@
 		{ value: 'volume' as const, label: m.traffic_mode_volume() },
 	]);
 
-	const list = $derived($tunnels.data);
+	// Туннели компонентов — после туннелей ядра; не прочитались — монитор без них и говорит об этом.
+	// Прокси называет сама история.
+	const list = $derived(
+		$tunnels.data && [
+			...$tunnels.data.map((t) => ({ id: t.id, name: t.name, href: `/tunnels/${t.id}` })),
+			...($moduleTunnels.data ?? []).map((t) => ({ id: t.id, name: t.name, href: moduleTunnelHref(t.id) })),
+			...(history.data?.out.proxies ?? []).map((p) => ({ ...p, proxy: true })),
+		],
+	);
 	const shown = $derived(list && history.data ? view(history.data.out, list, BAR[history.data.period]) : null);
 </script>
 
+{#if list && $moduleTunnels.error}
+	<LoadError title={m.tunnels_module_load_failed()} error={$moduleTunnels.error} onretry={() => moduleTunnels.refetch()} />
+{/if}
 {#if !list}
 	{#if $tunnels.status === 'error'}
 		<LoadError title={m.tunnels_load_error_title()} error={$tunnels.error} onretry={() => tunnels.refetch()} />
 	{:else}
 		<LoadingSpinner />
 	{/if}
-{:else if list.length === 0}
-	<NoTunnels />
+{:else if list.length === 0 && !history.error}
+	<!-- Пока история не прочитана, есть ли прокси — неизвестно. -->
+	{#if history.data}<NoTunnels />{:else}<LoadingSpinner />{/if}
 {:else}
 	<div class="controls">
 		<SegmentedControl value={mode} options={modes} ariaLabel={m.traffic_mode()} onchange={(v) => (mode = v)} />

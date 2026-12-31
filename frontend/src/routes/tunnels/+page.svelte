@@ -9,8 +9,11 @@
 	import ConfDropZone from '$lib/components/tunnels/ConfDropZone.svelte';
 	import NoTunnels from '$lib/components/tunnels/NoTunnels.svelte';
 	import AwgSection from '$lib/components/tunnels/sections/AwgSection.svelte';
+	import ModuleSection from '$lib/components/tunnels/sections/ModuleSection.svelte';
 	import RouterSection from '$lib/components/tunnels/sections/RouterSection.svelte';
 	import { sortFilterRouter } from '$lib/components/tunnels/sections/routerRows';
+	import { sortFilterModule } from '$lib/components/tunnels/sections/moduleRows';
+	import { moduleTunnels } from '$lib/stores/moduleTunnels';
 	import { routerTunnels } from '$lib/stores/routerTunnels';
 	import { sortFilterTunnels } from '$lib/components/tunnels/sections/awgRows';
 	import { m } from '$lib/i18n';
@@ -29,6 +32,8 @@
 	let query = $state('');
 	const router = $derived($routerTunnels.data);
 	const routerShown = $derived(sortFilterRouter(router ?? [], query, true).length);
+	const guests = $derived($moduleTunnels.data);
+	const guestsShown = $derived(sortFilterModule(guests ?? [], query, true).length);
 	const rows = $derived(sortFilterTunnels(list, query, $awgTunnelTableSort.sortBy, $awgTunnelTableSort.sortAsc));
 </script>
 
@@ -51,18 +56,19 @@
 			{#if list.length === 0}
 				<NoTunnels />
 			{/if}
-			{#if list.length > 0 || router?.length}
+			{#if list.length > 0 || router?.length || guests?.length}
 				<div class="tunnels-search">
 					<Input type="search" bind:value={query} placeholder={m.tunnels_search_label()} ariaLabel={m.tunnels_search_label()} />
 				</div>
 				{#if rows.length > 0}
 					<AwgSection list={rows} handlers={s} view={s} />
-				{:else if query.trim() && routerShown === 0}
+				{:else if query.trim() && routerShown === 0 && guestsShown === 0}
 					<EmptyState title={m.tunnels_search_nothing()} />
 				{/if}
 			{/if}
+			<ModuleSection list={guests} error={$moduleTunnels.error} {query} onretry={() => moduleTunnels.refetch()} />
 			<RouterSection list={router} error={$routerTunnels.error} {query} onretry={() => routerTunnels.refetch()} />
-			{#if list.length > 0}
+			{#if list.length > 0 || guests?.length}
 				<CheckAddress />
 			{/if}
 		</ConfDropZone>

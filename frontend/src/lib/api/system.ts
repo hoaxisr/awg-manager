@@ -29,11 +29,21 @@ export interface TrafficSeries {
 	txTotal: number;
 }
 
+/** Прокси компонента; его ряд — в `tunnels` под тем же `id` (`<модуль>:<id>`). */
+export interface TrafficProxy {
+	id: string;
+	name: string;
+	href: string;
+	/** Ряд, через который прокси выходит сам: этот трафик в его счётчиках уже есть. */
+	through?: string;
+}
+
 /** Завершённые интервалы по `step` секунд подряд с `start` (Unix). */
 export interface TrafficOut {
 	step: number;
 	start: number;
 	tunnels: Record<string, TrafficSeries>;
+	proxies: TrafficProxy[];
 }
 
 export type TrafficPeriod = '3m' | '1h' | '3h' | '24h';

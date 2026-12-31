@@ -61,8 +61,33 @@ function isPrefix(v: string): boolean {
 const prefixList = () =>
     z.string().default('').refine((v) => listOf(v).every(isPrefix), { error: () => m.validation_prefix_list() });
 
+/** Поля проверки связи — общие у карточки туннеля ядра и туннеля компонента. */
+const checkShape = {
+    // Правило адреса зависит от способа — проверки ниже.
+    checkMethod: z.string().default('http'),
+    checkTarget: z.string().trim().default(''),
+    checkInterval: intField(10, 3600),
+    checkThreshold: intField(1, 10),
+    excludeColos: z.string().default('').refine(
+        (v) => listOf(v).length <= 64 && listOf(v).every((c) => /^[A-Za-z0-9]{1,7}$/.test(c)),
+        { error: () => m.validation_colos() },
+    ),
+};
+
+/** Правило адреса зависит от способа. */
+const targetRules = <T extends z.ZodType<{ checkMethod: string; checkTarget: string }>>(schema: T) =>
+    schema
+        .refine((data) => data.checkMethod === 'icmp' || checkTarget().safeParse(data.checkTarget).success, {
+            error: () => m.validation_check_target(), path: ['checkTarget'],
+        })
+        .refine((data) => data.checkMethod !== 'icmp' || isHost(String(data.checkTarget ?? '').trim()), {
+            error: () => m.validation_check_host(), path: ['checkTarget'],
+        });
+
+export const checkSchema = targetRules(z.object(checkShape));
+
 /** Поля формы карточки туннеля. */
-export const editTunnelSchema = z.object({
+export const editTunnelSchema = targetRules(z.object({
     // Ядро отрезает пробелы по краям и хранит не длиннее 256 байт.
     name: z.string()
         .refine((v) => v.trim() !== '', { error: () => m.validation_name_required() })
@@ -130,16 +155,7 @@ export const editTunnelSchema = z.object({
     rejectAfterTime: u16RangeField(),
     keepaliveTimeout: u16RangeField(),
     maxHandshakeAttempts: u16RangeField(),
-    // Проверка связи.
-    // Правило адреса зависит от способа — проверки ниже.
-    checkMethod: z.string().default('http'),
-    checkTarget: z.string().trim().default(''),
-    checkInterval: intField(10, 3600),
-    checkThreshold: intField(1, 10),
-    excludeColos: z.string().default('').refine(
-        (v) => listOf(v).length <= 64 && listOf(v).every((c) => /^[A-Za-z0-9]{1,7}$/.test(c)),
-        { error: () => m.validation_colos() },
-    ),
+    ...checkShape,
 }).refine(data => {
     return (data.i1 + data.i2 + data.i3 + data.i4 + data.i5).length <= MAX_SIGNATURE_CHARS;
 }, { error: () => m.validation_signature_total_length({ max: MAX_SIGNATURE_CHARS }), path: ['i1'] })
@@ -147,10 +163,4 @@ export const editTunnelSchema = z.object({
         [data.s1, data.s2, data.s3, data.s4].every(v => v >= HEADER_PROTECTION_MIN_PADDING), {
         error: () => m.validation_header_protection_padding({ min: HEADER_PROTECTION_MIN_PADDING }),
         path: ['headerProtectionKey'],
-    })
-    .refine((data) => data.checkMethod === 'icmp' || checkTarget().safeParse(data.checkTarget).success, {
-        error: () => m.validation_check_target(), path: ['checkTarget'],
-    })
-    .refine((data) => data.checkMethod !== 'icmp' || isHost(String(data.checkTarget ?? '').trim()), {
-        error: () => m.validation_check_host(), path: ['checkTarget'],
-    });
+    }));

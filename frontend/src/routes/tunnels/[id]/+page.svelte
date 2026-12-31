@@ -10,6 +10,7 @@
 	import { BackLink, LeaveGuard, Tabs } from '$lib/components/ui';
 	import { ASCEditor } from '$lib/components/asc';
 	import { ReplaceTunnelConfigModal, TunnelEditHeader } from '$lib/components/tunnels';
+	import TunnelPageTitle from '$lib/components/tunnels/TunnelPageTitle.svelte';
 	import TunnelBasicForm from '$lib/components/tunnels/edit/TunnelBasicForm.svelte';
 	import TunnelRoutingForm from '$lib/components/tunnels/edit/TunnelRoutingForm.svelte';
 	import TunnelCheckForm from '$lib/components/tunnels/edit/TunnelCheckForm.svelte';
@@ -184,9 +185,7 @@
 
 <svelte:window onkeydown={handleKeydown} />
 
-<svelte:head>
-	<title>{tunnel?.name || m.tunnel_detail_title_fallback()} - AWG Manager</title>
-</svelte:head>
+<TunnelPageTitle name={tunnel?.name} />
 
 {#if ready && tunnel && form}
 	<PageContainer width="narrow">

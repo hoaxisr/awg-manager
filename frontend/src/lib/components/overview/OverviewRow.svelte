@@ -5,6 +5,8 @@
 
 	interface Props {
 		checked: boolean;
+		/** Положение неизвестно. */
+		mixed?: boolean;
 		busy?: boolean;
 		locked?: boolean;
 		name: string;
@@ -18,11 +20,11 @@
 		side?: Snippet;
 	}
 
-	let { checked, busy = false, locked = false, name, href, meta, label = name, ontoggle, status, side }: Props = $props();
+	let { checked, mixed = false, busy = false, locked = false, name, href, meta, label = name, ontoggle, status, side }: Props = $props();
 </script>
 
 <li class="row">
-	<Toggle {checked} onchange={ontoggle} loading={busy} disabled={busy || locked} ariaLabel={label} size="sm" spinner="overlay" controlled />
+	<Toggle {checked} {mixed} onchange={ontoggle} loading={busy} disabled={busy || locked} ariaLabel={label} size="sm" spinner="overlay" controlled />
 	<div class="name">
 		<a {href}>{name}</a>
 		<span class="meta">{meta}</span>

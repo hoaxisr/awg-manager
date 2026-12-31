@@ -100,6 +100,11 @@
 		display: none;
 	}
 
+	/* Пояснение приходит извне (компонент, ядро) и бывает одним длинным словом: таблицу оно не растягивает. */
+	.col-state .sub-line {
+		overflow-wrap: anywhere;
+	}
+
 	.col-ping {
 		white-space: nowrap;
 	}

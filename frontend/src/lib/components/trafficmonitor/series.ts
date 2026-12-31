@@ -1,7 +1,7 @@
 // Расчёты «Монитора трафика»: столбцы графика, доли туннелей и шкала из ответа `GET /api/traffic`.
 import type { TrafficOut, TrafficPeriod } from '$lib/api/system';
 import { m } from '$lib/i18n';
-import { endOf, sum } from '$lib/stores/traffic.svelte';
+import { endOf, split, sum } from '$lib/stores/traffic.svelte';
 import { formatBitRate, formatBytes } from '$lib/utils/format';
 
 export type Mode = 'speed' | 'volume';
@@ -11,14 +11,30 @@ export const BAR: Record<TrafficPeriod, number> = { '3m': 10, '1h': 60, '3h': 18
 /** Больше туннелей, чем цветов: остальные — одной частью. */
 export const TOP = 5;
 
-/** Туннель на графике; `rest` — сколько туннелей в «Остальных». Объёмы — байты за весь период. */
+/** Туннель или прокси; `rest` — сколько туннелей в «Остальных». Объёмы — байты за весь период. */
 export interface Line {
 	id: string;
 	name: string;
+	/** Карточка туннеля; у «Остальных» нет. */
+	href?: string;
 	rest?: number;
+	proxy?: boolean;
+	/** Прокси, что выходят по этой линии: их байты в ней уже есть. */
+	inside?: Inside[];
 	color: string;
 	rx: number;
 	tx: number;
+}
+
+export type Inside = Pick<Line, 'id' | 'name' | 'href' | 'rx' | 'tx'>;
+
+/** Что просят показать: туннель или прокси (`through` — внутри чего он уже посчитан). */
+export interface Source {
+	id: string;
+	name: string;
+	href?: string;
+	proxy?: boolean;
+	through?: string;
 }
 
 export interface Bar {
@@ -36,14 +52,19 @@ export interface View {
 }
 
 
-export function view(out: TrafficOut, tunnels: { id: string; name: string }[], width: number): View {
+export function view(out: TrafficOut, sources: Source[], width: number): View {
 	const end = endOf(out);
 	const n = (end - out.start) / out.step;
 	const zeros = new Array<number>(n).fill(0);
-	const all = tunnels.map(({ id, name }) => {
-		// Туннель, который ещё не включали, ядро не отдаёт.
-		const { rx, tx } = out.tunnels[id] ?? { rx: zeros, tx: zeros };
-		return { id, name, rx: sum(rx), tx: sum(tx), both: rx.map((v, i) => v + tx[i]) };
+	// Туннель, который ещё не включали, ядро не отдаёт.
+	const series = (id: string) => out.tunnels[id] ?? { rx: zeros, tx: zeros };
+	const { lines: own, folded } = split(sources);
+	const all = own.map(({ id, name, href, proxy }) => {
+		const { rx, tx } = series(id);
+		const inside = folded
+			.filter((f) => f.host.id === id)
+			.map(({ row: p }) => ({ id: p.id, name: p.name, href: p.href, rx: sum(series(p.id).rx), tx: sum(series(p.id).tx) }));
+		return { id, name, href, proxy, inside, rx: sum(rx), tx: sum(tx), both: rx.map((v, i) => v + tx[i]) };
 	});
 
 	const top = new Set(all.length > TOP ? [...all].sort((a, b) => volume(b) - volume(a)).slice(0, TOP) : all);

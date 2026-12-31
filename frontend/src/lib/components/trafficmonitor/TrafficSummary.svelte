@@ -1,4 +1,4 @@
-<!-- Сводка справа: сумма за период, доли туннелей кольцом и списком. -->
+<!-- Сводка справа: сумма за период, доли туннелей и прокси кольцом и списком. -->
 <script lang="ts">
 	import { locale, m } from '$lib/i18n';
 	import { sum } from '$lib/stores/traffic.svelte';
@@ -38,11 +38,14 @@
 			<li>
 				<i style:background-color={t.color}></i>
 				<span class="name">
-					{#if t.rest}{lineName(t)}{:else}<a class="kv-link" href="/tunnels/{t.id}">{t.name}</a>{/if}
+					{#if t.rest}{lineName(t)}{:else}<a class="kv-link" href={t.href}>{t.name}</a>{#if t.proxy}<span class="kind">{m.traffic_kind_proxy()}</span>{/if}{/if}
 				</span>
 				{#if volume(t) > 0}
 					<span>{share(t)}</span>
 					<small>↓&nbsp;{text(t.rx)} &nbsp;↑&nbsp;{text(t.tx)}</small>
+					{#each t.inside ?? [] as p (p.id)}
+						<small class="inside">{m.traffic_inside()} <a class="kv-link" href={p.href}>{p.name}</a><br />↓&nbsp;{text(p.rx)} &nbsp;↑&nbsp;{text(p.tx)}</small>
+					{/each}
 				{:else}
 					<small>{m.traffic_none_row()}</small>
 				{/if}
@@ -106,6 +109,16 @@
 		overflow: hidden;
 		text-overflow: ellipsis;
 		white-space: nowrap;
+	}
+	.kind {
+		margin-left: 8px;
+		color: var(--color-text-muted);
+		font-size: 13px;
+	}
+	.inside {
+		margin-top: 4px;
+		padding-left: 10px;
+		border-left: 2px solid var(--color-border);
 	}
 	small {
 		grid-column: 2 / -1;
