@@ -44,14 +44,19 @@ func TestSingboxPauseAndResumeLifecycle(t *testing.T) {
 
 	ready := awgm.SingboxStatus{Installed: true, Running: true}
 	sb.set(ready)
-	h.waitFor(func() bool { return !h.engine.Status().CapturePaused && h.engine.Status().CaptureRunning })
+	// «Работает» выставляется раньше самого Start (resumeCaptureLocked): без
+	// счётчика остановка обгоняла первый запуск, и он отбрасывался (F1077).
+	running := func(starts int) func() bool {
+		return func() bool {
+			status := h.engine.Status()
+			return !status.CapturePaused && status.CaptureRunning && h.captureStarts() == starts
+		}
+	}
+	h.waitFor(running(1))
 	sb.set(awgm.SingboxStatus{Installed: true})
 	h.waitFor(func() bool { return h.engine.Status().CapturePaused })
 	sb.set(ready)
-	h.waitFor(func() bool { return !h.engine.Status().CapturePaused && h.engine.Status().CaptureRunning })
-	if got := h.captureStarts(); got != 2 {
-		t.Fatalf("capture starts=%d, want initial resume and restart resume", got)
-	}
+	h.waitFor(running(2))
 }
 
 func TestSingboxPauseSurvivesWANMonitorDisable(t *testing.T) {
