@@ -72,8 +72,10 @@ pub struct HttpRequest {
     pub timeout_sec: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub redirects: Option<u8>,
+    /// Через какой интерфейс идти; `None` — как решит система.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub interface: Option<String>,
+    /// DNS-серверы для `interface`; без них имя разрешает система. Без `interface` не задаётся.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dns: Option<Vec<String>>,
 }
@@ -170,6 +172,11 @@ pub struct Request {
     pub max_archive: u64,
     /// Предел суммы распакованных файлов, байт.
     pub max_unpacked: u64,
+    /// Как у [`HttpRequest`]; для `source.file` не нужны.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interface: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dns: Option<Vec<String>>,
 }
 
 /// `{"url":…}` или `{"file":…}`.

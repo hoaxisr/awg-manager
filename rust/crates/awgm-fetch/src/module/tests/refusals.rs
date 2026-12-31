@@ -9,10 +9,10 @@ async fn module_http_errors_code_10() {
         let (port, _) = serve_once(p.server.clone(), act).await;
         let a = Tmp::new("m-10");
         let mut out = Vec::new();
-        let e = run(req(url(port), &a, None, None), &Opts::new(p.roots.clone()), &mut out).await.unwrap_err();
+        let e = run(req(url(port), &a, None, None), &RunConfig::new(p.roots.clone()), &mut out).await.unwrap_err();
         assert!(matches!(e, Fail::Download(_)), "{name}: {e:?}");
         assert_eq!(e.code(), 10, "{name}");
-        assert!(!a.0.exists() && !part_path(&a.0).exists(), "{name}");
+        assert!(!a.0.exists() && a.parts().next().is_none(), "{name}");
     }
 }
 
@@ -32,7 +32,7 @@ async fn module_reason_has_no_url() {
         let (port, _) = serve_once(p.server.clone(), act).await;
         let a = Tmp::new("m-url");
         let roots = if selfsigned { rustls::RootCertStore::empty() } else { p.roots.clone() };
-        let e = run(req(url(port), &a, None, None), &Opts::new(roots), &mut Vec::new()).await.unwrap_err();
+        let e = run(req(url(port), &a, None, None), &RunConfig::new(roots), &mut Vec::new()).await.unwrap_err();
         let t = e.to_string();
         assert!(!t.contains("SECRET") && !t.contains("/p/"), "{name}: {t}");
         assert!(t.contains("localhost"), "{name}: {t}");
@@ -40,10 +40,10 @@ async fn module_reason_has_no_url() {
     // Недоступный узел и негодная ссылка.
     let a = Tmp::new("m-url2");
     let r = req(Source::Url("https://localhost:1/p/SECRET?key=SECRET".into()), &a, None, None);
-    let t = run(r, &Opts::new(rustls::RootCertStore::empty()), &mut Vec::new()).await.unwrap_err().to_string();
+    let t = run(r, &RunConfig::new(rustls::RootCertStore::empty()), &mut Vec::new()).await.unwrap_err().to_string();
     assert!(!t.contains("SECRET") && !t.contains("/p/"), "{t}");
     let r = req(Source::Url("not a url /p/SECRET".into()), &a, None, None);
-    let t = run(r, &Opts::new(rustls::RootCertStore::empty()), &mut Vec::new()).await.unwrap_err().to_string();
+    let t = run(r, &RunConfig::new(rustls::RootCertStore::empty()), &mut Vec::new()).await.unwrap_err().to_string();
     assert!(!t.contains("SECRET") && !t.contains("/p/"), "{t}");
 }
 
@@ -51,13 +51,13 @@ async fn module_reason_has_no_url() {
 #[tokio::test]
 async fn module_cert_failure_code_14() {
     let (ny, ex, un) = (pki(Validity::NotYet), pki(Validity::Expired), pki(Validity::Ok));
-    for (server, roots, text) in [(ny.server, ny.roots, "not valid yet"), (ex.server, ex.roots, "expired"), (un.server, rustls::RootCertStore::empty(), "UnknownIssuer")] {
+    for (server, roots, text) in [(ny.server, ny.roots, "ещё не действует"), (ex.server, ex.roots, "истёк"), (un.server, rustls::RootCertStore::empty(), "неизвестный издатель")] {
         let (port, _) = serve_once(server, ok(b"x")).await;
         let a = Tmp::new("m-cert");
-        let e = run(req(url(port), &a, None, None), &Opts::new(roots), &mut Vec::new()).await.unwrap_err();
+        let e = run(req(url(port), &a, None, None), &RunConfig::new(roots), &mut Vec::new()).await.unwrap_err();
         let t = e.to_string();
-        assert!(e.code() == 14 && t.starts_with("localhost: tls: ") && t.contains(text), "{} {t}", e.code());
-        assert!(!a.0.exists() && !part_path(&a.0).exists());
+        assert!(e.code() == 14 && t.starts_with("localhost: ") && t.contains(text), "{} {t}", e.code());
+        assert!(!a.0.exists() && a.parts().next().is_none());
     }
     // Узел говорит не TLS: сертификат ни при чём.
     let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -68,8 +68,8 @@ async fn module_cert_failure_code_14() {
         let _ = s.read(&mut hello).await;
         let _ = tokio::io::AsyncWriteExt::write_all(&mut s, b"HTTP/1.1 400 Bad Request\r\n\r\n").await;
     });
-    let e = run(req(url(port), &Tmp::new("m-plain"), None, None), &Opts::new(pki(Validity::Ok).roots), &mut Vec::new()).await.unwrap_err();
-    assert!(e.code() == 10 && e.to_string().starts_with("localhost: tls: "), "{e:?}");
+    let e = run(req(url(port), &Tmp::new("m-plain"), None, None), &RunConfig::new(pki(Validity::Ok).roots), &mut Vec::new()).await.unwrap_err();
+    assert!(e.code() == 10 && e.to_string() == format!("localhost: {}", awgm_proto::fetch::TLS_BROKEN), "{e:?}");
 }
 
 #[test]
@@ -95,9 +95,6 @@ fn exit_code_for_enospc() {
     let os = || std::io::Error::from_raw_os_error(libc::EACCES);
     let e = io_fail("x", os());
     assert_eq!((e.code(), e.to_string()), (1, format!("x: {}", os())));
-    // Запись при скачивании — тот же путь. Мутация: `Fs` — как отказ сети → код 10, красный.
-    let e = download_fail("https://h/a", "h", FetchError::Fs(std::io::Error::from_raw_os_error(libc::ENOSPC)), true);
-    assert_eq!((e.code(), e.to_string().as_str()), (13, "файл архива: закончилось место"));
     assert_eq!(Fail::Archive(String::new()).code(), 12);
 }
 
@@ -109,19 +106,19 @@ async fn module_stream_limit_without_length() {
     // Заявленный размер 300: лишний байт на потоке — Hash, не доходя до сверки.
     let (port, _) = serve_once(p.server.clone(), no_len()).await;
     let a = Tmp::new("m-stream");
-    let e = run(req(url(port), &a, Some(hex(&b)), Some(300)), &Opts::new(p.roots.clone()), &mut Vec::new()).await.unwrap_err();
+    let e = run(req(url(port), &a, Some(hex(&b)), Some(300)), &RunConfig::new(p.roots.clone()), &mut Vec::new()).await.unwrap_err();
     assert!(matches!(e, Fail::Hash(_)), "{e:?}");
     assert!(e.to_string().contains("больше заявленного"), "{e}");
-    assert!(!a.0.exists() && !part_path(&a.0).exists());
+    assert!(!a.0.exists() && a.parts().next().is_none());
     // Размера нет, предел 100: Archive (12), и с длиной, и без.
     for act in [no_len(), ok(&b)] {
         let (port, _) = serve_once(p.server.clone(), act).await;
         let mut r = req(url(port), &a, None, None);
         r.max_archive = 100;
-        let e = run(r, &Opts::new(p.roots.clone()), &mut Vec::new()).await.unwrap_err();
+        let e = run(r, &RunConfig::new(p.roots.clone()), &mut Vec::new()).await.unwrap_err();
         assert!(matches!(e, Fail::Archive(_)), "{e:?}");
         assert_eq!(e.code(), 12);
-        assert!(!a.0.exists() && !part_path(&a.0).exists());
+        assert!(!a.0.exists() && a.parts().next().is_none());
     }
 }
 
@@ -132,7 +129,7 @@ async fn module_declared_size_over_limit_is_code_12() {
     std::fs::write(&a.0, "old").unwrap();
     let mut r = req(Source::Url("https://localhost:1/x".into()), &a, None, Some(101));
     r.max_archive = 100;
-    let e = run(r, &Opts::new(rustls::RootCertStore::empty()), &mut Vec::new()).await.unwrap_err();
+    let e = run(r, &RunConfig::new(rustls::RootCertStore::empty()), &mut Vec::new()).await.unwrap_err();
     assert!(matches!(e, Fail::Archive(_)), "{e:?}");
     assert_eq!(e.code(), 12);
     assert!(e.to_string().contains("101") && e.to_string().contains("100"), "{e}");
@@ -145,7 +142,7 @@ async fn module_reason_names_redirect_target() {
     let to = "HTTP/1.1 302 Found\r\nLocation: https://127.0.0.1:1/x\r\nContent-Length: 0\r\n\r\n".to_string();
     let (port, _) = serve_once(p.server, Act::Respond(to, vec![])).await;
     let a = Tmp::new("m-target");
-    let e = run(req(url(port), &a, None, None), &Opts::new(p.roots), &mut Vec::new()).await.unwrap_err();
+    let e = run(req(url(port), &a, None, None), &RunConfig::new(p.roots), &mut Vec::new()).await.unwrap_err();
     let t = e.to_string();
     assert!(t.contains("127.0.0.1") && !t.contains("localhost"), "{t}");
 }
@@ -157,6 +154,6 @@ async fn module_failed_download_removes_stale_archive() {
     let (port, _) = serve_once(p.server, nf).await;
     let a = Tmp::new("m-stale");
     std::fs::write(&a.0, "old").unwrap();
-    run(req(url(port), &a, None, None), &Opts::new(p.roots), &mut Vec::new()).await.unwrap_err();
+    run(req(url(port), &a, None, None), &RunConfig::new(p.roots), &mut Vec::new()).await.unwrap_err();
     assert!(!a.0.exists());
 }

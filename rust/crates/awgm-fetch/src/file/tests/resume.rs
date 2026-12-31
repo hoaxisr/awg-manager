@@ -12,7 +12,7 @@ async fn file_saved_with_steps_and_headers() {
     assert!(steps.ends_with(&tail), "{steps:?}");
     let req = rx.await.unwrap();
     let low = req.to_ascii_lowercase();
-    assert!(req.starts_with("GET /p/f?key=SECRET HTTP/1.1\r\n") && low.contains("x-token: t1\r\n") && low.contains("user-agent: awgm-fetch\r\n"), "{req}");
+    assert!(req.starts_with("GET /p/f?key=SECRET HTTP/1.1\r\n") && low.contains("x-token: t1\r\n") && low.contains(&format!("host: localhost:{port}\r\n")) && low.contains("user-agent: awgm-fetch\r\n"), "{req}");
     assert_eq!(range_of(&req), None);
     // Без суммы, размера и длины: до закрытия соединения; сумма — в `done`.
     let (port, _) = serve_once(p.server.clone(), reply("200 OK", "Connection: close\r\n", &b[..7])).await;

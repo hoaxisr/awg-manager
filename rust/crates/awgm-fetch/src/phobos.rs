@@ -22,7 +22,7 @@ use crate::fetch::{self, CONNECT_TIMEOUT, IDLE_TIMEOUT};
 use crate::file::fail;
 use crate::frame;
 use crate::module::{Fail, io_fail};
-use crate::request::{self, RequestError};
+use crate::request::{self, RequestError, RunConfig};
 use crate::tarball::bad;
 
 mod pinned;
@@ -60,7 +60,7 @@ pub(crate) fn cmd(args: &[String]) -> ExitCode {
         let stop = async {
             term.recv().await;
         };
-        run(&job, fetch::Opts::web().roots, &System, &mut io::stdout().lock(), stop).await
+        run(&job, RunConfig::web().roots, &System, &mut io::stdout().lock(), stop).await
     })
 }
 

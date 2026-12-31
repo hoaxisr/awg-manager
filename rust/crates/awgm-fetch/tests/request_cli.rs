@@ -112,8 +112,6 @@ fn cli_request_negative_validation_cases_exit_2_without_secret_leaks() {
         "{\"method\":\"GET\",\"url\":\"https://example.test/p?k=SECRET_URL_TOKEN\"}\n{\"method\":\"GET\",\"url\":\"https://example.test/\"}",
         // HTTP вместо HTTPS.
         r#"{"method":"GET","url":"http://example.test/p?k=SECRET_URL_TOKEN","headers":{"Authorization":"Bearer SECRET_HDR_VAL"}}"#,
-        // interface без dns.
-        r#"{"method":"GET","url":"https://example.test/p?k=SECRET_URL_TOKEN","interface":"wg0"}"#,
         // dns без interface.
         r#"{"method":"GET","url":"https://example.test/p?k=SECRET_URL_TOKEN","dns":["10.2.0.1"]}"#,
         // Пустой dns.

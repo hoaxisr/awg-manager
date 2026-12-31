@@ -107,6 +107,8 @@ async fn stage(ctx: &Ctx, from: ProbeSource, name: Option<&ModuleName>, stop: &m
         size: None,
         max_archive: THIRD_ARCHIVE_MAX,
         max_unpacked: THIRD_UNPACKED_MAX,
+        interface: None,
+        dns: None,
     };
     // Прежнее неподтверждённое.
     files(move || disk::try_remove(&staging).and_then(|()| disk::make_home(&modules, &staging))).await.map_err(anon)?;

@@ -70,7 +70,7 @@ fn module_cmd(args: &[String]) -> ExitCode {
     };
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("tokio runtime");
     let mut out = std::io::stdout().lock();
-    match rt.block_on(module::run(req, &fetch::Opts::web(), &mut out)) {
+    match rt.block_on(module::run(req, &request::RunConfig::web(), &mut out)) {
         Ok(()) => ExitCode::SUCCESS,
         Err(f) => fail(f),
     }

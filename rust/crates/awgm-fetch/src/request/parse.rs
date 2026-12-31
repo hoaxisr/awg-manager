@@ -110,24 +110,25 @@ pub(crate) fn validate_request(raw: HttpRequest) -> Result<ValidatedRequest, Req
 
     let bound = match (raw.interface, raw.dns) {
         (None, None) => None,
-        (Some(_), None) | (None, Some(_)) => {
-            return Err(RequestError::Usage("interface и dns задаются вместе".into()));
-        }
-        (Some(interface), Some(dns_raw)) => {
+        (None, Some(_)) => return Err(RequestError::Usage("dns без interface не задаётся".into())),
+        (Some(interface), dns_raw) => {
             awgm_net::validate_interface(&interface)
                 .map_err(|_| RequestError::Usage("неверное имя интерфейса".into()))?;
-            if dns_raw.is_empty() || dns_raw.len() > MAX_DNS_SERVERS {
-                return Err(RequestError::Usage("неверный список dns".into()));
-            }
-            let mut servers = Vec::with_capacity(dns_raw.len());
-            for entry in dns_raw {
-                let ip: IpAddr = entry
-                    .parse()
-                    .map_err(|_| RequestError::Usage("неверный адрес dns".into()))?;
-                if ip.is_unspecified() || ip.is_multicast() {
-                    return Err(RequestError::Usage("неверный адрес dns".into()));
+            // Без `dns` имя разрешает система; соединение всё равно идёт через интерфейс.
+            let mut servers = Vec::new();
+            if let Some(dns_raw) = dns_raw {
+                if dns_raw.is_empty() || dns_raw.len() > MAX_DNS_SERVERS {
+                    return Err(RequestError::Usage("неверный список dns".into()));
                 }
-                servers.push(SocketAddr::new(ip, 53));
+                for entry in dns_raw {
+                    let ip: IpAddr = entry
+                        .parse()
+                        .map_err(|_| RequestError::Usage("неверный адрес dns".into()))?;
+                    if ip.is_unspecified() || ip.is_multicast() {
+                        return Err(RequestError::Usage("неверный адрес dns".into()));
+                    }
+                    servers.push(SocketAddr::new(ip, 53));
+                }
             }
             Some(BoundNet { interface, dns: servers })
         }
