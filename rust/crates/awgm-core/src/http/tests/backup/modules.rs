@@ -1,12 +1,15 @@
 //! Файлы данных компонентов в резервной копии.
 
+mod files;
+
 use super::*;
 use awgm_devkit::pipe_line;
 use std::collections::BTreeMap;
 use std::fs::File;
 
 /// Ядро с компонентами-скриптами: на запуске (`UP`) и по SIGTERM (`TERM`) каждый пишет в `<d>/<имя>.log` свой файл
-/// данных, о запуске сообщает в FIFO `<имя>.up`.
+/// данных и внешний файл `a`, о запуске сообщает в FIFO `<имя>.up`. На `backup-scope` — строка `SCOPE <версия>` и
+/// то, что велит `<имя>.scope`.
 struct Mx {
     b: Bx,
     up: BTreeMap<&'static str, File>,
@@ -19,8 +22,10 @@ async fn mx(names: &[&'static str], set: impl Fn(&mut Manifest), more: Vec<Found
     let script = |n: &&str| {
         let at = x.d.join(n);
         let body = format!(
-            "see() {{ echo \"$1 $(cat \"$AWGM_DATA_FILE\" 2>/dev/null | tr -d ' \\n')\" >> '{0}.log'; }}\ntrap 'see TERM; exit 0' TERM\nsee UP; echo up > '{0}.up'\nwhile :; do sleep 1000 & wait; done",
-            at.display()
+            "if [ \"$1\" = backup-scope ]; then echo \"SCOPE $AWGM_BACKUP_VERSION\" >> '{0}.log'; [ ! -f '{0}.scope' ] || . '{0}.scope'; exit 0; fi
+see() {{ echo \"$1 $(cat \"$AWGM_DATA_FILE\" 2>/dev/null | tr -d ' \\n') $(cat '{1}/a' 2>/dev/null)\" >> '{0}.log'; }}\ntrap 'see TERM; exit 0' TERM\nsee UP; echo up > '{0}.up'\nwhile :; do sleep 1000 & wait; done",
+            at.display(),
+            outer(&x.d, n).display(),
         );
         let mut i = test_module(&x.d.join("mods"), n, &body);
         set(Arc::make_mut(&mut i.manifest));
@@ -32,6 +37,11 @@ async fn mx(names: &[&'static str], set: impl Fn(&mut Manifest), more: Vec<Found
         m.started(n).await;
     }
     m
+}
+
+/// Каталог внешних файлов `n`.
+fn outer(d: &std::path::Path, n: &str) -> std::path::PathBuf {
+    d.join("root/opt/etc").join(n)
 }
 
 impl Mx {
@@ -99,15 +109,14 @@ async fn export_takes_data_of_running_modules() {
     m.fin().await;
 }
 
-// Мутации: файл не JSON — отказ всей выгрузки или часть без `data`; слова serde в причине → метка, красный;
-// `firc` в копии → красный.
+// Мутации: файл не JSON — отказ всей выгрузки или часть без `data`; слова serde в причине → метка, красный.
 #[tokio::test]
 async fn export_names_modules_left_out() {
     let broken = Found::Broken(Broken { name: "dd".parse().unwrap(), version: None, reason: "файлы компонента повреждены: x".into() });
     let foreign = Found::Foreign(Foreign { name: "x-ee".parse().unwrap(), version: None });
-    let m = mx(&["aa", "bb", "cc", "firc"], |_| {}, vec![broken, foreign]).await;
+    let m = mx(&["aa", "bb", "cc"], |_| {}, vec![broken, foreign]).await;
     let bad = format!("[\"{MARK}\"]");
-    for (n, text) in [("aa", &*bad), ("bb", "{\n\"a\": "), ("cc", "{}"), ("firc", "{\"owner\":\"awgm\"}")] {
+    for (n, text) in [("aa", &*bad), ("bb", "{\n\"a\": "), ("cc", "{}")] {
         m.put(n, text);
     }
     let v = m.b.archive(|_| {}).await;
@@ -116,7 +125,6 @@ async fn export_names_modules_left_out() {
         left("aa", "not_ready", "файл настроек не читается: строка 1, столбец 0"),
         left("bb", "not_ready", "файл настроек не читается: строка 2, столбец 5"),
         left("dd", "not_ready", "файлы компонента повреждены: x"),
-        left("firc", "out_of_scope", "настройки FIRC в резервную копию пока не входят"),
         left("x-ee", "not_ready", "нужна версия компонента для контракта 1"),
     ]);
     assert_eq!(v["skipped"], want);
@@ -206,7 +214,7 @@ async fn restore_replaces_data_of_a_stopped_module() {
 }
 
 // Q2, B12, B18. `check` и работа отвечают одно. Мутации: писать файл неустановленного; `>=` вместо `>` в схемах;
-// не смотреть `data.schema` или `schema` части; без `compatible`; без исключения `firc` → красный.
+// не смотреть `data.schema` или `schema` части; без `compatible` → красный.
 #[tokio::test]
 async fn restore_skips_what_does_not_fit() {
     let old = |d: &std::path::Path| {
@@ -216,12 +224,12 @@ async fn restore_skips_what_does_not_fit() {
     };
     let tmp = TmpDir::new("stale");
     let broken = Found::Broken(Broken { name: "dd".parse().unwrap(), version: None, reason: "файлы компонента повреждены: x".into() });
-    let mut m = mx(&["aa", "bb", "cc", "firc"], |m| m.schema = 3, vec![broken, old(&tmp)]).await;
+    let mut m = mx(&["aa", "bb", "cc"], |m| m.schema = 3, vec![broken, old(&tmp)]).await;
     let v = m.b.archive(|v| {
         let ok = part(3, json!({"schema": 3}));
         v["modules"] = json!({
             "aa": part(4, json!({})), "bb": part(3, json!({"schema": 4})), "cc": ok, "dd": ok,
-            "ff": ok, "firc": ok, "oo": ok,
+            "ff": ok, "oo": ok,
         });
     })
     .await;
@@ -236,7 +244,6 @@ async fn restore_skips_what_does_not_fit() {
         done("cc", "restored"),
         why("dd", "skipped", "not_ready", "файлы компонента повреждены: x"),
         why("ff", "skipped", "not_installed", "компонент не установлен"),
-        why("firc", "skipped", "out_of_scope", "настройки FIRC в резервную копию пока не входят"),
         why("oo", "skipped", "not_ready", "эта версия компонента не для этого ядра"),
     ];
     let (s, seen) = m.b.x.call("POST", "/api/backup/check", Some(v.clone())).await;
@@ -253,7 +260,7 @@ async fn restore_skips_what_does_not_fit() {
     m.started("cc").await;
     let files: Vec<_> = std::fs::read_dir(m.b.x.d.join("data")).unwrap().map(|e| e.unwrap().file_name()).collect();
     assert_eq!(files, ["cc.json"]);
-    assert_eq!((m.log("aa").len(), m.log("firc").len()), (1, 1));
+    assert_eq!(m.log("aa").len(), 1);
     m.fin().await;
 }
 

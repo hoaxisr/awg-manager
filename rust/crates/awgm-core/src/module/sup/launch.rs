@@ -11,6 +11,9 @@ impl Owner {
             let why = m.name.is_third_party().then(wrong_contract_reason);
             return self.set(ModuleState::Outdated, why);
         }
+        if self.reg.unrestored(&m.name) {
+            return self.failed(unrestored::reason());
+        }
         // В6(а): до первого потребителя.
         if m.requires.kmod {
             return self.failed(Reason::new(ReasonCode::NoKmod, NO_KMOD));

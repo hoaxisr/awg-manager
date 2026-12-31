@@ -42,7 +42,7 @@ use tokio::task::JoinSet;
 use tokio::time::{Instant, sleep_until, timeout};
 
 use super::reason::{ended_reason, wrong_contract_reason};
-use super::{ActionError, Boot, Env, Found, HookError, Installed, NO_KMOD, Paths, Reason, ReasonCode, Registry, Shared, Slot, data_path, lock, orphan, released, sock_path, wrong_contract};
+use super::{ActionError, Boot, Env, Found, HookError, Installed, NO_KMOD, Paths, Reason, ReasonCode, Registry, Shared, Slot, data_path, lock, orphan, released, sock_path, unrestored, wrong_contract};
 use crate::bus::{Bus, Event};
 use crate::{log, sys::{flock, lines::Lines}};
 use crate::tunnel::record::TunnelId;
@@ -304,7 +304,7 @@ impl Owner {
         let (waiting_for, startable) = match (state, &self.wait) {
             (Waiting, Some(Wait::Blocked(d))) => (Some(d.clone()), true),
             (Waiting, Some(Wait::Requires(d))) => (Some(d.clone()), false),
-            (Stopped | Failed, _) => (None, true),
+            (Stopped | Failed, _) => (None, !self.reg.unrestored(self.name())),
             _ => (None, false),
         };
         match (state, &reason) {

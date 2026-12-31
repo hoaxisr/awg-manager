@@ -261,7 +261,7 @@ impl Inner {
 
 /// `flock` на открытом файле. Снимается явно: копия дескриптора в чужом `fork` до `exec`
 /// продержала бы его после закрытия.
-struct Flock(File);
+pub(crate) struct Flock(File);
 
 impl Drop for Flock {
     fn drop(&mut self) {
@@ -284,7 +284,7 @@ fn lock_all(root: &Path, locks: &[LockFile], mut had: Vec<(PathBuf, Flock)>) -> 
 }
 
 /// Служба ещё не запускалась — каталог и файл создаём мы: замок нужен и до её старта.
-fn lock(path: &Path, title: &str) -> Result<Flock, Refusal> {
+pub(crate) fn lock(path: &Path, title: &str) -> Result<Flock, Refusal> {
     let err = |e: std::io::Error| Refusal::Internal(format!("{}: {e}", path.display()));
     loop {
         if let Some(dir) = path.parent() {

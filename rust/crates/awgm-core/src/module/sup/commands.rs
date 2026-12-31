@@ -59,7 +59,7 @@ impl Owner {
         };
         self.spent.clear();
         if blocked { self.launch() } else { self.begin() }
-        Ok(())
+        if self.reg.unrestored(self.name()) { Err(ActionError::Conflict(self.state())) } else { Ok(()) }
     }
 
     /// Только без процесса; файла нет — успех. Чужие файлы каталога (`amneziawg.ko`, В11) не

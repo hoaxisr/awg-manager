@@ -3,6 +3,7 @@
 
 pub use awgm_net::{accept, sockopt};
 pub mod clock;
+pub mod dirs;
 pub mod exec;
 pub use awgm_proto::flock;
 pub mod kmod;

@@ -47,6 +47,7 @@ impl From<Refused> for ApiError {
             Refused::Slot(e) => refused("", e),
             Refused::Invalid(why) => ApiError::new(Code::InvalidBody, why),
             Refused::Deletes(now) => ApiError::new(Code::Conflict, "список туннелей, которые удалит восстановление, изменился").with_details(serde_json::json!({ "deletes": now })),
+            Refused::Module(name, why) => ApiError::new(Code::Conflict, format!("компонент {name} не остановился: {why}")).with_details(serde_json::json!({ "module": name })),
             Refused::TooLarge(top) => {
                 let e = |of: String| ApiError::new(Code::Conflict, format!("копия больше {} МиБ{of}", ARCHIVE_MAX >> 20));
                 let Some(Largest { module, bytes }) = top else { return e(String::new()) };
