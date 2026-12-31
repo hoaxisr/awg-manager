@@ -199,7 +199,7 @@ func TestBackupImport_RejectsBadFormatAndQuiesceFailure(t *testing.T) {
 	bq := newBackupHarness(t, errors.New("busy"))
 	rr = httptest.NewRecorder()
 	bq.h.Import(rr, backupUpload(t, "backup.tar.gz", archiveOf(t, `{"version":1}`)))
-	if decodeJSONBody(t, rr)["code"] != "BACKUP_QUIESCE_FAILED" || !reflect.DeepEqual(bq.events, []string{"quiesce"}) {
+	if decodeJSONBody(t, rr)["code"] != "BACKUP_QUIESCE_FAILED" || !reflect.DeepEqual(bq.events, []string{"quiesce", "resume"}) {
 		t.Fatalf("отказ quiesce: %s events=%v", rr.Body.String(), bq.events)
 	}
 }

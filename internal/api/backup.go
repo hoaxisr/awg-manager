@@ -180,6 +180,10 @@ func (h *BackupHandler) restoreFrom(w http.ResponseWriter, r *http.Request, src 
 			if h.log != nil {
 				h.log.Warn(op, "", "quiesce: "+err.Error())
 			}
+			// Остановка могла оборваться на середине: часть служб уже стоит.
+			if h.resume != nil && !h.partial.Load() {
+				h.resume(r.Context())
+			}
 			response.Error(w, "не удалось остановить службы перед восстановлением: "+err.Error(), "BACKUP_QUIESCE_FAILED")
 			return
 		}
