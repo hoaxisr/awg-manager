@@ -11,7 +11,7 @@ use awgm_proto::fail::Fail;
 use http_body_util::{BodyExt, Limited};
 use serde_json::{Map, Value};
 
-const CODE: &str = "firc.daemon";
+pub(super) const CODE: &str = "firc.daemon";
 /// Тела иной формы или длиннее [`BODY_MAX`] не повторяются (B17).
 const UNREADABLE: &str = "демон FIRC отказал, причина не разобрана";
 /// Предел тела отказа.

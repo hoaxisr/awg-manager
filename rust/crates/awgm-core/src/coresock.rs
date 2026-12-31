@@ -4,6 +4,7 @@
 mod describe;
 mod egress;
 mod ifaces;
+mod shared;
 
 use std::collections::{HashSet, VecDeque};
 use std::convert::Infallible;
@@ -110,6 +111,7 @@ pub fn router(s: CoreSock) -> Router {
         .route("/ndms/interfaces/{id}/egress", get(egress::get))
         .route("/ndms/rci/{*path}", get(rci_read))
         .route("/ndms/write", post(ndms_write))
+        .route("/shared/{key}", get(shared::get))
         .fallback(|| async { ApiError::new(Code::NotFound, "нет такого пути") })
         .method_not_allowed_fallback(|| async { ApiError::new(Code::MethodNotAllowed, "метод не поддерживается") })
         .with_state(st)
@@ -612,6 +614,4 @@ mod tests {
     fn mode(p: &Path) -> u32 {
         std::fs::metadata(p).unwrap().permissions().mode() & 0o7777
     }
-
-    // --- tunnels.write (задача 8а) ---
 }

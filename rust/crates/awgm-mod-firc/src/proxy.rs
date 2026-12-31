@@ -9,6 +9,7 @@
 //! закрывается при его исчезновении или обрыве клиента.
 
 mod daemon_error;
+mod groups;
 mod route;
 #[cfg(test)]
 mod tests;
@@ -35,6 +36,7 @@ use hyper_util::rt::TokioIo;
 use tokio::net::UnixStream;
 use tokio::sync::{mpsc, watch};
 
+pub use groups::Groups;
 pub use route::{Route, RouteError, classify};
 
 /// Сокет существующего демона FIRC (B10, B15) от корня системы.

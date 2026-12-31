@@ -209,3 +209,12 @@ async fn coresock_third_party_ready_by_contract() {
     assert_eq!((s, err(&v), v["message"].as_str()), (409, "version_mismatch", Some("контракт модуля 2, ядра 1")), "{v}");
     assert_eq!(c.call("POST", "/events", "x-foo", json!({"resource": "x-foo.list", "reason": "r"})).await.0, 204);
 }
+
+// Ручка чтения у соседа подключена. Мутация: маршрут не подключён.
+#[tokio::test]
+async fn coresock_shared_read_needs_reads() {
+    let x = cx().await;
+    let e = x.core("hello").shared::<Value>("other.x").await.unwrap_err();
+    assert!(matches!(&e, CoreError::Api { status, body } if *status == 403 && body.code == "capability_missing"), "{e:?}");
+    assert_eq!(x.call("POST", "/shared/other.x", "hello", Value::Null).await.0, 405);
+}

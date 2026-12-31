@@ -15,6 +15,7 @@ use tokio::sync::oneshot;
 
 mod daemon_error;
 mod forward;
+mod groups;
 mod invalidation;
 mod sse;
 

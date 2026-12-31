@@ -21,6 +21,8 @@ fn expected() -> Manifest {
         resources: vec!["ingress.list".into(), "ingress.clients".into()],
         streams: vec!["ingress.clientTraffic".into()],
         public: vec![],
+        shares: vec![],
+        reads: vec![],
         menu: vec![MenuItem {
             section: Section::Shell(ShellSection::Servers),
             id: "srv-vless".into(),
@@ -517,5 +519,27 @@ fn manifest_card_title_rules() {
     for bad in ["я".repeat(65).as_str(), "а\nб", "а\u{200B}б"] {
         let src = carded(json!({"title": {"ru": bad, "en": "ok"}}), |_| {});
         assert!(matches!(Manifest::parse(&src), Err(ManifestError::Invalid(e)) if e.starts_with("card.title.ru")), "{bad:?}");
+    }
+}
+
+// Открытое и читаемое у соседа. Мутации: `shares` вне цикла; без сравнения со своим именем; без проверки символов.
+#[test]
+fn shares_and_reads_keys() {
+    let m = Manifest::parse(&with(|v| {
+        v["shares"] = json!(["ingress.list-v_2"]);
+        v["reads"] = json!(["firc.groups", "x-foo.items"]);
+    }))
+    .unwrap();
+    assert_eq!((&*m.shares, &*m.reads), (&["ingress.list-v_2".to_owned()][..], &["firc.groups".to_owned(), "x-foo.items".to_owned()][..]));
+    for (field, key) in [
+        ("shares", "firc.groups"),
+        ("shares", "ingress.a/b"),
+        ("reads", "ingress.list"),
+        ("reads", "firc"),
+        ("reads", ".groups"),
+        ("reads", "firc.a/b"),
+    ] {
+        let r = Manifest::parse(&with(|v| v[field] = json!([key])));
+        assert!(matches!(&r, Err(ManifestError::Invalid(e)) if e.contains(&format!("{field}[0]"))), "{field} {key}: {r:?}");
     }
 }
