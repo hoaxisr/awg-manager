@@ -56,6 +56,7 @@ use crate::http::{action_error, dependents, no_space, refused};
 use crate::log;
 use crate::ndms::facade::{Ndms, Unremoved};
 use crate::ndms::write::escape;
+use crate::tunnel::guest::Guests;
 
 /// Срок `awgm-fetch` на один модуль (П7): 64 МиБ на 100 КБ/с — 11 минут.
 pub const FETCH_BOUND: Duration = Duration::from_secs(20 * 60);
@@ -83,6 +84,7 @@ pub struct Ctx {
     pub exclusive: Exclusive,
     pub ports: Ports,
     pub publications: Publications,
+    pub guests: Guests,
     pub ndms: Ndms,
     pub bus: Bus,
 }

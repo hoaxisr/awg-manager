@@ -9,6 +9,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::module::ports::{PortClaim, PortKey};
 use crate::module::publications::Published;
+use crate::tunnel::guest;
 use crate::tunnel::probe::DEFAULT_URL;
 use crate::tunnel::record::Records;
 
@@ -32,6 +33,9 @@ pub struct CoreData {
     pub listen: Listen,
     #[serde(default)]
     pub tunnels: Records,
+    /// Туннели модулей (`tunnel/guest`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty", rename = "guestTunnels")]
+    pub guest_tunnels: guest::record::Records,
     /// Группа взаимоисключения → модуль с правом (`module/exclusive.rs`).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub exclusive: BTreeMap<String, ModuleName>,
@@ -45,7 +49,7 @@ pub struct CoreData {
 
 impl Default for CoreData {
     fn default() -> Self {
-        Self { schema: CORE_SCHEMA, settings: Settings::default(), listen: Listen::default(), tunnels: Records::default(), exclusive: BTreeMap::new(), ports: BTreeMap::new(), publications: Published::default() }
+        Self { schema: CORE_SCHEMA, settings: Settings::default(), listen: Listen::default(), tunnels: Records::default(), guest_tunnels: BTreeMap::new(), exclusive: BTreeMap::new(), ports: BTreeMap::new(), publications: Published::default() }
     }
 }
 

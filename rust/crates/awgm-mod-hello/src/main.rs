@@ -2,6 +2,7 @@
 
 mod api;
 mod data;
+mod tunnels;
 
 use std::convert::Infallible;
 use std::future::Future;
@@ -9,7 +10,6 @@ use std::future::Future;
 use awgm_proto::core::Core;
 use awgm_proto::env::Env;
 use awgm_proto::events::CoreEvent;
-use awgm_proto::exit;
 use awgm_proto::log;
 use awgm_proto::module;
 use awgm_proto::start;
@@ -17,8 +17,7 @@ use awgm_proto::start;
 const NAME: &str = "hello";
 
 fn main() {
-    // B12: вне своих каталогов модуль ничего не создаёт — снимать нечего.
-    start::main(async { exit::OK }, run)
+    start::main(tunnels::uninstall(|k| std::env::var(k).ok()), run)
 }
 
 /// Модуль от чтения окружения до выхода; результат — код выхода (MODULES.md §4).
@@ -26,18 +25,24 @@ fn main() {
 pub async fn run(get: impl Fn(&str) -> Option<String>, stop: impl Future<Output = ()>) -> u8 {
     let load = |env: &Env| awgm_store::load(env.data_file.clone(), data::HELLO_SCHEMA, |w| log::warn(w));
     // B7: по `stop` новых соединений нет, запросы в полёте дорабатывают.
-    module::run(NAME, get, stop, load, |core, store| (api::router(api::St { store, core: core.clone() }), lifecycle(core))).await
+    let parts = |core, store| {
+        let st = api::St::new(core, store);
+        (api::router(st.clone()), lifecycle(st))
+    };
+    module::run(NAME, get, stop, load, parts).await
 }
 
-/// Шаги §4 после сокета (B1, B10) и разбор событий (B5, B6); кончается только отказом, с кодом выхода.
-async fn lifecycle(core: Core) -> Result<Infallible, u8> {
-    let mut events = start::connected(&core).await?;
+/// Шаги §4 после сокета (B1, B10, B16) и разбор событий (B5, B6); кончается только отказом, с кодом выхода.
+async fn lifecycle(st: api::St) -> Result<Infallible, u8> {
+    let core = &st.core;
+    let mut events = start::connected(core).await?;
     let mut last = None;
-    recount(&core, &mut last).await;
-    start::ready(&core).await?;
+    recount(core, &mut last).await;
+    tunnels::restore(&st).await;
+    start::ready(core).await?;
     loop {
         if let CoreEvent::Connected { .. } | CoreEvent::TunnelChanged { .. } | CoreEvent::TunnelDeleted { .. } = start::next(&mut events).await? {
-            recount(&core, &mut last).await;
+            recount(core, &mut last).await;
         }
     }
 }
@@ -61,6 +66,7 @@ mod tests {
     use super::*;
     use awgm_devkit::rig::{Rig, mtime};
     use awgm_devkit::wired::{foreign_core, manifest, refuses_bad_data, wired};
+    use awgm_proto::exit;
     use awgm_proto::events::{CoreEvent, HookName};
     use awgm_proto::manifest::Capability;
     use serde_json::{Value, json};
@@ -105,7 +111,12 @@ mod tests {
     #[tokio::test]
     async fn hello_b9_refuses_a_foreign_core() {
         let h = rig("b9").await;
-        foreign_core(&h, h.started(run).await, api::NOTE_PATH, &[("GET", "/api/m/hello/card", ""), ("PUT", api::NOTE_PATH, r#"{"note":"x"}"#)]).await;
+        foreign_core(&h, h.started(run).await, api::NOTE_PATH, &[
+            ("GET", "/api/m/hello/card", ""),
+            ("PUT", api::NOTE_PATH, r#"{"note":"x"}"#),
+            ("GET", "/tunnels", ""),
+            ("POST", "/tunnels/demo/enabled", r#"{"enabled":true}"#),
+        ]).await;
     }
 
     // B1. Мутация: `ready` до чтения туннелей → красный.
@@ -173,7 +184,7 @@ mod tests {
             let _ = tx.send((r.body.clone(), std::fs::read(&data).ok()));
         });
         assert_eq!(put(&h, r#"{"note":"привет"}"#).await, (204, Value::Null));
-        let want = json!({"schema": 1, "note": "привет"});
+        let want = json!({"schema": 1, "note": "привет", "demo": null});
         let file = std::fs::read(h.data()).unwrap();
         assert_eq!(serde_json::from_slice::<Value>(&file).unwrap(), want);
         assert_eq!(std::fs::metadata(h.data()).unwrap().permissions().mode() & 0o777, 0o600);
@@ -241,8 +252,9 @@ mod tests {
     fn hello_manifest_is_valid_and_matches_code() {
         let src = include_bytes!("../manifest.json");
         let m = manifest(src, NAME, env!("CARGO_PKG_NAME"));
-        assert_eq!(m.resources, [api::RESOURCE, api::card::RESOURCE]);
-        assert_eq!(m.capabilities, [Capability::TunnelsRead]);
+        assert_eq!(m.resources, [api::RESOURCE, api::card::RESOURCE, tunnels::RESOURCE]);
+        assert_eq!(m.capabilities, [Capability::TunnelsRead, Capability::NdmsWrite]);
+        assert!(m.tunnels);
         assert_eq!(m.schema, data::HELLO_SCHEMA);
     }
 }

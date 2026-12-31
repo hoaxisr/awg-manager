@@ -9,7 +9,7 @@ use serde_json::json;
 use awgm_devkit::{TmpDir, soon};
 use std::path::Path;
 
-async fn setup() -> (TmpDir, FakeCore, Core) {
+pub(super) async fn setup() -> (TmpDir, FakeCore, Core) {
     let d = TmpDir::new("core");
     let sock = d.join("core.sock");
     let fake = FakeCore::start(&sock).await;

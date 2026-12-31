@@ -1,6 +1,8 @@
 //! Клиент модуля к `core.sock` (MODULES.md §1–2): соединение на запрос, заголовок
 //! `Awgm-Module` в каждом, поток событий с одним переподключением.
 
+mod own_iface;
+
 use std::num::NonZeroU16;
 use std::path::PathBuf;
 

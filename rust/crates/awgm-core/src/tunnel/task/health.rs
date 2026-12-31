@@ -162,7 +162,7 @@ impl Task {
         let Some(t) = snap.tunnels.get(&self.id) else { return };
         // Проверка стоит, а запись с её начала правили: последняя проба — о прежнем сервере.
         let common = &snap.settings.checks.url;
-        let check = shown(&self.id, t, common, self.checked.as_ref().map(|c| (c, self.checker.view(t.check(), common, crate::unix_now()))));
+        let check = shown(t, common, self.checked.as_ref().map(|c| (c, self.checker.view(t.check(), common, crate::unix_now()))));
         self.w.checks.set(&self.id, t.probe(), check.clone());
         let Some(e) = e else { return };
         let entry = self.w.checks.push(e);

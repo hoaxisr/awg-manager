@@ -172,7 +172,7 @@ async fn network(core: &Core, owned: &Owned, store: Option<&StoreHandle<Data>>) 
         }
     }
     for id in ids.difference(&kept) {
-        if let Err(e) = tun::delete(core, id).await {
+        if let Err(e) = core.ndms_drop_iface(id).await {
             left.push(format!("the interface {id} stays: {e}"));
         }
     }

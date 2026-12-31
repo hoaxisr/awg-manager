@@ -13,6 +13,7 @@ use types::*;
 use errors::*;
 use claim::*;
 
+pub(crate) mod ask;
 pub mod disk;
 pub mod exclusive;
 pub mod install;

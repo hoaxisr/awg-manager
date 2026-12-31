@@ -30,7 +30,8 @@ pub struct AuthBackup {
 
 impl CoreData {
     pub fn backup(&self) -> CoreBackup {
-        let CoreData { schema, settings, listen: _, tunnels, exclusive, ports: _, publications: _ } = self;
+        // Туннели модулей: править в записи пока нечего; настройки проверки пойдут в копию вместе с их правкой.
+        let CoreData { schema, settings, listen: _, tunnels, guest_tunnels: _, exclusive, ports: _, publications: _ } = self;
         CoreBackup {
             schema: *schema,
             tunnels: tunnels.iter().map(|(id, t)| (id.clone(), t.backup())).collect(),

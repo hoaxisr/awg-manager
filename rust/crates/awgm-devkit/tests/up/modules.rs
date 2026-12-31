@@ -1,5 +1,18 @@
 use super::*;
 
+/// Туннель-образец hello в списке ядра, когда дойдёт до `state`: о каждом прочитанном списке ядро говорит событием.
+fn demo_until(addr: &Panel, ev: &Receiver<(String, Value)>, state: &str) -> Value {
+    loop {
+        let (st, b) = call(addr, "GET", "/api/module-tunnels", None);
+        assert_eq!(st, 200, "{b}");
+        let list: Vec<Value> = serde_json::from_str(&b).unwrap();
+        if let Some(t) = list.into_iter().find(|t| t["id"] == "hello:demo" && t["state"] == state) {
+            return t;
+        }
+        until_event(ev, invalidated("module-tunnels", "listed"));
+    }
+}
+
 // `AWGM_FETCH` — и у модуля из `--module`. Мутации: не ставить её; прокси к модулю мимо допуска → красный.
 #[test]
 fn up_hello_end_to_end() {
@@ -18,6 +31,17 @@ fn up_hello_end_to_end() {
     let file = std::fs::read_to_string(d.join("data/modules/hello.json")).unwrap();
     assert!(file.contains("e2e"), "{file}");
     until_event(&ev, invalidated("hello.note", "saved"));
+    // Туннель модуля: переключатель доходит до модуля, перемена — до списка, интерфейс — настоящий.
+    let toggle = |on: bool| {
+        let (st, b) = call(&addr, "POST", "/api/module-tunnels/hello:demo/enabled", Some(json!({"enabled": on})));
+        assert_eq!(st, 204, "{b}");
+    };
+    let t = demo_until(&addr, &ev, "stopped");
+    assert_eq!((&t["enabled"], &t["interface"]), (&json!(false), &Value::Null));
+    toggle(true);
+    let t = demo_until(&addr, &ev, "running");
+    let demo_iface = t["interface"].clone();
+    assert!(t["enabled"] == true && demo_iface.as_str().is_some_and(|i| i.starts_with("Wireguard")), "{t}");
     // Второй `up` с тем же каталогом — отказ, работающий не задет.
     let up_file = std::fs::read(d.join(".up.json")).unwrap();
     let second = devkit(&["up", "--module", "hello", "--listen", "127.0.0.1:0", "--dir", d.to_str().unwrap()]);
@@ -56,6 +80,10 @@ fn up_hello_end_to_end() {
     until_event(&ev, invalidated("modules", "starting"));
     until_event(&ev, invalidated("modules", "running"));
     assert_eq!(note(&addr)["note"], "e2e");
+    // Перезапущенный модуль взял свой же интерфейс.
+    assert_eq!(demo_until(&addr, &ev, "running")["interface"], demo_iface);
+    toggle(false);
+    assert_eq!(demo_until(&addr, &ev, "stopped")["interface"], Value::Null);
     let module = child_named(core, "awgm-mod-hello");
     // 6. SIGTERM `up`: ядро и модуль вышли, следов в каталоге нет.
     kill("-TERM", up.pid);

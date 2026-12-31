@@ -84,10 +84,7 @@ async fn tunnels_observe_wg_error_is_not_state_error() {
     assert_eq!((o.handshake, o.rx, o.tx), (Some(7), 11, 22));
     // kernel — счётчики устройства.
     let x = fx(Be::K, "running", Some("amneziawg"), |_| {}).await;
-    let st = x.w.sysfs.join("opkgtun3").join("statistics");
-    std::fs::create_dir_all(&st).unwrap();
-    std::fs::write(st.join("rx_bytes"), "100\n").unwrap();
-    std::fs::write(st.join("tx_bytes"), "200\n").unwrap();
+    set_counters(&x.w.sysfs, "opkgtun3", 100, 200);
     let o = observe(&x.w, &x.t(), &Mem::default()).await;
     assert_eq!((o.state, o.handshake, o.rx, o.tx), (State::Starting, None, 100, 200));
 }

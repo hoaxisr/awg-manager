@@ -204,7 +204,7 @@ impl Tunnels {
     /// запуска состояния нет вовсе — тогда настройки записи и «не идёт».
     fn check(&self, id: &TunnelId, t: &Tunnel) -> TunnelCheck {
         let counted = self.x.w.checks.view(id);
-        shown(id, t, &self.check_settings().url, counted.as_ref().map(|(of, c)| (of, c.clone())))
+        shown(t, &self.check_settings().url, counted.as_ref().map(|(of, c)| (of, c.clone())))
     }
 
     /// Проверки всех туннелей (pingcheck B19) — по записям: NDMS не спрашивается.

@@ -324,7 +324,7 @@ async fn tunnels_b47_server_edit_moves_route_only() {
 #[tokio::test(start_paused = true)]
 async fn tunnels_b47_port_edit_renews_peer() {
     let (x, _) = adopted(|_| {}).await;
-    let shown = || checks::shown(&x.id, &x.t(), "", x.w.checks.view(&x.id).as_ref().map(|(p, c)| (p, c.clone())));
+    let shown = || checks::shown(&x.t(), "", x.w.checks.view(&x.id).as_ref().map(|(p, c)| (p, c.clone())));
     x.w.checks.set(&x.id, x.t().probe(), TunnelCheck { fails: 3, ..shown() });
     assert_eq!(shown().fails, 3);
     // До `Edited`: счёт прежнего порта о новом не говорит.

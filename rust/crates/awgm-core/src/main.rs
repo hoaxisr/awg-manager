@@ -81,6 +81,7 @@ use sys::nginx::Nginx;
 use sys::kmod::Kmod;
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::time::Instant;
+use tunnel::guest::Guests;
 use tunnel::speed::Speed;
 use tunnel::supervisor;
 use tunnel::world::World;
@@ -413,11 +414,13 @@ pub(crate) async fn serve_with(
                 modules: running_modules.pids(),
             };
             let stats = sys::stats::spawn(proc.clone(), under(&env.root, sys::stats::THERMAL), bus.clone(), ndms.ifaces().clone(), procs);
-            let traffic = tunnel::traffic::spawn(w, unix_now);
+            let guests = Guests::new(w.clone(), modules.clone());
+            let guests_task = guests.start();
+            let traffic = tunnel::traffic::spawn(w, guests.clone(), unix_now);
             let nginx = Nginx::new(env.root, run.clone(), Arc::new(SysRunner { timeout: EXEC_TIMEOUT }));
             let publications = Publications::new(store.clone(), bus.clone(), ndms.clone(), modules.clone(), publications::Cfg { proc, ingress: ingress.clone(), nginx, fixed });
             let publications_task = publications.start(env.modules_read);
-            let installer = install::spawn(install::Ctx { cfg: icfg, modules: modules.clone(), exclusive: exclusive.clone(), ports: ports.clone(), publications: publications.clone(), ndms: ndms.clone(), bus: bus.clone() }, tunnels.wan_ups());
+            let installer = install::spawn(install::Ctx { cfg: icfg, modules: modules.clone(), exclusive: exclusive.clone(), ports: ports.clone(), publications: publications.clone(), guests: guests.clone(), ndms: ndms.clone(), bus: bus.clone() }, tunnels.wan_ups());
             let r = coresock::router(CoreSock { tunnels: Some(tunnels.clone()), ndms, store, bus: bus.clone(), modules: modules.clone(), exclusive: exclusive.clone(), ports: ports.clone(), publications: publications.clone() });
             // Подключения модулей до `serve` ждут в очереди `listen`.
             let cs = Server::spawn(|rx| {
@@ -425,7 +428,7 @@ pub(crate) async fn serve_with(
                     let _ = rx.await;
                 })
             });
-            let app = App { system, stats: stats.clone(), traffic: traffic.clone(), journal: journal::journal(), saver, diag: Default::default(), backup: Default::default(), tunnels: tunnels.clone(), modules: modules.clone(), exclusive, ports, publications, bus: bus.clone(), installer: installer.clone(), access: access.clone(), listen: listen.clone(), restart: env.restart, run: run.into() };
+            let app = App { system, stats: stats.clone(), traffic: traffic.clone(), journal: journal::journal(), saver, diag: Default::default(), backup: Default::default(), tunnels: tunnels.clone(), guests, modules: modules.clone(), exclusive, ports, publications, bus: bus.clone(), installer: installer.clone(), access: access.clone(), listen: listen.clone(), restart: env.restart, run: run.into() };
             // Раньше ответа панели: кому она ответила, тот вправе считать ядро готовым и не ждать в `status`.
             drop(env.starting);
             notify::send(Notice::Ready);
@@ -443,6 +446,7 @@ pub(crate) async fn serve_with(
             let served = halt(&bus, (http, &what), installer, modules, cs, &cs_path).await;
             ports_task.abort();
             publications_task.abort();
+            guests_task.abort();
             ingress.shutdown();
             stats.shutdown();
             traffic.shutdown();

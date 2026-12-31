@@ -72,6 +72,15 @@ pub(in crate::tunnel) fn set_dev(sysfs: &Path, name: &str, kind: &str) {
     }
 }
 
+/// Счётчики устройства ядра.
+pub(in crate::tunnel) fn set_counters(sysfs: &Path, dev: &str, rx: u64, tx: u64) {
+    let d = sysfs.join(dev).join("statistics");
+    std::fs::create_dir_all(&d).unwrap();
+    for (f, v) in [("rx_bytes", rx), ("tx_bytes", tx)] {
+        std::fs::write(d.join(f), format!("{v}\n")).unwrap();
+    }
+}
+
 /// Запись интерфейса в списке фейка: описание и слой `conf`.
 pub(in crate::tunnel) fn iface_of(desc: &str, conf: &str) -> Value {
     let state = if conf == "running" { "up" } else { "down" };

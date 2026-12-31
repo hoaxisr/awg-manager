@@ -6,9 +6,10 @@
   "executors": [],
   "requires": {"modules": [], "kmod": false},
   "group": "system",
-  "capabilities": ["tunnels.read"],
-  "resources": ["hello.note", "hello.card"],
+  "capabilities": ["tunnels.read", "ndms.write"],
+  "resources": ["hello.note", "hello.card", "hello.tunnels"],
   "card": {},
+  "tunnels": true,
   "streams": [],
   "public": [],
   "menu": [

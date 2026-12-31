@@ -91,7 +91,7 @@ impl Row {
 }
 
 /// Только текст, разметка не исполняется.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum Text {
     Plain(String),

@@ -16,6 +16,7 @@ use crate::testutil::{self, FakeNdms, TmpDir, from_page, guarded, streamed};
 use crate::tunnel::link::Link;
 use crate::tunnel::record::{self, Backend, TunnelCreate};
 use crate::tunnel::supervisor;
+use crate::tunnel::tests::kit::set_counters;
 use crate::tunnel::world::{test_record, test_world};
 
 /// Кратно часу.
@@ -24,7 +25,7 @@ const A: &str = "t-aaaaaa";
 const B: &str = "t-bbbbbb";
 const ALL: [Period; 4] = [Period::M3, Period::H1, Period::H3, Period::H24];
 
-fn id(s: &str) -> TunnelId {
+fn id(s: &str) -> AnyTunnelId {
     s.parse().unwrap()
 }
 
@@ -218,13 +219,14 @@ struct Hx {
     w: World,
     rec: Arc<Recorder>,
     wg: Arc<Wg>,
+    guests: Guests,
 }
 
 impl Hx {
     /// Сборщик после первого чтения: оно — в `T0 + 5`, чтения дальше — через 10 с, тест идёт со сдвигом в секунду.
     async fn start(&self) -> Traffic {
         let t = Instant::now();
-        let s = spawn(self.w.clone(), move || T0 + 5 + t.elapsed().as_secs());
+        let s = spawn(self.w.clone(), self.guests.clone(), move || T0 + 5 + t.elapsed().as_secs());
         sleep(Duration::from_secs(1)).await;
         s
     }
@@ -244,7 +246,8 @@ async fn hx() -> Hx {
     wg.set("nwg1", 0, 0);
     let (c, l) = nativewg("Wireguard1", "nwg1");
     test_record(&w, A, c, l).await;
-    Hx { f, d, w, rec, wg }
+    let guests = Guests::new(w.clone(), Modules::fixed(Vec::new()));
+    Hx { f, d, w, rec, wg, guests }
 }
 
 async fn secs(n: u64) {
@@ -262,7 +265,7 @@ async fn traffic_deleted_tunnel_forgotten() {
     let s = x.start().await;
     let known = || s.with(|h| ALL.map(|p| h.view(p).tunnels.len()));
     assert_eq!(known(), [1; 4]);
-    x.w.store.update(|d| record::remove(d, &id(A))).await.unwrap();
+    x.w.store.update(|d| record::remove(d, &A.parse().unwrap())).await.unwrap();
     secs(60).await;
     assert_eq!(known(), [0; 4]);
 }
@@ -341,13 +344,11 @@ async fn http_traffic_shape() {
     let x = hx().await;
     let link = Link::from_system(Backend::Kernel, "OpkgTun0".into(), "opkgtun0".into());
     test_record(&x.w, B, TunnelCreate { enabled: true, ..record::sample("k") }, Some(link)).await;
-    let stats = x.w.sysfs.join("opkgtun0/statistics");
-    std::fs::create_dir_all(&stats).unwrap();
-    let kernel = |rx: &str, tx: &str| [("rx_bytes", rx), ("tx_bytes", tx)].map(|(f, v)| std::fs::write(stats.join(f), v).unwrap());
-    kernel("10\n", "20\n");
+    let kernel = |rx| set_counters(&x.w.sysfs, "opkgtun0", rx, 20);
+    kernel(10);
     let traffic = x.start().await;
     x.wg.set("nwg1", 6000, 600);
-    kernel("70\n", "20\n");
+    kernel(70);
     secs(60).await;
 
     let (_hooks, rx) = mpsc::channel(1);
