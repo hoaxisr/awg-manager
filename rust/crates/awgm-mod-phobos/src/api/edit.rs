@@ -83,10 +83,20 @@ pub async fn put(State(engine): State<Engine>, Path(id): Path<String>, raw: Resu
 }
 
 async fn save(engine: Engine, tunnel: Tunnel, server: String, port: u16, params: Params) -> Result<(), Fail> {
-    let Tunnel { id, mut peer, .. } = tunnel;
+    let Tunnel { id, mut peer, mut interface, .. } = tunnel;
     peer.endpoint = server;
     // Пир целиком, без `presharedKey`: у ядра он остаётся прежним.
-    engine.core.edit_tunnel(&id, &json!({"peer": peer, "relayPort": port})).await?;
+    let mut body = json!({"peer": peer, "relayPort": port});
+    // Интерфейс — тоже целиком, без `privateKey`: у ядра он остаётся прежним.
+    let lowered = params::over_stun(params.masking, interface.mtu).then_some(interface.mtu);
+    if lowered.is_some() {
+        interface.mtu = params::STUN_MTU;
+        body["interface"] = json!(interface);
+    }
+    engine.core.edit_tunnel(&id, &body).await?;
+    if let Some(was) = lowered {
+        params::log_lowered(&id, was);
+    }
     let mine = id.clone();
     let saved = engine.store.update(move |d| {
         d.tunnels.insert(mine, params);
