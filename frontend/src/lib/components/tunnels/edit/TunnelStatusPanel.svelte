@@ -87,7 +87,9 @@
 		{#if canCheck(t)}
 			<Button variant="link" onclick={() => (measuring = true)}>{m.tunnels_menu_speed()}</Button>
 		{/if}
-		<Button variant="link" disabled={acting} onclick={() => void run(downloadConf)}>{m.tunnels_menu_conf()}</Button>
+		{#if t.relayPort === undefined}
+			<Button variant="link" disabled={acting} onclick={() => void run(downloadConf)}>{m.tunnels_menu_conf()}</Button>
+		{/if}
 		{#if t.enabled}
 			<Button variant="link" disabled={acting} onclick={() => void run(restartTunnel)}>{m.tunnels_menu_restart()}</Button>
 		{/if}

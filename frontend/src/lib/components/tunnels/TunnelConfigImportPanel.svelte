@@ -125,6 +125,7 @@
 				bind:configContent={importContent}
 				bind:linkPreview
 				{variant}
+				phobos={variant === 'page'}
 				{onregularconfig}
 			/>
 		{/if}

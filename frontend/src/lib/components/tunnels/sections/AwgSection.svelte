@@ -57,7 +57,10 @@
 			<RowMenuItem {close} disabled={busy} onclick={() => handlers.act(t, checkLink)}>{m.tunnels_menu_check()}</RowMenuItem>
 			<RowMenuItem {close} onclick={() => (measuring = t)}>{m.tunnels_menu_speed()}</RowMenuItem>
 		{/if}
-		<RowMenuItem {close} disabled={busy} onclick={() => handlers.act(t, downloadConf)}>{m.tunnels_menu_conf()}</RowMenuItem>
+		<!-- Туннелю через реле ядро `.conf` не отдаёт: настоящий сервер без реле с ним не работает. -->
+		{#if t.relayPort === undefined}
+			<RowMenuItem {close} disabled={busy} onclick={() => handlers.act(t, downloadConf)}>{m.tunnels_menu_conf()}</RowMenuItem>
+		{/if}
 		{#if t.enabled}
 			<RowMenuItem {close} disabled={busy} onclick={() => handlers.act(t, restartTunnel)}>{m.tunnels_menu_restart()}</RowMenuItem>
 		{/if}

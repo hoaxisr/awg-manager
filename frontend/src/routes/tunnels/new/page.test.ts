@@ -179,7 +179,7 @@ describe('новый туннель', () => {
 
 	it('вкладка «Вставить ссылку»: конфиг из ссылки уходит сразу после ввода', async () => {
 		const { container } = open('?tab=link');
-		await fireEvent.input(screen.getByLabelText('Ссылка vpn://'), { target: { value: 'vpn://abc' } });
+		await fireEvent.input(screen.getByLabelText('Ссылка или команда установки'), { target: { value: 'vpn://abc' } });
 		await submit(container);
 		await waitFor(() => expect(h.create).toHaveBeenCalled());
 		expect(sent().conf).toBe('[Interface]\nfrom = link');

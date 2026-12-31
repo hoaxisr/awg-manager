@@ -7,6 +7,7 @@
 		isVpnLink,
 		vpnLinkUnsupportedPortalReason
 	} from '$lib/utils/vpnlink';
+	import { phobosKind } from './phobos/detect';
 	import { m, uiText, type UiText } from '$lib/i18n';
 	import { failureText } from '$lib/utils/failure';
 
@@ -17,6 +18,8 @@
 		configContent?: string;
 		linkPreview?: string;
 		variant?: 'page' | 'modal';
+		/** Принимать и то, что разбирает PhobosWG: оно уходит дальше как есть. */
+		phobos?: boolean;
 		/** Клиентская vpn:// с декодированным конфигом */
 		onregularconfig?: (meta: { suggestedName?: string }) => void;
 	}
@@ -26,6 +29,7 @@
 		configContent = $bindable(''),
 		linkPreview = $bindable(''),
 		variant = 'page',
+		phobos = false,
 		onregularconfig
 	}: Props = $props();
 
@@ -39,6 +43,10 @@
 		configContent = '';
 
 		if (!raw) return;
+		if (phobos && phobosKind(raw)) {
+			configContent = raw;
+			return;
+		}
 
 		if (!isVpnLink(raw)) {
 			linkError = () => m.tunnel_edit_vpn_expected();
@@ -67,8 +75,8 @@
 
 <Input
 	rows={4}
-	label={m.tunnel_new_link_label()}
-	placeholder={m.tunnel_edit_vpn_placeholder()}
+	label={phobos ? m.tunnel_new_link_or_command() : m.tunnel_new_link_label()}
+	placeholder={phobos ? m.tunnel_new_link_placeholder() : m.tunnel_edit_vpn_placeholder()}
 	spellcheck={false}
 	fullWidth
 	bind:value

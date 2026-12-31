@@ -16,11 +16,17 @@
 	import CheckLog from '$lib/components/tunnels/edit/CheckLog.svelte';
 	import TunnelTraffic from '$lib/components/tunnels/edit/TunnelTraffic.svelte';
 	import TunnelStatusPanel from '$lib/components/tunnels/edit/TunnelStatusPanel.svelte';
-	import { editBody, errorTab, formErrors, formOf, type CardTab, type TunnelForm } from '$lib/components/tunnels/edit/model';
+	import { editBody, errorTab, formErrors, formOf, type CardTab, type TunnelForm, type TunnelFormErrors } from '$lib/components/tunnels/edit/model';
 	import { isDirty, mergeForm } from '$lib/utils/formDraft';
 	import { backendLabel, supportsAwg3 } from '$lib/utils/backendAvailability';
 	import { notifyFailure } from '$lib/utils/failure';
 	import { m } from '$lib/i18n';
+	import { fromStore } from 'svelte/store';
+	import { isPhobos } from '$lib/components/tunnels/phobos/api';
+	import { PhobosCard } from '$lib/components/tunnels/phobos/card.svelte';
+	import PhobosSettings from '$lib/components/tunnels/phobos/Settings.svelte';
+	import PhobosTrouble from '$lib/components/tunnels/phobos/Trouble.svelte';
+	import { phobosComponent, phobosState } from '$lib/components/tunnels/phobos/state.svelte';
 
 	const tunnelId = $derived($page.params.id ?? '');
 	const list = $derived($tunnels.data ?? []);
@@ -43,8 +49,26 @@
 	let confirmed = $state('');
 
 	const ready = $derived(!!tunnel && !!form && shownId === tunnel.id);
-	const dirty = $derived(ready && isDirty(form!, base!));
-	const errors = $derived(attempted && ready ? formErrors(form!, base!) : {});
+	const coreDirty = $derived(ready && isDirty(form!, base!));
+
+	// Туннель PhobosWG: вместо полей AWG — параметры компонента. У прочих к компоненту не обращаются.
+	const phobos = $derived(!!tunnel && isPhobos(tunnel));
+	const component = phobosComponent();
+	const moduleState = fromStore(phobosState);
+	const phobosData = $derived(phobos && component.current === 'running' ? moduleState.current.data : null);
+	const card = new PhobosCard();
+	const row = $derived(phobosData?.tunnels.find((r) => r.id === tunnelId) ?? null);
+	$effect(() => {
+		const next = row;
+		untrack(() => card.sync(next));
+	});
+
+	const dirty = $derived(coreDirty || (ready && phobos && card.dirty));
+	/** Отказ компонента о сервере — у поля сервера на «Основном». */
+	const errors: TunnelFormErrors = $derived({
+		...(attempted && ready ? formErrors(form!, base!) : {}),
+		...(card.refused?.field === 'server' ? { endpoint: [card.refused.text] } : {}),
+	});
 
 	const tabs = $derived([
 		{ id: 'basic', label: m.tunnel_detail_tab_basic() },
@@ -104,25 +128,38 @@
 		}
 		const { id, name } = tunnel;
 		const sent = { ...form };
+		const coreSent = coreDirty;
 		saving = true;
 		refused = '';
 		try {
-			await edit(id, editBody(form, base, tunnel));
-			if (shownId !== id) return;
-			// Отправленное стало основой; ключи в форме не держим. Набранное во время запроса остаётся.
-			if (form.privateKey === sent.privateKey) form.privateKey = '';
-			if (form.presharedKey === sent.presharedKey) form.presharedKey = '';
-			if (form.pskRemove === sent.pskRemove) form.pskRemove = false;
-			base = { ...sent, privateKey: '', presharedKey: '', pskRemove: false };
-			attempted = false;
-			notifications.success(m.tunnel_detail_saved());
-			await tunnels.refetch();
+			if (coreSent) {
+				await edit(id, editBody(form, base, tunnel));
+				if (shownId !== id) return;
+				// Отправленное стало основой; ключи в форме не держим. Набранное во время запроса остаётся.
+				if (form.privateKey === sent.privateKey) form.privateKey = '';
+				if (form.presharedKey === sent.presharedKey) form.presharedKey = '';
+				if (form.pskRemove === sent.pskRemove) form.pskRemove = false;
+				base = { ...sent, privateKey: '', presharedKey: '', pskRemove: false };
+				attempted = false;
+			}
+			// Туннель уже сохранён, а компонент отказал: сказать, что именно не сохранено; правки компонента остаются.
+			if (phobos && card.dirty && !(await card.save(sent.endpoint))) {
+				const { field, text } = card.refused!;
+				activeTab = field === 'server' ? 'basic' : 'obfuscation';
+				refused = coreSent ? m.m_phobos_saved_tunnel_only({ reason: text }) : m.m_phobos_not_saved({ reason: text });
+			} else notifications.success(m.tunnel_detail_saved());
+			if (coreSent) await tunnels.refetch();
 		} catch (e) {
 			if (e instanceof ApiError) refused = e.message;
 			else notifyFailure((reason) => m.tunnel_save_failed({ name, reason }), e);
 		} finally {
 			saving = false;
 		}
+	}
+
+	function discard(): void {
+		form = { ...base! };
+		card.discard();
 	}
 
 	async function replaced(): Promise<void> {
@@ -133,6 +170,7 @@
 	function deleted(): void {
 		// Правки удалённого туннеля не нужны: без вопроса.
 		if (base) form = { ...base };
+		card.discard();
 		void goto('/tunnels');
 	}
 
@@ -158,11 +196,14 @@
 			{dirty}
 			{saving}
 			error={refused}
-			onReplace={() => (replaceOpen = true)}
+			onReplace={tunnel.relayPort === undefined ? () => (replaceOpen = true) : undefined}
 			onSave={() => void save()}
 		/>
 
 		<TunnelStatusPanel {tunnel} ondeleted={deleted} />
+		{#if phobos && tunnel.enabled && component.current !== 'unknown'}
+			<PhobosTrouble component={component.current} state={phobosData} {row} onsetkey={() => (activeTab = 'obfuscation')} />
+		{/if}
 		<TunnelTraffic id={tunnel.id} />
 
 		<Tabs {tabs} active={activeTab} onchange={(id) => (activeTab = id as CardTab)} urlParam="tab" defaultTab="basic" />
@@ -172,7 +213,11 @@
 				<TunnelBasicForm {tunnel} bind:form {errors} onsubmit={() => void save()} />
 			{:else if activeTab === 'obfuscation'}
 				<div class="tab-form">
-					<ASCEditor bind:params={form} extended {awg3} {errors} />
+					{#if phobos}
+						<PhobosSettings {card} component={component.current} noticed={tunnel.enabled} />
+					{:else}
+						<ASCEditor bind:params={form} extended {awg3} {errors} />
+					{/if}
 				</div>
 			{:else if activeTab === 'routing'}
 				<TunnelRoutingForm {tunnel} {list} bind:form />
@@ -217,7 +262,7 @@
 	{dirty}
 	text={m.editor_discard_message()}
 	cancelLabel={m.routing_page_stay()}
-	ondiscard={() => (form = { ...base! })}
+	ondiscard={discard}
 />
 
 <style>

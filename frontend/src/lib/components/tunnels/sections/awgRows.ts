@@ -10,6 +10,7 @@ import { serverNow } from '$lib/utils/serverClock';
 import { applyDirection, compareNullableNumber, compareString } from '$lib/utils/tunnelTableSort';
 import { tunnelStatus } from '$lib/utils/tunnelState';
 import { matchQuery } from '../tunnelPageSelectors';
+import type { Trouble } from '../phobos/texts';
 import type { RowTone, TunnelRowViewFull } from '../table/types';
 
 export type RowBusy = 'toggle' | 'action';
@@ -19,6 +20,8 @@ export interface AwgRowView {
 	endpointVisible: Record<string, boolean>;
 	/** Название компонента по его имени; нет строки — само имя. */
 	moduleTitle(name: string): string;
+	/** Компонент не ведёт туннель, хотя ядро пишет «Подключается». */
+	trouble?(t: Tunnel): Trouble | null;
 }
 
 export interface AwgRowHandlers {
@@ -72,7 +75,8 @@ export const TONE: Record<string, RowTone> = { success: 'success', warning: 'war
 
 export function awgRows(list: Tunnel[], h: AwgRowHandlers, view: AwgRowView): TunnelRowViewFull[] {
 	return list.map((t) => {
-		const st = tunnelStatus(t);
+		const broken = view.trouble?.(t);
+		const st = broken ?? tunnelStatus(t);
 		const busy = view.busy[t.id];
 		return {
 			key: t.id,
@@ -93,7 +97,12 @@ export function awgRows(list: Tunnel[], h: AwgRowHandlers, view: AwgRowView): Tu
 			server: t.peer.endpoint
 				? { ...splitEndpoint(t.peer.endpoint), hidden: !view.endpointVisible[t.id], ontoggle: () => h.toggleEndpoint(t.id) }
 				: undefined,
-			state: { label: st.text(), tone: TONE[st.tone] ?? 'muted', sub: stateDetail(t) },
+			state: {
+				label: st.text(),
+				tone: TONE[st.tone] ?? 'muted',
+				sub: stateDetail(t),
+				action: broken ? { label: m.m_phobos_link_broken(), href: `/tunnels/${t.id}?tab=obfuscation` } : undefined,
+			},
 			cells: { handshake: handshakeText(t.handshake) },
 			traffic: trafficText(t),
 		};

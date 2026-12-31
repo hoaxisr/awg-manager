@@ -192,6 +192,8 @@ function selfAndChildren(list: Tunnel[], id: string): Set<string> {
 
 /** Туннели, через которые можно вести `t`. У `nativewg` — только `nativewg`: другого ядро не примет. */
 export function parentsFor(list: Tunnel[], t: Tunnel): Tunnel[] {
+	// Через туннель реле не ходит: ядро такую правку отвергает всегда.
+	if (t.relayPort !== undefined) return [];
 	const excluded = selfAndChildren(list, t.id);
 	return list.filter((p) => !excluded.has(p.id) && (t.backend !== 'nativewg' || p.backend === 'nativewg'));
 }

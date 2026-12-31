@@ -12,7 +12,8 @@
 		saving: boolean;
 		/** Отказ ядра на последнее сохранение. */
 		error: string;
-		onReplace: () => void;
+		/** Нет — конфигурацию такого туннеля заменить нечем. */
+		onReplace?: () => void;
 		onSave: () => void;
 	}
 
@@ -22,7 +23,7 @@
 <div class="sticky-header">
 	<PageHeader title={tunnelName} {description} backTo="/tunnels">
 		{#snippet actions()}
-			<Button variant="secondary" size="md" onclick={onReplace}>{m.tunnels_replace()}</Button>
+			{#if onReplace}<Button variant="secondary" size="md" onclick={onReplace}>{m.tunnels_replace()}</Button>{/if}
 			<Button variant="primary" size="md" disabled={!dirty || saving} loading={saving} onclick={onSave}>{m.common_save()}</Button>
 		{/snippet}
 	</PageHeader>

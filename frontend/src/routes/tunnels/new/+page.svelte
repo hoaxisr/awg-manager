@@ -17,6 +17,10 @@
 	import { failureText, notifyFailure } from '$lib/utils/failure';
 	import { tunnelNameError } from '$lib/utils/tunnelName';
 	import { m, uiText, type UiText } from '$lib/i18n';
+	import { phobosKind } from '$lib/components/tunnels/phobos/detect';
+	import { PhobosImport } from '$lib/components/tunnels/phobos/import.svelte';
+	import ImportNote from '$lib/components/tunnels/phobos/ImportNote.svelte';
+	import { phobosComponent } from '$lib/components/tunnels/phobos/state.svelte';
 
 	const tab = $page.url.searchParams.get('tab');
 
@@ -41,6 +45,23 @@
 		infoReady = system().then((s) => (info = s)).catch(() => null);
 	});
 
+	// Ссылку и файл PhobosWG разбирает компонент; вид туннеля тогда не выбирают.
+	const kind = $derived(phobosKind(importContent));
+	const phobos = new PhobosImport();
+	const component = phobosComponent();
+	/** Без компонента запрос не уйдёт; пока список компонентов не пришёл — ответит сам запрос. */
+	const missing = $derived(!!kind && ['absent', 'down', 'starting'].includes(component.current));
+	$effect(() => {
+		void importContent;
+		phobos.clear();
+	});
+
+	/** Ушли со страницы, пока шёл запрос, — обратно не тащим. */
+	async function opened(id: string | null): Promise<void> {
+		if (id && !left) await goto(`/tunnels/${id}`);
+		else if (left && phobos.error) notifications.error(m.tunnel_import_failed({ reason: phobos.error }));
+	}
+
 	const nameError = $derived(tunnelNameError(name.trim()));
 	const nativewgOff = $derived(backendUnavailable('nativewg', info));
 	const kernelOff = $derived(backendUnavailable('kernel', info));
@@ -54,7 +75,12 @@
 	const backend = $derived<TunnelBackend>((canPick && picked) || autoBackend(info));
 
 	async function add(): Promise<void> {
-		if (busy || nameError || nothing) return;
+		if (busy || nameError) return;
+		if (kind) {
+			if (!missing) await opened(await phobos.submit(kind, importContent.trim(), name.trim()));
+			return;
+		}
+		if (nothing) return;
 		let content = importContent.trim();
 		if (!content) {
 			refused = () => m.tunnel_edit_new_paste_any();
@@ -135,6 +161,9 @@
 				onfileloaded={(conf) => (name ||= conf.name)}
 				onregularconfig={(meta) => (name ||= meta.suggestedName ?? '')}
 			/>
+			{#if kind}
+				<ImportNote {phobos} component={component.current} onaccept={async () => void opened(await phobos.accept())} />
+			{/if}
 		</section>
 
 		<section class="kv-section">
@@ -148,7 +177,13 @@
 					fullWidth
 					bind:value={name}
 				/>
-				{#if canPick}
+				{#if kind}
+					<div class="kv-row">
+						<span class="kv-label">{m.tunnel_edit_kind()}</span>
+						<span class="kv-value">PhobosWG</span>
+					</div>
+					<p class="kv-desc">{m.m_phobos_note()}</p>
+				{:else if canPick}
 					<Dropdown
 						label={m.tunnel_edit_kind()}
 						value={backend}
@@ -163,7 +198,7 @@
 					/>
 					<p class="kv-desc">{m.tunnel_new_kind_final()}</p>
 				{/if}
-				{#each off as x (x.backend)}
+				{#each kind ? [] : off as x (x.backend)}
 					<p class="kv-desc">{m.tunnel_edit_kind_unavailable({ name: backendLabel(x.backend), reason: x.reason })}</p>
 				{/each}
 			</div>
@@ -172,7 +207,7 @@
 		{#if refused}
 			<p class="refused" role="alert">{uiText(refused)}</p>
 		{/if}
-		<Button variant="primary" size="md" type="submit" disabled={!!nameError || nothing || !importContent.trim()} loading={busy}>
+		<Button variant="primary" size="md" type="submit" disabled={!!nameError || (kind ? missing : nothing) || !importContent.trim()} loading={busy || phobos.busy}>
 			{m.tunnel_edit_add_button()}
 		</Button>
 	</form>
