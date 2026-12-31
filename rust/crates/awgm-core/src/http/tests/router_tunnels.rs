@@ -133,7 +133,7 @@ impl Rx {
 
     /// Устройства и адреса проб; свой туннель проверяется сам.
     fn probed(&self) -> Vec<(String, String)> {
-        self.p.runs().into_iter().map(|(_, s)| (s.iface, s.url)).filter(|(dev, _)| dev != "nwg2").collect()
+        self.p.runs().into_iter().map(|(_, s)| (s.iface, s.target)).filter(|(dev, _)| dev != "nwg2").collect()
     }
 
     fn fr(&self) -> Value {

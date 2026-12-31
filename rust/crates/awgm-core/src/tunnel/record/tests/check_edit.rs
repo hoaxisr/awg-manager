@@ -46,8 +46,8 @@ fn check_edit_keeps_absent_fields() {
     let mut want = CheckSettings { method: CheckMethod::Warp, exclude_colos: vec!["DME".into()], ..CheckSettings::default() };
     let got = |d: &CoreData| d.tunnels.get(&id("t-aaaaaa")).unwrap().check().clone();
     assert_eq!(got(&d), want);
-    set_check(&mut d, r#"{"intervalSec":30}"#).unwrap();
-    want.interval_sec = 30;
+    set_check(&mut d, r#"{"intervalSec":30,"hold":true}"#).unwrap();
+    (want.interval_sec, want.hold) = (30, true);
     assert_eq!(got(&d), want);
     set_check(&mut d, r#"{"enabled":false,"failThreshold":5,"excludeColos":[]}"#).unwrap();
     want = CheckSettings { enabled: false, fail_threshold: 5, exclude_colos: vec![], ..want };
@@ -87,6 +87,10 @@ fn check_edit_rejects_bad_values() {
         r#"{"excludeColos":["ABCDEFGH"]}"#,
         &many,
         &long(2049),
+        r#"{"method":"icmp","target":"http://1.1.1.1"}"#,
+        r#"{"method":"icmp","target":"example.com:80"}"#,
+        r#"{"method":"icmp","target":"example.com/x"}"#,
+        r#"{"method":"icmp","target":"::1"}"#,
     ] {
         let r = set_check(&mut d, bad);
         assert!(matches!(r, Err(RecordError::Invalid(_))), "{bad}: {r:?}");
@@ -99,6 +103,9 @@ fn check_edit_rejects_bad_values() {
         r#"{"target":"8.8.8.8"}"#,
         r#"{"target":"192.0.2.1:80/x"}"#,
         &long(2048),
+        r#"{"target":"1.1.1.1","method":"icmp"}"#,
+        r#"{"target":"example.com"}"#,
+        r#"{"target":""}"#,
         r#"{"target":"","method":"warp"}"#,
     ] {
         set_check(&mut d, good).unwrap_or_else(|e| panic!("{good}: {e}"));

@@ -12,7 +12,7 @@ use serde::Serialize;
 use tokio::time::Instant;
 
 use super::check::Checker;
-use super::probe::effective_url;
+use super::probe::effective_target;
 use super::record::{Probe, Tunnel, TunnelId};
 
 pub const LOG_AGE: Duration = Duration::from_secs(2 * 3600);
@@ -92,10 +92,12 @@ impl Book {
 /// о чём он: он показан, только если запись с его начала не правили; иначе последняя проба о прежнем сервере,
 /// и видны настройки записи и «не идёт».
 pub fn shown(id: &TunnelId, t: &Tunnel, common: &str, counted: Option<(&Probe, TunnelCheck)>) -> TunnelCheck {
-    match counted {
-        Some((of, c)) if *of == t.probe() => TunnelCheck { target: effective_url(t.check(), common), ..c },
+    let holds = t.holds().iter().map(|h| h.name.clone()).collect();
+    let check = match counted {
+        Some((of, c)) if *of == t.probe() => TunnelCheck { target: effective_target(t.check(), common), ..c },
         _ => Checker::new(id.clone()).view(t.check(), common, 0),
-    }
+    };
+    TunnelCheck { holds, ..check }
 }
 
 impl Checks {
@@ -314,6 +316,21 @@ mod tests {
         c.forget(&id(0));
         assert_eq!((c.view(&id(0)), numbers(&c, None, 0)), (None, vec![2]));
         assert_eq!(c.view(&id(1)), Some((tunnel().probe(), state(CheckState::Ok, None))));
+    }
+
+    // Удержания берутся из записи — и со счётом, и без него (после перезапуска, после правки). Мутация: брать из
+    // счёта → красный.
+    #[tokio::test]
+    async fn shown_names_held_policies_of_record() {
+        let mut d = crate::data::CoreData::default();
+        record::create(&mut d, id(0), record::sample("tun"), None, 1).unwrap();
+        let hold = record::PolicyHold { policy: "Policy0".into(), name: "Гости".into(), order: 1 };
+        record::set_holds(&mut d, &id(0), vec![hold]).unwrap();
+        let t = d.tunnels.get(&id(0)).unwrap();
+        let (of, counted) = (t.probe(), state(CheckState::Ok, None));
+        for counted in [None, Some((&of, counted))] {
+            assert_eq!(shown(&id(0), t, "http://a/", counted).holds, ["Гости"]);
+        }
     }
 
     // Форма записи для панели. Мутация: пустые поля пишутся → красный.
