@@ -39,6 +39,12 @@ pub struct Manifest {
     /// По умолчанию пусто (MODULES.md §3).
     #[serde(default)]
     pub public: Vec<String>,
+    /// Ключи, которые модуль открывает соседям на `SHARED_PATH` (MODULES.md §1).
+    #[serde(default)]
+    pub shares: Vec<String>,
+    /// Ключи соседей, которые модуль читает.
+    #[serde(default)]
+    pub reads: Vec<String>,
     pub menu: Vec<MenuItem>,
     pub ui: Ui,
     /// Карточка на «Обзоре»; поля нет — нет и карточки.
@@ -214,16 +220,24 @@ impl Manifest {
             text(format!("description.{l}"), s, TEXT_MAX)?;
         }
         let key = format!("{}.", self.name);
-        for (field, list) in [("resources", &self.resources), ("streams", &self.streams)] {
+        // Ключ потока — имя события SSE, открытый ключ — сегмент пути: перевод строки и `/` в них недопустимы.
+        let key_chars = |field: String, k: &str| {
+            if k.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b)) { Ok(()) } else { bad(field, k, "символы ключа — [A-Za-z0-9._-]") }
+        };
+        for (field, list) in [("resources", &self.resources), ("streams", &self.streams), ("shares", &self.shares)] {
             for (i, k) in list.iter().enumerate() {
                 if !k.starts_with(&key) {
                     return bad(format!("{field}[{i}]"), k, &format!("ключ должен начинаться с {key:?}"));
                 }
-                // Ключ потока — имя события SSE: перевод строки в нём недопустим.
-                if !k.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b)) {
-                    return bad(format!("{field}[{i}]"), k, "символы ключа — [A-Za-z0-9._-]");
-                }
+                key_chars(format!("{field}[{i}]"), k)?;
             }
+        }
+        for (i, k) in self.reads.iter().enumerate() {
+            let owner = k.split_once('.').and_then(|(n, _)| n.parse::<ModuleName>().ok());
+            if owner.is_none_or(|n| n == self.name) {
+                return bad(format!("reads[{i}]"), k, "ключ — <имя другого компонента>.<…>");
+            }
+            key_chars(format!("reads[{i}]"), k)?;
         }
         let paths = std::iter::once(("bin".to_owned(), &self.bin))
             .chain(self.executors.iter().enumerate().map(|(i, e)| (format!("executors[{i}].path"), &e.path)));
