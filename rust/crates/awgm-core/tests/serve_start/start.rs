@@ -346,8 +346,10 @@ fn start_does_not_inherit_callers_environment() {
     assert_eq!(env(core), ["AWGM_SUPERVISED=1", "PATH=/opt/bin:/bin", "TZ=MSK-3"]);
     for pid in [sup, core] {
         let hex = |f| u64::from_str_radix(&status(pid, f), 16).unwrap();
+        // На время `spawn` libc сама закрывает все сигналы: унаследованная маска не открылась бы никогда.
+        assert!((0..WAIT.as_millis()).any(|_| hex("SigBlk") == 0 || { thread::sleep(Duration::from_millis(1)); false }), "маска сигналов {pid}");
         // SIGPIPE закрывает сам Rust.
-        assert_eq!((hex("SigBlk"), hex("SigIgn"), status(pid, "Umask")), (0, 1 << (libc::SIGPIPE - 1), "0022".to_owned()));
+        assert_eq!((hex("SigIgn"), status(pid, "Umask")), (1 << (libc::SIGPIPE - 1), "0022".to_owned()));
         assert_eq!(std::fs::read_link(format!("/proc/{pid}/cwd")).unwrap(), Path::new("/"));
         assert_eq!(std::fs::read_link(format!("/proc/{pid}/fd/0")).unwrap(), Path::new("/dev/null"));
     }
