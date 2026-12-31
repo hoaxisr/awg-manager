@@ -17,7 +17,7 @@ const DIR_FILES_MAX: u32 = 128;
 const PATH_MAX: usize = 256;
 const NAME_MAX: usize = 128;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct BackupDecl {
     #[serde(default)]

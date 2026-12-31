@@ -322,6 +322,10 @@ impl Manifest {
         }
         if let Some(b) = &self.backup {
             b.check().map_err(ManifestError::Invalid)?;
+            // Этот замок у права группы держит само ядро: копия всегда отказывала бы.
+            if let Some(l) = b.lock.as_ref().filter(|l| self.exclusive.iter().flat_map(|x| &x.locks).any(|o| o.path == **l)) {
+                return bad("backup.lock".to_owned(), l, "замок уже назван в exclusive.locks");
+            }
         }
         if let Some(i) = self.requires.modules.iter().position(|m| *m == self.name) {
             return bad(format!("requires.modules[{i}]"), self.name.as_str(), "компонент не зависит от себя");
