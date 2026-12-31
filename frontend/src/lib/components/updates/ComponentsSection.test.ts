@@ -124,6 +124,7 @@ describe('окно причины', () => {
 	it.each([
 		['an installation', single('tg', 'install')],
 		['a third-party download', single(null, 'probe')],
+		['a panel update', single(null, 'core')],
 	])('during %s only what the core would refuse is off', async (_, operation) => {
 		const { state } = await show([failed({ actions: ['start', 'reset', 'install', 'uninstall'] })]);
 		await click('Терминал: причина');
@@ -365,6 +366,21 @@ describe('ход', () => {
 		await show([terminal({ actions: [] })], { operation: applying([{ name: 'terminal', kind: 'uninstall', state: 'running' }]) });
 		expect(button('Отменить удаление')).toBeTruthy();
 		expect(screen.getByText('Можно уйти со страницы: удаление продолжится.')).toBeTruthy();
+	});
+
+	it('a panel update holds the set and offers no cancel', async () => {
+		await show([terminal({ actions: [] })], { operation: single(null, 'core') });
+		expect(button('Изменить набор компонентов').disabled).toBe(true);
+		expect(screen.queryByRole('button', { name: /Отменить/ })).toBeNull();
+		expect(screen.queryByText(/Можно уйти/)).toBeNull();
+	});
+
+	it('the core going silent during its own update is not a failure', async () => {
+		const { state } = await show([terminal()], { operation: single(null, 'core') });
+		api.getCatalog.mockRejectedValueOnce(new Error('ядро перезапускается'));
+		await state.reload();
+		await settled();
+		expect(screen.queryByRole('alert')).toBeNull();
 	});
 
 	it('a third-party download leaves the way to its window', async () => {

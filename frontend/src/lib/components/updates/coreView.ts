@@ -1,6 +1,7 @@
 // Что показать в строке «Обновление».
-import type { CoreUpdate } from '$lib/api/coreUpdate';
+import type { CoreOperation, CoreUpdate } from '$lib/api/coreUpdate';
 import { m } from '$lib/i18n';
+import { mib } from './view';
 
 export type UpdateState = 'available' | 'none' | 'checking' | 'failed' | 'absent' | 'unknown';
 
@@ -46,4 +47,12 @@ export function updateRow(u: CoreUpdate, fmt: UpdateFormat): UpdateRow {
 		badge: { tone: 'ok', text: m.update_none() },
 		text: m.update_checked({ ago: fmt.ago(u.checkedAt) }),
 	};
+}
+
+export function progressLine({ version, step, done, total }: CoreOperation): string {
+	if (step === 'verify') return m.update_verifying({ version });
+	if (step === 'install') return m.update_installing({ version });
+	// Размера ещё нет — только что качается.
+	if (total === 0) return m.update_downloading({ version });
+	return m.update_downloading_sized({ version, done: mib(done), total: mib(total) });
 }

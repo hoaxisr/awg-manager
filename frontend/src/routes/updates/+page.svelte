@@ -22,7 +22,7 @@
 <PageContainer width="full">
 	<PageHeader description={m.components_page_desc()} />
 
-	<CoreSection />
+	<CoreSection operation={components.catalog?.operation?.kind} />
 
 	{#if components.catalog}
 		<ComponentsSection state={components} onpick={() => (picking = true)} />
