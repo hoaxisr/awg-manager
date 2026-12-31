@@ -32,8 +32,8 @@ describe('coreFailure', () => {
 		expect(coreFailure(failed({ hint: 'dns' }), false).title).toBe('Роутер не скачал списки пакетов.');
 	});
 
-	it('отказ загрузки и сумма — словами компонентов', () => {
-		expect(coreFailure(failed({ code: 'download_failed' }), false).title).toBe('Архив не скачался.');
+	it('отказ загрузки и сумма', () => {
+		expect(coreFailure(failed({ code: 'download_failed' }), false).title).toBe('Новая версия не скачалась.');
 		expect(coreFailure(failed({ code: 'hash_mismatch' }), false).title).toBe('Архив повреждён.');
 	});
 

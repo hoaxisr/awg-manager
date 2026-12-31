@@ -18,7 +18,7 @@ export interface CoreFailureView {
 }
 
 /** Те же слова, что у компонентов. */
-const SHARED = ['download_failed', 'hash_mismatch', 'unavailable'];
+const SHARED = ['hash_mismatch', 'unavailable'];
 
 /** `incomplete` — установка прошла наполовину, и обещать прежнюю версию нельзя. */
 export function coreFailure(f: CoreFailed, incomplete: boolean): CoreFailureView {
@@ -41,6 +41,7 @@ export function coreFailure(f: CoreFailed, incomplete: boolean): CoreFailureView
 	}
 	if (f.hint === 'lock') return view(m.update_fail_lock(), m.update_fail_lock_hint(), kept);
 	if (f.hint === 'dns') return view(m.update_fail_dns(), m.update_fail_dns_hint(), kept);
+	if (f.code === 'download_failed') return view(m.update_fail_download(), m.components_fail_download_hint(), kept);
 	if (f.code && SHARED.includes(f.code)) {
 		const { text, hint } = explain({ code: f.code, message: f.message ?? '' }, (name) => name, 'own');
 		return view(`${capitalize(text)}.`, hint, kept);

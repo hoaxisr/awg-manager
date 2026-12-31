@@ -3942,6 +3942,7 @@
 	"update_fail_space_install": "Ran out of space during installation.",
 	"update_fail_space_free": "Free up space: remove a component you do not need or move Entware to a USB drive.",
 	"update_fail_kept": "The previous version is still there and working.",
+	"update_fail_download": "The new version did not download.",
 	"update_fail_lock": "opkg is busy with another installation.",
 	"update_fail_lock_hint": "Wait for it to finish and retry.",
 	"update_fail_dns": "The router could not download package lists.",
