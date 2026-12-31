@@ -83,8 +83,7 @@ pub(super) async fn serve_conn(mut s: TcpStream, st: Arc<Mutex<FakeState>>, seen
                 } else if let Some(peers) = g.peers_at(&path) {
                     (Duration::ZERO, Some(resp("200 OK", "", &peers.to_string())))
                 } else if path == "/rci/show/rc/access-list" {
-                    let v = if g.acl.is_empty() { json!({}) } else { json!(g.acl) };
-                    (Duration::ZERO, Some(resp("200 OK", "", &v.to_string())))
+                    (Duration::ZERO, Some(resp("200 OK", "", &g.rc_access_lists().to_string())))
                 } else if path == "/rci/show/rc/ip/http" {
                     // Записей нет — ключа `proxy` нет.
                     let mut v = g.ip_http.clone();

@@ -107,11 +107,14 @@ pub struct AclPair {
     pub to: String,
 }
 
-/// Тело `PUT /ndms/interfaces/{id}/acl` и ответ 200: полный набор разрешений интерфейса.
+/// Тело `PUT /ndms/interfaces/{id}/acl` и ответ 200: полный набор разрешений интерфейса: `permit` — откуда пускать
+/// приходящее с интерфейса, `permit_out` — кого пускать к тем, кто за ним.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AclSet {
     pub permit: Vec<AclPair>,
+    #[serde(default, rename = "permitOut", skip_serializing_if = "Vec::is_empty")]
+    pub permit_out: Vec<AclPair>,
 }
 
 /// Строка запроса `GET /ndms/interfaces?fresh=true` и ручек модулей над ней: список роутера читать заново.
