@@ -257,3 +257,20 @@ func TestGenerateWithOptions_Presets(t *testing.T) {
 		t.Fatalf("empty custom preset err = %v, want ErrInvalidDomain", err)
 	}
 }
+
+// F1087: пара REGISTER с длинным своим доменом не влезает — остаётся I1, а не отказ.
+func TestGenerateSIP_LongDomainKeepsFirstPacket(t *testing.T) {
+	domain := strings.Repeat("a", 52) + ".example" // 60 символов
+	for i := 0; i < 200; i++ {
+		res, err := GenerateWithOptions("sip", GenerateOptions{Domain: domain})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.Packets.I1 == "" {
+			t.Fatal("I1 пуст")
+		}
+		if err := CheckSize(res.Packets); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
