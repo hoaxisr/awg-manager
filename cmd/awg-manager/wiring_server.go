@@ -347,11 +347,18 @@ func (a *app) setupDeviceProxy() {
 		Slot:           awgSlotAdapter{orch: a.sbOrch},
 		Referenced: awgCRUDReferences(a.sbOrch, a.settingsStore, func(tag string) bool {
 			return a.deviceProxySvc != nil && a.deviceProxySvc.HasSelectorReference(tag)
-		}),
+		}, a.cascade()),
 		TakenTags: awgTakenTags(a.sbOrch),
 		AppLog:    logging.NewScopedLogger(a.loggingService, logging.GroupRouting, logging.SubAWGOutbounds),
 		Bus:       a.eventBus,
 	})
+	a.singboxOp.SetAWGOutbounds(a.awgoutboundsSvc.OutboundDNS)
+	a.subSvc.SetCascadeTargets(a.singboxOp)
+	if a.subStore != nil {
+		if err := a.subSvc.HealMemberDial(context.Background()); err != nil {
+			a.bootLog.Warn("subscription-adapter", "heal-member-dial", err.Error())
+		}
+	}
 
 	// Device-proxy service — LAN-facing SOCKS/HTTP proxy managed through
 	// sing-box. See docs/superpowers/specs/2026-04-24-device-proxy-design.md.
@@ -581,7 +588,7 @@ func (a *app) setupRouter() {
 		}
 	}))
 	a.tunnelService.SetBoundOutboundChecker(boundOutbounds{awg: a.awgoutboundsSvc, router: routerSvc})
-	a.singboxHandler.SetOutboundRefCheckers(a.deviceProxySvc, routerSvc)
+	a.singboxHandler.SetOutboundRefCheckers(a.deviceProxySvc, routerSvc, a.cascade())
 	a.singboxHandler.SetBindValidator(subscriptionBindValidator{adapter: bindableAdapter}.ValidateBindInterface)
 	a.deviceProxySvc.SetRouterOutbounds(&deviceproxyRouterOutboundsAdapter{src: routerSvc})
 	// Initial reconcile on boot — idempotent, brings config.json in sync
@@ -625,7 +632,7 @@ func (a *app) setupRouter() {
 	a.monitoringService.SetSingboxDelay(a.singboxOp.Clash())
 
 	singboxRouterHandler := api.NewSingboxRouterHandler(routerSvc, a.loggingService)
-	singboxRouterHandler.SetOutboundRefCheckers(a.deviceProxySvc, routerSvc)
+	singboxRouterHandler.SetOutboundRefCheckers(a.deviceProxySvc, routerSvc, a.cascade())
 	singboxRouterHandler.SetEventBus(a.eventBus)
 	singboxRouterHandler.SetCapabilityProbe(a.singboxOp)
 	if a.autolistService != nil {
@@ -675,7 +682,7 @@ func (a *app) setupRouter() {
 	fakeipConfigHandler := api.NewSingboxFakeIPConfigHandler(routerSvc, a.loggingService)
 	fakeipConfigHandler.SetCapabilityProbe(a.singboxOp)
 	a.srv.SetSingboxFakeIPConfigHandler(fakeipConfigHandler)
-	a.srv.SetAWGOutboundsHandler(api.NewAWGOutboundsHandler(a.awgoutboundsSvc))
+	a.srv.SetAWGOutboundsHandler(api.NewAWGOutboundsHandler(a.awgoutboundsSvc, a.cascade()))
 	a.srv.SetAWGOutboundDNSSync(func(ctx context.Context, tunnelID string) error {
 		return a.awgoutboundsSvc.SyncTunnelDNS(ctx, tunnelID)
 	})
@@ -731,7 +738,7 @@ func (a *app) setupRouter() {
 	subHandler := api.NewSubscriptionHandler(a.subSvc, a.singboxOp, a.loggingService)
 	subHandler.SetTunnelCreator(a.singboxOp)
 	subHandler.SetNDMSProxyToggler(a.settingsStore)
-	subHandler.SetOutboundRefCheckers(a.deviceProxySvc, routerSvc)
+	subHandler.SetOutboundRefCheckers(a.deviceProxySvc, routerSvc, a.cascade())
 	// Прокси для устройств вписывает группы подписок сам и пересобирается, его
 	// слот не в счёт.
 	subHandler.SetLeftoverRefs(func(tags []string) []string {

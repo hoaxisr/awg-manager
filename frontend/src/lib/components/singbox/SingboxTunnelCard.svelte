@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { m } from '$lib/i18n';
+	import CascadeBadge from './CascadeBadge.svelte';
 	import { settings } from '$lib/stores/settings';
 	import type { SingboxTunnel } from '$lib/types';
 	import { goto } from '$app/navigation';
@@ -219,6 +220,7 @@
 					{/if}
 				</TunnelMetaText>
 				<TunnelListEndpointLine host={tunnel.server} port={tunnel.port} bind:show={showServer} />
+				{#if tunnel.detour}<CascadeBadge detour={tunnel.detour} />{/if}
 			</div>
 		</td>
 		<td class="list-cell list-cell-badges tunnel-list-cell tunnel-list-cell--badges">
@@ -295,6 +297,7 @@
 					<span class="badge b-tls">TLS</span>
 				{/if}
 				<span class="badge b-transport">{tunnel.transport.toUpperCase()}</span>
+				{#if tunnel.detour}<CascadeBadge detour={tunnel.detour} />{/if}
 			</div>
 		</div>
 		<div class="dense-toolbar">
@@ -433,6 +436,7 @@
 			<span class="badge b-tls">TLS</span>
 		{/if}
 		<span class="badge b-transport">{tunnel.transport.toUpperCase()}</span>
+		{#if tunnel.detour}<CascadeBadge detour={tunnel.detour} />{/if}
 	</div>
 	</div>
 

@@ -15,8 +15,7 @@ import type {
 	PingLogEntry,
 	SpeedTestResult,
 	SystemTunnel,
-	TunnelListItem,
-	TunnelReferencedError
+	TunnelListItem
 } from '$lib/types';
 import type { TrafficPeriod } from './clientCore';
 import { ApiNetworkError, CoreClient } from './clientCore';
@@ -66,21 +65,6 @@ export class TunnelsClient extends CoreClient {
 		return this.request(
 			`/tunnels/traffic?id=${encodeURIComponent(id)}&period=${encodeURIComponent(period)}`
 		);
-	}
-
-	protected throwTunnelReferencedFrom409(body: unknown, fallbackId: string): never {
-		const details: TunnelReferencedError =
-			(body as { details?: TunnelReferencedError })?.details ?? {
-				tunnelId: fallbackId,
-				deviceProxy: false,
-				routerRules: [],
-				routerOther: [],
-			};
-		const err = new Error('tunnel_referenced') as Error & {
-			details: TunnelReferencedError;
-		};
-		err.details = details;
-		throw err;
 	}
 
 	protected async fetchDelete<T>(url: string, options: RequestInit, fallbackId: string): Promise<T> {

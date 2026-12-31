@@ -8,6 +8,7 @@ import (
 
 	"github.com/hoaxisr/awg-manager/internal/response"
 	"github.com/hoaxisr/awg-manager/internal/singbox/awgoutbounds"
+	tunnelservice "github.com/hoaxisr/awg-manager/internal/tunnel/service"
 )
 
 // AWGOutboundsService is the narrow contract this handler needs.
@@ -62,10 +63,12 @@ type AWGOutboundDeleteRequest struct {
 // пикеров и автолиста, интерфейсы для привязки, CRUD.
 type AWGOutboundsHandler struct {
 	svc AWGOutboundsService
+	// cascade — перечень тех, кто держит выход каскадом, для отказа 409.
+	cascade tunnelservice.CascadeRefChecker
 }
 
-func NewAWGOutboundsHandler(svc AWGOutboundsService) *AWGOutboundsHandler {
-	return &AWGOutboundsHandler{svc: svc}
+func NewAWGOutboundsHandler(svc AWGOutboundsService, cascade tunnelservice.CascadeRefChecker) *AWGOutboundsHandler {
+	return &AWGOutboundsHandler{svc: svc, cascade: cascade}
 }
 
 // ServeHTTP returns the catalog of AWG-direct outbound tags.
@@ -143,13 +146,13 @@ func (h *AWGOutboundsHandler) Create(w http.ResponseWriter, r *http.Request) {
 		response.BadRequest(w, err.Error())
 		return
 	}
-	h.reply(w, h.svc.Create(r.Context(), in))
+	h.reply(w, in.Tag, h.svc.Create(r.Context(), in))
 }
 
 // Update edits an AWG outbound.
 //
 //	@Summary		Update AWG outbound
-//	@Description	Renames, rebinds or toggles DNS of an AWG outbound. Rename and DNS removal are refused (409) while the old tag or its dns-<tag> is referenced; moving onto an interface used by another outbound is refused (409); a candidate failing the merged sing-box check is refused (400).
+//	@Description	Renames, rebinds or toggles DNS of an AWG outbound. Rename and DNS removal are refused (409) while the old tag or its dns-<tag> is referenced; when a cascade holds it, the body is TunnelReferencedResponse (error=tunnel_referenced); moving onto an interface used by another outbound is refused (409); a candidate failing the merged sing-box check is refused (400).
 //	@Tags			singbox
 //	@Accept			json
 //	@Produce		json
@@ -174,13 +177,13 @@ func (h *AWGOutboundsHandler) Update(w http.ResponseWriter, r *http.Request) {
 		response.BadRequest(w, err.Error())
 		return
 	}
-	h.reply(w, h.svc.Update(r.Context(), body.Tag, body.Outbound))
+	h.reply(w, body.Tag, h.svc.Update(r.Context(), body.Tag, body.Outbound))
 }
 
 // Delete removes an AWG outbound with its DNS server.
 //
 //	@Summary		Delete AWG outbound
-//	@Description	Removes an AWG outbound and its dns-<tag> server; refused (409) while either is referenced.
+//	@Description	Removes an AWG outbound and its dns-<tag> server; refused (409) while either is referenced; when a cascade holds it, the body is TunnelReferencedResponse (error=tunnel_referenced).
 //	@Tags			singbox
 //	@Accept			json
 //	@Produce		json
@@ -203,10 +206,15 @@ func (h *AWGOutboundsHandler) Delete(w http.ResponseWriter, r *http.Request) {
 		response.BadRequest(w, err.Error())
 		return
 	}
-	h.reply(w, h.svc.Delete(r.Context(), body.Tag))
+	h.reply(w, body.Tag, h.svc.Delete(r.Context(), body.Tag))
 }
 
-func (h *AWGOutboundsHandler) reply(w http.ResponseWriter, err error) {
+func (h *AWGOutboundsHandler) reply(w http.ResponseWriter, tag string, err error) {
+	// Держит каскад — отказ с перечнем; остальные ссылки называет сам сервис.
+	if errors.Is(err, awgoutbounds.ErrReferenced) &&
+		refusedByReferences(w, tunnelservice.CheckOutboundTagReferences(tag, tag, nil, nil, h.cascade)) {
+		return
+	}
 	switch {
 	case err == nil:
 		response.Success(w, map[string]bool{"ok": true})

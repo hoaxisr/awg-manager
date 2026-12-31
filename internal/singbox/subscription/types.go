@@ -116,6 +116,9 @@ type Subscription struct {
 	URLTest          *URLTestConfig         `json:"urlTest,omitempty"` // populated when Mode == ModeURLTest
 	// BindInterface — kernel iface for dialing all member outbounds (modem/WAN/Wi‑Fi).
 	BindInterface string `json:"bindInterface,omitempty"`
+	// Detour — каскад: тег outbound'а (выход AWG или одиночный туннель), через
+	// который ходят все серверы подписки. С BindInterface не сочетается.
+	Detour string `json:"detour,omitempty"`
 	// MLKEMOff вырезает X25519MLKEM768 у всех Reality-членов. Форк, как
 	// Xray, шлёт её по умолчанию (сервер Xray 26.9.8+ без неё не пускает), но
 	// ClientHello ~1,7 КБ на части сетей глушат (#944); против этого есть и
@@ -190,6 +193,7 @@ type CreateInput struct {
 	FilterInclude string           // regex-фильтр «включать только» (валидируется в Service.Create)
 	FilterExclude string           // regex-фильтр «исключать» (валидируется в Service.Create)
 	BindInterface string           // egress kernel iface for all members; "" = default route
+	Detour        string           // каскад для всех членов; "" — без каскада
 	MLKEMOff      bool             // выключить X25519MLKEM768 у Reality-членов
 }
 
@@ -205,6 +209,7 @@ type UpdatePatch struct {
 	FilterInclude *string        // regex-фильтр «включать только»; "" = снять фильтр
 	FilterExclude *string        // regex-фильтр «исключать»; "" = снять фильтр
 	BindInterface *string        // egress kernel iface; "" clears bind
+	Detour        *string        // каскад; "" снимает
 	MLKEMOff      *bool          // выключить X25519MLKEM768 у Reality-членов
 }
 

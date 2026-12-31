@@ -152,6 +152,9 @@ func (h *SubscriptionHandler) respondGroupServiceError(w http.ResponseWriter, ac
 	} else {
 		h.log.Debug(action, "", err.Error())
 	}
+	if refusedByMissingDetour(w, err) {
+		return
+	}
 	switch {
 	case errors.As(err, &filterErr):
 		response.ErrorWithStatus(w, http.StatusBadRequest, err.Error(), "INVALID_FILTER")

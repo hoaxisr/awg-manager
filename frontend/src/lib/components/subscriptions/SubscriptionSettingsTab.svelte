@@ -1,7 +1,7 @@
 <script lang="ts">
 	import BandwidthTestFields from './BandwidthTestFields.svelte';
 	import { subscriptionName } from '$lib/utils/subscriptionMember';
-	import { m } from '$lib/i18n';
+	import { m, uiText } from '$lib/i18n';
 	import { isAutoSelectMode, subscriptionModeLabel } from '$lib/utils/subscriptionMode';
 	import RichText from '$lib/components/ui/RichText.svelte';
 	import {
@@ -20,7 +20,8 @@
 	import { untrack } from 'svelte';
 	import { showOutboundReferencedError } from '$lib/utils/outboundReferenced';
 	import { softCompileGoRegex } from '$lib/utils/subscriptionGroupPreview';
-	import { BindInterfacePicker } from '$lib/components/singbox';
+	import { EgressFields } from '$lib/components/singbox';
+	import { singboxErrorText } from '$lib/utils/singboxError';
 
 	interface Props {
 		subscription: Subscription;
@@ -50,6 +51,7 @@
 	let filterInclude = $state(untrack(() => subscription.filterInclude ?? ''));
 	let filterExclude = $state(untrack(() => subscription.filterExclude ?? ''));
 	let bindInterface = $state(untrack(() => subscription.bindInterface ?? ''));
+	let detour = $state(untrack(() => subscription.detour ?? ''));
 	let realityMlkemOff = $state(untrack(() => subscription.realityMlkemOff ?? false));
 	let saving = $state(false);
 	let togglingEnabled = $state(false);
@@ -74,6 +76,7 @@
 		filterInclude = subscription.filterInclude ?? '';
 		filterExclude = subscription.filterExclude ?? '';
 		bindInterface = subscription.bindInterface ?? '';
+		detour = subscription.detour ?? '';
 		realityMlkemOff = subscription.realityMlkemOff ?? false;
 	});
 
@@ -136,6 +139,7 @@
 				filterInclude: filterInclude.trim(),
 				filterExclude: filterExclude.trim(),
 				bindInterface: bindInterface.trim(),
+				detour,
 				realityMlkemOff,
 			};
 			if (!subscription.isInline && !subscription.isFile) {
@@ -148,7 +152,7 @@
 		} catch (e) {
 			// Сервер отвечает 400 на невалидный regex-фильтр (RE2) —
 			// показываем текст ошибки, настройки не сохранены.
-			notifications.error(e instanceof Error ? e.message : m.subscriptions_settings_save_failed());
+			notifications.error(uiText(singboxErrorText(e)));
 		} finally {
 			saving = false;
 		}
@@ -303,10 +307,14 @@
 
 		<div class="bind-section">
 			<h3 class="col-title">{m.subscriptions_settings_bind_title()}</h3>
-			<BindInterfacePicker
-				label=""
-				bind:value={bindInterface}
-				hint={m.subscriptions_settings_bind_hint()}
+			<EgressFields
+				{bindInterface}
+				{detour}
+				bindHint={m.subscriptions_settings_bind_hint()}
+				onchange={(bind, via) => {
+					bindInterface = bind;
+					detour = via;
+				}}
 			/>
 		</div>
 

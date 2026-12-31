@@ -81,6 +81,7 @@ type SubscriptionHandler struct {
 	leftoverRefs    func(tags []string) []string
 	deviceProxyRefs tunnelservice.DeviceProxyRefChecker
 	routerRefs      tunnelservice.RouterRefChecker
+	cascadeRefs     tunnelservice.CascadeRefChecker
 	// settings reads the global "create NDMS Proxy for sing-box" flag.
 	// When false, response DTOs surface proxyIndex=-1 so subscription
 	// cards hide t2sN/ProxyN labels and disable speedtest — the NDMS
@@ -125,15 +126,16 @@ func (h *SubscriptionHandler) SetLeftoverRefs(fn func(tags []string) []string) {
 
 // SetOutboundRefCheckers wires device-proxy and router reference guards for
 // subscription deletion (refuse when selector/members are still referenced).
-func (h *SubscriptionHandler) SetOutboundRefCheckers(dp tunnelservice.DeviceProxyRefChecker, r tunnelservice.RouterRefChecker) {
+func (h *SubscriptionHandler) SetOutboundRefCheckers(dp tunnelservice.DeviceProxyRefChecker, r tunnelservice.RouterRefChecker, c tunnelservice.CascadeRefChecker) {
 	h.deviceProxyRefs = dp
 	h.routerRefs = r
+	h.cascadeRefs = c
 }
 
 // OutboundRefCheckers returns the guards SetOutboundRefCheckers wired, for
 // MCP to refuse the same deletions.
-func (h *SubscriptionHandler) OutboundRefCheckers() (tunnelservice.DeviceProxyRefChecker, tunnelservice.RouterRefChecker) {
-	return h.deviceProxyRefs, h.routerRefs
+func (h *SubscriptionHandler) OutboundRefCheckers() (tunnelservice.DeviceProxyRefChecker, tunnelservice.RouterRefChecker, tunnelservice.CascadeRefChecker) {
+	return h.deviceProxyRefs, h.routerRefs, h.cascadeRefs
 }
 
 // ndmsProxyEnabled reads the toggler; defaults to true when the toggler
@@ -162,12 +164,18 @@ func (h *SubscriptionHandler) respondServiceError(w http.ResponseWriter, action 
 		return
 	}
 	h.log.Debug(action, "", err.Error())
+	if refusedByMissingDetour(w, err) {
+		return
+	}
 	response.ErrorWithStatus(w, status, err.Error(), code)
 }
 
 // subscriptionErrorStatus — HTTP-статус и код ответа на ошибку службы
 // подписок; 500 без кода — внутренний сбой.
 func subscriptionErrorStatus(err error) (int, string) {
+	if code := detourErrorCode(err); code != "" {
+		return http.StatusBadRequest, code
+	}
 	var filterErr *subscription.FilterError
 	switch {
 	case errors.As(err, &filterErr):
@@ -270,6 +278,7 @@ func (h *SubscriptionHandler) Create(w http.ResponseWriter, r *http.Request) {
 		FilterInclude: req.FilterInclude,
 		FilterExclude: req.FilterExclude,
 		BindInterface: req.BindInterface,
+		Detour:        req.Detour,
 		MLKEMOff:      req.MLKEMOff,
 	}
 	sub, err := h.svc.Create(r.Context(), in)
@@ -352,6 +361,7 @@ func (h *SubscriptionHandler) Update(w http.ResponseWriter, r *http.Request) {
 		FilterInclude: req.FilterInclude,
 		FilterExclude: req.FilterExclude,
 		BindInterface: req.BindInterface,
+		Detour:        req.Detour,
 		MLKEMOff:      req.MLKEMOff,
 	}
 	if req.Headers != nil {
@@ -438,13 +448,11 @@ func (h *SubscriptionHandler) Delete(w http.ResponseWriter, r *http.Request) {
 // (OwnedOutboundTags), а не только группа и члены: сироты и исключённые
 // остаются там именно из-за ссылок (F761).
 func (h *SubscriptionHandler) refusedReferenced(w http.ResponseWriter, op, id string, tags []string) bool {
-	err := tunnelservice.CheckOutboundTagsReferenced(id, tags, h.deviceProxyRefs, h.routerRefs)
-	var refErr tunnelservice.ErrTunnelReferenced
-	if !errors.As(err, &refErr) {
+	err := tunnelservice.CheckOutboundTagsReferenced(id, tags, h.deviceProxyRefs, h.routerRefs, h.cascadeRefs)
+	if !refusedByReferences(w, err) {
 		return false
 	}
-	h.log.Info(op, id, "Refused: "+refErr.Error())
-	WriteTunnelReferenced(w, refErr)
+	h.log.Info(op, id, "Refused: "+err.Error())
 	return true
 }
 

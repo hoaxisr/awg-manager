@@ -44,6 +44,7 @@
 	import { singboxTunnels } from '$lib/stores/singbox';
 	import { subscriptionGroupsStore, subscriptionsStore } from '$lib/stores/subscriptions';
 	import { notifications } from '$lib/stores/notifications';
+	import { showOutboundReferencedError } from '$lib/utils/outboundReferenced';
 	import { api } from '$lib/api/client';
 	import { ConfirmModal } from '$lib/components/ui';
 	import { Plus } from 'lucide-svelte';
@@ -113,16 +114,21 @@
 
 	async function confirmDelete(): Promise<void> {
 		if (!pendingDelete) return;
+		const { tag } = pendingDelete;
 		deleteBusy = true;
 		try {
-			await api.singboxFakeIPDeleteOutbound(pendingDelete.tag);
+			await api.singboxFakeIPDeleteOutbound(tag);
 			await fakeipConfig.loadAll();
 			notifications.success(m.sb_router_expert_outbound_deleted());
 			pendingDelete = null;
 		} catch (e) {
-			notifications.error(
-				m.sb_router_common_error({ message: e instanceof Error ? e.message : String(e) }),
-			);
+			if (showOutboundReferencedError(e, tag, m.tunnels_entity_outbound())) {
+				pendingDelete = null;
+			} else {
+				notifications.error(
+					m.sb_router_common_error({ message: e instanceof Error ? e.message : String(e) }),
+				);
+			}
 		} finally {
 			deleteBusy = false;
 		}

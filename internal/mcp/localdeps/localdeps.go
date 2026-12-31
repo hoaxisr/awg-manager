@@ -297,11 +297,12 @@ type Config struct {
 	// Subscriptions serves the subscription tools. nil makes them report
 	// that sing-box subscriptions are unavailable on this router.
 	Subscriptions SubscriptionService
-	// DeviceProxyRefs and RouterRefs are the REST handlers' guards against
+	// DeviceProxyRefs, RouterRefs and CascadeRefs are the REST handlers' guards against
 	// deleting a proxy or a subscription something still routes through.
 	// nil checks nothing, as in the handlers.
 	DeviceProxyRefs service.DeviceProxyRefChecker
 	RouterRefs      service.RouterRefChecker
+	CascadeRefs     service.CascadeRefChecker
 	// Clash reads the engine's runtime state. nil, or an engine that does
 	// not answer, makes every RuntimeKnown false.
 	Clash      ClashState

@@ -231,6 +231,7 @@ func (c *Config) Tunnels() []TunnelInfo {
 			SNI:             detectSNI(ob),
 			Fingerprint:     detectFingerprint(ob),
 			Username:        strOr(ob["username"], ""),
+			Detour:          strOr(ob["detour"], ""),
 		}
 		out = append(out, info)
 	}

@@ -517,6 +517,8 @@ func (o *Operator) RemoveTunnel(ctx context.Context, tag string) error {
 
 // UpdateTunnel replaces outbound JSON, reloads.
 func (o *Operator) UpdateTunnel(ctx context.Context, tag string, outbound json.RawMessage) error {
+	o.migrationMu.Lock()
+	defer o.migrationMu.Unlock()
 	if o.runtimeLogger != nil {
 		o.runtimeLogger.Info("single-update", tag, "start")
 	}
@@ -525,6 +527,9 @@ func (o *Operator) UpdateTunnel(ctx context.Context, tag string, outbound json.R
 		if o.runtimeLogger != nil {
 			o.runtimeLogger.Error("single-update", tag, "load config failed: "+err.Error())
 		}
+		return err
+	}
+	if outbound, err = o.withTunnelDetour(cfg, tag, outbound); err != nil {
 		return err
 	}
 	if err := cfg.UpdateTunnel(tag, outbound); err != nil {

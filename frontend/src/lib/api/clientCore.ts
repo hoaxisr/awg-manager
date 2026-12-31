@@ -3,7 +3,7 @@
 import { m } from '$lib/i18n';
 import { validateApiResponse } from './validate';
 import { isMockDevMode as envIsMockDevMode } from '$lib/env';
-import type { Subscription, SingboxTunnel } from '$lib/types';
+import type { Subscription, SingboxTunnel, TunnelReferencedError } from '$lib/types';
 
 
 export type TrafficPeriod = '5m' | '10m' | '30m' | '1h' | '3h' | '6h' | '12h' | '24h';
@@ -246,6 +246,10 @@ export class CoreClient {
 				throw new Error(m.api_bad_response({ status: response.status }));
 			}
 
+			if (response.status === 409 && (data.error as unknown) === 'tunnel_referenced') {
+				this.throwTunnelReferencedFrom409(data, '');
+			}
+
 			if (!response.ok || data.error) {
 				const rawError = typeof data.error === 'string' ? data.error : '';
 				const err: Error & { status?: number; body?: unknown } = new Error(
@@ -264,6 +268,25 @@ export class CoreClient {
 		} finally {
 			cleanup();
 		}
+	}
+
+	/**
+	 * 409 «на это ещё ссылаются» — в вид, который понимает общее окно ссылок.
+	 * Общий для request() и fetchDelete().
+	 */
+	protected throwTunnelReferencedFrom409(body: unknown, fallbackId: string): never {
+		const details: TunnelReferencedError =
+			(body as { details?: TunnelReferencedError })?.details ?? {
+				tunnelId: fallbackId,
+				deviceProxy: false,
+				routerRules: [],
+				routerOther: [],
+			};
+		const err = new Error('tunnel_referenced') as Error & {
+			details: TunnelReferencedError;
+		};
+		err.details = details;
+		throw err;
 	}
 
 	protected isMockDevMode(): boolean {

@@ -38,7 +38,6 @@ func TestStripLegacyWANDialFields(t *testing.T) {
 
 // Снятие механики Multi-WAN не меняет выход подписки (via).
 func TestService_ReleaseLegacyWAN_KeepsBindInterface(t *testing.T) {
-	withFakeIface(t, "eth3")
 	svc, _ := newTestService(t)
 	ctx := context.Background()
 	sub, err := svc.Create(ctx, CreateInput{Label: "i", Inline: inlineSeedURL, Enabled: true})

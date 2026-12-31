@@ -80,7 +80,7 @@ func (l *Local) CreateSingboxSubscription(ctx context.Context, in mcpsrv.Singbox
 // or the device proxy names would leave sing-box a configuration it
 // refuses to start with.
 func (l *Local) refusedForReferences(displayID string, tags []string) error {
-	err := service.CheckOutboundTagsReferenced(displayID, tags, l.c.DeviceProxyRefs, l.c.RouterRefs)
+	err := service.CheckOutboundTagsReferenced(displayID, tags, l.c.DeviceProxyRefs, l.c.RouterRefs, l.c.CascadeRefs)
 	var refErr service.ErrTunnelReferenced
 	if errors.As(err, &refErr) {
 		return fmt.Errorf("%s — retarget those rules and groups first (list_singbox_rules, list_singbox_outbounds)", refErr.Error())

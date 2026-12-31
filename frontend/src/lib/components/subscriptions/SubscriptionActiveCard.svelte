@@ -3,6 +3,7 @@
 	import { bandwidthSupported } from '$lib/stores/memberBandwidth.svelte';
     import { subscriptionName } from '$lib/utils/subscriptionMember';
     import { m } from '$lib/i18n';
+    import CascadeBadge from '$lib/components/singbox/CascadeBadge.svelte';
     import { isAutoSelectMode, subscriptionModeHint, subscriptionModeLabel } from '$lib/utils/subscriptionMode';
     import RichText from '$lib/components/ui/RichText.svelte';
     import { untrack } from 'svelte';
@@ -28,6 +29,7 @@
     } from '$lib/stores/singbox';
     import { subscriptionsStore } from '$lib/stores/subscriptions';
     import { notifications } from '$lib/stores/notifications';
+    import { singboxErrorMessage } from '$lib/utils/singboxError';
     import type { Subscription, SubscriptionMember } from '$lib/types';
     import { formatBitRate, formatBytes, formatRelativeTime } from '$lib/utils/format';
     import { isCardNestedInteraction } from '$lib/utils/cardClick';
@@ -211,7 +213,7 @@
             if (showOutboundReferencedError(e, name, m.tunnels_entity_subscription())) {
                 confirmDeleteOpen = false;
             } else {
-                notifications.error(e instanceof Error ? e.message : m.tunnels_subscription_delete_failed());
+                notifications.error(singboxErrorMessage(e, m.tunnels_subscription_delete_failed));
             }
         } finally {
             deleting = false;
@@ -283,6 +285,7 @@
                         {/if}
                         <span>{modeLabel}</span>
                     </TunnelMetaText>
+                    {#if subscription.detour}<CascadeBadge detour={subscription.detour} />{/if}
                 </div>
             </td>
             <td class="tunnel-list-cell tunnel-list-cell--endpoint lc lc-endpoint" title={activeEndpointTitle}>
@@ -400,6 +403,7 @@
                     <span class="badge tls">TLS</span>
                 {/if}
                 <span class="badge mode">{modeLabel}</span>
+                {#if subscription.detour}<CascadeBadge detour={subscription.detour} />{/if}
             </div>
         </div>
         <div class="dense-toolbar">
@@ -589,6 +593,7 @@
         {:else if activeMember.security === 'tls'}
             <span class="badge tls">TLS</span>
         {/if}
+        {#if subscription.detour}<CascadeBadge detour={subscription.detour} />{/if}
     </div>
     </div>
 

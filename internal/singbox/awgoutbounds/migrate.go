@@ -52,7 +52,7 @@ func MigrateUnreferenced(configDir, marker string, referenced func(tags []string
 	var awgTags, tags []string
 	for _, o := range f.Outbounds {
 		awgTags = append(awgTags, o.Tag)
-		tags = append(tags, o.Tag, dnsTag(o.Tag))
+		tags = append(tags, o.Tag, DNSTag(o.Tag))
 	}
 	if err := runLegacy(legacy, awgTags); err != nil {
 		return false, err
@@ -63,7 +63,7 @@ func MigrateUnreferenced(configDir, marker string, referenced func(tags []string
 	}
 	var removed []string
 	for _, o := range slices.Clone(f.Outbounds) {
-		if refs[o.Tag] || (f.ownServerIndex(o.Tag) >= 0 && refs[dnsTag(o.Tag)]) {
+		if refs[o.Tag] || (f.ownServerIndex(o.Tag) >= 0 && refs[DNSTag(o.Tag)]) {
 			continue
 		}
 		_ = f.remove(o.Tag)

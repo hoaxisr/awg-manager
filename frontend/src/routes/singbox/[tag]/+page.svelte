@@ -21,7 +21,10 @@
 		Zap
 	} from 'lucide-svelte';
 	import { Button, Dropdown } from '$lib/components/ui';
-	import { BindInterfacePicker, OutboundJsonEditor } from '$lib/components/singbox';
+	import { EgressFields, OutboundJsonEditor } from '$lib/components/singbox';
+	import { withEgress } from '$lib/utils/cascade';
+	import { singboxErrorText } from '$lib/utils/singboxError';
+	import { showOutboundReferencedError } from '$lib/utils/outboundReferenced';
 	import { copyToClipboard } from '$lib/utils/clipboard';
 	import { notifications } from '$lib/stores/notifications';
 
@@ -111,7 +114,9 @@
 			}
 			goto('/?tab=singbox');
 		} catch (e) {
-			error = e instanceof Error ? e.message : String(e);
+			if (!showOutboundReferencedError(e, tag, m.tunnels_referenced_entity_default())) {
+				error = singboxErrorText(e);
+			}
 		} finally {
 			saving = false;
 		}
@@ -167,14 +172,8 @@
 		return parts.length > 0 ? parts : undefined;
 	}
 
-	function setBindInterface(value: string): void {
-		if (!outbound) return;
-		if (!value.trim()) {
-			const { bind_interface: _removed, ...rest } = outbound;
-			outbound = rest;
-			return;
-		}
-		setField(['bind_interface'], value.trim());
+	function setEgress(bindInterface: string, detour: string): void {
+		if (outbound) outbound = withEgress(outbound, bindInterface.trim(), detour);
 	}
 
 	function applyRawOutbound(next: JsonRecord): void {
@@ -777,11 +776,12 @@
 
 			<section class="card tunnel-section egress-section">
 				<SettingsSectionLabel label={m.singbox_bind_label()} icon={Waypoints} tone="slate" header />
-				<BindInterfacePicker
-					label=""
-					value={getFieldString(['bind_interface'])}
-					onchange={setBindInterface}
-					hint={m.singbox_edit_egress_hint()}
+				<EgressFields
+					bindInterface={getFieldString(['bind_interface'])}
+					detour={getFieldString(['detour'])}
+					selfTag={tag}
+					bindHint={m.singbox_edit_egress_hint()}
+					onchange={setEgress}
 				/>
 			</section>
 

@@ -274,6 +274,22 @@ func TestMcpEndpoint_LazyServerAnswersToolsList(t *testing.T) {
 	}
 }
 
+// mcpCall вызывает инструмент tool ключом key и возвращает тело ответа.
+func mcpCall(t *testing.T, mux *http.ServeMux, key, tool, arguments string) string {
+	t.Helper()
+	req := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(
+		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"`+tool+`","arguments":`+arguments+`}}`))
+	req.Header.Set("Authorization", "Bearer "+key)
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json, text/event-stream")
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("%s(%s): code = %d; body: %s", tool, arguments, rec.Code, rec.Body.String())
+	}
+	return rec.Body.String()
+}
+
 // Порядок middleware в registerMcpRoutes — свойство безопасности: проверка
 // области ключа должна видеть имя настоящего инструмента, а не call_*.
 // Ключ только для чтения читает через call_read_tool и упирается в запись
@@ -288,17 +304,7 @@ func TestMcpEndpoint_ReadOnlyKeyThroughCompactProxies(t *testing.T) {
 	}
 	call := func(tool, inner string) string {
 		t.Helper()
-		req := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(
-			`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"`+tool+`","arguments":{"name":"`+inner+`","arguments":{"action":"stop"}}}}`))
-		req.Header.Set("Authorization", "Bearer "+plaintext)
-		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("Accept", "application/json, text/event-stream")
-		rec := httptest.NewRecorder()
-		mux.ServeHTTP(rec, req)
-		if rec.Code != http.StatusOK {
-			t.Fatalf("%s(%s): code = %d; body: %s", tool, inner, rec.Code, rec.Body.String())
-		}
-		return rec.Body.String()
+		return mcpCall(t, mux, plaintext, tool, `{"name":"`+inner+`","arguments":{"action":"stop"}}`)
 	}
 	if body := call("call_change_tool", "control_singbox"); !strings.Contains(body, "read-only") {
 		t.Fatalf("запись через call_change_tool не отклонена ключом только для чтения: %s", body)

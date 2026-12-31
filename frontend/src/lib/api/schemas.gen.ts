@@ -2013,6 +2013,7 @@ const api_SingboxTunnelConnectivity: v.GenericSchema = v.looseObject({
 
 const api_SingboxTunnelDTO: v.GenericSchema = v.looseObject({
 	connectivity: v.optional(v.nullable(v.lazy(() => api_SingboxTunnelConnectivity))),
+	detour: v.optional(v.nullable(v.string())),
 	fingerprint: v.optional(v.nullable(v.string())),
 	kernelInterface: v.optional(v.nullable(v.string())),
 	listenPort: v.optional(v.nullable(v.number())),
@@ -2112,6 +2113,7 @@ const api_SubscriptionBandwidthTestDTO: v.GenericSchema = v.looseObject({
 const api_SubscriptionDTO: v.GenericSchema = v.looseObject({
 	activeMember: v.optional(v.nullable(v.string())),
 	bindInterface: v.optional(v.nullable(v.string())),
+	detour: v.optional(v.nullable(v.string())),
 	enabled: v.optional(v.nullable(v.boolean())),
 	excludedMembers: v.optional(v.nullable(v.array(v.lazy(() => api_SubscriptionMemberDTO)))),
 	excludedTags: v.optional(v.nullable(v.array(v.string()))),

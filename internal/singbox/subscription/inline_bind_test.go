@@ -3,8 +3,6 @@ package subscription
 import (
 	"context"
 	"errors"
-	"os"
-	"path/filepath"
 	"slices"
 	"testing"
 )
@@ -13,17 +11,6 @@ const (
 	inlineSeedURL   = "vless://3a3b1c2e-9999-4321-aaaa-1234567890ab@h.example:443?security=tls&sni=a#A\n"
 	inlineManualURL = "vless://3a3b1c2e-9999-4321-aaaa-1234567890ac@m.example:443?security=tls&sni=b#M"
 )
-
-func withFakeIface(t *testing.T, names ...string) {
-	t.Helper()
-	tempNet := t.TempDir()
-	for _, n := range names {
-		_ = os.MkdirAll(filepath.Join(tempNet, n), 0755)
-	}
-	oldRoot := sysClassNet
-	sysClassNet = tempNet
-	t.Cleanup(func() { sysClassNet = oldRoot })
-}
 
 // memberBinds — bind_interface по тегам состава подписки.
 func memberBinds(mut *fakeMutator, sub *Subscription) map[string]any {
@@ -40,7 +27,6 @@ func memberBinds(mut *fakeMutator, sub *Subscription) map[string]any {
 // Смена интерфейса не должна разбирать inline заново: добавленный вручную
 // сервер живёт только в Members, из исходного текста он не восстановится (F769).
 func TestService_InlineBindChange_KeepsManualMember(t *testing.T) {
-	withFakeIface(t, "eth3")
 	svc, mut := newTestService(t)
 	ctx := context.Background()
 	sub, err := svc.Create(ctx, CreateInput{Label: "i", Inline: inlineSeedURL, Enabled: true})
@@ -96,7 +82,6 @@ func TestService_InlineBindChange_KeepsManualMember(t *testing.T) {
 
 // Сервер, снятый вручную, не возвращается из исходного текста.
 func TestService_InlineBindChange_KeepsRemovedMemberRemoved(t *testing.T) {
-	withFakeIface(t, "eth3")
 	svc, _ := newTestService(t)
 	ctx := context.Background()
 	sub, err := svc.Create(ctx, CreateInput{Label: "i", Inline: inlineSeedURL, Enabled: true})
@@ -121,7 +106,6 @@ func TestService_InlineBindChange_KeepsRemovedMemberRemoved(t *testing.T) {
 
 // Снятие запрета MLKEM вместе со сменой интерфейса идёт тем же путём и снимает флаг.
 func TestService_InlineBindChange_WithMLKEMOff(t *testing.T) {
-	withFakeIface(t, "eth3")
 	svc, mut := newTestService(t)
 	ctx := context.Background()
 	sub, err := svc.Create(ctx, CreateInput{Label: "i", Inline: mlkemRealityURL + "#A\n", Enabled: true, MLKEMOff: true})
@@ -145,7 +129,6 @@ func TestService_InlineBindChange_WithMLKEMOff(t *testing.T) {
 
 // Сирота, оставленный в слоте ссылкой другого слота (F761), получает новый bind.
 func TestService_InlineBindChange_UpdatesSlotOrphan(t *testing.T) {
-	withFakeIface(t, "eth3")
 	svc, mut := newTestService(t)
 	mut.slot = map[string]bool{}
 	ctx := context.Background()
@@ -182,7 +165,6 @@ func TestService_InlineBindChange_UpdatesSlotOrphan(t *testing.T) {
 // Сбой staging откатывает и батч, и настройки: иначе полупереписанные тела
 // закоммитил бы следующий Reload.
 func TestService_InlineBindChange_RollsBackBatchOnStageFailure(t *testing.T) {
-	withFakeIface(t, "eth3")
 	svc, mut := newTestService(t)
 	sub, err := svc.Create(context.Background(), CreateInput{Label: "i", Inline: inlineSeedURL, Enabled: true})
 	if err != nil {

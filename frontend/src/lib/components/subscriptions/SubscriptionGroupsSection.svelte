@@ -6,6 +6,7 @@
 	import type { Subscription, SubscriptionGroup } from '$lib/types';
 	import { api } from '$lib/api/client';
 	import { notifications } from '$lib/stores/notifications';
+	import { singboxErrorMessage } from '$lib/utils/singboxError';
 	import { showOutboundReferencedError } from '$lib/utils/outboundReferenced';
 	import { Button, Modal } from '$lib/components/ui';
 	import { Pencil, Trash2 } from 'lucide-svelte';
@@ -78,7 +79,7 @@
 				pendingDelete = null;
 				return;
 			}
-			notifications.error(e instanceof Error ? e.message : m.subscriptions_groups_delete_failed());
+			notifications.error(singboxErrorMessage(e, m.subscriptions_groups_delete_failed));
 		} finally {
 			deleting = false;
 		}

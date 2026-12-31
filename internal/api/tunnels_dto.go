@@ -224,6 +224,9 @@ type TunnelReferencedDetails struct {
 	DeviceProxy bool     `json:"deviceProxy" example:"false"`
 	RouterRules []int    `json:"routerRules"`
 	RouterOther []string `json:"routerOther"`
+	// Каскад: кто ходит до своих серверов через этот тег.
+	Subscriptions  []string `json:"subscriptions,omitempty"`  // имена подписок
+	SingboxTunnels []string `json:"singboxTunnels,omitempty"` // теги туннелей sing-box
 }
 
 // TunnelReferencedResponse is the HTTP 409 body for POST /tunnels/delete

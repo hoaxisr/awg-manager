@@ -85,6 +85,12 @@
 					</li>
 				{/each}
 			{/if}
+			{#if details.subscriptions?.length}
+				<li>{m.tunnels_referenced_subscriptions({ names: details.subscriptions.join(', ') })}</li>
+			{/if}
+			{#if details.singboxTunnels?.length}
+				<li>{m.tunnels_referenced_singbox_tunnels({ names: details.singboxTunnels.join(', ') })}</li>
+			{/if}
 		</ul>
 		<p class="hint">{m.tunnels_referenced_hint()}</p>
 	{/if}
