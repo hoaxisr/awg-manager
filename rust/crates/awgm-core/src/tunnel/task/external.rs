@@ -111,16 +111,8 @@ impl Task {
     /// над `tun` (после нашего «Стоп») приёма нет: устройство amneziawg ставится холодным
     /// стартом, а он по B9 гасит и поднимает запись.
     async fn external_enable(&mut self, ndms: &str) {
-        let (id, rev) = (self.id.clone(), self.rev);
-        match self.w.store.update(move |d| record::enable_external(d, &id, rev)).await {
-            // Намерение сменили после факта (или уже включено) — их решение сильнее (I3).
-            Ok(Changed::Unchanged) => return,
-            Ok(Changed::Written) => {
-                crate::log::info(format_args!("туннель {}: интерфейс {ndms} включён не нами — намерение «включён»", self.id));
-            }
-            Err(e) => {
-                return crate::log::warn(format_args!("туннель {}: намерение «включён» не записано: {e}", self.id));
-            }
+        if !self.enabled_outside(ndms).await {
+            return;
         }
         let Some(t) = self.w.store.get().tunnels.get(&self.id).cloned() else { return };
         let map = match self.w.ndms.ifaces().snapshot(Duration::MAX).await {
@@ -133,6 +125,23 @@ impl Task {
             return;
         }
         self.adopt_external(t, &map).await;
+    }
+
+    /// Включение не нами — в намерение; записано ли.
+    pub(super) async fn enabled_outside(&self, ndms: &str) -> bool {
+        let (id, rev) = (self.id.clone(), self.rev);
+        match self.w.store.update(move |d| record::enable_external(d, &id, rev)).await {
+            // Намерение сменили после факта (или уже включено) — их решение сильнее (I3).
+            Ok(Changed::Unchanged) => false,
+            Ok(Changed::Written) => {
+                crate::log::info(format_args!("туннель {}: интерфейс {ndms} включён не нами — намерение «включён»", self.id));
+                true
+            }
+            Err(e) => {
+                crate::log::warn(format_args!("туннель {}: намерение «включён» не записано: {e}", self.id));
+                false
+            }
+        }
     }
 
     /// Р25: выключен не нами — намерение «выключен», команд нет (у kernel устройство,
