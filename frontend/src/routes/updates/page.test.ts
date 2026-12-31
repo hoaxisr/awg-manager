@@ -4,6 +4,8 @@ import { both, catalog, entry, row } from '$lib/components/updates/fixtures.test
 
 const api = vi.hoisted(() => ({ listModules: vi.fn(), getCatalog: vi.fn() }));
 vi.mock('$lib/api/coreModules', async (real) => ({ ...(await real()), ...api }));
+// Раздел «AWG Manager» свой и от каталога не зависит.
+vi.mock('$lib/api/coreUpdate', () => ({ getUpdate: async () => ({ current: '3.0.0', channel: 'stable', checking: false }) }));
 vi.mock('$app/stores', async () => {
 	const { readable } = await import('svelte/store');
 	return { page: readable({ url: new URL('http://router:2222/updates') }) };
@@ -37,6 +39,13 @@ describe('страница «Обновления и компоненты»', ()
 		render(Page);
 		expect(screen.queryByRole('table')).toBeNull();
 		expect((await screen.findByRole('table')).textContent).toContain('Терминал');
+	});
+
+	it('раздел «AWG Manager» виден, когда каталог не загрузился', async () => {
+		api.getCatalog.mockRejectedValue(new Error('ядро не отвечает'));
+		render(Page);
+		expect(await screen.findByRole('heading', { name: 'AWG Manager' })).toBeTruthy();
+		expect(await screen.findByText('3.0.0')).toBeTruthy();
 	});
 
 	it('opens and closes the set window', async () => {

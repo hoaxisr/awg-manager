@@ -3976,5 +3976,25 @@
 				"countPlural=other": "Будут удалены {count} туннеля, которых нет в копии:"
 			}
 		}
-	]
+	],
+	"update_desc": "Туннели во время обновления работают. Маршрутизация и другие компоненты остановятся примерно на минуту.",
+	"update_installed": "Установлена",
+	"update_row": "Обновление",
+	"update_available": "Есть обновление",
+	"update_none": "Обновлений нет",
+	"update_checked": "проверено {ago}",
+	"update_checking": "Проверяется…",
+	"update_failed": "Не проверено",
+	"update_absent": "В этом канале версия 3 ещё не выпущена",
+	"update_whats_new": "Что нового",
+	"update_check": "Проверить ещё раз",
+	"update_load_failed": "Сведения об обновлении не загрузились",
+	"update_channel": "Канал обновлений",
+	"update_channel_stable": "Стабильный",
+	"update_channel_beta": "Пробный",
+	"update_channel_hint": "В пробном новое появляется раньше, но может работать с ошибками",
+	"update_channel_custom": "Свой адрес репозитория",
+	"update_channel_custom_hint": "Выбор канала заменит адрес в /opt/etc/opkg/awgm.conf",
+	"update_note_available": "Есть обновление",
+	"update_indicator": "Вышло обновление {version}"
 }

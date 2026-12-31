@@ -3886,5 +3886,25 @@
 				"countPlural=other": "{count} tunnels that are not in the backup will be deleted:"
 			}
 		}
-	]
+	],
+	"update_desc": "Tunnels keep working during an update. Routing and other components stop for about a minute.",
+	"update_installed": "Installed",
+	"update_row": "Update",
+	"update_available": "Update available",
+	"update_none": "Up to date",
+	"update_checked": "checked {ago}",
+	"update_checking": "Checking…",
+	"update_failed": "Check failed",
+	"update_absent": "Version 3 is not released in this channel yet",
+	"update_whats_new": "What's new",
+	"update_check": "Check again",
+	"update_load_failed": "Could not load update information",
+	"update_channel": "Update channel",
+	"update_channel_stable": "Stable",
+	"update_channel_beta": "Beta",
+	"update_channel_hint": "Beta gets new things sooner, but they may have bugs",
+	"update_channel_custom": "Custom repository address",
+	"update_channel_custom_hint": "Choosing a channel replaces the address in /opt/etc/opkg/awgm.conf",
+	"update_note_available": "Update available",
+	"update_indicator": "Update {version} is available"
 }

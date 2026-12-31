@@ -12,6 +12,7 @@
 	import { Loaded } from '$lib/utils/loaded.svelte';
 	import { UPDATES_HREF } from '$lib/utils/settingsLink';
 	import { m, locale } from '$lib/i18n';
+	import UpdateNote from './UpdateNote.svelte';
 
 	const info = new Loaded(system);
 
@@ -83,6 +84,7 @@
 	<h3>{m.overview_system_section_mgr()}</h3>
 	<KvRow label={m.overview_system_version()}>
 		{#if info.data}<a href={UPDATES_HREF}>{info.data.version}</a>{:else}—{/if}
+		<UpdateNote />
 	</KvRow>
 	<KvRow label={m.overview_system_core_uptime()} value={uptime(s?.coreUptimeSec)} />
 	{@render spark(
