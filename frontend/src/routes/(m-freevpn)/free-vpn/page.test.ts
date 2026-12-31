@@ -72,9 +72,11 @@ async function fetchMock(url: string, init: RequestInit = {}): Promise<Response>
 		case '/state':
 			return json(server.state);
 		case '/targets':
-			return json({ targets: server.targets, obfuscationSources: server.masking, routes: ROUTES });
+			return json({ targets: server.targets, obfuscationSources: server.masking, routes: ROUTES, usedIpv4: [], usedIpv4By: [] });
 		case '/api/tunnels':
 			return json(server.targets.map((t) => ({ id: t.id, enabled: true, state: 'running', rx: 0, tx: 0, stale: false, check: server.check })));
+		case '/api/wan':
+			return json([]);
 		case '/api/kmod':
 			return json({ loaded: false, available: server.kmod });
 		case '/get-warp/start': {
@@ -588,7 +590,7 @@ describe('/free-vpn', () => {
 		server.targets = [warp];
 		await open();
 		vi.mocked(fetch).mockClear();
-		screen.getByRole<HTMLInputElement>('checkbox').click();
+		screen.getByRole<HTMLInputElement>('checkbox', { name: 'Включить «WARP HEL»' }).click();
 		await settle();
 		expect(sent).toEqual([['/api/tunnels/t-plcaaa/stop', undefined]]);
 		expect(vi.mocked(fetch).mock.calls.map(([url]) => url)).toContain('/api/m/freevpn/targets');
@@ -613,11 +615,21 @@ describe('/free-vpn', () => {
 		expect(button(GET)).not.toBeNull();
 	});
 
-	it('has no ProtonVPN section', async () => {
+	it('ProtonVPN is below WARP and not on the page of one WARP out of several', async () => {
+		const sections = () => screen.getAllByRole('heading', { level: 2 }).map((h) => h.textContent);
+		server.targets = [warp, second];
+		await open();
+		expect(sections()).toEqual(['Cloudflare WARP', 'ProtonVPN']);
+		await press('WARP 2');
+		expect(sections()).toEqual(['Cloudflare WARP']);
+	});
+
+	it('does not offer to sign in to ProtonVPN when the state is out of date', async () => {
 		server.targets = [warp];
 		await open();
-		expect(text()).not.toMatch(/Proton|скоро/i);
-		expect(screen.getAllByRole('heading', { level: 2 }).map((h) => h.textContent)).toEqual(['Cloudflare WARP']);
+		answers.set('/state', () => json({ code: 'unavailable', message: 'x' }, 503));
+		await event('freevpn.state');
+		expect(screen.queryByRole('heading', { name: 'ProtonVPN' })).toBeNull();
 	});
 
 	it('auto run shows progress, not a failure block', async () => {

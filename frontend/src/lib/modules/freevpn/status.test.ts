@@ -4,7 +4,7 @@ import { createRawSnippet } from 'svelte';
 import { locale } from '$lib/i18n';
 import { rustSource } from '$lib/test-utils/rustSource';
 import { STATUSES, row } from './rows.test-helper';
-import WarpDetail from './WarpDetail.svelte';
+import VpnDetail from './VpnDetail.svelte';
 import WarpTable from './WarpTable.svelte';
 
 afterEach(() => {
@@ -27,7 +27,7 @@ it.each(STATUSES)('$code is told in the words and the colour of the module', ({ 
 		locale.set(lang);
 		const r = row({ status: { code, tone, text }, check: null });
 		const props = { row: r, checks: [], switching: false, stopping: false, locale: lang, toggling: false, busy: false, children };
-		render(WarpDetail, { props: { ...props, ontoggle: nop, onswitch: nop, onautooff: nop, ontune: nop, onhistory: nop } });
+		render(VpnDetail, { props: { ...props, ontoggle: nop, onswitch: nop, onautooff: nop, ontune: nop, onhistory: nop } });
 		const badge = screen.getByRole('status');
 		expect(badge.textContent!.trim()).toBe(text[lang]);
 		expect(badge.querySelector(`.state-${tone}`)).not.toBeNull();

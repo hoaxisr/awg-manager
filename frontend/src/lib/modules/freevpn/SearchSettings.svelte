@@ -1,5 +1,6 @@
 <!-- Окна настроек поиска: «Пропускать серверы» и «Искать сервер через». -->
 <script lang="ts">
+	import { m } from '$lib/i18n';
 	import { saveConfig, type FreeVpnConfig, type ScanRoute } from './api';
 	import ScanViaEditor from './ScanViaEditor.svelte';
 	import SkipServersEditor from './SkipServersEditor.svelte';
@@ -41,6 +42,9 @@
 />
 <ScanViaEditor
 	open={open === 'via'}
+	title={m.m_freevpn_via()}
+	desc={m.m_freevpn_via_desc()}
+	warpNote={m.m_freevpn_via_warp()}
 	value={config.scanInterface ?? ''}
 	{routes}
 	{saving}

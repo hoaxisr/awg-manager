@@ -1,4 +1,4 @@
-<!-- Серая плашка состояния WARP: содержимое по центру. -->
+<!-- Серая плашка состояния: содержимое по центру. -->
 <script lang="ts">
 	import type { Snippet } from 'svelte';
 
@@ -9,10 +9,10 @@
 	let { children }: Props = $props();
 </script>
 
-<div class="kv-plate warp-box">{@render children()}</div>
+<div class="kv-plate state-box">{@render children()}</div>
 
 <style>
-	.warp-box {
+	.state-box {
 		position: relative;
 		align-items: center;
 		gap: 14px;

@@ -5,8 +5,8 @@
 	import { Button, IconButton } from '$lib/components/ui';
 	import { cityName, cityVia } from './places';
 	import type { Failure } from './view';
-	import WarpBox from './WarpBox.svelte';
-	import WarpReason from './WarpReason.svelte';
+	import StateBox from './StateBox.svelte';
+	import Reason from './Reason.svelte';
 
 	interface Props {
 		failure: Failure;
@@ -62,11 +62,11 @@
 	const searching = $derived(failure.stage === 'search' || failure.stage === 'masking');
 </script>
 
-<WarpBox>
+<StateBox>
 	<div class="text" role="alert">
 		<b>{title}</b>
 		{#if details.length > 0 || failure.reason}
-			<div class="why"><WarpReason text={details.join(' ')} reason={failure.reason} /></div>
+			<div class="why"><Reason text={details.join(' ')} reason={failure.reason} /></div>
 		{/if}
 	</div>
 	{#if !unknown}
@@ -82,7 +82,7 @@
 			<IconButton ariaLabel={m.common_close()} onclick={ondismiss}><X size={16} aria-hidden="true" /></IconButton>
 		</span>
 	{/if}
-</WarpBox>
+</StateBox>
 
 <style>
 	.text {

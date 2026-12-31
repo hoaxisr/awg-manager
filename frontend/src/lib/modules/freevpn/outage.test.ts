@@ -27,6 +27,14 @@ describe('outage', () => {
 		expect(noLink(failed('not_warp'))?.title).toBe('Сервер отвечает, но WARP на нём не работает.');
 	});
 
+	it('says that the router has given up and does not promise a search', () => {
+		const lastAttempt = { at: NOW, cause: 'no_link' as const, result: 'failed' as const, errorCode: 'freevpn.not_connected' };
+		const text = noLink(down(), auto({ exhausted: true, lastAttempt }))?.text;
+		expect(text).toContain('Больше он их не меняет: выберите сервер сами.');
+		expect(text).toContain('провайдер сейчас не пропускает WARP');
+		expect(text).not.toContain('Последний поиск не удался');
+	});
+
 	it('counts the time from the first failure to the last check', () => {
 		const after = (sec: number) => noLink(down({ failingSince: NOW - sec }))?.title;
 		expect(after(59)).toBe('Сервер не отвечает меньше минуты.');

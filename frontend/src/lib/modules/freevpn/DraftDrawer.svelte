@@ -10,13 +10,17 @@
 		title: string;
 		/** Есть несохранённое. */
 		dirty: boolean;
+		/** Нет — «Сохранить». */
+		saveLabel?: string;
+		/** Сохранять пока нечего. */
+		saveDisabled?: boolean;
 		saving: boolean;
 		onsave: () => void;
 		onclose: () => void;
 		children: Snippet;
 	}
 
-	let { open, title, dirty, saving, onsave, onclose, children }: Props = $props();
+	let { open, title, dirty, saveLabel, saveDisabled = false, saving, onsave, onclose, children }: Props = $props();
 
 	let asking = $state(false);
 
@@ -39,7 +43,7 @@
 	</div>
 	{#snippet footer()}
 		<div class="kv-actions footer">
-			<Button variant="primary" size="md" loading={saving} onclick={onsave}>{m.common_save()}</Button>
+			<Button variant="primary" size="md" loading={saving} disabled={saveDisabled} onclick={onsave}>{saveLabel ?? m.common_save()}</Button>
 			<Button size="md" disabled={saving} onclick={requestClose}>{m.common_cancel()}</Button>
 		</div>
 	{/snippet}

@@ -65,9 +65,7 @@ async fn new_key_cancels_the_swap() {
 // самой автоподмене. Мутации: возврату записи не занимать / об идущей записи не спрашивать → `200`, красный.
 #[tokio::test]
 async fn new_key_waits_for_the_core() {
-    for (name, held, code) in
-        [("put", 1, "freevpn.conflict"), ("return", 2, "freevpn.conflict"), ("warp", 1, "freevpn.scanner_busy")]
-    {
+    for (name, held) in [("put", 1), ("return", 2), ("warp", 1)] {
         let id = format!("fv-pacct-busy-{name}");
         let mut h = if name == "warp" {
             auto_module_with_proton(&id, false).await
@@ -91,7 +89,7 @@ async fn new_key_waits_for_the_core() {
         }
         core.hold("-");
         let (s, v) = h.post(IMPORT, &conf(33, "203.0.113.99:51820", &b64_key(99))).await;
-        assert_eq!((s, &v["code"]), (409, &json!(code)), "{name}: {v}");
+        assert_eq!((s, &v["code"]), (409, &json!("freevpn.conflict")), "{name}: {v}");
         assert_eq!(h.disk::<Value>()["proton"]["publicKey"], key, "{name}");
         core.release.notify_one();
         phase_is(&h, &mut events, SWAP_ID, "idle").await;

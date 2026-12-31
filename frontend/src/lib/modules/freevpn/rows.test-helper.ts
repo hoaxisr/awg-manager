@@ -3,7 +3,7 @@ import type { CardTone } from '$lib/api/card';
 import { rustSource } from '$lib/test-utils/rustSource';
 import type { AutoswapRow, StatusCode, TunnelCheck, TunnelStatus } from './api';
 import { STATE_DONE, TARGETS, parseState, parseTargets } from './fixtures.test-helper';
-import { warpRows, type WarpRow } from './view';
+import { warpRows, type WarpRow } from './rows';
 
 const state = parseState(STATE_DONE);
 
@@ -48,6 +48,8 @@ export function row(over: Partial<WarpRow> = {}): WarpRow {
 	const { targets } = parseTargets(TARGETS);
 	const core = {
 		id: 't-plcaaa',
+		name: 'WARP HEL',
+		wan: 'auto' as const,
 		enabled: true,
 		state: 'running' as const,
 		handshake: NOW,
