@@ -86,6 +86,45 @@ func TestSingboxHandler_CascadeRefsUnreadable(t *testing.T) {
 	}
 }
 
+// Занятую цель нельзя превратить в прямой выход: каскад пошёл бы мимо сервера.
+// Обычная правка цели и смена типа свободного туннеля проходят.
+func TestSingboxHandler_CascadeTargetNotDirect(t *testing.T) {
+	h, orch, path := newCascadeHandler(t)
+	h.SetOutboundRefCheckers(nil, nil, cascadeFunc(func(tags []string) ([]string, []string, error) {
+		users, err := orch.DetourUsers(tags)
+		return nil, users, err
+	}))
+	put := func(tag, outbound string) *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		h.UpdateTunnel(w, httptest.NewRequest(http.MethodPut, "/api/singbox/tunnels?tag="+tag, strings.NewReader(`{"outbound":`+outbound+`}`)))
+		return w
+	}
+	if w := putDetour(h, "A", "B"); w.Code != http.StatusOK {
+		t.Fatalf("put: %d %s", w.Code, w.Body)
+	}
+	before, _ := os.ReadFile(path)
+	for _, typ := range []string{"direct", "desync", "desync2", "selector", "urltest", "fallback"} {
+		w := put("B", `{"type":"`+typ+`"}`)
+		if body := w.Body.String(); w.Code != http.StatusConflict ||
+			!strings.Contains(body, `"error":"tunnel_referenced"`) || !strings.Contains(body, `"singboxTunnels":["A"]`) {
+			t.Errorf("%s: %d %s", typ, w.Code, body)
+		}
+	}
+	if after, _ := os.ReadFile(path); string(after) != string(before) {
+		t.Fatalf("slot changed on refusal: %s", after)
+	}
+
+	if w := put("B", `{"type":"trojan","server":"new.example","server_port":8443,"password":"p"}`); w.Code != http.StatusOK {
+		t.Fatalf("edit held target: %d %s", w.Code, w.Body)
+	}
+	if after, _ := os.ReadFile(path); !strings.Contains(string(after), "new.example") {
+		t.Fatalf("edit not saved: %s", after)
+	}
+	if w := put("A", `{"type":"direct"}`); w.Code != http.StatusOK {
+		t.Fatalf("free tunnel: %d %s", w.Code, w.Body)
+	}
+}
+
 // Выход AWG держит каскад — 409 с перечнем; держит другое — прежний CONFLICT.
 func TestAWGOutbounds_ReferencedByCascade(t *testing.T) {
 	svc := &fakeAWGOutbounds{err: fmt.Errorf("%w: nl", awgoutbounds.ErrReferenced)}

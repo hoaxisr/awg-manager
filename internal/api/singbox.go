@@ -794,6 +794,7 @@ func (h *SingboxHandler) ExportShareLink(w http.ResponseWriter, r *http.Request)
 //	@Param			body	body		SingboxOutboundRequest	true	"Outbound JSON (any sing-box options)"
 //	@Success		200	{object}	SingboxTunnelsResponse
 //	@Failure		400	{object}	APIErrorEnvelope
+//	@Failure		409	{object}	TunnelReferencedResponse	"тело превращает туннель в прямой выход, а через него ходят другие (каскад)"
 //	@Failure		500	{object}	APIErrorEnvelope
 //	@Router			/singbox/tunnels [put]
 func (h *SingboxHandler) UpdateTunnel(w http.ResponseWriter, r *http.Request) {
@@ -813,6 +814,12 @@ func (h *SingboxHandler) UpdateTunnel(w http.ResponseWriter, r *http.Request) {
 	}
 
 	h.log.Info("single-update", tag, "requested via API")
+	if singbox.IsDirectExit(body.Outbound) {
+		if err := tunnelservice.CheckOutboundTagReferences(tag, tag, nil, nil, h.cascadeRefs); refusedByReferences(w, err) {
+			h.log.Info("single-update", tag, "Refused: "+err.Error())
+			return
+		}
+	}
 	if err := h.op.UpdateTunnel(r.Context(), tag, body.Outbound); err != nil {
 		if code := detourErrorCode(err); code != "" {
 			response.ErrorWithStatus(w, http.StatusBadRequest, err.Error(), code)

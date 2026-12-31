@@ -18,6 +18,21 @@ var (
 	ErrDetourCycle = errors.New("detour chain loops back to the tunnel itself")
 )
 
+// directExits — типы outbound, которые отправляют соединение прямо с роутера, без
+// своего сервера, и группы: у группы участником может оказаться direct. block и
+// bridge чужих соединений не пропускают вовсе, остальные типы ходят через сервер.
+var directExits = map[string]bool{
+	"direct": true, "desync": true, "desync2": true,
+	"selector": true, "urltest": true, "fallback": true,
+}
+
+// IsDirectExit — с таким телом туннель целью каскада быть не может: трафик тех,
+// кто через него ходит, ушёл бы напрямую.
+func IsDirectExit(outbound json.RawMessage) bool {
+	var ob map[string]any
+	return json.Unmarshal(outbound, &ob) == nil && directExits[strOr(ob["type"], "")]
+}
+
 // SetAWGOutbounds подключает выходы 15-awg.json: тег → тег его DNS-сервера
 // (awgoutbounds.OutboundDNS).
 func (o *Operator) SetAWGOutbounds(list func() (map[string]string, error)) { o.awgOutbounds = list }
@@ -44,7 +59,9 @@ func (o *Operator) CheckDetour(self, detour string) error {
 	}
 	next := map[string]string{}
 	for _, t := range cfg.Tunnels() {
-		next[t.Tag] = t.Detour
+		if !directExits[t.Protocol] {
+			next[t.Tag] = t.Detour
+		}
 	}
 	if _, ok := next[detour]; !ok {
 		return fmt.Errorf("%w: %q", ErrDetourTarget, detour)

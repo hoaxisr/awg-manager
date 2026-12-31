@@ -101,6 +101,31 @@ func TestUpdateTunnel_DetourTarget(t *testing.T) {
 	}
 }
 
+// Туннель, ставший прямым выходом или группой, целью не выбирается, даже если
+// остался в списке туннелей.
+func TestCheckDetour_DirectExitIsNoTarget(t *testing.T) {
+	op, _ := newCascadeOperator(t, "A", "B")
+	for typ, want := range map[string]error{
+		"direct": ErrDetourTarget, "desync": ErrDetourTarget, "desync2": ErrDetourTarget,
+		"selector": ErrDetourTarget, "urltest": ErrDetourTarget, "fallback": ErrDetourTarget,
+		"trojan": nil,
+	} {
+		cfg, err := op.loadConfig()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := cfg.UpdateTunnel("B", json.RawMessage(`{"type":"`+typ+`"}`)); err != nil {
+			t.Fatal(err)
+		}
+		if err := cfg.Save(op.tunnelsFile()); err != nil {
+			t.Fatal(err)
+		}
+		if err := op.CheckDetour("A", "B"); !errors.Is(err, want) {
+			t.Errorf("%s: err = %v, want %v", typ, err, want)
+		}
+	}
+}
+
 func TestUpdateTunnel_DetourCycle(t *testing.T) {
 	op, path := newCascadeOperator(t, "A", "B", "C")
 	ctx := context.Background()
