@@ -56,7 +56,7 @@ impl Ndms {
         let hooks = self.watch_created(None, Some(own));
         let body = forms::import(&awgm_proto::keys::base64(conf), filename);
         let resp = self
-            .send(&body, tolerate_none, "ndms: POST interface.wireguard.import".to_owned())
+            .send(&body, tolerate_none, "ndms: POST interface.wireguard.import".to_owned(), true)
             .await
             .map_err(CreateError::Write)?;
         let imp = &resp["interface"]["wireguard"]["import"];

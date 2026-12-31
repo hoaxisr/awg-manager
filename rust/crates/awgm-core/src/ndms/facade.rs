@@ -1,5 +1,5 @@
 //! Фасад записи и запуск канала к NDMS (rci B2, B13; ADR-0012). Запись в NDMS у ядра —
-//! только `Ndms::write`/`write_batch`: каждая заказывает сохранение и метит карту «грязной».
+//! только `Ndms::write`/`write_batch` (каждая заказывает сохранение) и `write_unsaved` (не заказывает).
 
 mod create;
 mod guest_ops;
@@ -188,7 +188,13 @@ impl Ndms {
 
     /// Единственный путь записи в NDMS для ядра (`post_checked` вне `ndms/` — только CLI).
     pub async fn write(&self, body: &Value, tolerate: Tolerate) -> Result<Value, WriteError> {
-        self.send(body, tolerate, write::post_line(std::slice::from_ref(body))).await
+        self.send(body, tolerate, write::post_line(std::slice::from_ref(body)), true).await
+    }
+
+    /// Запись без заказа сохранения: изменение живёт до перезагрузки роутера, флеш не
+    /// пишется. Остановка ядра ждёт и такую запись.
+    pub async fn write_unsaved(&self, body: &Value, tolerate: Tolerate) -> Result<Value, WriteError> {
+        self.send(body, tolerate, write::post_line(std::slice::from_ref(body)), false).await
     }
 
     pub async fn write_batch(&self, cmds: &[Value], tolerate: Tolerate) -> Result<Vec<Value>, WriteError> {
@@ -198,9 +204,10 @@ impl Ndms {
     }
 
     /// Строка журнала — до отправки: отменённая запись тоже могла уйти.
-    async fn send(&self, body: &Value, tolerate: Tolerate, line: String) -> Result<Value, WriteError> {
+    async fn send(&self, body: &Value, tolerate: Tolerate, line: String, save: bool) -> Result<Value, WriteError> {
         crate::log::info(line);
-        let _changed = self.changed()?;
+        let mut changed = self.changed()?;
+        changed.save = save;
         warn_rejected(post_checked(&self.rci, body, tolerate).await)
     }
 
@@ -213,7 +220,7 @@ impl Ndms {
             s.n += 1;
             true
         });
-        if opened { Ok(Changed(self)) } else { Err(WriteError::Closed) }
+        if opened { Ok(Changed { ndms: self, save: true }) } else { Err(WriteError::Closed) }
     }
 
     /// Адрес сервера, который NDMS отдал ядру роутера для пира `key` записи `id`: `0.0.0.0` или
@@ -252,7 +259,7 @@ pub(crate) struct Unremoved {
     pub why: GuestError,
 }
 
-/// Заказ сохранения на любом исходе записи (rci B2, F1018): отказ NDMS, таймаут и обрыв
+/// Учёт записи и заказ сохранения (если `save`) на любом исходе (rci B2, F1018): отказ NDMS, таймаут и обрыв
 /// (`Lost`) не значат «не применено». Через `Drop`, чтобы покрыть и отменённый вызов:
 /// брошенный future мог уже отправить POST. Цена: запись, отменённая до отправки, тоже
 /// заказывает сохранение — одна запись флеша без изменений.
@@ -261,13 +268,18 @@ pub(crate) struct Unremoved {
 /// интерфейсов грязной не делает — её ведут хуки (уровни, адреса; появление и снос — через
 /// `ifcreated`/`ifdestroyed`), а решения о записи берут свежий список (`confirm`, B12).
 /// Цена: поле без хука (описание) в карте устаревает до следующего списка.
-pub(super) struct Changed<'a>(&'a Ndms);
+pub(super) struct Changed<'a> {
+    ndms: &'a Ndms,
+    save: bool,
+}
 
 impl Drop for Changed<'_> {
     fn drop(&mut self) {
         // Заказ — до снятия учёта: остановка, дождавшаяся нуля, увидит его во `flush`.
-        self.0.saver.request();
-        self.0.inflight.send_modify(|s| s.n -= 1);
+        if self.save {
+            self.ndms.saver.request();
+        }
+        self.ndms.inflight.send_modify(|s| s.n -= 1);
     }
 }
 
