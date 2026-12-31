@@ -854,6 +854,13 @@ func buildNatRestoreInput(spec RestoreInputSpec) string {
 		return b.String()
 	}
 
+	// Клиенты IKEv1/IKEv2 приходят через xfrms1/xfrms2 без IPv4-адреса, а
+	// REDIRECT на таком входе ядро дропает (nf_nat_redirect_ipv4) — их TCP
+	// идёт напрямую (F953). Обе ветки ниже: и catch-all, и классы policy-tun.
+	// Интерфейсы перечислены по одному: кодировщик -i не умеет `+`.
+	fmt.Fprintf(&b, "-A %s -i xfrms1 -j RETURN\n", RedirectChain)
+	fmt.Fprintf(&b, "-A %s -i xfrms2 -j RETURN\n", RedirectChain)
+
 	emitUserBypassReturns(&b, RedirectChain, spec.BypassCIDRs)
 	emitBypassSetReturn(&b, RedirectChain, spec)
 

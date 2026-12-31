@@ -799,6 +799,26 @@ func TestBuildRestoreInput_TCPCatchAllHandlesDNS(t *testing.T) {
 	}
 }
 
+// F953: TCP клиентов IKEv1/IKEv2 не доходит ни до одного REDIRECT — ни в
+// обычном режиме, ни в классах policy-tun.
+func TestBuildNatRestoreInput_XfrmReturnsBeforeRedirect(t *testing.T) {
+	qos := []QoSClassSpec{{DSCP: 46, RedirectPort: QoSRedirectPortBase}}
+	for name, spec := range map[string]RestoreInputSpec{
+		"match-all": {MatchAll: true},
+		"policy":    {PolicyMark: "0xffffaaa", QoSClasses: qos},
+		"dscp-only": {MatchAll: true, DSCPOnly: true, QoSClasses: qos},
+	} {
+		input := buildNatRestoreInput(spec)
+		redirect := strings.Index(input, "-j REDIRECT")
+		for _, iface := range []string{"xfrms1", "xfrms2"} {
+			i := strings.Index(input, "-A AWGM-REDIRECT -i "+iface+" -j RETURN\n")
+			if i < 0 || redirect < 0 || i > redirect {
+				t.Errorf("%s: %s RETURN (%d) должен стоять до REDIRECT (%d):\n%s", name, iface, i, redirect, input)
+			}
+		}
+	}
+}
+
 func TestBuildRestoreInput_WANIPsRendered(t *testing.T) {
 	// Synthetic RFC 5737 TEST-NET-3 + RFC 1918 — mirrors a real multi-WAN
 	// router with public WAN + tunnel addresses.
