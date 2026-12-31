@@ -33,7 +33,14 @@ export function serverRows(
 				disabled: s.state === 'missing' || s.state === 'unknown',
 				onchange: () => toggle(s, !on),
 			},
-			state: { label: state.text(), tone: state.tone, badge: state.badge, sub: serverReason(s.reason) },
+			state: {
+				label: state.text(),
+				tone: state.tone,
+				badge: state.badge,
+				sub: serverReason(s.reason),
+				// Восстанавливает страница сервера: там виден итог.
+				action: s.state === 'missing' && s.restorable !== false ? { label: m.m_awgserver_restore(), href: serverHref(s.id) } : undefined,
+			},
 			cells: { clients: clientsText(s), endpoint: s.endpoint ?? '—' },
 		};
 	});

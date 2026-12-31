@@ -6,11 +6,13 @@
 	import type { TunnelColumn } from '$lib/components/tunnels/table/types';
 	import { Button } from '$lib/components/ui';
 	import { m } from '$lib/i18n';
+	import CreateDrawer from './CreateDrawer.svelte';
 	import ListBar from './ListBar.svelte';
 	import { serverRows } from './serverRows';
 	import { ServerList } from './state.svelte';
 
 	const store = new ServerList();
+	let creating = $state(false);
 	onMount(() => store.start());
 
 	const list = $derived(store.read.data);
@@ -35,13 +37,16 @@
 		<LoadError title={m.m_awgserver_load_failed()} error={store.read.error} onretry={() => store.read.reload()} />
 	{/if}
 	{#if list?.length === 0}
-		<EmptyState title={m.m_awgserver_empty()}>
+		<EmptyState title={m.m_awgserver_empty()} description={m.m_awgserver_empty_hint()}>
 			{#snippet action()}
-				<Button variant="primary" size="md" disabled>{m.m_awgserver_add_server()}</Button>
+				<Button variant="primary" size="md" onclick={() => (creating = true)}>{m.m_awgserver_add_server()}</Button>
 			{/snippet}
 		</EmptyState>
 	{:else if list}
-		<ListBar {summary} add={m.m_awgserver_add_server()} />
+		<ListBar {summary} add={m.m_awgserver_add_server()} onadd={() => (creating = true)} />
 		<TunnelTable {columns} {rows} nameLabel={m.m_awgserver_col_server()} ariaLabel={m.m_awgserver_list()} />
+	{/if}
+	{#if creating}
+		<CreateDrawer onclose={() => (creating = false)} />
 	{/if}
 </PageContainer>

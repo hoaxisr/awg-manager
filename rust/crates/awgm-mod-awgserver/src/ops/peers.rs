@@ -61,14 +61,14 @@ pub struct Patch {
     enabled: Option<bool>,
 }
 
-fn bad(message: impl Into<String>) -> Fail {
-    Fail::common(Code::InvalidBody, message)
+fn bad(field: &str, message: impl Into<String>) -> Fail {
+    Fail::common(Code::InvalidBody, message).at_field(field)
 }
 
 fn name(text: &str) -> Result<String, Fail> {
     let name = text.trim();
     if name.is_empty() || name.chars().any(char::is_control) {
-        return Err(bad("имя клиента: непустое, без управляющих символов"));
+        return Err(bad("name", "имя клиента: непустое, без управляющих символов"));
     }
     Ok(name.to_owned())
 }
@@ -76,12 +76,12 @@ fn name(text: &str) -> Result<String, Fail> {
 /// I1–I5 уходят в `.conf` дословно: без переводов строк, с верными тегами и не длиннее предела (B22).
 fn signature(s: Signature) -> Result<Signature, Fail> {
     if [&s.i1, &s.i2, &s.i3, &s.i4, &s.i5].iter().any(|i| i.chars().any(char::is_control)) {
-        return Err(bad("сигнатура: управляющие символы запрещены"));
+        return Err(bad("signature", "сигнатура: управляющие символы запрещены"));
     }
     let awg = AwgParams { i1: s.i1.clone(), i2: s.i2.clone(), i3: s.i3.clone(), i4: s.i4.clone(), i5: s.i5.clone(), ..AwgParams::default() };
-    check_awg(&awg).map_err(bad)?;
+    check_awg(&awg).map_err(|e| bad("signature", e))?;
     if i_bytes(&awg) > I_MAX {
-        return Err(bad(format!("сигнатура: I1–I5 вместе длиннее {I_MAX} байт")));
+        return Err(bad("signature", format!("сигнатура: I1–I5 вместе длиннее {I_MAX} байт")));
     }
     Ok(s)
 }
@@ -90,10 +90,10 @@ fn signature(s: Signature) -> Result<Signature, Fail> {
 fn address(server: &Server, own: Option<&str>, address: Ipv4Addr) -> Result<Ipv4Addr, Fail> {
     let net = server_net(server.address, server.prefix);
     if !is_host(net, address) || address == server.address {
-        return Err(bad(format!("{address} — не адрес клиента в {net}")));
+        return Err(bad("address", format!("{address} — не адрес клиента в {net}")));
     }
     match server.peers.iter().find(|p| p.address == address && Some(p.id.as_str()) != own) {
-        Some(other) => Err(Fail::common(Code::Conflict, format!("адрес {address} занят клиентом «{}»", other.name))),
+        Some(other) => Err(Fail::common(Code::Conflict, format!("адрес {address} занят клиентом «{}»", other.name)).at_field("address")),
         None => Ok(address),
     }
 }
@@ -104,7 +104,7 @@ async fn place(st: &St, data: &Data, id: &OwnId, peer: Option<&str>, nets: &[Net
     let own = proved(&list, data, id)?;
     if !nets.is_empty() {
         let busy = occupied::read(&st.core, &list, data, Editing::Peer(id, peer)).await?;
-        nets.iter().try_for_each(|n| free_of(*n, &busy))?;
+        nets.iter().try_for_each(|n| free_of(*n, &busy)).map_err(|e| e.at_field("remoteSubnets"))?;
     }
     Ok((own, list))
 }
@@ -114,7 +114,7 @@ pub async fn add(st: St, id: OwnId, new: NewPeer) -> Result<String, Fail> {
     let server = data.server(&id)?;
     let address = match new.address {
         Some(a) => self::address(server, None, a)?,
-        None => free_address(server).ok_or_else(|| Fail::module(409, "awgserver.no_free_address", "свободных адресов в подсети сервера нет"))?,
+        None => free_address(server).ok_or_else(|| Fail::module(409, "awgserver.no_free_address", "свободных адресов в подсети сервера нет").at_field("address"))?,
     };
     let (name, dns, allowed_ips) = (name(&new.name)?, check::ips(&new.dns)?, allowed(&new.allowed_ips)?);
     let nets = peernets::parse(&new.remote_subnets)?;

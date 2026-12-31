@@ -3,7 +3,7 @@
 use awgm_proto::fail::Fail;
 
 pub fn config(field: &str, why: &str) -> Fail {
-    Fail::module(400, "phobos.config_invalid", why).with_details(serde_json::json!({ "field": field }))
+    Fail::module(400, "phobos.config_invalid", why).at_field(field)
 }
 
 pub fn link(why: &str) -> Fail {

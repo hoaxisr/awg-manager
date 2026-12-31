@@ -14,8 +14,9 @@
 	import { ServerDraft } from './draft.svelte';
 	import MaskingTab from './MaskingTab.svelte';
 	import SavePanel from './SavePanel.svelte';
-	import { serverOn, serverReason, serverState } from './serverState';
+	import { serverOn, serverState } from './serverState';
 	import SettingsTab from './SettingsTab.svelte';
+	import StatePanel from './StatePanel.svelte';
 	import { ServerStore } from './state.svelte';
 
 	let { id }: { id: string } = $props();
@@ -76,9 +77,7 @@
 					</div>
 				{/if}
 			</EngineBar>
-			{#if server.reason}
-				<Plate tone="warn">{serverReason(server.reason)}</Plate>
-			{/if}
+			<StatePanel {server} {draft} reread={() => store.read.reload()} />
 		</div>
 		<Tabs {tabs} active={tab} onchange={(next) => (tab = next)} urlParam="tab" defaultTab="clients" />
 		{#if tab === 'clients'}
@@ -93,7 +92,8 @@
 				{#if tab === 'settings'}
 					<SettingsTab {server} {draft} />
 				{:else}
-					<MaskingTab mode={server.mode} {draft} />
+					{#if server.state === 'missing'}<div class="note"><Plate tone="warn">{m.m_awgserver_missing_fields()}</Plate></div>{/if}
+					<div class="masking" inert={server.state === 'missing'}><MaskingTab mode={server.mode} {draft} /></div>
 				{/if}
 			</div>
 		{/if}
@@ -104,6 +104,18 @@
 <style>
 	.head {
 		margin-bottom: 16px;
+	}
+
+	.note {
+		margin-bottom: 16px;
+	}
+
+	.note :global(.ui-plate) {
+		margin-top: 0;
+	}
+
+	.masking[inert] {
+		opacity: 0.6;
 	}
 
 	.endpoint {

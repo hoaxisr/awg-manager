@@ -149,3 +149,21 @@ async fn servers_b11_generates_a_new_masking() {
     assert_eq!(h.rig.call("POST", "/api/m/awgserver/servers/s-00000009/asc/generate", "").await.0, 404);
     assert_eq!(m.stop().await, awgm_proto::exit::OK);
 }
+
+// B26: ключа сервера в записи нет — список и карточка говорят, что восстановить нечем; иначе поля нет.
+// Мутации: признак всегда или никогда; забыт в списке: красный.
+#[tokio::test]
+async fn servers_b26_a_record_without_a_key_is_not_restorable() {
+    for (key, want) in [("", Some(false)), ("SERVER-PRIVATE", None)] {
+        let mut record = server();
+        record["privateKey"] = json!(key);
+        let h = Keenetic::new("restorable", vec![]).await.with(json!([record]), json!({}));
+        let m = h.started().await;
+        let (_, card) = h.rig.call("GET", "/api/m/awgserver/servers/s-0a1b2c3d", "").await;
+        let (_, rows) = h.rig.call("GET", "/api/m/awgserver/servers", "").await;
+        for seen in [&card, &rows[0]] {
+            assert_eq!(seen.get("restorable").and_then(Value::as_bool), want, "{key}: {seen}");
+        }
+        assert_eq!(m.stop().await, awgm_proto::exit::OK);
+    }
+}

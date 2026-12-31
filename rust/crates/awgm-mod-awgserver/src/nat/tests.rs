@@ -87,6 +87,7 @@ async fn nat_b23_a_missing_exit_gets_no_command() {
     let before = h.writes();
     let (status, answer) = choose(&h, "internet-only").await;
     assert_eq!((status, answer["code"].as_str()), (409, Some("awgserver.no_exits")));
+    assert_eq!(answer["details"]["field"], "nat", "{answer}");
     assert_eq!(h.writes(), before);
     assert_eq!(m.stop().await, exit::OK);
 }

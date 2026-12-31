@@ -22,13 +22,6 @@ export class ServerDraft {
 	dirty = $derived(!!this.form && !!this.#base && isDirty(this.form, this.#base));
 	/** Адрес сервера не разобрать: сохранять нечего. */
 	ready = $derived(!!this.form && settingsOf(this.form) !== null);
-	/** Отказ о клиентах вне новой подсети — под полем адреса, прочие — у полосы. */
-	outside = $derived(
-		this.saving.error instanceof ApiError && this.saving.error.code === 'awgserver.peers_outside_subnet'
-			? this.saving.error.message
-			: undefined,
-	);
-
 	constructor(
 		private readonly id: string,
 		private readonly reread: () => Promise<void>,

@@ -109,7 +109,7 @@ async fn tell(st: &St, data: &Data, old: &Server, new: &Server, trail: &mut Trai
     let own = proved(&list, data, id)?;
     let net = server_net(new.address, new.prefix);
     if net != server_net(old.address, old.prefix) {
-        free_of(net, &occupied::read(core, &list, data, Editing::Server(id)).await?)?;
+        free_of(net, &occupied::read(core, &list, data, Editing::Server(id)).await?).map_err(|e| e.at_field("address"))?;
     }
     let access = access(old, new, &list)?;
     let mut shift = None;
@@ -151,7 +151,7 @@ async fn tell(st: &St, data: &Data, old: &Server, new: &Server, trail: &mut Trai
 fn access(old: &Server, new: &Server, list: &[IfaceOut]) -> Result<Option<AclSet>, Fail> {
     let missing = acl::missing(new, list);
     if let Some(unknown) = missing.iter().find(|id| old.lan_segments.iter().all(|o| o != *id)) {
-        return Err(Fail::common(Code::InvalidBody, format!("домашнего сегмента {unknown} на роутере нет")));
+        return Err(Fail::common(Code::InvalidBody, format!("домашнего сегмента {unknown} на роутере нет")).at_field("lanSegments"));
     }
     // Выбранный раньше сегмент пропал: остальным он не мешает.
     for gone in missing {
@@ -165,7 +165,7 @@ fn access(old: &Server, new: &Server, list: &[IfaceOut]) -> Result<Option<AclSet
 /// Режим не правится, а адреса клиентов остаются в подсети (B15, B16).
 fn fits(old: &Server, new: &Server) -> Result<(), Fail> {
     if !masked(&new.asc) || has_awg3(&new.asc) != matches!(new.mode, Mode::V31) {
-        return Err(Fail::common(Code::InvalidBody, "параметры маскировки не того режима, что у сервера: режим не меняется"));
+        return Err(Fail::common(Code::InvalidBody, "параметры маскировки не того режима, что у сервера: режим не меняется").at_field("asc"));
     }
     if (old.address, old.prefix) == (new.address, new.prefix) {
         return Ok(());
@@ -177,7 +177,7 @@ fn fits(old: &Server, new: &Server) -> Result<(), Fail> {
         return Ok(());
     }
     let message = format!("адреса клиентов не подходят к {net} с сервером на {}: {}", new.address, outside.join(", "));
-    Err(Fail::module(409, "awgserver.peers_outside_subnet", message))
+    Err(Fail::module(409, "awgserver.peers_outside_subnet", message).at_field("address"))
 }
 
 /// Правка, после которой выданные файлы не работают, — только с согласия человека (B15).
