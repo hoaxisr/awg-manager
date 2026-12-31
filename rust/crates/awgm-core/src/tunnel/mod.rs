@@ -5,6 +5,7 @@ pub(crate) mod check_words;
 pub mod checks;
 pub mod conf;
 pub mod events;
+pub mod guest;
 pub mod iperf;
 pub mod kernel;
 pub mod link;
