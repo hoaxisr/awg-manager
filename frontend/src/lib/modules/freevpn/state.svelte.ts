@@ -9,6 +9,7 @@ import {
 	getState,
 	getTargets,
 	listCoreTunnels,
+	type AddressHolder,
 	type AutoswapRow,
 	type CheckEntry,
 	type CheckEvent,
@@ -29,6 +30,8 @@ export class FreeVpnState {
 	targets = $state.raw<TunnelTarget[]>([]);
 	masking = $state.raw<TunnelMasking[]>([]);
 	routes = $state.raw<ScanRoute[]>([]);
+	usedIpv4 = $state.raw<string[]>([]);
+	usedIpv4By = $state.raw<AddressHolder[]>([]);
 	coreTunnels = $state.raw<CoreTunnel[]>([]);
 	/** Последние проверки по туннелям. */
 	checks = $state.raw<Record<string, CheckEntry[]>>({});
@@ -76,7 +79,7 @@ export class FreeVpnState {
 	}
 
 	/** Ответ изменяющего запроса — сразу, не дожидаясь события; остальное дочитывает `reload`. */
-	apply(patch: Partial<Pick<FreevpnState, 'config' | 'getWarp' | 'autoswap'>>): Promise<void> {
+	apply(patch: Partial<Pick<FreevpnState, 'config' | 'getWarp' | 'autoswap' | 'proton'>>): Promise<void> {
 		if (this.data) this.data = { ...this.data, ...patch };
 		return this.reload();
 	}
@@ -85,7 +88,9 @@ export class FreeVpnState {
 		return this.apply({ autoswap: this.data?.autoswap.map((a) => (a.tunnelId === row.tunnelId ? row : a)) });
 	}
 
-	reloadTunnels(): Promise<void> {
+	/** `fresh` — и названия подключений роутера из нового списка. */
+	reloadTunnels(fresh = false): Promise<void> {
+		this.#fresh ||= fresh;
 		this.#tunnelsVersion++;
 		return this.#readTunnels();
 	}
@@ -104,7 +109,7 @@ export class FreeVpnState {
 			const fresh = this.#fresh;
 			this.#fresh = false;
 			try {
-				const [{ targets, obfuscationSources, routes }, core, kmod] = await Promise.all([
+				const [{ targets, obfuscationSources, routes, usedIpv4, usedIpv4By }, core, kmod] = await Promise.all([
 					getTargets(fresh),
 					listCoreTunnels(),
 					// Только подсказка для вида нового туннеля: без неё список всё равно показываем.
@@ -114,6 +119,8 @@ export class FreeVpnState {
 				this.targets = targets;
 				this.masking = obfuscationSources;
 				this.routes = routes;
+				this.usedIpv4 = usedIpv4;
+				this.usedIpv4By = usedIpv4By;
 				this.coreTunnels = core.map((t) => ({ ...t, check: this.#streamed.get(t.id) ?? t.check }));
 				this.kmodAvailable = kmod;
 				this.tunnelsLoaded = true;
@@ -128,10 +135,10 @@ export class FreeVpnState {
 		this.#tunnelsReading = null;
 	}
 
-	/** Дочитывает ленты своих WARP — тех, для которых `which` — `true`. */
+	/** Дочитывает ленты своих подключений — тех, для которых `which` — `true`. */
 	#readChecks(which: (id: string) => boolean = () => true): void {
 		for (const t of this.targets) {
-			if (t.owned && t.isWarp && which(t.id)) void this.#readCheckLog(t.id);
+			if (t.owned && (t.isWarp || t.isProton) && which(t.id)) void this.#readCheckLog(t.id);
 		}
 	}
 

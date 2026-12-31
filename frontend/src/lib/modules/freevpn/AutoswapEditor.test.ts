@@ -6,7 +6,7 @@ import { auto, check, down } from './rows.test-helper';
 
 function show(over = {}) {
 	const on = { onsave: vi.fn(), onclose: vi.fn() };
-	return { ...on, ...render(AutoswapEditor, { props: { auto: auto(), check: check(), locale: 'ru', saving: false, ...on, ...over } }) };
+	return { ...on, ...render(AutoswapEditor, { props: { vpn: 'WARP', auto: auto(), check: check(), locale: 'ru', saving: false, ...on, ...over } }) };
 }
 const toggle = () => screen.getByRole<HTMLInputElement>('checkbox');
 const press = (name: string) => fireEvent.click(screen.getByRole('button', { name }));
@@ -28,6 +28,16 @@ describe('AutoswapEditor', () => {
 		await fireEvent.click(toggle());
 		await press(m.common_save());
 		expect(onsave.mock.calls[1]).toEqual([{ enabled: false, check: { intervalSec: 60, failThreshold: 4 } }]);
+	});
+
+	it('ProtonVPN has its own rules', async () => {
+		const { container, rerender } = show();
+		expect(container.ownerDocument.body.textContent).toContain('Cloudflare');
+		await rerender({ vpn: 'ProtonVPN', check: check({ settings: { excludeColos: [] } }) });
+		const text = document.body.textContent;
+		expect(text).toContain('другой сервер ProtonVPN');
+		expect(text).toContain('не больше трёх серверов');
+		expect(text).not.toMatch(/WARP|Cloudflare/);
 	});
 
 	it('saving without changes just closes', async () => {

@@ -33,7 +33,7 @@ const CYRILLIC = /[Ѐ-ӿ]/;
 const ALLOWED: Record<string, { lines: number; reason: string }> = {
 	'/src/lib/i18n/locale.svelte.ts': { lines: 1, reason: 'самоназвание «Русский» в переключателе' },
 	'/src/lib/modules/freevpn/places.ts': { lines: 1, reason: 'склонение города: окончания' },
-	'/src/lib/utils/cities.ts': { lines: 67, reason: 'города серверов на двух языках: данные' },
+	'/src/lib/utils/cities.ts': { lines: 87, reason: 'города серверов на двух языках: данные' },
 	'/src/lib/modules/terminal/keys.ts': { lines: 1, reason: 'раскладка ЙЦУКЕН: Ctrl+с — это Ctrl+C' },
 	'/src/lib/components/routing/sets/catalog.data.ts': { lines: 10, reason: 'названия и пояснения готовых наборов парами {ru, en}: данные' },
 };

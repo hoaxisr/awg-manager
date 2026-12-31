@@ -2,9 +2,9 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import { wan, type Tunnel, type WanEntry } from '$lib/api/tunnels';
-	import { Dropdown, Toggle, type DropdownOption } from '$lib/components/ui';
+	import { Dropdown, Toggle } from '$lib/components/ui';
 	import { notifyFailure } from '$lib/utils/failure';
-	import { parentsFor, type TunnelForm } from './model';
+	import { parentsFor, wanOptions, type TunnelForm } from './model';
 	import { m } from '$lib/i18n';
 
 	interface Props {
@@ -29,18 +29,7 @@
 	});
 
 	const options = $derived.by(() => {
-		const out: DropdownOption[] = [
-			{ value: 'auto', label: m.tunnel_detail_isp_auto() },
-			...(wans ?? []).map((w) => ({
-				value: `iface:${w.id}`,
-				label: w.up ? `${w.label} (${w.id})` : m.tunnel_detail_isp_down({ label: w.label, name: w.id }),
-			})),
-			...parentsFor(list, tunnel).map((t) => ({
-				value: `tunnel:${t.id}`,
-				label: t.name,
-				group: m.tunnel_detail_isp_via_tunnel_group(),
-			})),
-		];
+		const out = wanOptions(wans ?? [], parentsFor(list, tunnel));
 		// Выбранное, чего в списке нет, остаётся видимым. Место — сразу за «авто»: дальше группы.
 		if (!out.some((o) => o.value === form.wan)) {
 			const id = form.wan.slice(form.wan.indexOf(':') + 1);

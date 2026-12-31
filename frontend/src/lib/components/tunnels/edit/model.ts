@@ -1,6 +1,8 @@
 // Форма карточки туннеля ядра: запись → поля, поля → тело `PUT`, свежая запись поверх ввода.
 // Значения — только простые (строки, числа, флаги): поле сравнивается с пришедшим одним `!==`.
-import type { CheckSettings, Tunnel, TunnelEdit, WanRef } from '$lib/api/tunnels';
+import type { CheckSettings, Tunnel, TunnelEdit, WanEntry, WanRef } from '$lib/api/tunnels';
+import type { DropdownOption } from '$lib/components/ui';
+import { m } from '$lib/i18n';
 import { editTunnelSchema, listOf } from '$lib/schemas/tunnel';
 
 export function formOf(t: Tunnel) {
@@ -86,10 +88,22 @@ const PEER: Key[] = ['endpoint', 'allowedIPs', 'persistentKeepalive', 'preshared
 
 export const wanValue = (w: WanRef) => (w === 'auto' ? 'auto' : 'iface' in w ? `iface:${w.iface}` : `tunnel:${w.tunnel}`);
 
-function wanRef(v: string): WanRef {
+export function wanRef(v: string): WanRef {
 	const id = v.slice(v.indexOf(':') + 1);
 	if (v.startsWith('iface:')) return { iface: id };
 	return v.startsWith('tunnel:') ? { tunnel: id } : 'auto';
+}
+
+/** Через что вести туннель: «авто», подключения роутера и туннели. Значения — для `wanRef`. */
+export function wanOptions(wans: WanEntry[], parents: { id: string; name: string }[]): DropdownOption[] {
+	return [
+		{ value: 'auto', label: m.tunnel_detail_isp_auto() },
+		...wans.map((w) => ({
+			value: `iface:${w.id}`,
+			label: w.up ? `${w.label} (${w.id})` : m.tunnel_detail_isp_down({ label: w.label, name: w.id }),
+		})),
+		...parents.map((t) => ({ value: `tunnel:${t.id}`, label: t.name, group: m.tunnel_detail_isp_via_tunnel_group() })),
+	];
 }
 
 /** Только изменённое: имя не должно тянуть за собой интерфейс (R074 — правка не включает туннель). */

@@ -14,7 +14,6 @@ import { check, down, status } from './rows.test-helper';
 import {
 	blockedReason,
 	connectedSince,
-	contactText,
 	failure,
 	fallbackStart,
 	pageView,
@@ -25,8 +24,8 @@ import {
 	retryTarget,
 	runNews,
 	targetGone,
-	warpRows,
 } from './view';
+import { contactText, warpRows } from './rows';
 
 const state = parseState(STATE_DONE);
 const {
@@ -36,6 +35,8 @@ const {
 
 const core = (id: string, over: Partial<CoreTunnel> = {}): CoreTunnel => ({
 	id,
+	name: '',
+	wan: 'auto',
 	enabled: true,
 	state: 'running',
 	rx: 0,

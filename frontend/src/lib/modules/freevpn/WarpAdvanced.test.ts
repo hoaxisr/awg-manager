@@ -3,7 +3,7 @@ import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
 import { m } from '$lib/i18n';
 import { STATE_DONE, TARGETS, parseState, parseTargets } from './fixtures.test-helper';
 import { row } from './rows.test-helper';
-import { warpRows } from './view';
+import { warpRows } from './rows';
 import WarpAdvanced from './WarpAdvanced.svelte';
 
 function show(over = {}) {

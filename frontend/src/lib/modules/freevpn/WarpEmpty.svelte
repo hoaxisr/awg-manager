@@ -3,7 +3,7 @@
 	import { m } from '$lib/i18n';
 	import { Button } from '$lib/components/ui';
 	import { skipCities, skipLabel } from './places';
-	import WarpBox from './WarpBox.svelte';
+	import StateBox from './StateBox.svelte';
 
 	interface Props {
 		/** Коды пропускаемых серверов. */
@@ -25,10 +25,10 @@
 </script>
 
 <p class="kv-desc">{desc}</p>
-<WarpBox>
+<StateBox>
 	<Button variant="primary" size="md" loading={busy} disabled={blocked !== ''} onclick={onget}>{m.m_freevpn_get()}</Button>
 	<span class="sub">{blocked || m.m_freevpn_get_hint()}</span>
-</WarpBox>
+</StateBox>
 
 <style>
 	.sub {

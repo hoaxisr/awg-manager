@@ -72,9 +72,34 @@ export const CITIES: Record<string, { country: string; ru: string; en: string }>
 	ZRH: { country: 'CH', ru: 'Цюрих', en: 'Zurich' },
 };
 
-/** Пустая строка — города в таблице нет. */
+/** Русские названия по английским: ProtonVPN называет город, а не код. Города бесплатных серверов вне таблицы выше. */
+const RU: Record<string, string> = {
+	...Object.fromEntries(Object.values(CITIES).map((c) => [c.en, c.ru])),
+	Atlanta: 'Атланта',
+	Boston: 'Бостон',
+	Chicago: 'Чикаго',
+	Dallas: 'Даллас',
+	Denver: 'Денвер',
+	Kyoto: 'Киото',
+	'Los Angeles': 'Лос-Анджелес',
+	'Mexico City': 'Мехико',
+	Miami: 'Майами',
+	Montreal: 'Монреаль',
+	'New York': 'Нью-Йорк',
+	Osaka: 'Осака',
+	Phoenix: 'Финикс',
+	'San Jose': 'Сан-Хосе',
+	Seattle: 'Сиэтл',
+	Singapore: 'Сингапур',
+	Tokyo: 'Токио',
+	Toronto: 'Торонто',
+	Vancouver: 'Ванкувер',
+	Washington: 'Вашингтон',
+};
+
+/** По коду площадки или английскому названию; пустая строка — перевода нет. */
 export function cityName(colo: string, locale: string): string {
 	const city = CITIES[colo];
-	if (!city) return '';
+	if (!city) return locale === 'ru' ? (RU[colo] ?? '') : '';
 	return locale === 'ru' ? city.ru : city.en;
 }

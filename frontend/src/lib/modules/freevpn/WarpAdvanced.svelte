@@ -1,8 +1,8 @@
 <!-- Дополнительные настройки подключения. -->
 <script lang="ts">
 	import { Button } from '$lib/components/ui';
-	import { formatLocale, m } from '$lib/i18n';
-	import type { WarpRow } from './view';
+	import { m } from '$lib/i18n';
+	import { longDate, type WarpRow } from './rows';
 
 	interface Props {
 		row: WarpRow;
@@ -19,11 +19,7 @@
 
 	let { row, skip, via, busy, onskip, onvia, onadd }: Props = $props();
 
-	const registered = $derived(
-		row.account?.createdAtUnix
-			? new Date(row.account.createdAtUnix * 1000).toLocaleDateString(formatLocale(), { dateStyle: 'long' })
-			: '',
-	);
+	const registered = $derived(row.account?.createdAtUnix ? longDate(row.account.createdAtUnix) : '');
 </script>
 
 {#snippet setting(label: string, value: string, onedit: () => void)}

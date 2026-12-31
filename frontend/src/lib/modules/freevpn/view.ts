@@ -1,132 +1,22 @@
 // Чистые функции вида: что показать по снимку модуля и ядра. Без Svelte и запросов.
-import { formatLocale, m } from '$lib/i18n';
-import { formatDate } from '$lib/utils/format';
+import { m } from '$lib/i18n';
 import type {
-	AutoswapRow,
-	AwgParams,
-	CoreTunnel,
 	FreevpnState,
 	GetWarpStage,
 	GetWarpStart,
 	GetWarpStatus,
 	Hit,
-	PublicWarpAccount,
 	TargetMode,
-	TunnelCheck,
-	TunnelMasking,
-	TunnelStatus,
-	TunnelTarget,
 } from './api';
 import { errorText, warningText } from './errors';
+import type { VpnRow } from './rows';
 
 export type PageView = 'loading' | 'loadError' | 'empty' | 'one' | 'many';
-
-export interface WarpRow {
-	id: string;
-	name: string;
-	mode: TargetMode;
-	endpoint: string;
-	colo: string;
-	addressV4: string;
-	enabled: boolean;
-	status: TunnelStatus;
-	reason: string;
-	stale: boolean;
-	/** Секунды Unix; `null` — рукопожатия не было. */
-	handshake: number | null;
-	rx: number;
-	tx: number;
-	account: PublicWarpAccount | null;
-	/** Аккаунт свой, а не основной: действия страницы над аккаунтом его не касаются. */
-	ownAccount: boolean;
-	/** У подключения своя маскировка, а не подобранная и не та, что в настройках: смена сервера её сотрёт. */
-	ownMasking: boolean;
-	/** Нет — ядро о туннеле ещё не ответило. */
-	check: TunnelCheck | null;
-	/** Нет — модуль свои туннели ещё не прочитал. */
-	auto: AutoswapRow | null;
-}
-
-const SIGNATURE = ['i1', 'i2', 'i3', 'i4', 'i5', 'contentPadding'] as const;
-
-function sameMasking(a: AwgParams, b: AwgParams): boolean {
-	return (
-		a.signatureProfile === b.signatureProfile &&
-		a.jc === b.jc &&
-		// При jc = 0 размеры не действуют: модуль пишет в туннель нули.
-		(a.jc === 0 || (a.jmin === b.jmin && a.jmax === b.jmax)) &&
-		a.timingJitter === b.timingJitter &&
-		a.randomTrailers === b.randomTrailers &&
-		a.disableCookies === b.disableCookies &&
-		SIGNATURE.every((k) => (a[k] ?? '') === (b[k] ?? ''))
-	);
-}
-
-/** Строка — свой туннель WARP. Нет его в ответе ядра — строка остаётся, без рукопожатия и счётчиков. */
-export function warpRows(
-	targets: TunnelTarget[],
-	core: CoreTunnel[],
-	state: FreevpnState,
-	masking: TunnelMasking[],
-): WarpRow[] {
-	const main = state.account;
-	return targets
-		.filter((t) => t.owned && t.isWarp)
-		.map((t) => {
-			const c = core.find((x) => x.id === t.id);
-			const { reason, stale } = c ?? t;
-			const enabled = c?.enabled ?? (t.state !== 'stopped' && t.state !== 'external');
-			// Запись есть у каждого туннеля модуля; основной аккаунт узнаётся по ключу.
-			const recorded = state.tunnelAccounts.find((a) => a.tunnelId === t.id)?.account;
-			const ownAccount = recorded !== undefined && recorded.publicKey !== main?.publicKey;
-			const mask = masking.find((x) => x.id === t.id);
-			return {
-				id: t.id,
-				name: t.name,
-				mode: t.mode,
-				endpoint: t.endpoint,
-				colo: t.colo ?? '',
-				addressV4: t.addressV4 ?? '',
-				enabled,
-				status: t.status,
-				reason: reason ?? '',
-				stale,
-				handshake: c?.handshake ?? null,
-				rx: c?.rx ?? 0,
-				tx: c?.tx ?? 0,
-				account: ownAccount ? recorded : main,
-				ownAccount,
-				ownMasking: mask !== undefined && !mask.generated && !sameMasking(mask.awg, state.config.awg),
-				check: c?.check ?? null,
-				auto: state.autoswap.find((a) => a.tunnelId === t.id) ?? null,
-			};
-		});
-}
-
-/** Проверка выключена вместе с подключением или сама: её прежние итоги — не о нынешнем. */
-export function unchecked(row: WarpRow): boolean {
-	return !row.enabled || row.check?.state === 'off';
-}
-
-/** Время последней связи; год — только если он не текущий. */
-export function contactText(handshake: number | null): string {
-	if (handshake === null) return m.m_freevpn_no_contact();
-	const at = new Date(handshake * 1000);
-	if (at.getFullYear() === new Date().getFullYear()) return formatDate(at.toISOString());
-	return at.toLocaleString(formatLocale(), {
-		year: 'numeric',
-		month: '2-digit',
-		day: '2-digit',
-		hour: '2-digit',
-		minute: '2-digit',
-		second: '2-digit',
-	});
-}
 
 /** `tunnelsLoaded: false` — списка ещё не было: «нет подключений» сказать нельзя. */
 export function pageView(
 	s: { data: FreevpnState | null; tunnelsLoaded: boolean; loadError: unknown },
-	rows: WarpRow[],
+	rows: VpnRow[],
 ): PageView {
 	// Прочитанное раньше остаётся на экране: неудачное перечитывание его не прячет.
 	if (!s.data || !s.tunnelsLoaded) return s.loadError ? 'loadError' : 'loading';
@@ -221,14 +111,14 @@ export function failure(gw: GetWarpStatus, dismissed: string, kmodAvailable: boo
 }
 
 /** Подключения, чей сервер меняли, уже нет: повторять нечего, а блок занял бы место «Получить WARP». */
-export function targetGone(f: Failure, rows: WarpRow[], tunnelsLoaded: boolean): boolean {
+export function targetGone(f: Failure, rows: VpnRow[], tunnelsLoaded: boolean): boolean {
 	if (f.code === 'freevpn.tunnel_gone') return true;
 	// Удалили после отказа по другой причине.
 	return tunnelsLoaded && f.outcome === 'failed' && f.targetId !== '' && !rows.some((r) => r.id === f.targetId);
 }
 
 /** Туннель подключился уже после отказа: блок о неудаче над работающим подключением неверен. */
-export function connectedSince(f: Failure, rows: WarpRow[]): boolean {
+export function connectedSince(f: Failure, rows: VpnRow[]): boolean {
 	return (
 		f.outcome === 'failed' &&
 		rows.some((r) => r.id === f.written && (r.status.code === 'working' || (r.status.code === 'paused' && r.handshake !== null)))
@@ -236,7 +126,7 @@ export function connectedSince(f: Failure, rows: WarpRow[]): boolean {
 }
 
 /** Чем повторить: туннель, который операция уже создала, повтор меняет, а не создаёт второй. */
-export function retryTarget(f: Failure, rows: WarpRow[]): string {
+export function retryTarget(f: Failure, rows: VpnRow[]): string {
 	return f.targetId || (rows.some((r) => r.id === f.written) ? f.written : '');
 }
 

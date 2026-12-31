@@ -10,6 +10,15 @@ describe('freevpn places', () => {
 		expect(placeLabel('', 'ru')).toBe('');
 	});
 
+	it('names a city given in English and takes its country from outside', () => {
+		expect(placeLabel('New York', 'ru', 'US')).toBe('Нью-Йорк, Соединенные Штаты');
+		expect(placeLabel('Amsterdam', 'ru', 'NL')).toBe('Амстердам, Нидерланды');
+		expect(placeLabel('Amsterdam', 'en', 'NL')).toBe('Amsterdam, Netherlands');
+		expect(placeLabel('Smallville', 'ru', 'US')).toBe('Smallville, Соединенные Штаты');
+		expect(placeLabel('', 'ru', 'JP')).toBe('Япония');
+		expect(placeLabel('Amsterdam', 'en', 'nope')).toBe('Amsterdam');
+	});
+
 	it('places table has both languages for every code and the five Russian sites', () => {
 		for (const [code, city] of Object.entries(CITIES)) {
 			expect(code).toMatch(/^[A-Z]{3}$/);

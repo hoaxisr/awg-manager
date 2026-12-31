@@ -9,3 +9,9 @@ export function scanViaLabel(iface: string | undefined, routes: ScanRoute[]): st
 	if (!route) return routes.some((r) => r.kind === 'wan') ? m.m_freevpn_via_gone() : m.m_freevpn_via_unread();
 	return route.up ? route.label : m.m_freevpn_via_down({ name: route.label });
 }
+
+/** Выбор подключения: основное и все прочие. Выбранное, которого в списке нет, остаётся видимым. */
+export function viaOptions(routes: ScanRoute[], chosen: string): { value: string; label: string }[] {
+	const names = new Set(['', ...routes.map((r) => r.name), chosen]);
+	return [...names].map((name) => ({ value: name, label: scanViaLabel(name, routes) }));
+}

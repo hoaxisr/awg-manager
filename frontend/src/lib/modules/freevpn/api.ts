@@ -5,6 +5,7 @@ import { apiFor, coreFetch } from '$lib/api/core';
 import type { CardTone } from '$lib/api/card';
 import type { L10n } from '$lib/api/coreModules';
 import type { CheckCause, CheckSettings, Tunnel, TunnelState } from '$lib/api/tunnels';
+import type { ProtonAccount } from './protonApi';
 
 export { getCheckLog } from '$lib/api/tunnels';
 export type { CheckCause, CheckEntry, CheckEvent, TunnelCheck, TunnelState } from '$lib/api/tunnels';
@@ -72,6 +73,8 @@ export interface FetchRoute {
 
 export interface FreeVpnConfig {
 	warpApiRoute?: FetchRoute;
+	/** Через что идут запросы к Proton; нет — основное подключение. */
+	protonApiRoute?: FetchRoute;
 	scanInterface?: string;
 	excludeColos: string[];
 	awg: AwgParams;
@@ -124,8 +127,15 @@ export interface FreevpnState {
 	scannerAvailable: boolean;
 	/** Только операция пользователя; автоматическая смена — в `autoswap`. */
 	getWarp: GetWarpStatus;
-	/** По строке на каждый свой туннель WARP. */
+	/** По строке на каждый свой туннель WARP и ProtonVPN. */
 	autoswap: AutoswapRow[];
+	proton: ProtonAccount | null;
+	/** Чем кончилось последнее обновление ключа и списка серверов; нет — удачей. */
+	protonErrorCode?: string;
+	/** Из-за чего: код, каким ответил бы сам запрос к Proton. */
+	protonErrorCause?: string;
+	/** Почему подключения остались на прежнем ключе. */
+	protonMoveErrorCode?: string;
 }
 
 /** Одна смена сервера; `at` — секунды Unix. */
@@ -161,6 +171,8 @@ export interface AutoswapRow {
 	total: number;
 	swaps: SwapRecord[];
 	/** Последняя попытка, не давшая сервера; до удачной смены. */
+	/** Три попытки за этот обрыв вышли: сам роутер сервер больше не меняет. Только у ProtonVPN. */
+	exhausted?: boolean;
 	lastAttempt?: { at: number; cause?: CheckCause; result: 'empty' | 'cancelled' | 'failed'; errorCode: string };
 }
 
@@ -195,6 +207,7 @@ export interface TunnelTarget {
 	addressV4?: string;
 	colo?: string;
 	isWarp: boolean;
+	isProton: boolean;
 	owned: boolean;
 	state: TunnelState;
 	status: TunnelStatus;
@@ -216,16 +229,30 @@ export interface ScanRoute {
 	label: string;
 	kind: 'wan' | 'warp' | 'tunnel';
 	up: boolean;
+	/** Туннель ядра; у подключения роутера его нет. */
+	tunnelId?: string;
+}
+
+/** Туннель панели (`tunnelId`) либо подключение роутера (`interface` — id в NDMS). */
+export interface AddressHolder {
+	address: string;
+	name: string;
+	tunnelId?: string;
+	interface?: string;
 }
 
 export interface FreevpnTargets {
 	targets: TunnelTarget[];
 	routes: ScanRoute[];
 	obfuscationSources: TunnelMasking[];
+	/** Адреса, занятые на роутере, — и не туннелями тоже. */
+	usedIpv4: string[];
+	/** Кем заняты; адреса, о которых это неизвестно, здесь нет. */
+	usedIpv4By: AddressHolder[];
 }
 
 /** Туннель ядра — поля, нужные странице. */
-export type CoreTunnel = Pick<Tunnel, 'id' | 'enabled' | 'state' | 'reason' | 'handshake' | 'rx' | 'tx' | 'stale' | 'check'>;
+export type CoreTunnel = Pick<Tunnel, 'id' | 'name' | 'wan' | 'enabled' | 'state' | 'reason' | 'handshake' | 'rx' | 'tx' | 'stale' | 'check'>;
 
 export interface GetWarpStart {
 	mode?: TargetMode;
@@ -251,7 +278,10 @@ export async function stopGetWarp(runId: number): Promise<void> {
 	await api.post('/get-warp/stop', { runId });
 }
 
-export function saveConfig(patch: Partial<Pick<FreeVpnConfig, 'excludeColos' | 'scanInterface'>>): Promise<FreeVpnConfig> {
+/** `protonApiRoute: null` — снова основное подключение. */
+export type ConfigPatch = Partial<Pick<FreeVpnConfig, 'excludeColos' | 'scanInterface'>> & { protonApiRoute?: FetchRoute | null };
+
+export function saveConfig(patch: ConfigPatch): Promise<FreeVpnConfig> {
 	return api.post('/config', patch);
 }
 

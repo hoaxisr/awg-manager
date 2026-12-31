@@ -1,3 +1,4 @@
+import { countryName } from '$lib/components/routing/proxy/country';
 import { CITIES, cityName } from '$lib/utils/cities';
 
 export { CITIES, cityName };
@@ -8,12 +9,14 @@ export function cityVia(colo: string, locale: string): string {
 	return locale === 'ru' ? city.replace(/а$/, 'у').replace(/я$/, 'ю') : city;
 }
 
-/** «Хельсинки, Финляндия»; вне таблицы — код. */
-export function placeLabel(colo: string, locale: string): string {
-	const city = cityName(colo, locale);
-	if (!city) return colo;
-	const country = new Intl.DisplayNames([locale], { type: 'region' }).of(CITIES[colo].country);
-	return country === city ? city : `${city}, ${country}`;
+/** Название страны по коду; не код — пусто. */
+export const countryLabel = (code: string, locale: string): string => (/^[A-Z]{2}$/.test(code) ? countryName(code, locale) : '');
+
+/** «Хельсинки, Финляндия»; вне таблицы — код или английское название. Страна города из таблицы известна и так. */
+export function placeLabel(colo: string, locale: string, code = CITIES[colo]?.country ?? ''): string {
+	const city = cityName(colo, locale) || colo;
+	const country = countryLabel(code, locale);
+	return [...new Set([city, country])].filter(Boolean).join(', ');
 }
 
 /** «Москва, Петербург»; хоть один код без города — пустая строка: без кода его не назвать. */

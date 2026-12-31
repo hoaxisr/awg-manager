@@ -3,19 +3,19 @@ import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
 import { createRawSnippet } from 'svelte';
 import { m } from '$lib/i18n';
 import { NOW, auto, check, down, entry, row, status } from './rows.test-helper';
-import { contactText } from './view';
+import { contactText } from './rows';
 
 const { copyToClipboard } = vi.hoisted(() => ({ copyToClipboard: vi.fn(async () => true) }));
 vi.mock('$lib/utils/clipboard', () => ({ copyToClipboard }));
 
-import WarpDetail from './WarpDetail.svelte';
+import VpnDetail from './VpnDetail.svelte';
 
 const children = createRawSnippet(() => ({ render: () => '<p>дополнительно</p>' }));
 
 function show(over = {}) {
 	const on = { ontoggle: vi.fn(), onswitch: vi.fn(), onautooff: vi.fn(), ontune: vi.fn(), onhistory: vi.fn() };
 	const props = { row: row(), checks: [entry(1)], switching: false, stopping: false, locale: 'ru' as const, toggling: false, busy: false, children, ...on, ...over };
-	return { ...on, props, ...render(WarpDetail, { props }) };
+	return { ...on, props, ...render(VpnDetail, { props }) };
 }
 const toggle = () => screen.getByRole<HTMLInputElement>('checkbox', { name: 'Включить «WARP HEL»' });
 const switchButton = () => screen.getByRole<HTMLButtonElement>('button', { name: 'Сменить сервер' });
@@ -26,7 +26,7 @@ afterEach(() => {
 	copyToClipboard.mockClear();
 });
 
-describe('WarpDetail', () => {
+describe('VpnDetail', () => {
 	it('detail shows the checks and the rows in order', () => {
 		const { container } = show();
 		const strip = screen.getByRole('slider', { name: 'Последние проверки' });
