@@ -828,7 +828,7 @@ func (a *OperatorAdapter) flush() error {
 				continue
 			}
 			// Unknown error class — cannot isolate, give up.
-			return fmt.Errorf("%w: could not isolate outbound: %s", ErrValidation, res.Error())
+			return missingDetour(res, fmt.Errorf("%w: could not isolate outbound: %s", ErrValidation, res.Error()))
 		}
 		reason := strings.TrimSpace(res.Error())
 		if err := rejectedGroupErr(&a.cfg, idx, reason); err != nil {

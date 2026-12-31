@@ -20,6 +20,9 @@ type ValidationError struct {
 	Tag      string // the offending tag value
 	InRule   string // optional: human-readable location (e.g. "rules[3]" or "selector default")
 	Message  string
+	// DetourOf — тег outbound'а или endpoint'а, чей detour ведёт в
+	// необъявленный Tag; пусто у остальных ошибок.
+	DetourOf string
 
 	// OutboundSlot / OutboundIndex attribute a "sing-box check" failure to
 	// a specific outbound: the slot whose file declares it and the index
@@ -404,7 +407,7 @@ func (o *Orchestrator) validateWithEnabled(bytesFor func(Slot) ([]byte, error), 
 		}
 		for _, s := range rs.sels {
 			if !knownOutbound(s.refTag) {
-				where := fmt.Sprintf("outbounds[%d=%q].%s", s.idx, s.parentTag, s.kind)
+				where, detourOf := fmt.Sprintf("outbounds[%d=%q].%s", s.idx, s.parentTag, s.kind), ""
 				if s.kind == "members" {
 					where = fmt.Sprintf("outbounds[%d=%q].outbounds[%d]", s.idx, s.parentTag, s.memberIdx)
 				} else if s.kind == "download_detour" {
@@ -416,16 +419,17 @@ func (o *Orchestrator) validateWithEnabled(bytesFor func(Slot) ([]byte, error), 
 				} else if s.kind == "dns_detour" {
 					where = fmt.Sprintf("dns.servers[%d=%q].detour", s.idx, s.parentTag)
 				} else if s.kind == "outbound_detour" {
-					where = fmt.Sprintf("outbounds[%d=%q].detour", s.idx, s.parentTag)
+					where, detourOf = fmt.Sprintf("outbounds[%d=%q].detour", s.idx, s.parentTag), s.parentTag
 				} else if s.kind == "endpoint_detour" {
-					where = fmt.Sprintf("endpoints[%d=%q].detour", s.idx, s.parentTag)
+					where, detourOf = fmt.Sprintf("endpoints[%d=%q].detour", s.idx, s.parentTag), s.parentTag
 				}
 				errs = append(errs, ValidationError{
-					Slot:    rs.slot,
-					Kind:    "unknown-outbound",
-					Tag:     s.refTag,
-					InRule:  where,
-					Message: "no slot declares this outbound tag",
+					Slot:     rs.slot,
+					Kind:     "unknown-outbound",
+					Tag:      s.refTag,
+					InRule:   where,
+					Message:  "no slot declares this outbound tag",
+					DetourOf: detourOf,
 				})
 			}
 		}

@@ -386,7 +386,7 @@ func (s *Service) logPartitionResult(subID string, parts partitionResult) {
 func (s *Service) withTx(fn func() error) error {
 	s.txMu.Lock()
 	defer s.txMu.Unlock()
-	return fn()
+	return s.nameDetourOwner(fn())
 }
 
 func (s *Service) lockSub(id string) *sync.Mutex {
@@ -565,7 +565,7 @@ func (s *Service) Refresh(ctx context.Context, id string) (*RefreshResult, error
 }
 
 func (s *Service) refreshLocked(ctx context.Context, id string) (*RefreshResult, error) {
-	return s.refreshLockedOpts(ctx, id, false)
+	return s.refreshLockedOpts(ctx, id, false, nil)
 }
 
 // refreshLockedOpts — тело refresh. forceInlineReparse обходит inline
@@ -574,12 +574,18 @@ func (s *Service) refreshLocked(ctx context.Context, id string) (*RefreshResult,
 // полный re-parse может вернуть/убрать серверы, скрытые фильтром.
 // ВНИМАНИЕ: re-parse перестраивает Members из исходного paste, ручные
 // правки (add/remove member) при этом перезаписываются.
-func (s *Service) refreshLockedOpts(ctx context.Context, id string, forceInlineReparse bool) (*RefreshResult, error) {
+//
+// prevDetour — каскад, который стоит в слоте, когда его меняют этим же
+// сохранением; nil — тот же, что в настройках.
+func (s *Service) refreshLockedOpts(ctx context.Context, id string, forceInlineReparse bool, prevDetour *string) (*RefreshResult, error) {
 	s.logInfo("subscription-refresh", id, "start")
 	sub, err := s.store.Get(id)
 	if err != nil {
 		s.logWarn("subscription-refresh", id, "load failed: "+err.Error())
 		return nil, err
+	}
+	if prevDetour == nil {
+		prevDetour = &sub.Detour
 	}
 	// Фильтр компилируется один раз на refresh. Create/Update валидируют
 	// шаблоны, так что сюда битый regex попадает только из руками
@@ -745,7 +751,7 @@ func (s *Service) refreshLockedOpts(ctx context.Context, id string, forceInlineR
 	// вклиниться Reload/Rollback параллельной операции (общий батч слота).
 	// Сетевой I/O (fetch) уже позади — под txMu только память и flush.
 	if err := s.withTx(func() error {
-		err := s.applyDiff(ctx, sub, diff, flt)
+		err := s.applyDiff(ctx, sub, diff, flt, *prevDetour)
 		if err != nil {
 			// Defense-in-depth: applyDiff мог остановиться после части staged
 			// мутаций (ошибка мутатора до Reload). Сбрасываем незакоммиченный
@@ -940,7 +946,7 @@ func slotOrphans(sub *Subscription, declared, members, fallback []string) []stri
 //
 // ВНИМАНИЕ: вызывающий обязан держать txMu (withTx) — вся последовательность
 // stage-мутаций и финальный Reload работают с общим батчем адаптера.
-func (s *Service) applyDiff(ctx context.Context, sub *Subscription, diff DiffResult, flt *MemberFilter) error {
+func (s *Service) applyDiff(ctx context.Context, sub *Subscription, diff DiffResult, flt *MemberFilter, prevDetour string) error {
 	excluded := make(map[string]bool, len(sub.ExcludedTags))
 	for _, t := range sub.ExcludedTags {
 		excluded[t] = true
@@ -1029,9 +1035,9 @@ func (s *Service) applyDiff(ctx context.Context, sub *Subscription, diff DiffRes
 		s.logWarn("subscription-refresh", sub.ID, "orphans kept, other slots unreadable: "+rerr.Error())
 	}
 	// Оставшаяся сирота из источника уже не придёт, а трафик соседнего слота
-	// через неё идёт: каскад ей ставится по телу из слота.
-	if sub.Detour != "" && removed < len(orphans) {
-		if err := s.stageMemberRematerialize(sub, false, false, false, sub.Detour); err != nil {
+	// через неё идёт: каскад ей ставится, меняется и снимается по телу из слота.
+	if (sub.Detour != "" || prevDetour != "") && removed < len(orphans) {
+		if err := s.stageMemberRematerialize(sub, false, false, false, prevDetour); err != nil {
 			return err
 		}
 	}
@@ -1362,7 +1368,7 @@ func (s *Service) update(ctx context.Context, id string, patch UpdatePatch) (*Su
 	// в этом случае не нужна.
 	if filterChanged {
 		forceReparse := sub.IsInline()
-		if _, err := s.refreshLockedOpts(context.Background(), id, forceReparse); err != nil {
+		if _, err := s.refreshLockedOpts(context.Background(), id, forceReparse, &current.Detour); err != nil {
 			return rollback(err, "refresh")
 		}
 		sub, err = s.store.Get(id)
@@ -1383,7 +1389,7 @@ func (s *Service) update(ctx context.Context, id string, patch UpdatePatch) (*Su
 		// ссылки снимается вместе с остальными.
 		refreshed := false
 		if mlkemRestore && !sub.IsInline() {
-			if _, err := s.refreshLockedOpts(context.Background(), id, false); err != nil {
+			if _, err := s.refreshLockedOpts(context.Background(), id, false, &current.Detour); err != nil {
 				s.logWarn("subscription-update", id, "refresh after MLKEM opt-out removed failed, clearing stored members: "+err.Error())
 			} else {
 				refreshed = true

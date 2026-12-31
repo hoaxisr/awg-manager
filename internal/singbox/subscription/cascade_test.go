@@ -190,35 +190,53 @@ func TestMaterializeMemberOutbound_ProviderDetour(t *testing.T) {
 }
 
 // Сервер выпал из выдачи, но на него ссылается другой слот: из источника он
-// больше не придёт, и без каскада трафик соседа пошёл бы через него напрямую.
+// больше не придёт. Каскад, заданный, сменённый или снятый вместе с обновлением,
+// обязан дойти и до него: иначе трафик соседа пошёл бы мимо каскада или через
+// прежний.
 func TestService_Detour_KeptOrphan(t *testing.T) {
-	svc, mut := newCascadeService(t)
-	mut.slot = map[string]bool{}
-	ctx := context.Background()
-	path := filepath.Join(fileSandbox(t, svc), "sub.txt")
-	write := func(body string) {
-		t.Helper()
-		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	write(inlineSeedURL + inlineManualURL)
-	sub, err := svc.Create(ctx, CreateInput{Label: "f", Path: path, Enabled: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	refs := &refMutator{fakeMutator: mut, refs: map[string]bool{sub.MemberTags[1]: true}}
-	svc.mutator = refs
-	orphan := sub.MemberTags[1]
-	write(inlineSeedURL)
-	detour := "awg-nl"
-	filter := "."
-	if sub, err = svc.Update(sub.ID, UpdatePatch{Detour: &detour, FilterInclude: &filter}); err != nil {
-		t.Fatal(err)
-	}
-	wantDetour(t, mut, sub, 1, "awg-nl")
-	if got := slotBody(t, mut, orphan)["detour"]; got != "awg-nl" {
-		t.Fatalf("orphan detour = %v", got)
+	filter, mlkemOn := ".", false
+	for _, tc := range []struct {
+		from, to string
+		with     UpdatePatch // что ещё меняется в том же сохранении и ведёт к обновлению
+	}{
+		{"", "awg-nl", UpdatePatch{FilterInclude: &filter}},
+		{"awg-nl", "awg-de", UpdatePatch{FilterInclude: &filter}},
+		{"awg-nl", "", UpdatePatch{FilterInclude: &filter}},
+		{"awg-nl", "awg-de", UpdatePatch{MLKEMOff: &mlkemOn}},
+		{"awg-nl", "", UpdatePatch{MLKEMOff: &mlkemOn}},
+	} {
+		t.Run(tc.from+"→"+tc.to, func(t *testing.T) {
+			svc, mut := newCascadeService(t)
+			mut.slot = map[string]bool{}
+			ctx := context.Background()
+			path := filepath.Join(fileSandbox(t, svc), "sub.txt")
+			write := func(body string) {
+				t.Helper()
+				if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			write(inlineSeedURL + inlineManualURL)
+			sub, err := svc.Create(ctx, CreateInput{Label: "f", Path: path, Enabled: true, Detour: tc.from, MLKEMOff: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			orphan := sub.MemberTags[1]
+			svc.mutator = &refMutator{fakeMutator: mut, refs: map[string]bool{orphan: true}}
+			write(inlineSeedURL)
+			tc.with.Detour = &tc.to
+			if sub, err = svc.Update(sub.ID, tc.with); err != nil {
+				t.Fatal(err)
+			}
+			var want any
+			if tc.to != "" {
+				want = tc.to
+			}
+			wantDetour(t, mut, sub, 1, want)
+			if got := slotBody(t, mut, orphan)["detour"]; got != want {
+				t.Fatalf("orphan detour = %v, want %v", got, want)
+			}
+		})
 	}
 }
 
@@ -242,10 +260,16 @@ func TestHealMemberDial_Detour(t *testing.T) {
 	if _, err := svc.store.Update(sub.ID, UpdatePatch{Detour: &detour}); err != nil {
 		t.Fatal(err)
 	}
-	if err := svc.HealMemberDial(ctx); err != nil {
-		t.Fatal(err)
+	for i, want := range []int{1, 0} { // второй старт ничего не пишет
+		reloads, writes := mut.reloads, len(mut.updatedOutbounds)
+		if err := svc.HealMemberDial(ctx); err != nil {
+			t.Fatal(err)
+		}
+		wantDetour(t, mut, sub, 1, "awg-nl")
+		if r, w := mut.reloads-reloads, len(mut.updatedOutbounds)-writes; r != want || w != want {
+			t.Fatalf("run %d: reloads=%d writes=%d, want %d", i, r, w, want)
+		}
 	}
-	wantDetour(t, mut, sub, 1, "awg-nl")
 }
 
 // Перенос сервера в отдельный туннель сохраняет каскад подписки; чужой detour —
