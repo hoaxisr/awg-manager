@@ -52,6 +52,7 @@ export function formOf(server: ServerView) {
 		nat: server.nat,
 		/** Строкой: поле черновика сравнивается одним `!==`. */
 		segments: server.lanSegments.join(' '),
+		clientsAccess: server.clientsAccess,
 		policy: server.policy ?? '',
 	};
 }
@@ -85,6 +86,7 @@ export function settingsOf(form: ServerForm): ServerSettings | null {
 		dns: form.dnsOwn ? listOf(form.dns) : [],
 		nat: form.nat,
 		lanSegments: segmentsOf(form.segments),
+		clientsAccess: form.clientsAccess,
 		...(form.policy && { policy: form.policy }),
 	};
 }

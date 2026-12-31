@@ -888,6 +888,8 @@
 	"m_awgserver_nat_none": "Без подмены адреса",
 	"m_awgserver_nat_none_desc": "Выхода в интернет у клиентов не будет.",
 	"m_awgserver_segments": "Домашние сети",
+	"m_awgserver_clients_access": "Доступ к клиентам",
+	"m_awgserver_clients_access_hint": "Устройства из выбранных домашних сетей смогут открывать клиентов и сети за ними, а клиенты — друг друга",
 	"m_awgserver_no_segments": "Домашних сетей на роутере не найдено",
 	"m_awgserver_policy": "Политика",
 	"m_awgserver_policy_line": "Политика доступа",

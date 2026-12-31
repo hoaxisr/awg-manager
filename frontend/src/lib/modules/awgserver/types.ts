@@ -41,6 +41,8 @@ export interface ServerView {
 	dns: string[];
 	nat: ServerNat;
 	lanSegments: string[];
+	/** Из домашних сетей открыты клиенты и сети за ними, а клиенты — друг другу (B46). */
+	clientsAccess: boolean;
 	policy?: string;
 	link?: { ndms: string; kernel: string };
 	state: ServerState;
@@ -159,6 +161,7 @@ export interface ServerSettings {
 	dns: string[];
 	nat: ServerNat;
 	lanSegments: string[];
+	clientsAccess: boolean;
 	policy?: string;
 	/** Согласие, что выданные файлы перестанут работать (B15). */
 	reissue?: boolean;

@@ -65,6 +65,7 @@ const BODY = {
 	dns: ['1.1.1.1'],
 	nat: 'full',
 	lanSegments: ['Bridge0'],
+	clientsAccess: false,
 	policy: 'Policy0',
 };
 const OPTIONS = {
@@ -110,6 +111,17 @@ describe('настройки сервера', () => {
 
 	it('DNS «Роутер» — пустой список', () => {
 		expect(settingsOf({ ...formOf(SERVER), dnsOwn: false })!.dns).toEqual([]);
+	});
+
+	it('«Доступ к клиентам» стоит в «Доступе» и уходит в PUT (B46)', async () => {
+		const { sent } = await open();
+		const toggle = screen.getByRole<HTMLInputElement>('checkbox', { name: 'Доступ к клиентам' });
+		expect(toggle.checked).toBe(false);
+		expect(toggle.closest('section')!.querySelector('h2')!.textContent).toBe('Доступ');
+		await fireEvent.click(toggle);
+		await tick();
+		await save();
+		expect(sent).toEqual([['PUT', '/servers/s-1', { ...BODY, clientsAccess: true }]]);
 	});
 
 	it('пункт роутера называет его адрес', async () => {

@@ -56,6 +56,7 @@ export const view = (over: Partial<ServerView> = {}): ServerView => ({
 	dns: [],
 	nat: 'full',
 	lanSegments: [],
+	clientsAccess: false,
 	state: 'running',
 	peers: [peer('p2', 'Телефон'), peer('p3', 'Ноутбук')],
 	...over,
