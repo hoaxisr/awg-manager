@@ -188,6 +188,8 @@ impl Checker {
             failing_since: self.failing_since.map(|t| now.saturating_sub(t.elapsed().as_secs())),
             target: effective_url(s, common),
             last: self.last.clone(),
+            // Удержания — в записи, не в счёте: их кладёт `checks::shown`.
+            holds: Vec::new(),
         }
     }
 }

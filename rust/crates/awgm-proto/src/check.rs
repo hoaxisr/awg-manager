@@ -59,6 +59,10 @@ pub struct CheckSettings {
     pub fail_threshold: u32,
     /// Коды городов Cloudflare, выход в которых — провал (`warp`).
     pub exclude_colos: Vec<String>,
+    /// Убирать туннель из политик доступа, пока нет связи (B11 п. 1). Пока только принимается, хранится и
+    /// отдаётся: само снятие и возврат разрешений ещё не сделаны. Выключенное не пишется.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub hold: bool,
 }
 
 impl Default for CheckSettings {
@@ -70,6 +74,7 @@ impl Default for CheckSettings {
             interval_sec: 45,
             fail_threshold: 3,
             exclude_colos: Vec::new(),
+            hold: false,
         }
     }
 }
@@ -84,6 +89,7 @@ pub struct CheckEdit {
     pub interval_sec: Option<u32>,
     pub fail_threshold: Option<u32>,
     pub exclude_colos: Option<Vec<String>>,
+    pub hold: Option<bool>,
 }
 
 /// Одна проба. Адреса выхода (`ip` из `cdn-cgi/trace`) здесь нет: он не хранится и не показывается.
@@ -123,23 +129,26 @@ pub struct TunnelCheck {
     pub target: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last: Option<CheckProbe>,
+    /// Описания политик доступа, из которых туннель убран до восстановления связи.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub holds: Vec<String>,
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    // B6. Мутация: `enabled` по умолчанию `false` → красный.
+    // B6. Мутации: `enabled` по умолчанию `false`; писать выключенный `hold` → красный.
     #[test]
     fn check_settings_defaults() {
         let s: CheckSettings = serde_json::from_str("{}").unwrap();
-        let want = CheckSettings { enabled: true, method: CheckMethod::Http, target: String::new(), interval_sec: 45, fail_threshold: 3, exclude_colos: vec![] };
+        let want = CheckSettings { enabled: true, method: CheckMethod::Http, target: String::new(), interval_sec: 45, fail_threshold: 3, exclude_colos: vec![], hold: false };
         assert_eq!(s, want);
         let json = r#"{"enabled":true,"method":"http","target":"","intervalSec":45,"failThreshold":3,"excludeColos":[]}"#;
         assert_eq!(serde_json::to_string(&s).unwrap(), json);
-        for bad in [r#"{"hold":true}"#, r#"{"method":"icmp"}"#] {
-            assert!(serde_json::from_str::<CheckSettings>(bad).is_err(), "{bad}");
-        }
+        let held: CheckSettings = serde_json::from_str(r#"{"hold":true}"#).unwrap();
+        assert!(held.hold && serde_json::to_string(&held).unwrap().ends_with(r#","hold":true}"#));
+        assert!(serde_json::from_str::<CheckSettings>(r#"{"method":"icmp"}"#).is_err());
     }
 
     // Правка — по полям (П11). Мутация: `#[serde(default)]` с готовыми значениями вместо `Option` → не собирается;
@@ -157,7 +166,7 @@ mod tests {
     #[test]
     fn tunnel_check_bytes() {
         let probe = CheckProbe { at: 5, ok: true, latency_ms: Some(41), colo: String::new(), loc: String::new(), cause: None, error: String::new() };
-        let t = TunnelCheck { settings: CheckSettings::default(), state: CheckState::Ok, fails: 0, failing_since: None, target: "http://a/".into(), last: Some(probe) };
+        let t = TunnelCheck { settings: CheckSettings::default(), state: CheckState::Ok, fails: 0, failing_since: None, target: "http://a/".into(), last: Some(probe), holds: vec![] };
         let settings = serde_json::to_string(&t.settings).unwrap();
         let want = format!(r#"{{"settings":{settings},"state":"ok","fails":0,"target":"http://a/","last":{{"at":5,"ok":true,"latencyMs":41}}}}"#);
         assert_eq!(serde_json::to_string(&t).unwrap(), want);
@@ -168,5 +177,7 @@ mod tests {
         );
         assert_eq!(serde_json::to_string(&t).unwrap(), want);
         assert_eq!(serde_json::from_str::<TunnelCheck>(&want).unwrap(), t);
+        let held = TunnelCheck { holds: vec!["Гости".into()], ..t };
+        assert!(serde_json::to_string(&held).unwrap().ends_with(r#","holds":["Гости"]}"#));
     }
 }

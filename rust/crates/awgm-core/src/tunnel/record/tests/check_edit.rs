@@ -46,8 +46,8 @@ fn check_edit_keeps_absent_fields() {
     let mut want = CheckSettings { method: CheckMethod::Warp, exclude_colos: vec!["DME".into()], ..CheckSettings::default() };
     let got = |d: &CoreData| d.tunnels.get(&id("t-aaaaaa")).unwrap().check().clone();
     assert_eq!(got(&d), want);
-    set_check(&mut d, r#"{"intervalSec":30}"#).unwrap();
-    want.interval_sec = 30;
+    set_check(&mut d, r#"{"intervalSec":30,"hold":true}"#).unwrap();
+    (want.interval_sec, want.hold) = (30, true);
     assert_eq!(got(&d), want);
     set_check(&mut d, r#"{"enabled":false,"failThreshold":5,"excludeColos":[]}"#).unwrap();
     want = CheckSettings { enabled: false, fail_threshold: 5, exclude_colos: vec![], ..want };
