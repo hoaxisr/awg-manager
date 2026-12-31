@@ -102,7 +102,7 @@ async fn healthy_router_and_tunnel() {
     assert_eq!(d.view().await, json!({ "state": "idle", "startedAt": null, "finishedAt": null, "groups": [] }));
     d.x.call("PUT", "/api/settings/checks", Some(json!({ "url": "http://c.example/up" }))).await;
     let v = d.run(json!({})).await;
-    assert!(d.p.runs().iter().any(|(_, s)| s.url == "http://c.example/up" && s.iface == "ppp0"));
+    assert!(d.p.runs().iter().any(|(_, s)| s.target == "http://c.example/up" && s.iface == "ppp0"));
     assert!(v["startedAt"].as_u64() <= v["finishedAt"].as_u64() && v["startedAt"].is_u64(), "{v}");
     let [router, tunnel] = &v["groups"].as_array().unwrap()[..] else { panic!("{v}") };
     assert_eq!((&router["tunnel"], &tunnel["tunnel"]), (&Value::Null, &json!({ "id": UP, "name": "tun" })));

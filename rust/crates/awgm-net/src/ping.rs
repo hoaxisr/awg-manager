@@ -27,12 +27,18 @@ static RUNS: AtomicU32 = AtomicU32::new(0);
 /// через этот интерфейс, без отката; `None` — как ведёт таблица маршрутов. Замер идёт не дольше `window`,
 /// брошенный обрывается сразу.
 pub async fn ping_v4(ips: &[Ipv4Addr], iface: Option<&str>, window: Duration) -> Result<BTreeMap<Ipv4Addr, u32>, NetError> {
-    let sock = open(libc::SOCK_RAW, iface)?;
+    let sock = open(KIND, iface)?;
     echo(&sock, ips, window).await.map_err(|e| NetError::Io(e.kind()))
 }
 
-/// Сокет ICMP; `kind` — `SOCK_RAW`, а в тестах `SOCK_DGRAM`: прав он не требует, если группа входит в
-/// `net.ipv4.ping_group_range`.
+/// Вид сокета. Тестам прав не видать: у них (и у тестов других крейтов) — `SOCK_DGRAM`, ему root не нужен, если
+/// группа входит в `net.ipv4.ping_group_range`.
+#[cfg(not(any(test, feature = "testkit")))]
+const KIND: libc::c_int = libc::SOCK_RAW;
+#[cfg(any(test, feature = "testkit"))]
+const KIND: libc::c_int = libc::SOCK_DGRAM;
+
+/// Сокет ICMP вида `kind` (см. [`KIND`]).
 fn open(kind: libc::c_int, iface: Option<&str>) -> Result<UdpSocket, NetError> {
     let io = |e: io::Error| NetError::Io(e.kind());
     // SAFETY: socket(AF_INET, …) не обращается к памяти процесса.

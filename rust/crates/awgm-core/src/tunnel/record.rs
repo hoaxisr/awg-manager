@@ -13,7 +13,7 @@ pub use awgm_proto::tunnel::{AwgParams, Backend, TunnelId, WanRef};
 use serde::{Deserialize, Serialize};
 
 use super::link::Link;
-use super::probe::{DEFAULT_URL, effective_url};
+use super::probe::{DEFAULT_URL, effective_target};
 use crate::data::CoreData;
 
 mod edit;

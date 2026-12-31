@@ -4,12 +4,13 @@
 use serde::{Deserialize, Serialize};
 
 /// Способ проверки. `Http` — ответ 200…399 по адресу; `Warp` — страница Cloudflare `cdn-cgi/trace`: ещё и
-/// город выхода, и признак WARP.
+/// город выхода, и признак WARP; `Icmp` — ответ на ping. Перечень пополняется.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CheckMethod {
     Http,
     Warp,
+    Icmp,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -52,7 +53,7 @@ pub enum CheckEvent {
 pub struct CheckSettings {
     pub enabled: bool,
     pub method: CheckMethod,
-    /// Адрес для `http`; пусто — общий. У `warp` всегда пусто.
+    /// Адрес для `http` (URL) и `icmp` (IPv4 или имя узла); пусто — общий (у `icmp` — его узел). У `warp` всегда пусто.
     pub target: String,
     pub interval_sec: u32,
     /// Провалов подряд до `down`.
@@ -99,7 +100,7 @@ pub struct CheckProbe {
     /// Секунды Unix.
     pub at: u64,
     pub ok: bool,
-    /// Время TCP-соединения без DNS.
+    /// Время TCP-соединения (у `icmp` — ответа на ping) без DNS.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub latency_ms: Option<u32>,
     /// Код города выхода (`warp`).
@@ -148,7 +149,8 @@ mod tests {
         assert_eq!(serde_json::to_string(&s).unwrap(), json);
         let held: CheckSettings = serde_json::from_str(r#"{"hold":true}"#).unwrap();
         assert!(held.hold && serde_json::to_string(&held).unwrap().ends_with(r#","hold":true}"#));
-        assert!(serde_json::from_str::<CheckSettings>(r#"{"method":"icmp"}"#).is_err());
+        let ping: CheckSettings = serde_json::from_str(r#"{"method":"icmp"}"#).unwrap();
+        assert_eq!(ping.method, CheckMethod::Icmp);
     }
 
     // Правка — по полям (П11). Мутация: `#[serde(default)]` с готовыми значениями вместо `Option` → не собирается;

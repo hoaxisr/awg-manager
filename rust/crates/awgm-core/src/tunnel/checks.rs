@@ -12,7 +12,7 @@ use serde::Serialize;
 use tokio::time::Instant;
 
 use super::check::Checker;
-use super::probe::effective_url;
+use super::probe::effective_target;
 use super::record::{Probe, Tunnel, TunnelId};
 
 pub const LOG_AGE: Duration = Duration::from_secs(2 * 3600);
@@ -94,7 +94,7 @@ impl Book {
 pub fn shown(id: &TunnelId, t: &Tunnel, common: &str, counted: Option<(&Probe, TunnelCheck)>) -> TunnelCheck {
     let holds = t.holds().iter().map(|h| h.name.clone()).collect();
     let check = match counted {
-        Some((of, c)) if *of == t.probe() => TunnelCheck { target: effective_url(t.check(), common), ..c },
+        Some((of, c)) if *of == t.probe() => TunnelCheck { target: effective_target(t.check(), common), ..c },
         _ => Checker::new(id.clone()).view(t.check(), common, 0),
     };
     TunnelCheck { holds, ..check }

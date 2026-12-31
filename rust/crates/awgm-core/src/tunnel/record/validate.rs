@@ -68,12 +68,16 @@ pub(super) fn check(t: &Tunnel) -> Result<(), RecordError> {
     if c.target.len() > CHECK_TARGET_MAX {
         return bad("check.target: не длиннее 2048 байт");
     }
-    // Адрес способа `warp` постоянный: заданный молча ничего бы не делал.
-    if c.method == CheckMethod::Warp && !c.target.is_empty() {
-        return bad("check.target: у способа warp не задаётся");
-    }
-    if !is_check_url(&effective_url(c, DEFAULT_URL)) {
-        return bad("check.target: адрес http://узел[:порт][/путь], только IPv4 или имя; https не проверяется");
+    match c.method {
+        // Адрес способа `warp` постоянный: заданный молча ничего бы не делал.
+        CheckMethod::Warp if !c.target.is_empty() => return bad("check.target: у способа warp не задаётся"),
+        CheckMethod::Icmp if !c.target.is_empty() && !is_server(&c.target) => {
+            return bad("check.target: у способа icmp — IPv4 или имя узла, без схемы, порта и пути");
+        }
+        CheckMethod::Http if !is_check_url(&effective_target(c, DEFAULT_URL)) => {
+            return bad("check.target: адрес http://узел[:порт][/путь], только IPv4 или имя; https не проверяется");
+        }
+        _ => {}
     }
     if c.exclude_colos.len() > COLOS_MAX {
         return bad("check.excludeColos: не больше 64");

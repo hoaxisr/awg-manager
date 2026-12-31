@@ -87,6 +87,10 @@ fn check_edit_rejects_bad_values() {
         r#"{"excludeColos":["ABCDEFGH"]}"#,
         &many,
         &long(2049),
+        r#"{"method":"icmp","target":"http://1.1.1.1"}"#,
+        r#"{"method":"icmp","target":"example.com:80"}"#,
+        r#"{"method":"icmp","target":"example.com/x"}"#,
+        r#"{"method":"icmp","target":"::1"}"#,
     ] {
         let r = set_check(&mut d, bad);
         assert!(matches!(r, Err(RecordError::Invalid(_))), "{bad}: {r:?}");
@@ -99,6 +103,9 @@ fn check_edit_rejects_bad_values() {
         r#"{"target":"8.8.8.8"}"#,
         r#"{"target":"192.0.2.1:80/x"}"#,
         &long(2048),
+        r#"{"target":"1.1.1.1","method":"icmp"}"#,
+        r#"{"target":"example.com"}"#,
+        r#"{"target":""}"#,
         r#"{"target":"","method":"warp"}"#,
     ] {
         set_check(&mut d, good).unwrap_or_else(|e| panic!("{good}: {e}"));

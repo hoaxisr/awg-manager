@@ -16,8 +16,8 @@ pub(super) async fn serve(reply: String) -> String {
     url
 }
 
-pub(super) fn spec(method: CheckMethod, url: String) -> ProbeSpec {
-    ProbeSpec { iface: "lo".into(), dns: vec![], method, url, exclude_colos: vec![] }
+pub(super) fn spec(method: CheckMethod, target: String) -> ProbeSpec {
+    ProbeSpec { iface: "lo".into(), dns: vec![], method, target, exclude_colos: vec![] }
 }
 
 pub(super) async fn run(s: ProbeSpec) -> Outcome {
