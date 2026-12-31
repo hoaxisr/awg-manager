@@ -13,7 +13,9 @@ T="$(mktemp -d "$HOME/.cache/awgm-assets-test.XXXXXX")"
 trap 'rm -rf "$T"' EXIT
 export HOME="$T/home" LC_ALL=C AWGM_VERSION='3.0.0~beta1'
 R="$T/repo" LOG="$T/log"
-MODS=(firc freevpn shoes terminal)
+read -ra MODS <<<"$(sed -n 's/^MODS=(\(.*\))$/\1/p' "$ROOT/scripts/build-rust.sh")"
+MODS=("${MODS[@]#awgm-mod-}")
+(( ${#MODS[@]} )) || { echo "нет MODS в build-rust.sh" >&2; exit 1; }
 
 mkdir -p "$R/scripts/lib" "$R/prebuilt/bin" "$R/prebuilt/kmod" "$R/rust" "$T/qemu"
 cp "$ROOT/scripts/"{package-release.sh,verify-release.sh,pack-modules.sh,build-ipk.sh,ipk-pack.sh,version.sh,rust-dev-gate.sh,rust-size-gate.sh} "$R/scripts/"
@@ -38,6 +40,8 @@ fake_elf aarch64 "$R/prebuilt/bin/awg-arm64"
 for m in "${MODS[@]}"; do
     mkdir -p "$R/rust/crates/awgm-mod-$m"
     cp "$ROOT/rust/crates/awgm-mod-$m/manifest.json" "$R/rust/crates/awgm-mod-$m/"
+    # Модуль без страниц (ui.routes пуст) упаковывается без ui/ — как в настоящей сборке.
+    [[ "$(jq '.ui.routes | length' "$R/rust/crates/awgm-mod-$m/manifest.json")" != 0 ]] || continue
     mkdir -p "$R/frontend/build-modules/$m/ui"
     echo page >"$R/frontend/build-modules/$m/ui/a.js"
 done
@@ -51,9 +55,10 @@ package "$D" || { cat "$LOG" >&2; fail "сборка вложений"; exit 1; 
 # Ровно эти имена: по ним сервер забирает выпуск. Мутации: `~` в имени IPK; манифесты во вложениях → красный.
 eq "вложения" "$(ls "$D" | tr '\n' ' ')" "$(printf '%s\n' CHANGELOG.md SHA256SUMS VERSION \
     awgm_3.0.0-beta1_{mipsel-3.4,mips-3.4,aarch64-3.10}-kn.ipk \
-    catalog-{mipsel,mips,aarch64}.json {firc,freevpn,shoes,terminal}-{mipsel,mips,aarch64}.tar.zst | sort | tr '\n' ' ')"
+    catalog-{mipsel,mips,aarch64}.json \
+    "${MODS[@]/%/-mipsel.tar.zst}" "${MODS[@]/%/-mips.tar.zst}" "${MODS[@]/%/-aarch64.tar.zst}" | sort | tr '\n' ' ')"
 eq "адрес архива" "$(jq -r '.modules[0].archives.mips.url' "$D/catalog-mips.json")" \
-    "https://repo.hoaxisr.ru/modules/3.0.0~beta1/mips/firc-mips.tar.zst"
+    "https://repo.hoaxisr.ru/modules/3.0.0~beta1/mips/${MODS[0]}-mips.tar.zst"
 # В IPK — тот же каталог, что и во вложении.
 mkdir "$T/x"
 tar -xzf "$D/awgm_3.0.0-beta1_mips-3.4-kn.ipk" -C "$T/x"
@@ -91,7 +96,7 @@ refused "IPK после суммы" 'SHA256SUMS differs' bash -c 'echo x >>*mips
 refused "не в SHA256SUMS" 'does not name every file' sed -i '/CHANGELOG/d' SHA256SUMS
 edit() { jq "$1" catalog-mips.json >"$T/c" && cp "$T/c" catalog-mips.json; resum; }
 refused "версия каталога" 'catalog-mips.json: version 3.0.0' edit '.version = "3.0.0"'
-refused "адрес другой версии" 'catalog-mips.json: firc' edit '.modules[0].archives.mips.url |= sub("beta1"; "beta2")'
+refused "адрес другой версии" "catalog-mips.json: ${MODS[0]}" edit '.modules[0].archives.mips.url |= sub("beta1"; "beta2")'
 if bash "$R/scripts/verify-release.sh" "$D" 3.0.0 >"$LOG" 2>&1; then fail "чужая версия принята"; fi
 
 # Существующий каталог не дополняется.
@@ -100,6 +105,7 @@ has "$(cat "$LOG")" "$D already exists" "повтор в тот же --out"
 # Архитектура с другим набором модулей — отказ. Мутация: не сравнивать наборы → красный.
 rm "$T/rust/mips/awgm-mod-terminal"
 if package "$T/d2"; then fail "неполный набор модулей принят"; fi
-has "$(cat "$LOG")" "mips: modules 'firc freevpn shoes'" "набор модулей"
+all="${MODS[*]}" # terminal — последний по алфавиту
+has "$(cat "$LOG")" "mips: modules '${all% terminal}'" "набор модулей"
 
 [[ "$BAD" == 0 ]] && echo "package-release: ok"
