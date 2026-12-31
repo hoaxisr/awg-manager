@@ -94,7 +94,7 @@ pub struct OpError {
 }
 
 impl OpError {
-    pub(super) fn new(code: Code, message: String) -> OpError {
+    pub fn new(code: Code, message: String) -> OpError {
         OpError { code, message, details: None, forcible: false }
     }
 }

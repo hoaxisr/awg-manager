@@ -12,6 +12,13 @@ pub fn kill(target: i32, sig: libc::c_int) {
     unsafe { libc::kill(target, sig) };
 }
 
+/// Аргумент процесса `pid`, стоящий за `flag`.
+pub fn arg_after(proc: &Path, pid: i32, flag: &str) -> Option<String> {
+    let line = std::fs::read(proc.join(pid.to_string()).join("cmdline")).ok()?;
+    let mut args = line.split(|b| *b == 0).skip_while(|a| *a != flag.as_bytes());
+    String::from_utf8(args.nth(1)?.to_vec()).ok()
+}
+
 /// Имена файлов из аргументов всех процессов (`<proc>/<pid>/cmdline`). Без пути: он мог быть
 /// относительным. Процесс, кончившийся на ходу, пропускается.
 pub fn files_in_args(proc: &Path) -> std::io::Result<Vec<OsString>> {

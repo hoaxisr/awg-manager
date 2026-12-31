@@ -12,9 +12,9 @@ use crate::module::disk::{at, try_remove};
 use crate::sys::flock;
 use crate::sys::process::files_in_args;
 
-const OPKG_INFO: &str = "/opt/lib/opkg/info";
-const CORE_BIN: &str = "/opt/bin/awgm-core";
-const INIT: &str = "/opt/etc/init.d/S99awgm";
+pub(crate) const OPKG_INFO: &str = "/opt/lib/opkg/info";
+pub(crate) const CORE_BIN: &str = "/opt/bin/awgm-core";
+pub(crate) const INIT: &str = "/opt/etc/init.d/S99awgm";
 
 /// Файлы пакета вне `PACKAGE_DIRS`. Состав IPK с ними сверяет `scripts/build-ipk.test.sh`.
 pub const PACKAGE_FILES: &[&str] = &[CORE_BIN, "/opt/bin/awgm-fetch", "/opt/sbin/awg", INIT, CATALOG_FILE, "/opt/lib/awgm/panel-terminal.sh"];
@@ -29,7 +29,7 @@ pub fn remove(root: &Path) -> Vec<String> {
         let p = under(root, abs);
         try_remove(&p).map_err(|e| at(&p, e))
     };
-    match downloads(&under(root, "/opt/tmp"), &under(root, "/proc")) {
+    match downloads(root) {
         Ok(found) => found.iter().for_each(|p| note(try_remove(p).map_err(|e| at(p, e)))),
         Err(e) => note(Err(e)),
     }
@@ -55,11 +55,13 @@ fn opkg_list_broken(info: &Path) -> io::Result<bool> {
     }
 }
 
-/// IPK панели, кроме тех, что сейчас ставят: `opkg install --force-reinstall <файл>` зовёт `prerm remove`
+/// IPK панели и недокачанное (`awgm-fetch file`), кроме тех, что сейчас ставят: `opkg install --force-reinstall <файл>` зовёт `prerm remove`
 /// раньше распаковки, и без файла человек остался бы без пакета.
-fn downloads(tmp: &Path, proc: &Path) -> io::Result<Vec<PathBuf>> {
-    let ours = |n: &str| n.split_once('_').is_some_and(|(p, rest)| p == package::NAME && rest.ends_with(".ipk"));
-    let mut found = entries(tmp)?;
+pub(crate) fn downloads(root: &Path) -> io::Result<Vec<PathBuf>> {
+    let ipk = |rest: &str| rest.ends_with(".ipk") || rest.contains(".ipk.") && rest.ends_with(".part");
+    let ours = |n: &str| n.split_once('_').is_some_and(|(p, rest)| p == package::NAME && ipk(rest));
+    let proc = &under(root, "/proc");
+    let mut found = entries(&under(root, "/opt/tmp"))?;
     found.retain(|p| name(p).is_some_and(ours));
     if !found.is_empty() {
         let used = files_in_args(proc).map_err(|e| at(proc, e))?;

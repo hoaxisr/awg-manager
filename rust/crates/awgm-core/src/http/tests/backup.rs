@@ -4,7 +4,6 @@ mod modules;
 
 use super::*;
 use crate::backup::ARCHIVE_MAX;
-use crate::module::disk::empty_catalog;
 use crate::testutil::Reply;
 use awgm_devkit::soon;
 
@@ -24,9 +23,7 @@ struct Bx {
 
 async fn bx_of(x: Hx, mods: Vec<Found>) -> Bx {
     let a = x.core(Registry::new(mods).unwrap());
-    let cfg = install::Cfg { modules: x.d.join("mods"), ndm: x.d.join("ndm"), data: x.d.join("data"), catalog: Arc::new(empty_catalog()), fetch: x.d.join("awgm-fetch"), space: |_| None };
-    let ctx = install::Ctx { cfg, modules: a.modules.clone(), exclusive: a.exclusive.clone(), ports: a.ports.clone(), publications: a.publications.clone(), guests: a.guests.clone(), unrestored: a.backup.unrestored().clone(), ndms: x.w.ndms.clone(), bus: x.w.bus.clone(), via: Some(crate::update::Via(x.t.clone())) };
-    let a = App { installer: install::spawn(ctx, x.t.wan_ups()), ..a };
+    let a = App { installer: crate::testutil::installer(&a, &x.w, &x.d, |_| None), ..a };
     let tap = x.w.bus.tap();
     Bx { x: Hx { app: router(a.clone()), ..x }, a, tap }
 }

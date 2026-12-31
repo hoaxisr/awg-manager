@@ -1,12 +1,10 @@
 //! Последняя авария ядра (B17): `crash.json` в `RUN_DIR`, до перезагрузки роутера. Пишет надзор, читает
 //! ядро на старте.
 
-use std::io::ErrorKind;
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-use crate::log;
 use crate::sys::tmpfs;
 
 const FILE: &str = "crash.json";
@@ -29,11 +27,5 @@ pub fn write(run: &Path, c: &Crash) -> std::io::Result<()> {
 
 /// Не прочиталась — ядру не помеха.
 pub fn read(run: &Path) -> Option<Crash> {
-    let path = run.join(FILE);
-    let r = match std::fs::read(&path) {
-        Err(e) if e.kind() == ErrorKind::NotFound => return None,
-        Err(e) => Err(e),
-        Ok(b) => serde_json::from_slice(&b).map_err(Into::into),
-    };
-    r.inspect_err(|e| log::warn(format_args!("{}: {e}", path.display()))).ok()
+    tmpfs::read_json(&run.join(FILE))
 }

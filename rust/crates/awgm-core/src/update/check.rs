@@ -16,6 +16,9 @@ use tokio::task::{JoinHandle, spawn_blocking};
 
 use super::feed::{self, Channel, Feed};
 use super::index::{self, Entry};
+use super::install::Operation;
+use super::outcome;
+use super::package;
 use super::ready;
 use super::via::Via;
 use crate::auth::access::detached;
@@ -26,15 +29,19 @@ use crate::ndms::write::escape;
 use crate::sys::sync::lock;
 
 #[derive(Clone)]
-pub struct Updates(Arc<Inner>);
+pub struct Updates(pub(super) Arc<Inner>);
 
-struct Inner {
+pub(super) struct Inner {
     /// Корень системы.
-    root: PathBuf,
-    via: Via,
-    bus: Bus,
-    now: fn() -> u64,
-    state: Mutex<State>,
+    pub root: PathBuf,
+    /// Помощник `awgm-fetch`.
+    pub fetch: PathBuf,
+    pub via: Via,
+    pub bus: Bus,
+    pub now: fn() -> u64,
+    pub state: Mutex<State>,
+    /// Проверка — одна за раз.
+    checks: tokio::sync::Mutex<FetchClient>,
     /// Просьба проверить.
     want: watch::Sender<()>,
     /// Путь загрузок появился.
@@ -46,9 +53,18 @@ struct Inner {
 }
 
 #[derive(Default)]
-struct State {
+pub(super) struct State {
     checking: bool,
     last: Option<Checked>,
+    pub operation: Option<Operation>,
+    /// Чем кончилось последнее обновление.
+    pub result: Option<outcome::Outcome>,
+}
+
+/// Итог одной проверки.
+pub(super) struct Found {
+    pub feed: Option<Feed>,
+    pub outcome: Outcome,
 }
 
 struct Checked {
@@ -61,7 +77,7 @@ struct Checked {
 }
 
 #[derive(Clone)]
-enum Outcome {
+pub(super) enum Outcome {
     Newer(Entry),
     UpToDate,
     /// Пакета `awgm` в индексе нет.
@@ -100,6 +116,13 @@ pub struct View {
     absent: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     check_error: Option<ErrorBody>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    operation: Option<Operation>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    last_result: Option<outcome::Outcome>,
+    /// Прежнюю установку оборвали: у `opkg` записана не та версия, что работает.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    incomplete: bool,
 }
 
 #[derive(Serialize)]
@@ -113,9 +136,10 @@ pub(super) fn changed(reason: &str) -> Event {
 }
 
 /// Старт ядра — первый повод. `fetch` — `awgm-fetch`, `wan_ups` — `Tunnels::wan_ups`.
-pub fn spawn(root: PathBuf, fetch: PathBuf, via: Via, bus: Bus, wan_ups: watch::Receiver<u64>, now: fn() -> u64) -> Updates {
-    let u = Updates::new(root, via, bus, now);
-    let client = FetchClient::new(Some(fetch), Some(u.0.stop.subscribe()));
+pub async fn spawn(root: PathBuf, fetch: PathBuf, via: Via, bus: Bus, wan_ups: watch::Receiver<u64>, now: fn() -> u64) -> Updates {
+    let u = Updates::new(root, fetch, via, bus, now);
+    u.0.resume().await;
+    let client = u.0.checks.lock().await.clone();
     let checks = run(u.0.clone(), client, u.0.want.subscribe(), u.ready(), u.0.bus.tap());
     let me = u.clone();
     let reasons = ready::watch(u.0.via.clone(), wan_ups, u.0.bus.tap(), u.0.ready.clone(), move || me.check());
@@ -131,7 +155,7 @@ async fn run(x: Arc<Inner>, client: FetchClient, mut want: watch::Receiver<()>, 
         want.mark_unchanged();
         ready.mark_unchanged();
         while tap.try_recv().is_ok() {}
-        x.check(&client).await;
+        x.check().await;
         loop {
             tokio::select! {
                 biased;
@@ -145,13 +169,15 @@ async fn run(x: Arc<Inner>, client: FetchClient, mut want: watch::Receiver<()>, 
 }
 
 impl Inner {
-    async fn check(&self, client: &FetchClient) {
+    /// `None` — прервана остановкой ядра: итога нет.
+    pub async fn check(&self) -> Option<Found> {
+        let client = &*self.checks.lock().await;
         lock(&self.state).checking = true;
         self.bus.publish(changed("checking"));
         let via = self.via.setting();
         let interface = tokio::select! {
             biased;
-            () = client.stopped() => return,
+            () = client.stopped() => return None,
             r = self.via.interface(via.as_ref()) => r,
         };
         let (feed, outcome) = match self.feed().await {
@@ -164,15 +190,19 @@ impl Inner {
             }
             Err(e) => (None, failed(CheckCode::BadIndex, e)),
         };
-        // Прервана остановкой ядра: итога нет.
         if client.is_stopped() {
-            return;
+            return None;
         }
         if let Outcome::Failed(e) = &outcome {
             log::warn(format_args!("проверка обновления: {}", escape(&e.message)));
         }
-        *lock(&self.state) = State { checking: false, last: Some(Checked { at: (self.now)(), feed, via, outcome }) };
+        let found = Found { feed: feed.clone(), outcome: outcome.clone() };
+        {
+            let mut s = lock(&self.state);
+            (s.checking, s.last) = (false, Some(Checked { at: (self.now)(), feed, via, outcome }));
+        }
         self.bus.publish(changed("checked"));
+        Some(found)
     }
 
     /// Адрес — из файла каждый раз: его меняют и мимо панели.
@@ -212,14 +242,17 @@ async fn ask(client: &FetchClient, feed: &Feed) -> Outcome {
 }
 
 impl Updates {
-    fn new(root: PathBuf, via: Via, bus: Bus, now: fn() -> u64) -> Updates {
+    fn new(root: PathBuf, fetch: PathBuf, via: Via, bus: Bus, now: fn() -> u64) -> Updates {
         let (want, ready, stop) = (watch::channel(()).0, watch::channel(0).0, watch::channel(false).0);
-        Updates(Arc::new(Inner { root, via, bus, now, state: Mutex::default(), want, ready, stop, writing: Default::default(), task: Mutex::default() }))
+        let checks = tokio::sync::Mutex::new(FetchClient::new(Some(fetch.clone()), Some(stop.subscribe())));
+        Updates(Arc::new(Inner { root, fetch, via, bus, now, state: Mutex::default(), checks, want, ready, stop, writing: Default::default(), task: Mutex::default() }))
     }
 
     pub async fn view(&self) -> View {
         let (feed, via) = (self.0.feed().await.ok(), self.via());
         let via_down = self.0.via.interface(via.as_ref()).await.err().map(|e| e.to_string());
+        let root = self.0.root.clone();
+        let incomplete = spawn_blocking(move || package::incomplete(&root)).await.unwrap_or(false);
         let s = lock(&self.0.state);
         let last = s.last.as_ref().filter(|c| c.feed == feed && (c.via == via || !matches!(c.outcome, Outcome::Failed(_))));
         let mut v = View {
@@ -232,6 +265,10 @@ impl Updates {
             latest: None,
             absent: false,
             check_error: None,
+            // Пока идёт сценарий, расхождение законно.
+            incomplete: incomplete && s.operation.is_none(),
+            operation: s.operation.clone(),
+            last_result: s.result.clone(),
         };
         match last.map(|c| c.outcome.clone()) {
             Some(Outcome::Newer(e)) => v.latest = Some(Latest { version: e.version, size: e.size }),
@@ -302,7 +339,7 @@ impl Updates {
     /// Без проверок: ни событий, ни запусков.
     #[cfg(test)]
     pub(crate) fn idle(root: PathBuf, via: Via, bus: Bus) -> Updates {
-        Updates::new(root, via, bus, || 1)
+        Updates::new(root, PathBuf::new(), via, bus, || 1)
     }
 }
 

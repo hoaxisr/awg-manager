@@ -1,4 +1,4 @@
-//! Ручки обновления ядра (package.md B26–B28, Q6).
+//! Ручки обновления ядра (package.md B26–B35, Q6).
 
 use axum::extract::State;
 use axum::http::StatusCode;
@@ -12,7 +12,7 @@ use super::{ApiError, App, Raw, body};
 use crate::update::{Channel, Updates, View};
 
 pub(super) fn routes() -> Router<App> {
-    Router::new().route("/api/update", get(view)).route("/api/update/check", post(check)).route("/api/settings/updates", put(edit))
+    Router::new().route("/api/update", get(view)).route("/api/update/check", post(check)).route("/api/update/install", post(install)).route("/api/settings/updates", put(edit))
 }
 
 async fn view(State(a): State<App>) -> Json<View> {
@@ -22,6 +22,17 @@ async fn view(State(a): State<App>) -> Json<View> {
 async fn check(State(a): State<App>) -> (StatusCode, Json<Value>) {
     a.updates.check();
     (StatusCode::ACCEPTED, Json(json!({})))
+}
+
+async fn install(State(a): State<App>, Raw(b): Raw) -> Result<(StatusCode, Json<Value>), ApiError> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Install {
+        /// Какую версию показали: сменилась — отказ `stale`, а не другая установка.
+        version: String,
+    }
+    a.updates.install(&a.installer, body::<Install>(&b)?.version).await?;
+    Ok((StatusCode::ACCEPTED, Json(json!({}))))
 }
 
 /// Раздел `updates` настроек.

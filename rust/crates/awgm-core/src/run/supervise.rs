@@ -30,9 +30,9 @@ use crate::sys::syslog::{Level, Syslog};
 /// при загрузке роутера. Дольше — носитель завис, а init-скрипты стоят за нами в очереди.
 pub const START_BOUND: Duration = Duration::from_secs(30);
 /// Сколько ждать конца после SIGKILL: процесс, застрявший в ядре ОС, не должен держать `start`.
-pub(super) const KILL_BOUND: Duration = Duration::from_secs(5);
+pub(crate) const KILL_BOUND: Duration = Duration::from_secs(5);
 
-const DEV_LOG: &str = "/dev/log";
+pub(crate) const DEV_LOG: &str = "/dev/log";
 
 /// Что запускать и где об этом сказано.
 struct Cfg {

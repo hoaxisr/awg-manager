@@ -138,6 +138,7 @@ fn main() -> ExitCode {
             Ok(code) => return code,
             Err(e) => Err(e),
         },
+        ["self-update", rest @ ..] => update::apply::run(rest),
         ["ndms", rest @ ..] => cli::run(rest),
         ["api", rest @ ..] => apiclient::run(rest),
         _ => Err(USAGE.to_owned()),
@@ -396,7 +397,7 @@ pub(crate) async fn serve_with(
         }
         Ok(cl) => {
             let icfg = install::Cfg { modules: env.modules_dir, ndm, data: env.paths.data.clone(), catalog: Arc::new(env.catalog), fetch: env.paths.fetch.clone(), space: disk::free_space };
-            let updates = update::spawn(env.root.clone(), env.paths.fetch.clone(), update::Via(tunnels.clone()), bus.clone(), tunnels.wan_ups(), unix_now);
+            let updates = update::spawn(env.root.clone(), env.paths.fetch.clone(), update::Via(tunnels.clone()), bus.clone(), tunnels.wan_ups(), unix_now).await;
             let run = env.paths.run.clone();
             let modules = module::spawn(env.modules, env.paths, bus.clone(), Some(tunnels.clone()), Boot::Run);
             let ports = Ports::new(store.clone(), bus.clone(), ndms.clone(), modules.clone(), proc.clone(), tunnels.wans());

@@ -29,6 +29,27 @@ async fn update_view_and_check() {
     r.updates.shutdown().await;
 }
 
+// Мутации: ручка не зовёт установку; незнакомое поле или пустое тело приняты; успех — 200 → красный.
+#[tokio::test]
+async fn update_install_press() {
+    let (mut x, mut r) = updated().await;
+    let a = test_app(&x.w, &x.d, x.t.clone(), Modules::fixed(Vec::new()), x.access.clone());
+    let installer = crate::testutil::installer(&a, &x.w, &x.d, |_| None);
+    x.app = router(App { updates: r.updates.clone(), installer: installer.clone(), ..a });
+    const PRESS: &str = "/api/update/install";
+    for b in [json!({}), json!({"version": 3}), json!({"version": "999.0.0", "force": true})] {
+        let (s, v) = x.call("POST", PRESS, Some(b)).await;
+        assert_eq!((s, &v["code"]), (StatusCode::BAD_REQUEST, &json!("invalid_body")));
+    }
+    let (s, v) = x.call("POST", PRESS, Some(json!({"version": "998.0.0"}))).await;
+    assert_eq!((s, &v["code"], &v["details"]), (StatusCode::CONFLICT, &json!("stale"), &json!({"latest": "999.0.0"})));
+    assert_eq!(x.call("POST", PRESS, Some(json!({"version": "999.0.0"}))).await, (StatusCode::ACCEPTED, json!({})));
+    r.told("finished").await;
+    assert_eq!(x.call("GET", "/api/update", None).await.1["lastResult"]["version"], "999.0.0");
+    installer.shutdown().await;
+    r.updates.shutdown().await;
+}
+
 // Мутации: незнакомое поле принято; поля нет — «прежнее»; подсказок нет; раздела в `/api/settings` нет → красный.
 #[tokio::test]
 async fn update_channel_setting() {

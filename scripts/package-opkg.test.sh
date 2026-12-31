@@ -229,6 +229,7 @@ note "opkg: $(opkg_has)"
 . "$ROOT/scripts/lib/opkg-broken.sh"
 . "$ROOT/scripts/lib/opkg-install.sh"
 . "$ROOT/scripts/lib/opkg-info.sh"
+. "$ROOT/scripts/lib/opkg-self.sh"
 
 begin missing_dependency beta ip-full
 box <<'S'

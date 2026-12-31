@@ -35,7 +35,7 @@ use std::time::Duration;
 use awgm_proto::fetch::FileRequest;
 use awgm_proto::fetch::file::{self, Fail, FileErrorKind};
 use awgm_proto::flock;
-use awgm_proto::opkg::compare_versions;
+use awgm_proto::opkg::{self, compare_versions};
 
 use crate::command::{self, Limits, Output, with_detail};
 use crate::ipk::{MAX_IPK, version_from_ipk};
@@ -52,19 +52,8 @@ const PACKAGE_NAME: &str = "firc";
 /// недокачанное от прежней версии, а в каталоге не больше одного ipk.
 const IPK: &str = "firc.ipk";
 
-/// Срок одной команды `opkg` (в Go 10 минут давалось на всю операцию): `install`
-/// ещё качает зависимости.
-///
-/// По сроку — SIGINT, а SIGKILL через минуту: базу состояния `opkg install` пишет
-/// один раз, в конце, а по SIGINT дописывает её и выходит (opkg-lede,
-/// `libopkg/opkg_cmd.c`: `sigint_handler`, `opkg_install_cmd`). Снятый сразу
-/// SIGKILL оставил бы файлы поставленных зависимостей без записи в базе, и
-/// следующая установка упёрлась бы в «чужие» файлы.
-const OPKG_LIMITS: Limits = Limits {
-    bound: Duration::from_secs(10 * 60),
-    grace: Some(Duration::from_secs(60)),
-    outlives: true,
-};
+/// В Go 10 минут давалось на всю операцию.
+const OPKG_LIMITS: Limits = Limits { bound: opkg::BOUND, grace: Some(opkg::GRACE), outlives: true };
 
 /// Срок загрузки: своего у `awgm-fetch file` нет (MODULES.md §8). Молчащий узел
 /// он бросает сам через 30 с, здесь — предел для медленного: 2,2 МиБ на 4 КБ/с.

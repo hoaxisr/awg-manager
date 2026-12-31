@@ -5,7 +5,7 @@ use awgm_proto::opkg::{Blocks, Fields, compare_versions};
 use awgm_proto::package;
 
 /// Предел пакета: нынешний — 4 МиБ.
-const MAX_IPK: u64 = 32 << 20;
+pub const MAX_IPK: u64 = 32 << 20;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Entry {

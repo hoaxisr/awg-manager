@@ -18,7 +18,7 @@ const OPKG_CONF: &str = "/opt/etc/opkg/awgm.conf";
 const OPKG_LIST: &str = "/opt/var/opkg-lists/awgm";
 
 /// Каталог архитектуры в репозитории. Для сборки разработчика каталога там нет.
-const fn repo_dir(arch: &str) -> &str {
+pub const fn repo_dir(arch: &str) -> &str {
     match arch.as_bytes() {
         b"mipsel" => "mipsel-k3.4",
         b"mips" => "mips-k3.4",
@@ -85,7 +85,11 @@ impl Feed {
 
     /// Индекс — всегда по HTTPS: в нём сумма пакета.
     pub fn index_url(&self) -> String {
-        format!("https://{}/Packages", self.base())
+        self.file_url("Packages")
+    }
+
+    pub fn file_url(&self, name: &str) -> String {
+        format!("https://{}/{name}", self.base())
     }
 }
 

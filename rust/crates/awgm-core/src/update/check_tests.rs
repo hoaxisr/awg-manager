@@ -43,7 +43,7 @@ pub(crate) async fn rig(conf: Option<&str>, reply: impl Fn(&Value) -> FakeReply 
     let (w, _hooks, tunnels) = tunnels_on(&f, &d, None).await;
     let (bus, wan) = (w.bus.clone(), watch::channel(0).0);
     let tap = bus.tap();
-    let updates = spawn(d.join("root"), server.script.clone(), Via(tunnels), bus.clone(), wan.subscribe(), || NOW);
+    let updates = spawn(d.join("root"), server.script.clone(), Via(tunnels), bus.clone(), wan.subscribe(), || NOW).await;
     Rig { server, d, bus, tap, updates, wan, f, w }
 }
 
