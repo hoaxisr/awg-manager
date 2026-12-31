@@ -54,7 +54,6 @@ func TestSubscribeBus_EmptiedGroupDisablesProxy(t *testing.T) {
 	defer unsub()
 	bus.PublishInvalidated(events.ResourceSingboxSubscriptions, "test")
 
-	// missing-target публикуется последним, после применения конфига.
 	timeout := time.After(10 * time.Second)
 	for done := false; !done; {
 		select {
@@ -68,7 +67,12 @@ func TestSubscribeBus_EmptiedGroupDisablesProxy(t *testing.T) {
 	if got.Enabled || got.SelectedOutbound != "" || got.MissingOutbound != "Европа" {
 		t.Fatalf("инстанс = %+v, want выключен с причиной «Европа»", got)
 	}
-	if spec, ok := findInstanceSpec(sb.lastInstanceSpecs, "kids"); ok && spec.Enabled {
+	// missing-target публикуется до применения конфига, но под s.mu: взяв
+	// замок после события, дожидаемся конца Reconcile.
+	s.mu.Lock()
+	specs := sb.lastInstanceSpecs
+	s.mu.Unlock()
+	if spec, ok := findInstanceSpec(specs, "kids"); ok && spec.Enabled {
 		t.Fatalf("прокси остался в применённом конфиге: %+v", spec)
 	}
 }
