@@ -896,6 +896,11 @@ definitions:
       bindInterface:
         example: eth3
         type: string
+      detour:
+        description: 'каскад: тег выхода AWG или одиночного туннеля; вместе с bindInterface
+          — отказ'
+        example: awg-nl
+        type: string
       enabled:
         example: true
         type: boolean
@@ -6050,6 +6055,11 @@ definitions:
     properties:
       connectivity:
         $ref: '#/definitions/api.SingboxTunnelConnectivity'
+      detour:
+        description: 'каскад: тег outbound''а, через который туннель ходит до своего
+          сервера'
+        example: awg-nl
+        type: string
       fingerprint:
         example: chrome
         type: string
@@ -6274,6 +6284,10 @@ definitions:
         type: string
       bindInterface:
         example: eth3
+        type: string
+      detour:
+        description: 'каскад: тег outbound''а, через который ходят серверы подписки'
+        example: awg-nl
         type: string
       enabled:
         example: true
@@ -7420,6 +7434,16 @@ definitions:
         items:
           type: integer
         type: array
+      singboxTunnels:
+        description: теги туннелей sing-box
+        items:
+          type: string
+        type: array
+      subscriptions:
+        description: 'Каскад: кто ходит до своих серверов через этот тег.'
+        items:
+          type: string
+        type: array
       tunnelId:
         example: tun-a
         type: string
@@ -7765,6 +7789,10 @@ definitions:
       bindInterface:
         description: '"" clears egress bind'
         example: eth3
+        type: string
+      detour:
+        description: 'каскад: тег выхода AWG или одиночного туннеля; "" снимает'
+        example: awg-nl
         type: string
       enabled:
         type: boolean
@@ -14540,7 +14568,8 @@ paths:
       consumes:
       - application/json
       description: Removes an AWG outbound and its dns-<tag> server; refused (409)
-        while either is referenced.
+        while either is referenced; when a cascade holds it, the body is TunnelReferencedResponse
+        (error=tunnel_referenced).
       parameters:
       - description: Tag
         in: body
@@ -14628,6 +14657,7 @@ paths:
       - application/json
       description: Renames, rebinds or toggles DNS of an AWG outbound. Rename and
         DNS removal are refused (409) while the old tag or its dns-<tag> is referenced;
+        when a cascade holds it, the body is TunnelReferencedResponse (error=tunnel_referenced);
         moving onto an interface used by another outbound is refused (409); a candidate
         failing the merged sing-box check is refused (400).
       parameters:
@@ -19515,6 +19545,10 @@ paths:
           description: Bad Request
           schema:
             $ref: '#/definitions/api.APIErrorEnvelope'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/api.TunnelReferencedResponse'
         "500":
           description: Internal Server Error
           schema:
@@ -19702,9 +19736,10 @@ paths:
           schema:
             $ref: '#/definitions/api.APIErrorEnvelope'
         "409":
-          description: Conflict
+          description: через туннель ходят другие (каскад), error=tunnel_referenced;
+            занятый тег — APIErrorEnvelope с code=TAG_CONFLICT
           schema:
-            $ref: '#/definitions/api.APIErrorEnvelope'
+            $ref: '#/definitions/api.TunnelReferencedResponse'
         "500":
           description: Internal Server Error
           schema:

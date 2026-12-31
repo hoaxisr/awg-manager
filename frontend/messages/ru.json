@@ -8930,5 +8930,8 @@
 	"firc_mig_srv_managed": "сервер панели {name}",
 	"firc_mig_srv_wg": "WireGuard-сервер {name}",
 	"firc_mig_moved_title": "Перенесено",
-	"firc_mig_lost_done_title": "Потеряно"
+	"firc_mig_lost_done_title": "Потеряно",
+	"singbox_detour_target_invalid": "Через этот выход подключаться нельзя: выберите выход AWG или отдельный туннель sing-box, который есть в списке.",
+	"singbox_detour_cycle": "Туннели замкнулись по кругу: выбранный выход сам подключается через этот туннель.",
+	"singbox_detour_with_bind": "Выберите что-то одно: подключаться через интерфейс роутера или через другой выход."
 }

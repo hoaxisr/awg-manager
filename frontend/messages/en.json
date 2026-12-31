@@ -8544,5 +8544,8 @@
 	"firc_mig_srv_managed": "panel server {name}",
 	"firc_mig_srv_wg": "WireGuard server {name}",
 	"firc_mig_moved_title": "Transferred",
-	"firc_mig_lost_done_title": "Lost"
+	"firc_mig_lost_done_title": "Lost",
+	"singbox_detour_target_invalid": "Cannot connect through this outbound: choose an AWG outbound or a standalone sing-box tunnel from the list.",
+	"singbox_detour_cycle": "The tunnels form a loop: the selected outbound itself connects through this tunnel.",
+	"singbox_detour_with_bind": "Choose one: connect through a router interface or through another outbound."
 }
