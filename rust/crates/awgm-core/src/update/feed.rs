@@ -105,10 +105,10 @@ pub fn read(root: &Path) -> io::Result<Feed> {
     Ok(ours.map_or_else(|| Feed::Other(base.to_owned()), Feed::Ours))
 }
 
-/// Записать канал; `false` — он там уже записан. Скачанный список прежнего адреса стирается первым: не
+/// Записать канал; `false` — он уже действует: файл без нужды не заводится. Скачанный список прежнего адреса стирается первым: не
 /// удалась запись — канал прежний, а список `opkg update` скачает снова. Блокирующее.
 pub fn write(root: &Path, channel: Channel) -> io::Result<bool> {
-    if read(root).is_ok_and(|f| f == Feed::Ours(channel)) {
+    if read(root).is_ok_and(|f| f.channel() == Some(channel)) {
         return Ok(false);
     }
     match std::fs::remove_file(under(root, OPKG_LIST)) {

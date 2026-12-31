@@ -39,7 +39,7 @@ async fn remove_all_goes_past_refusal_b26() {
         Found::Ok(put(d, "bb", &with_hook("exit 0", NO_HOOK), needs("aa"))),
     ]).await;
     let cfg = Cfg { modules: x.d.join("mods"), ndm: x.d.join("ndm"), data: x.d.join("data"), catalog: Arc::new(disk::empty_catalog()), fetch: PathBuf::new(), space };
-    let ctx = Ctx { cfg, modules: x.m.clone(), exclusive: x.ex.clone(), ports: crate::testutil::ports(&x.w, x.m.clone()), publications: crate::testutil::publications(&x.w, x.m.clone()), guests: Guests::new(x.w.clone(), x.m.clone()), unrestored: x.m.unrestored(x.w.store.clone()), ndms: x.w.ndms.clone(), bus: x.w.bus.clone() };
+    let ctx = Ctx { cfg, modules: x.m.clone(), exclusive: x.ex.clone(), ports: crate::testutil::ports(&x.w, x.m.clone()), publications: crate::testutil::publications(&x.w, x.m.clone()), guests: Guests::new(x.w.clone(), x.m.clone()), unrestored: x.m.unrestored(x.w.store.clone()), ndms: x.w.ndms.clone(), bus: x.w.bus.clone(), via: None };
     let failed = remove_all(&ctx).await;
     assert_eq!(failed.iter().map(|(n, e)| (n.as_str(), e.code)).collect::<Vec<_>>(), [("aa", Code::HookFailed)]);
     assert!(x.m.pid("aa").is_none() && x.has("mods/aa/current") && !x.has("mods/bb"));

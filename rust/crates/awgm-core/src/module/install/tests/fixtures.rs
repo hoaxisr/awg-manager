@@ -181,9 +181,10 @@ pub(super) async fn ix_of(catalog: Catalog, start: fn(Ctx, watch::Receiver<u64>)
     let m = crate::module::spawn(reg, p, w.bus.clone(), Some(t.clone()), Boot::Run);
     let cfg = Cfg { modules: d.join("mods"), ndm: d.join("ndm"), data: d.join("data"), catalog: Arc::new(catalog), fetch: d.join("awgm-fetch"), space };
     let access = crate::testutil::access(&w, &d);
+    let via = Some(crate::update::Via(t.clone()));
     let app = crate::testutil::app(&w, &d, t, m.clone(), access.clone());
     let wan = watch::channel(0).0;
-    let inst = start(Ctx { cfg, modules: m.clone(), exclusive: ex.clone(), ports: app.ports.clone(), publications: app.publications.clone(), guests: app.guests.clone(), unrestored: app.backup.unrestored().clone(), ndms: w.ndms.clone(), bus: w.bus.clone() }, wan.subscribe());
+    let inst = start(Ctx { cfg, modules: m.clone(), exclusive: ex.clone(), ports: app.ports.clone(), publications: app.publications.clone(), guests: app.guests.clone(), unrestored: app.backup.unrestored().clone(), ndms: w.ndms.clone(), bus: w.bus.clone(), via }, wan.subscribe());
     let app = http::router(App { exclusive: ex.clone(), installer: inst.clone(), ..app });
     crate::log::take_lines();
     Ix { f, d, w, m, ex, inst, access, app, tap, wan, _fifos: fifos, _hooks: hooks }

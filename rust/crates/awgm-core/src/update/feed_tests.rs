@@ -63,11 +63,15 @@ fn channel_of_build_without_conf() {
     assert_eq!((Feed::Absent.channel(), Feed::Absent.index_url()), (Some(own), Feed::Ours(own).index_url()));
 }
 
-// Мутации: список не стёрт; файл дописан, а не заменён; каталога нет — отказ; тот же канал пишется снова → красный.
+// Мутации: список не стёрт; файл дописан, а не заменён; каталога нет — отказ; тот же канал пишется снова; канал сборки
+// пишется, хотя файла нет → красный.
 #[test]
 fn write_replaces_conf_and_drops_the_list() {
     let d = TmpDir::new("feed");
-    for (channel, changed) in [(Channel::Beta, true), (Channel::Stable, true), (Channel::Stable, false)] {
+    let own = Channel::of_build(crate::VERSION);
+    let other = if own == Channel::Beta { Channel::Stable } else { Channel::Beta };
+    assert!(!write(&d, own).unwrap() && !d.join("opt").exists());
+    for (channel, changed) in [(other, true), (own, true), (own, false)] {
         d.file(LIST, "Package: awgm\n");
         assert_eq!(write(&d, channel).unwrap(), changed);
         assert_eq!(std::fs::read_to_string(d.join(CONF)).unwrap(), channel.conf_line());
@@ -83,7 +87,7 @@ fn write_replaces_conf_and_drops_the_list() {
 #[test]
 fn write_keeps_conf_when_the_list_stays() {
     let d = TmpDir::new("feed");
-    write(&d, Channel::Beta).unwrap();
+    d.file(CONF, Channel::Beta.conf_line());
     d.file(&format!("{LIST}/x"), "");
     assert!(write(&d, Channel::Stable).unwrap_err().to_string().contains(OPKG_LIST));
     assert_eq!(read(&d).unwrap(), Feed::Ours(Channel::Beta));

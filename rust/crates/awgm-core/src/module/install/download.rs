@@ -101,12 +101,24 @@ pub(super) fn source(url: &str) -> fetch::Source {
     }
 }
 
+/// Интерфейс, к которому привязать загрузку («Скачивать через»). `None` — напрямую; локальному файлу он не нужен.
+/// Туннель не работает — отказ: на прямой путь не переходим. Звать до того, что без загрузки пришлось бы вернуть.
+pub(super) async fn route(ctx: &Ctx, source: &fetch::Source) -> Result<Option<String>, OpError> {
+    if matches!(source, fetch::Source::File(_)) {
+        return Ok(None);
+    }
+    let Some(via) = &ctx.via else { return Err(action_error("", ActionError::Closed).into()) };
+    let id = via.setting();
+    via.interface(id.as_ref()).await.map_err(|e| OpError { details: Some(serde_json::json!({ "via": id })), ..OpError::new(Code::DownloadFailed, e.to_string()) })
+}
+
 /// Скачать, проверить и поставить модуль каталога (B6, В7). `claim` — занятый модуль: процесса нет
 /// с этой минуты, и при отказе. До неё модуль работает на прежних файлах. Места мало —
 /// неподтверждённое стороннее удаляется раньше, чем срезается работающая версия (В2).
 pub(super) async fn lay(ctx: &Ctx, view: &Mutex<View>, name: &ModuleName, stop: &mut watch::Receiver<()>, claim: &mut Option<Claim>) -> Result<(), OpError> {
     let cfg = &ctx.cfg;
     let a = archive(&cfg.catalog, name).ok_or_else(|| action_error(name.as_str(), ActionError::NotFound))?;
+    let interface = route(ctx, &source(&a.url)).await?;
     let home = cfg.modules.join(name.as_str());
     let (space, modules, n, ar, h) = (cfg.space, cfg.modules.clone(), name.clone(), a.clone(), home.clone());
     let fits = files(move || {
@@ -131,15 +143,15 @@ pub(super) async fn lay(ctx: &Ctx, view: &Mutex<View>, name: &ModuleName, stop: 
         let h = home.clone();
         files(move || disk::current_dir(&h).map_or(Ok(()), |d| disk::strip(&d))).await?;
     }
-    let (m, new) = fetch_new(ctx, name, a, stop).await?;
+    let (m, new) = fetch_new(ctx, name, a, interface, stop).await?;
     settle(ctx, &m, new, claim).await
 }
 
 /// Проверенный модуль каталога и его каталог `.new`.
 pub(super) type Fetched = (Manifest, PathBuf);
 
-/// Скачать и проверить; установленного не касается.
-pub(super) async fn fetch_new(ctx: &Ctx, name: &ModuleName, a: &Archive, stop: &mut watch::Receiver<()>) -> Result<Fetched, OpError> {
+/// Скачать и проверить; установленного не касается. `interface` — из `route`.
+pub(super) async fn fetch_new(ctx: &Ctx, name: &ModuleName, a: &Archive, interface: Option<String>, stop: &mut watch::Receiver<()>) -> Result<Fetched, OpError> {
     let home = ctx.cfg.modules.join(name.as_str());
     let (modules, h) = (ctx.cfg.modules.clone(), home.clone());
     files(move || disk::make_home(&modules, &h)).await?;
@@ -151,7 +163,7 @@ pub(super) async fn fetch_new(ctx: &Ctx, name: &ModuleName, a: &Archive, stop: &
         size: Some(a.size),
         max_archive: a.size,
         max_unpacked: a.unpacked_size,
-        interface: None,
+        interface,
         dns: None,
     };
     download(ctx, Some(name), &req, stop).await?;

@@ -83,7 +83,7 @@ async fn cleanup_with(data_dir: &Path, root: &Path, cfg: NdmsConfig, runner: Arc
     let w = World { run: runner, ..World::system(ndms.clone(), store.clone(), kmod, sys, None, bus.clone(), Speed::new(root, bus.clone())) };
     let guests = Guests::new(w.clone(), modules.clone());
     let unrestored = Unrestored::load(store.clone(), reg, false).await;
-    let ctx = install::Ctx { cfg: icfg, modules, exclusive: exclusive.clone(), ports, publications, guests, unrestored, ndms: ndms.clone(), bus };
+    let ctx = install::Ctx { cfg: icfg, modules, exclusive: exclusive.clone(), ports, publications, guests, unrestored, ndms: ndms.clone(), bus, via: None };
     let refused: BTreeSet<_> = install::remove_all(&ctx).await.into_iter().map(|(n, _)| n).collect();
     if let Some(cs) = cs {
         failed.extend(stop_core_sock(cs, &cs_path, Instant::now() + HTTP_DRAIN_BOUND).await.err());

@@ -1,5 +1,5 @@
 //! Проверка новой версии (B28): только по поводу — старт ядра, подъём WAN, первый зритель панели, просьба, смена
-//! канала. На повод — одна попытка; пришедшие во время проверки дают одну следующую. Таймера нет.
+//! канала или туннеля загрузок. На повод — одна попытка; пришедшие во время проверки дают одну следующую. Таймера нет.
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -8,16 +8,19 @@ use awgm_proto::error::{Code, ErrorBody, WireCode};
 use awgm_proto::events::CoreEvent;
 use awgm_proto::fetch::client::{FetchClient, FetchRequest};
 use awgm_proto::opkg::compare_versions;
+use awgm_proto::tunnel::TunnelId;
 use serde::Serialize;
 use tokio::sync::{mpsc, watch};
 use tokio::task::{JoinHandle, spawn_blocking};
 
 use super::feed::{self, Channel, Feed};
 use super::index::{self, Entry};
+use super::via::Via;
 use crate::auth::access::detached;
 use crate::bus::{Bus, Event, Resource};
 use crate::http::ApiError;
 use crate::log;
+use crate::ndms::write::escape;
 use crate::sys::sync::lock;
 
 #[derive(Clone)]
@@ -26,13 +29,14 @@ pub struct Updates(Arc<Inner>);
 struct Inner {
     /// Корень системы.
     root: PathBuf,
+    via: Via,
     bus: Bus,
     now: fn() -> u64,
     state: Mutex<State>,
     /// Просьба проверить.
     want: watch::Sender<()>,
     stop: watch::Sender<bool>,
-    /// `awgm.conf` меняет один за раз.
+    /// Раздел `updates` меняет один за раз.
     writing: tokio::sync::Mutex<()>,
     task: Mutex<Option<JoinHandle<()>>>,
 }
@@ -47,6 +51,8 @@ struct Checked {
     at: u64,
     /// Чей это итог: адрес в `awgm.conf` сменили — он ни о чём. `None` — адрес не прочитан.
     feed: Option<Feed>,
+    /// Через что спрашивали: отказ прежнего пути о новом не говорит.
+    via: Option<TunnelId>,
     outcome: Outcome,
 }
 
@@ -76,6 +82,11 @@ pub struct View {
     current: &'static str,
     /// `null` — в `awgm.conf` свой адрес.
     channel: Option<Channel>,
+    /// `null` — напрямую.
+    via: Option<TunnelId>,
+    /// Почему загрузки сейчас не идут.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    via_down: Option<String>,
     checking: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     checked_at: Option<u64>,
@@ -98,8 +109,8 @@ fn changed(reason: &str) -> Event {
 }
 
 /// Старт ядра — первый повод. `fetch` — `awgm-fetch`, `wan_ups` — `Tunnels::wan_ups`.
-pub fn spawn(root: PathBuf, fetch: PathBuf, bus: Bus, wan_ups: watch::Receiver<u64>, now: fn() -> u64) -> Updates {
-    let u = Updates::new(root, bus, now);
+pub fn spawn(root: PathBuf, fetch: PathBuf, via: Via, bus: Bus, wan_ups: watch::Receiver<u64>, now: fn() -> u64) -> Updates {
+    let u = Updates::new(root, via, bus, now);
     let client = FetchClient::new(Some(fetch), Some(u.0.stop.subscribe()));
     let (want, tap) = (u.0.want.subscribe(), u.0.bus.tap());
     let task = tokio::spawn(run(u.0.clone(), client, want, wan_ups, tap));
@@ -130,9 +141,18 @@ impl Inner {
     async fn check(&self, client: &FetchClient) {
         lock(&self.state).checking = true;
         self.bus.publish(changed("checking"));
+        let via = self.via.setting();
+        let interface = tokio::select! {
+            biased;
+            () = client.stopped() => return,
+            r = self.via.interface(via.as_ref()) => r,
+        };
         let (feed, outcome) = match self.feed().await {
             Ok(feed) => {
-                let outcome = ask(client, &feed).await;
+                let outcome = match interface {
+                    Ok(interface) => ask(&client.bound(interface), &feed).await,
+                    Err(e) => failed(CheckCode::DownloadFailed, e.to_string()),
+                };
                 (Some(feed), outcome)
             }
             Err(e) => (None, failed(CheckCode::BadIndex, e)),
@@ -142,9 +162,9 @@ impl Inner {
             return;
         }
         if let Outcome::Failed(e) = &outcome {
-            log::warn(format_args!("проверка обновления: {}", e.message));
+            log::warn(format_args!("проверка обновления: {}", escape(&e.message)));
         }
-        *lock(&self.state) = State { checking: false, last: Some(Checked { at: (self.now)(), feed, outcome }) };
+        *lock(&self.state) = State { checking: false, last: Some(Checked { at: (self.now)(), feed, via, outcome }) };
         self.bus.publish(changed("checked"));
     }
 
@@ -152,6 +172,15 @@ impl Inner {
     async fn feed(&self) -> Result<Feed, String> {
         let root = self.root.clone();
         spawn_blocking(move || feed::read(&root)).await.unwrap_or_else(|e| Err(e.into())).map_err(|e| e.to_string())
+    }
+
+    /// `false` — канал уже этот.
+    async fn write_channel(&self, channel: Channel) -> Result<bool, ApiError> {
+        let root = self.root.clone();
+        spawn_blocking(move || feed::write(&root, channel)).await.unwrap_or_else(|e| Err(e.into())).map_err(|e| {
+            log::error(format_args!("канал обновлений не записан: {e}"));
+            ApiError::new(Code::Internal, format!("канал обновлений не записан: {e}"))
+        })
     }
 }
 
@@ -176,18 +205,21 @@ async fn ask(client: &FetchClient, feed: &Feed) -> Outcome {
 }
 
 impl Updates {
-    fn new(root: PathBuf, bus: Bus, now: fn() -> u64) -> Updates {
+    fn new(root: PathBuf, via: Via, bus: Bus, now: fn() -> u64) -> Updates {
         let (want, stop) = (watch::channel(()).0, watch::channel(false).0);
-        Updates(Arc::new(Inner { root, bus, now, state: Mutex::default(), want, stop, writing: Default::default(), task: Mutex::default() }))
+        Updates(Arc::new(Inner { root, via, bus, now, state: Mutex::default(), want, stop, writing: Default::default(), task: Mutex::default() }))
     }
 
     pub async fn view(&self) -> View {
-        let feed = self.0.feed().await.ok();
+        let (feed, via) = (self.0.feed().await.ok(), self.via());
+        let via_down = self.0.via.interface(via.as_ref()).await.err().map(|e| e.to_string());
         let s = lock(&self.0.state);
-        let last = s.last.as_ref().filter(|c| c.feed == feed);
+        let last = s.last.as_ref().filter(|c| c.feed == feed && (c.via == via || !matches!(c.outcome, Outcome::Failed(_))));
         let mut v = View {
             current: crate::VERSION,
             channel: feed.as_ref().and_then(Feed::channel),
+            via,
+            via_down,
             checking: s.checking,
             checked_at: last.map(|c| c.at),
             latest: None,
@@ -208,30 +240,36 @@ impl Updates {
         self.0.feed().await.ok()?.channel()
     }
 
+    /// Туннель загрузок; `None` — напрямую.
+    pub fn via(&self) -> Option<TunnelId> {
+        self.0.via.setting()
+    }
+
     /// Просьба: проверку не ждёт.
     pub fn check(&self) {
         self.0.want.send_replace(());
     }
 
-    /// Обрыв клиента смену не прерывает. Канал уже этот — ни записи, ни проверки.
-    pub async fn set_channel(&self, channel: Channel) -> Result<(), ApiError> {
+    /// Раздел `updates` настроек. `channel: None` — адрес в `awgm.conf` не менять. Обрыв клиента правку не
+    /// прерывает. Что бы ни сменилось — проверка одна; не сменилось ничего — ни записи, ни проверки.
+    pub async fn edit(&self, channel: Option<Channel>, via: Option<TunnelId>) -> Result<(), ApiError> {
         let me = self.clone();
         detached(async move {
             let _one = me.0.writing.lock().await;
-            let root = me.0.root.clone();
-            match spawn_blocking(move || feed::write(&root, channel)).await.unwrap_or_else(|e| Err(e.into())) {
-                Ok(false) => {}
-                Ok(true) => {
-                    me.0.bus.publish(Event::Invalidated { resource: Resource::Settings.into(), reason: "changed".to_owned() });
-                    me.0.bus.publish(changed("settings"));
-                    me.check();
-                }
-                Err(e) => {
-                    log::error(format_args!("канал обновлений не записан: {e}"));
-                    return Err(ApiError::new(Code::Internal, format!("канал обновлений не записан: {e}")));
-                }
+            // Первым: незнакомый туннель не меняет ничего.
+            let routed = me.0.via.set(via).await?;
+            let moved = match channel {
+                Some(c) => me.0.write_channel(c).await,
+                None => Ok(false),
+            };
+            if matches!(moved, Ok(true)) {
+                me.0.bus.publish(Event::Invalidated { resource: Resource::Settings.into(), reason: "changed".to_owned() });
             }
-            Ok(())
+            if routed || matches!(moved, Ok(true)) {
+                me.0.bus.publish(changed("settings"));
+                me.check();
+            }
+            moved.map(drop)
         })
         .await
     }
@@ -247,8 +285,8 @@ impl Updates {
 
     /// Без проверок: ни событий, ни запусков.
     #[cfg(test)]
-    pub(crate) fn idle(root: PathBuf, bus: Bus) -> Updates {
-        Updates::new(root, bus, || 1)
+    pub(crate) fn idle(root: PathBuf, via: Via, bus: Bus) -> Updates {
+        Updates::new(root, via, bus, || 1)
     }
 }
 

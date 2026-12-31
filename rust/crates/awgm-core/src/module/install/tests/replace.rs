@@ -1,6 +1,7 @@
 //! Место движка: отказ второму и замена одного другим (B5, ADR-0025).
 
 use super::*;
+use crate::update::via_kit::{UP, link};
 
 /// Движки `firc` и `shoes`, `plain` — без группы, `needs` нужен `shoes`. Архивы готовы.
 async fn engines(mods: impl FnOnce(&Path) -> Vec<Found>) -> Ix {
@@ -149,6 +150,22 @@ async fn no_room_for_both_removes_old_first() {
         x.fresh("shoes");
         x.fin().await;
     }
+}
+
+// Туннель из «Скачивать через» лежит — прежний движок остаётся и там, где его снимают до загрузки. Мутация: путь
+// выбирается после проверки места → красный.
+#[tokio::test]
+async fn q6_no_tunnel_keeps_old_engine() {
+    let mut x = engines(|d| vec![firc(d, "")]).await;
+    std::fs::write(x.d.join("space"), (15 + disk::SPACE_RESERVE).to_string()).unwrap();
+    x.choose_tunnel().await;
+    link(&x.w, &x.f, "down");
+    x.applied(&["shoes"], &[("firc", "keep")]).await;
+    assert_eq!((x.code("shoes"), x.code("firc")), (Some(Code::DownloadFailed), None));
+    assert_eq!(x.catalog().await["errors"]["shoes"]["details"], json!({"via": UP, "occupied": "firc"}));
+    assert!(x.log().is_empty() && x.reqs().is_empty());
+    firc_stays(&x);
+    x.fin().await;
 }
 
 // Отмена до снятия прежнего оставляет его, после — скачанный новый встаёт. Мутации: снимать и после отмены;

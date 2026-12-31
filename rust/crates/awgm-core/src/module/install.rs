@@ -58,6 +58,7 @@ use crate::log;
 use crate::ndms::facade::{Ndms, Unremoved};
 use crate::ndms::write::escape;
 use crate::tunnel::guest::Guests;
+use crate::update::Via;
 
 /// Срок `awgm-fetch` на один модуль (П7): 64 МиБ на 100 КБ/с — 11 минут.
 pub const FETCH_BOUND: Duration = Duration::from_secs(20 * 60);
@@ -89,6 +90,8 @@ pub struct Ctx {
     pub unrestored: Unrestored,
     pub ndms: Ndms,
     pub bus: Bus,
+    /// «Скачивать через»; `None` — у `cleanup`: он только снимает.
+    pub via: Option<Via>,
 }
 
 enum Op {
@@ -277,6 +280,7 @@ mod tests {
     mod confirm;
     mod replace;
     mod resume;
+    mod via;
     use uninstall_failures::*;
     use install::*;
     use reinstall::*;
