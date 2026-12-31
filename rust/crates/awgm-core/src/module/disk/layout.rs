@@ -123,13 +123,22 @@ pub fn swap_current(modules: &Path, name: &ModuleName, version: &str) -> io::Res
     Ok(())
 }
 
-/// Остатки незаконченной установки: всё в `<имя>/`, что начинается с точки. `<имя>` — ссылка: за
-/// ней файлы не наши. Блокирующее.
+/// Остатки незаконченной установки: всё в `<имя>/`, что начинается с точки, кроме недокачанного
+/// (`.part`): его продолжит следующая попытка, а чужой и устаревший снимет сам загрузчик. `<имя>` —
+/// ссылка: за ней файлы не наши. Блокирующее.
 pub(in crate::module) fn discard(home: &Path) {
-    if !std::fs::symlink_metadata(home).is_ok_and(|m| m.is_dir()) {
-        return;
-    }
-    entries(home).filter(|p| p.file_name().is_some_and(|n| n.as_encoded_bytes().starts_with(b"."))).for_each(|p| remove(&p));
+    leftovers(home).filter(|p| !is_part(p)).for_each(|p| remove(&p));
+}
+
+/// Всё в `<имя>/`, что начинается с точки. Блокирующее.
+pub(super) fn leftovers(home: &Path) -> impl Iterator<Item = PathBuf> {
+    let ours = std::fs::symlink_metadata(home).is_ok_and(|m| m.is_dir());
+    let all = ours.then(|| entries(home)).into_iter().flatten();
+    all.filter(|p| p.file_name().is_some_and(|n| n.as_encoded_bytes().starts_with(b".")))
+}
+
+pub(super) fn is_part(p: &Path) -> bool {
+    p.file_name().is_some_and(|n| n.as_encoded_bytes().ends_with(b".part"))
 }
 
 pub(crate) fn at(p: &Path, e: io::Error) -> io::Error {

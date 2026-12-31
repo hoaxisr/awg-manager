@@ -65,6 +65,7 @@ pub(super) async fn outdated(ctx: &Ctx) -> Vec<ModuleName> {
 pub(super) fn fit(space: Space, modules: &Path, name: &ModuleName, a: &Archive) -> Result<bool, (u64, u64)> {
     let Some((have, ubifs)) = space(modules) else { return Ok(false) };
     let need = disk::need(a.size, a.unpacked_size, ubifs);
+    let have = have.saturating_add(disk::resumable(&modules.join(name.as_str())));
     if have >= need {
         return Ok(false);
     }
@@ -88,7 +89,8 @@ pub(super) fn short(space: Space, modules: &Path, c: &Catalog, todo: &[Todo], he
         let d = disk::current_dir(&modules.join(n.as_str()))?;
         Some(if gone.is_some() { disk::occupied(&d, ubifs) } else { disk::freed(&d, ubifs) })
     });
-    let have = freed.fold(free.saturating_add(disk::packed(held, ubifs)), u64::saturating_add);
+    let kept = todo.iter().map(|(n, _)| disk::resumable(&modules.join(n.as_str())));
+    let have = freed.chain(kept).fold(free.saturating_add(disk::packed(held, ubifs)), u64::saturating_add);
     let need = disk::need(largest, unpacked, false);
     (have < need).then_some((need, have))
 }
