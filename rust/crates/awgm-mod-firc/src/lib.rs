@@ -35,7 +35,7 @@ pub use opkg::{MetadataError, PackageRecord, newest_record};
 pub use oplock::{Action, OpLock, OpStatus, OwnedOpGuard};
 pub use package::{
     MINIMUM_VERSION, PackageInfo, PackageStateError, UnsupportedReason, binary_path,
-    compare_versions, detect, is_supported,
+    detect, is_supported,
 };
 pub use pkgops::{PackageOpError, PackageOps, Prepared};
 pub use process::{

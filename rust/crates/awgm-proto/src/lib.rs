@@ -34,6 +34,7 @@ pub mod name;
 pub mod ndms;
 pub mod ndns;
 pub mod net;
+pub mod opkg;
 pub mod package;
 pub mod ports;
 pub mod publications;

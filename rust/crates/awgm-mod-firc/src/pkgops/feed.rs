@@ -2,10 +2,11 @@
 
 use std::fs::{self, File};
 use std::ffi::OsStr;
-use std::io::{self, BufRead, BufReader, Read};
+use std::io::{self, BufReader, Read};
 use std::path::{Path, PathBuf};
 
 use awgm_proto::fetch::is_sha256;
+use awgm_proto::opkg::{Blocks, Fields, Source};
 use flate2::read::MultiGzDecoder;
 
 use super::{PACKAGE_NAME, PackageOpError, PackageOps};
@@ -33,9 +34,10 @@ impl PackageOps {
                             feed.name
                         )));
                     }
-                    let base = feed.https().map_err(PackageOpError::Refused)?;
-                    let url = format!("{}/{}", base.trim_end_matches('/'), record.filename);
-                    return Ok((url, sha256));
+                    let base = feed.address().ok_or_else(|| {
+                        PackageOpError::Refused(format!("адрес фида {} — не http и не https", feed.name))
+                    })?;
+                    return Ok((format!("https://{base}/{}", record.filename), sha256));
                 }
                 Ok(None) => {}
                 Err(e) => unread.push_str(&format!("; список фида {} не прочитан: {e}", feed.name)),
@@ -47,7 +49,7 @@ impl PackageOps {
         )))
     }
 
-    fn feeds(&self) -> Result<(Vec<Feed>, PathBuf), PackageOpError> {
+    fn feeds(&self) -> Result<(Vec<Source>, PathBuf), PackageOpError> {
         let mut files = vec![self.root.join(OPKG_CONF)];
         let dir = self.root.join(OPKG_CONF_DIR);
         match fs::read_dir(&dir) {
@@ -77,20 +79,15 @@ impl PackageOps {
                 Err(e) => return Err(PackageOpError::State(format!("{}: {e}", file.display()))),
             };
             for line in text.lines() {
+                if let Some(feed) = Source::parse(line) {
+                    feeds.push(feed);
+                    continue;
+                }
                 let mut fields = line.split_whitespace();
                 let Some(kind) = fields.next() else {
                     continue;
                 };
                 match kind {
-                    "src" | "src/gz" => {
-                        if let (Some(name), Some(url)) = (fields.next(), fields.next()) {
-                            feeds.push(Feed {
-                                name: name.to_owned(),
-                                url: url.to_owned(),
-                                gzip: kind == "src/gz",
-                            });
-                        }
-                    }
                     "lists_dir" => {
                         if let Some(path) = fields.last() {
                             lists_dir = Some(rooted(&self.root, path));
@@ -110,26 +107,6 @@ impl PackageOps {
     }
 }
 
-#[derive(Debug)]
-struct Feed {
-    name: String,
-    url: String,
-    /// `src/gz`: список лежит сжатым.
-    gzip: bool,
-}
-
-impl Feed {
-    /// Адрес для загрузки: `awgm-fetch` ходит только по HTTPS, а фиды Entware и
-    /// наш репозиторий прописаны через `http://` и отвечают по обеим схемам.
-    fn https(&self) -> Result<String, String> {
-        let rest = ["https://", "http://"].iter().find_map(|scheme| self.url.strip_prefix(scheme));
-        match rest {
-            Some(rest) => Ok(format!("https://{rest}")),
-            None => Err(format!("адрес фида {} — не http и не https", self.name)),
-        }
-    }
-}
-
 /// Сумма этой записи в списке фида; `None` — записи в нём нет, пустая — нет суммы.
 ///
 /// Вид списков — по исходникам opkg-lede: `opkg update` кладёт скачанное как
@@ -144,38 +121,19 @@ fn listed_sum(path: &Path, gzip: bool, record: &PackageRecord) -> io::Result<Opt
     } else {
         Box::new(file)
     };
-    let mut text = BufReader::new(text.take(MAX_LIST));
-    let want = [
-        ("Package", PACKAGE_NAME),
-        ("Version", &record.version),
-        ("Filename", &record.filename),
-    ];
-    let mut same = [false; 3];
-    let mut sum = String::new();
-    let mut line = Vec::new();
-    loop {
-        line.clear();
-        let end = text.read_until(b'\n', &mut line)? == 0;
-        if end && text.get_ref().limit() == 0 {
-            return Err(io::Error::other(format!("распакованный больше {MAX_LIST} Б")));
-        }
-        let field = String::from_utf8_lossy(&line);
-        if field.trim_end().is_empty() {
-            if same == [true; 3] {
-                return Ok(Some(sum));
-            }
-            if end {
-                return Ok(None);
-            }
-            same = [false; 3];
-            sum.clear();
-        } else if let Some((key, value)) = field.split_once(':') {
-            let value = value.trim();
-            if key == "SHA256sum" {
-                sum = value.to_ascii_lowercase();
-            } else if let Some(i) = want.iter().position(|(name, _)| *name == key) {
-                same[i] = value == want[i].1;
-            }
-        }
+    let mut blocks = Blocks::new(BufReader::new(text.take(MAX_LIST)));
+    let ours = |f: &Fields| {
+        f.get("Package") == Some(PACKAGE_NAME)
+            && f.get("Version") == Some(&record.version)
+            && f.get("Filename") == Some(&record.filename)
+    };
+    // Нечитаемый дальше список годен, если запись нашлась раньше.
+    let found = blocks.find_map(|block| match block {
+        Ok(f) if !ours(&f) => None,
+        block => Some(block.map(|f| f.get("SHA256sum").unwrap_or_default().to_ascii_lowercase())),
+    });
+    if blocks.into_inner().get_ref().limit() == 0 {
+        return Err(io::Error::other(format!("распакованный больше {MAX_LIST} Б")));
     }
+    found.transpose()
 }
