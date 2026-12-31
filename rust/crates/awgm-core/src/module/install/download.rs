@@ -151,6 +151,8 @@ pub(super) async fn fetch_new(ctx: &Ctx, name: &ModuleName, a: &Archive, stop: &
         size: Some(a.size),
         max_archive: a.size,
         max_unpacked: a.unpacked_size,
+        interface: None,
+        dns: None,
     };
     download(ctx, Some(name), &req, stop).await?;
     let (n, dir) = (name.clone(), req.dir.clone());

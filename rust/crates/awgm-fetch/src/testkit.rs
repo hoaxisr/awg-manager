@@ -9,8 +9,6 @@ use rustls::pki_types::CertificateDer;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
-use crate::fetch::{Opts, part_path};
-
 pub(crate) struct Pki {
     pub(crate) roots: rustls::RootCertStore,
     pub(crate) server: rustls::ServerConfig,
@@ -144,7 +142,7 @@ pub(crate) fn ok(body: impl AsRef<[u8]>) -> Act {
     Act::Respond(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", body.len()), body.to_vec())
 }
 
-/// Временный путь; удаляет файл, `.part` и каталог при выходе из теста.
+/// Временный путь; удаляет файл, недокачанное рядом и каталог при выходе из теста.
 pub(crate) struct Tmp(pub(crate) PathBuf);
 impl Tmp {
     pub(crate) fn new(name: &str) -> Self {
@@ -155,15 +153,17 @@ impl Tmp {
     fn clean(&self) {
         let _ = std::fs::remove_file(&self.0);
         let _ = std::fs::remove_dir_all(&self.0);
-        let _ = std::fs::remove_file(part_path(&self.0));
+        self.parts().for_each(|p| drop(std::fs::remove_file(p)));
+    }
+    /// Недокачанное рядом: `<путь>.part` и `<путь>.<сумма>.part`.
+    pub(crate) fn parts(&self) -> impl Iterator<Item = PathBuf> + use<> {
+        let head = format!("{}.", self.0.file_name().unwrap_or_default().to_string_lossy());
+        let dir = std::fs::read_dir(self.0.parent().unwrap_or(&self.0)).into_iter().flatten().flatten();
+        dir.filter(move |e| e.file_name().to_str().is_some_and(|n| n.starts_with(&head) && n.ends_with("part"))).map(|e| e.path())
     }
 }
 impl Drop for Tmp {
     fn drop(&mut self) {
         self.clean();
     }
-}
-
-pub(crate) fn fast(roots: rustls::RootCertStore) -> Opts {
-    Opts { connect_timeout: Duration::from_millis(300), idle_timeout: Duration::from_millis(300), ..Opts::new(roots) }
 }

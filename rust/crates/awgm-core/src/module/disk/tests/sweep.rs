@@ -51,6 +51,7 @@ fn sweep_clears_leftovers_of_unfit_current_b16() {
     for d in ["aa", "bb", "cc"] {
         std::fs::create_dir_all(t.join(d).join(".new/half")).unwrap();
         std::fs::write(t.join(d).join(".archive"), "x").unwrap();
+        std::fs::write(t.join(d).join(".archive.0123456789abcdef.part"), "x").unwrap();
     }
     sweep(&t);
     assert_eq!(tree(&t), before);

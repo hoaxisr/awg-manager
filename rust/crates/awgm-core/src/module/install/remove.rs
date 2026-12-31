@@ -67,7 +67,7 @@ pub async fn remove(ctx: &Ctx, name: &ModuleName, settings: Settings, force: boo
     // До каталога: модуль, установленный заново, не должен получить прежнее право (R018).
     ctx.exclusive.forget(name).await.map_err(|e| OpError::new(Code::Internal, e.text()))?;
     if settings == Settings::Delete {
-        let f = ctx.cfg.data.join(format!("{name}.json"));
+        let f = data_path(&ctx.cfg.data, name);
         files(move || disk::remove_data(&f)).await?;
     }
     ctx.guests.forget(name, settings == Settings::Delete).await.map_err(|e| OpError::new(Code::Internal, e))?;

@@ -141,7 +141,8 @@ impl Installer {
                 return;
             }
             h.probe = None;
-            let uploading = h.upload.take();
+            // `Reserved` другой операции загрузка не касается.
+            let uploading = if probing { h.reserved.take() } else { None };
             let _ = h.tx.send(Op::Cancel(tx));
             (probing, uploading)
         };
@@ -262,16 +263,23 @@ impl Installer {
 
     /// Принять операцию, если нет другой (B5). О её начале панели скажет она сама.
     fn begin(&self, op: impl FnOnce(&mut View, &mut Hand) -> Result<Op, Refused>) -> Result<(), Refused> {
+        self.claim(|v, h| {
+            // Приёмник жив, пока отправитель в `hand`.
+            let op = op(v, h)?;
+            let _ = h.tx.send(op);
+            Ok(())
+        })
+    }
+
+    /// `take` — при свободном слоте и под замком.
+    pub(super) fn claim<T>(&self, take: impl FnOnce(&mut View, &mut Hand) -> Result<T, Refused>) -> Result<T, Refused> {
         let mut hand = lock(&self.0.hand);
         let Some(h) = &mut *hand else { return Err(Refused::Closed) };
         let mut v = lock(&self.0.view);
         if v.operation.is_some() {
             return Err(Refused::Busy);
         }
-        // Приёмник жив, пока отправитель в `hand`.
-        let op = op(&mut v, h)?;
-        let _ = h.tx.send(op);
-        Ok(())
+        take(&mut v, h)
     }
 
     /// Поставить свои версии всем модулям прежних (B18). Идёт операция — заявка запоминается, одна
@@ -307,10 +315,12 @@ impl Installer {
     /// Её хук прерывает остановка модулей, поэтому `Modules::shutdown` вызывают, не дожидаясь этого
     /// будущего.
     pub fn shutdown(self) -> impl Future<Output = ()> {
-        let task = lock(&self.0.hand).take().map(|h| h.task);
+        let left = lock(&self.0.hand).take().map(|h| (h.task, h.reserved));
         async move {
-            if let Some(task) = task {
-                let _ = task.await;
+            let Some((task, reserved)) = left else { return };
+            let _ = task.await;
+            if let Some(gone) = reserved {
+                let _ = gone.await;
             }
         }
     }

@@ -45,9 +45,10 @@ pub fn sweep(modules: &Path) {
 /// установленное. `current` не ссылка или указывает не на каталог рядом — модуль негоден (B14),
 /// что в нём цело, неизвестно: каталог не трогается. Цель — настоящий каталог или её нет (`ENOENT`,
 /// B14): ссылка или файл с её именем (`1.0 → 1.0-real`, `current → current`) — каталог не трогается.
-/// Остатки установки (`discard`) убираются у любого: наше временное с цельностью модуля не связано.
+/// Остатки установки убираются у любого, и недокачанное тоже (B16): наше временное с цельностью
+/// модуля не связано.
 fn sweep_module(home: &Path) {
-    discard(home);
+    leftovers(home).for_each(|p| remove(&p));
     let current = home.join("current");
     match std::fs::symlink_metadata(&current) {
         Err(e) if e.kind() == ErrorKind::NotFound => return remove(home),

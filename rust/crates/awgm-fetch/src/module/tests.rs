@@ -1,5 +1,4 @@
 use super::*;
-use crate::fetch::part_path;
 use crate::testkit::{Act, Tmp, Validity, ok, pki, serve_once};
 use crate::unpack::tests::{archive, file, rnd};
 use awgm_proto::fetch::{Progress, Source};
@@ -11,6 +10,7 @@ use std::rc::Rc;
 mod install;
 mod progress;
 mod refusals;
+mod resume;
 mod stdout;
 
 const HELLO_SHA: &str = "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824";
@@ -42,6 +42,8 @@ fn req(source: Source, archive: &Tmp, sha: Option<String>, size: Option<u64>) ->
         size,
         max_archive: 1 << 20 << 2,
         max_unpacked: 1 << 30,
+        interface: None,
+        dns: None,
     }
 }
 

@@ -47,6 +47,7 @@ use serde_json::Value;
 use tokio::sync::{Semaphore, SetOnce};
 
 mod access;
+mod backup;
 mod diagnostics;
 mod listen;
 mod logs;
@@ -83,6 +84,7 @@ pub(crate) use probe_file::UPLOAD_IDLE_BOUND;
 use crate::auth::Auth;
 use crate::auth::access::Access;
 use crate::auth::limit::Peer;
+use crate::backup::Backup;
 use crate::bus::{Bus, Event, Key, Resource, Sub, SubKind};
 use crate::diag::Diag;
 use crate::coresock::{port_refused, publication_refused};
@@ -113,6 +115,7 @@ pub struct App {
     pub journal: &'static Journal,
     pub saver: Saver,
     pub diag: Diag,
+    pub backup: Backup,
     pub tunnels: Tunnels,
     pub guests: Guests,
     pub modules: Modules,
@@ -176,6 +179,7 @@ pub fn router(app: App) -> Router {
         .route("/api/diagnostics", get(diagnostics::view))
         .route("/api/diagnostics/run", post(diagnostics::run))
         .route("/api/diagnostics/report", get(diagnostics::report))
+        .merge(backup::routes())
         .route("/api/traffic", get(traffic::get_view))
         .route("/api/logs", get(logs::read).delete(logs::clear))
         .route("/api/wan", get(|State(t): State<Tunnels>| async move { Json(t.wan_list().await) }))
@@ -234,6 +238,7 @@ mod tests {
     mod modules_api;
     mod tunnels;
     mod diagnostics;
+    mod backup;
     mod probe;
     mod system;
     mod settings;
@@ -353,12 +358,18 @@ mod tests {
         }
 
         fn registry(&mut self, reg: Registry) -> Modules {
+            let a = self.core(reg);
+            self.app = router(a.clone());
+            a.modules
+        }
+
+        /// Ядро с модулями `reg`; установщик стоит.
+        fn core(&self, reg: Registry) -> App {
             let p = Paths { run: self.d.join("run"), data: self.d.join("data"), fetch: self.d.join("awgm-fetch") };
             let exclusive = Exclusive::new(self.w.store.clone(), self.w.bus.clone(), self.d.join("root"), reg.clone());
             let m = crate::module::spawn(reg, p, self.w.bus.clone(), Some(self.t.clone()), Boot::Run);
-            let app = test_app(&self.w, &self.d, self.t.clone(), m.clone(), self.access.clone());
-            self.app = router(App { system: self.system.clone(), exclusive, installer: Installer::idle(self.catalog.clone()), ..app });
-            m
+            let app = test_app(&self.w, &self.d, self.t.clone(), m, self.access.clone());
+            App { system: self.system.clone(), exclusive, installer: Installer::idle(self.catalog.clone()), ..app }
         }
 
         /// Запрос со страницы панели через допуск; `who` — заголовок входа.

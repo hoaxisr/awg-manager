@@ -13,6 +13,9 @@ use crate::tunnel::guest;
 use crate::tunnel::probe::DEFAULT_URL;
 use crate::tunnel::record::Records;
 
+mod backup;
+pub use backup::CoreBackup;
+
 /// Версия схемы `core.json`. Смена формата без миграции = отказ загрузки (storage B6).
 pub const CORE_SCHEMA: u32 = 1;
 

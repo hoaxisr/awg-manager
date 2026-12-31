@@ -59,7 +59,6 @@ fn file_bad_request_is_2_without_values() {
         ("headers", json!({"if-range": "SECRET"})),
         ("headers", json!({"Host": "SECRET"})),
         ("headers", json!({"X-T": "SECRET\r\nA: b"})),
-        ("dns", Value::Null),
         ("interface", json!("a/b")),
     ] {
         let mut bad = good.clone();

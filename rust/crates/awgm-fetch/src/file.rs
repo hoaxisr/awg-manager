@@ -34,6 +34,8 @@ pub(crate) struct Job {
     max: u64,
     sha256: Option<String>,
     size: Option<u64>,
+    /// Чем отказать телу больше `max` без `size`: у `module` это негодный архив, а не сеть.
+    pub(crate) over: fn(String) -> Fail,
 }
 
 /// Отказ загрузки. `cut` — обрыв: скачанное годно для продолжения.
@@ -71,44 +73,54 @@ pub(crate) fn cmd(args: &[String]) -> ExitCode {
 }
 
 pub(crate) fn parse(input: &[u8]) -> Result<Job, Fail> {
-    let usage = |m: &str| Err(Fail::Usage(m.to_owned()));
     let line = request::extract_single_line(input).map_err(|e| fail("", e))?;
-    let r: FileRequest = serde_json::from_slice(line).map_err(|e| fail("", request::json_error(&e)))?;
-    // Адрес, заголовки, интерфейс и DNS — по правилам `request`.
-    let http = request::validate_request(HttpRequest {
-        method: "GET".to_owned(),
-        url: r.url,
-        headers: r.headers,
-        body: String::new(),
-        max: None,
-        timeout_sec: Some(CONNECT_TIMEOUT.as_secs()),
-        redirects: Some(MAX_REDIRECTS),
-        interface: r.interface,
-        dns: r.dns,
-    })
-    .map_err(|e| fail("", e))?;
-    // Часть файла просит только докачка: иначе кусок лёг бы на место целого.
-    if http.headers.iter().any(|(n, _): &(HeaderName, _)| n == RANGE || n == IF_RANGE) {
-        return usage("заголовок не разрешён");
+    Job::new(serde_json::from_slice(line).map_err(|e| fail("", request::json_error(&e)))?)
+}
+
+impl Job {
+    /// Проверки запроса — общие для `file` и `module`.
+    pub(crate) fn new(r: FileRequest) -> Result<Job, Fail> {
+        let usage = |m: &str| Err(Fail::Usage(m.to_owned()));
+        // Адрес, заголовки, интерфейс и DNS — по правилам `request`.
+        let http = request::validate_request(HttpRequest {
+            method: "GET".to_owned(),
+            url: r.url,
+            headers: r.headers,
+            body: String::new(),
+            max: None,
+            timeout_sec: Some(CONNECT_TIMEOUT.as_secs()),
+            redirects: Some(MAX_REDIRECTS),
+            interface: r.interface,
+            dns: r.dns,
+        })
+        .map_err(|e| fail("", e))?;
+        // Часть файла просит только докачка: иначе кусок лёг бы на место целого.
+        if http.headers.iter().any(|(n, _): &(HeaderName, _)| n == RANGE || n == IF_RANGE) {
+            return usage("заголовок не разрешён");
+        }
+        if r.max == 0 {
+            return usage("неверный предел max");
+        }
+        if r.size.is_some_and(|s| s > r.max) {
+            return usage("size больше max");
+        }
+        if r.sha256.as_deref().is_some_and(|h| !is_sha256(h)) {
+            return usage("неверный sha256");
+        }
+        let Some(name) = r.out.file_name() else { return usage("неверный out") };
+        let mut tmp = name.to_owned();
+        if let Some(h) = &r.sha256 {
+            tmp.push(".");
+            tmp.push(&h[..16]);
+        }
+        tmp.push(".part");
+        let dir = fetch::dir_of(&r.out);
+        Ok(Job { http, idle: IDLE_TIMEOUT, out: dir.join(name), part: dir.join(tmp), max: r.max, sha256: r.sha256, size: r.size, over: Fail::Download })
     }
-    if r.max == 0 {
-        return usage("неверный предел max");
+
+    fn limit(&self) -> u64 {
+        self.size.unwrap_or(self.max)
     }
-    if r.size.is_some_and(|s| s > r.max) {
-        return usage("size больше max");
-    }
-    if r.sha256.as_deref().is_some_and(|h| !is_sha256(h)) {
-        return usage("неверный sha256");
-    }
-    let Some(name) = r.out.file_name() else { return usage("неверный out") };
-    let mut tmp = name.to_owned();
-    if let Some(h) = &r.sha256 {
-        tmp.push(".");
-        tmp.push(&h[..16]);
-    }
-    tmp.push(".part");
-    let dir = fetch::dir_of(&r.out);
-    Ok(Job { http, idle: IDLE_TIMEOUT, out: dir.join(name), part: dir.join(tmp), max: r.max, sha256: r.sha256, size: r.size })
 }
 
 /// Имя временного файла для `out`: `<out>.part` или `<out>.<16 знаков sha256>.part`.
@@ -136,8 +148,17 @@ fn sweep(job: &Job) -> Result<(), Fail> {
     Ok(())
 }
 
-/// `stop` — SIGTERM: соединение закрывается, временный файл — как при обрыве.
+/// `obtain` и строка `done`.
 pub(crate) async fn run(job: &Job, cfg: &RunConfig, out: &mut dyn Write, stop: impl Future<Output = ()>) -> Result<(), Fail> {
+    let got = obtain(job, cfg, out, stop).await?;
+    // Файл уже на месте: закрытый stdout — не отказ.
+    let _ = module::emit(out, &Progress::Saved { sha256: got.sha256, size: got.bytes });
+    Ok(())
+}
+
+/// Скачать, сверить и положить в `out`. `stop` — SIGTERM: соединение закрывается, временный файл —
+/// как при обрыве.
+pub(crate) async fn obtain(job: &Job, cfg: &RunConfig, out: &mut dyn Write, stop: impl Future<Output = ()>) -> Result<Got, Fail> {
     sweep(job)?;
     let mut pace = Pace::new();
     let r = tokio::select! {
@@ -161,15 +182,14 @@ pub(crate) async fn run(job: &Job, cfg: &RunConfig, out: &mut dyn Write, stop: i
 
 /// Скачанное целиком негодно, только если не сошлась сверка: закрытый stdout и отказ `rename` — причины
 /// не в файле, следующая попытка обойдётся без загрузки.
-async fn settle(job: &Job, got: Got, pace: &Pace, out: &mut dyn Write) -> Result<(), Stop> {
+async fn settle(job: &Job, got: Got, pace: &Pace, out: &mut dyn Write) -> Result<Got, Stop> {
     module::verify(job.sha256.as_deref(), job.size, &got, pace, out).map_err(|why| Stop { cut: !matches!(why, Fail::Hash(_)), why })?;
     tokio::fs::rename(&job.part, &job.out).await.map_err(|e| cut(io_fail("out", e)))?;
     // `out` уже новый: отказ после этого означал бы, что остался прежний.
     if let Err(e) = fetch::sync_dir(&job.out).await {
         crate::complain(format_args!("файл на месте, fsync каталога: {e}"));
     }
-    let _ = module::emit(out, &Progress::Saved { sha256: got.sha256, size: got.bytes });
-    Ok(())
+    Ok(got)
 }
 
 /// Недокачанное прошлой попытки: файл открыт на дописывание, `Sum` — то, что в нём есть.
@@ -202,12 +222,6 @@ fn rest_of(v: &str, from: u64) -> Option<u64> {
     let end = last.parse::<u64>().ok()?.checked_add(1)?;
     let ok = unit.eq_ignore_ascii_case("bytes") && first.parse() == Ok(from) && end > from && (total == "*" || total.parse() == Ok(end));
     ok.then_some(end)
-}
-
-impl Job {
-    fn limit(&self) -> u64 {
-        self.size.unwrap_or(self.max)
-    }
 }
 
 async fn download(job: &Job, cfg: &RunConfig, out: &mut dyn Write, pace: &mut Pace) -> Result<Got, Stop> {
@@ -251,7 +265,7 @@ async fn download(job: &Job, cfg: &RunConfig, out: &mut dyn Write, pace: &mut Pa
             return Err(spoiled(Fail::Hash(format!("{host}: размер {n} вместо {want}"))));
         }
         if n > job.max {
-            return Err(spoiled(refuse(&format!("размер {n} больше предела {}", job.max))));
+            return Err(spoiled((job.over)(format!("{host}: размер {n} больше предела {}", job.max))));
         }
     }
     let io = |e| spoiled(io_fail("временный файл", e));
@@ -286,7 +300,7 @@ async fn download(job: &Job, cfg: &RunConfig, out: &mut dyn Write, pace: &mut Pa
         FetchError::Fs(e) => io(e),
         FetchError::Sink(e) => cut(io_fail("stdout", e)),
         FetchError::TooLarge if job.size.is_some() => spoiled(Fail::Hash(format!("{host}: тело больше заявленного размера"))),
-        FetchError::TooLarge => spoiled(refuse(&format!("тело больше предела {}", job.max))),
+        FetchError::TooLarge => spoiled((job.over)(format!("{host}: тело больше предела {}", job.max))),
         FetchError::Timeout => cut(refuse("таймаут")),
         _ => cut(refuse("обрыв тела ответа")),
     })

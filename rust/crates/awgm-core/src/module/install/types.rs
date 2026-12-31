@@ -182,11 +182,23 @@ pub struct View {
     /// Отказ загрузки по ссылке или установки нового стороннего; стирается следующим `probe`, `cancel` и
     /// `dismiss`. Вместе с `pending` или идущим `probe` не бывает.
     pub probe_error: Option<ThirdFailure>,
+    /// Пока слот был занят, пришёл повод обновить модули.
+    pub(super) due: bool,
 }
 
 impl View {
     pub(super) fn begin(&mut self, name: &ModuleName, kind: &'static str) {
         self.errors.remove(name);
         self.operation = Some((Some(name.clone()), kind));
+    }
+
+    /// Конец операции: слот свободен. `true` — её конца ждало обновление модулей (`due`).
+    #[must_use]
+    pub(super) fn end(&mut self) -> bool {
+        (self.operation, self.title) = (None, None);
+        self.id += 1;
+        self.steps.clear();
+        self.cancellable = false;
+        std::mem::take(&mut self.due)
     }
 }

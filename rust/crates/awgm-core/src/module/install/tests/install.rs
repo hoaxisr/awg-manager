@@ -262,7 +262,7 @@ async fn install_fetch_exit_codes_map_b17() {
     })
     .await;
     for (exit, code) in [(10, Code::DownloadFailed), (11, Code::HashMismatch), (12, Code::BadArchive), (13, Code::NoSpace), (14, Code::DownloadFailed), (1, Code::Internal)] {
-        x.fetch(&format!("mkdir \"$dir\"; : > \"${{dir%.new}}.archive.part\"; printf 'h: причина {exit}\\033\\n' >&2; exit {exit}"));
+        x.fetch(&format!("mkdir \"$dir\"; : > \"${{dir%.new}}.archive\"; printf 'h: причина {exit}\\033\\n' >&2; exit {exit}"));
         let e = x.install("aa").await.unwrap();
         assert_eq!((e.code, e.message.as_str()), (code, format!("h: причина {exit}\u{1b}").as_str()));
         assert_eq!(x.ls("mods/aa"), Vec::<String>::new());

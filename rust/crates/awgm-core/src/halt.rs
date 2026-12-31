@@ -35,7 +35,7 @@ pub(super) async fn halt(bus: &bus::Bus, http: (Server, &str), installer: Instal
         let bound = now + MODULES_DOWN_BOUND;
         let (i, m) = tokio::join!(tokio::time::timeout_at(bound, installer_down), tokio::time::timeout_at(bound, modules_down));
         if i.is_err() {
-            log::warn(format_args!("остановка: операция над модулем не закончилась за {MODULES_DOWN_BOUND:?} — её не ждём"));
+            log::warn(format_args!("остановка: установка, удаление или резервная копия не закончились за {MODULES_DOWN_BOUND:?} — не ждём"));
         }
         if m.is_err() {
             log::warn(format_args!("остановка: модули не вышли за {MODULES_DOWN_BOUND:?} — их не ждём"));
