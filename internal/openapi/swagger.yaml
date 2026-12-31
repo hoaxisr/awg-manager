@@ -19640,6 +19640,11 @@ paths:
           description: Bad Request
           schema:
             $ref: '#/definitions/api.APIErrorEnvelope'
+        "409":
+          description: тело превращает туннель в прямой выход, а через него ходят
+            другие (каскад)
+          schema:
+            $ref: '#/definitions/api.TunnelReferencedResponse'
         "500":
           description: Internal Server Error
           schema:
