@@ -16,6 +16,8 @@ const h = vi.hoisted(() => ({
 	success: vi.fn(),
 	error: vi.fn(),
 	goto: vi.fn(),
+	guests: vi.fn(),
+	enable: vi.fn(),
 }));
 vi.mock('$lib/stores/tunnels', async () => {
 	const { writable } = await import('svelte/store');
@@ -30,8 +32,10 @@ vi.mock('$lib/api/tunnels', () => ({
 	testConnectivity: h.testConnectivity,
 	restart: h.restart,
 	exportConf: h.exportConf,
+	checkNow: vi.fn(),
 }));
 vi.mock('$lib/api/routerTunnels', () => ({ listRouterTunnels: async () => [] }));
+vi.mock('$lib/api/moduleTunnels', () => ({ listModuleTunnels: h.guests, setModuleTunnelEnabled: h.enable, putModuleTunnelCheck: vi.fn() }));
 vi.mock('$lib/api/speedtest', () => ({ getSpeedtest: () => new Promise(() => {}) }));
 vi.mock('$lib/utils/download', () => ({ downloadText: h.download }));
 vi.mock('$lib/api/coreModules', () => ({ listModules: h.listModules, getCatalog: vi.fn() }));
@@ -44,7 +48,9 @@ vi.mock('$app/stores', async () => {
 });
 
 import { tunnels } from '$lib/stores/tunnels';
+import { moduleTunnel } from '$lib/test-utils/moduleTunnel.test-helper';
 import { tunnel } from '$lib/test-utils/tunnel';
+import { moduleTunnels } from '$lib/stores/moduleTunnels';
 import Page from './+page.svelte';
 import TunnelsCard from '$lib/components/overview/TunnelsCard.svelte';
 
@@ -60,6 +66,8 @@ const menuItems = () => screen.queryAllByRole('menuitem').map((i) => i.textConte
 
 beforeEach(() => {
 	vi.resetAllMocks();
+	h.guests.mockResolvedValue([]);
+	moduleTunnels.applyMutationResponse([]);
 	h.listModules.mockResolvedValue([{ name: 'freevpn', title: { ru: 'Бесплатные VPN', en: 'Free VPN' }, menu: [] }]);
 });
 
@@ -260,5 +268,58 @@ describe('«Обзор» и список', () => {
 		render(TunnelsCard);
 		await fireEvent.click(screen.getByRole('button', { name: 'Повторить' }));
 		expect(h.refetch).toHaveBeenCalled();
+	});
+});
+
+describe('туннели компонентов на странице', () => {
+	const show = () => {
+		const list = [moduleTunnel()];
+		h.guests.mockResolvedValue(list);
+		moduleTunnels.applyMutationResponse(list);
+	};
+
+	// Мутация: раздел спрятан за `list.length > 0` у туннелей ядра → красный.
+	it('раздел виден и при пустом списке ядра, вместе с поиском и адресом проверки', async () => {
+		show();
+		set([]);
+		render(Page);
+		expect(screen.getByRole('heading', { name: /Туннели компонентов/ })).toBeTruthy();
+		expect(screen.getByRole('link', { name: 'Германия' })).toBeTruthy();
+		expect(screen.getByRole('searchbox')).toBeTruthy();
+		expect(await screen.findByLabelText('Адрес проверки')).toBeTruthy();
+	});
+
+	it('поиск оставляет строку компонента; «ничего не найдено» только когда нет и её', async () => {
+		show();
+		set([tunnel()]);
+		render(Page);
+		const search = screen.getByRole('searchbox');
+		await fireEvent.input(search, { target: { value: 'герм' } });
+		expect(screen.queryByRole('link', { name: 'WARP' })).toBeNull();
+		expect(screen.getByRole('link', { name: 'Германия' })).toBeTruthy();
+		expect(screen.queryByText('Ничего не найдено')).toBeNull();
+		await fireEvent.input(search, { target: { value: 'zzz' } });
+		expect(screen.getByText('Ничего не найдено')).toBeTruthy();
+	});
+
+	it('меню: карточка и «Проверить сейчас» только у проверяемого; перезапуска и удаления нет', async () => {
+		show();
+		set([]);
+		render(Page);
+		await openMenu('Германия');
+		expect(menuItems()).toEqual(['Проверка связи']);
+	});
+
+	it('«Обзор»: строка компонента с плашкой, ссылкой и выключателем', async () => {
+		show();
+		set([]);
+		render(TunnelsCard);
+		const link = screen.getByRole('link', { name: 'Германия' });
+		expect(link.getAttribute('href')).toBe('/tunnels/module/x-wdtt%3Ade');
+		const li = link.closest('li')!;
+		expect(li.querySelector('.badge')!.textContent!.trim()).toBe('Работает');
+		expect(li.querySelector('.meta')!.textContent).toBe('WDTT · компонент x-wdtt');
+		await fireEvent.click(within(li).getByRole('checkbox', { name: 'Германия' }));
+		expect(h.enable).toHaveBeenCalledWith('x-wdtt:de', false);
 	});
 });

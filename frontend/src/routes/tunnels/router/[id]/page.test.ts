@@ -20,11 +20,8 @@ vi.mock('$lib/api/externalAccess', () => ({ listPublications: h.names }));
 vi.mock('$lib/api/speedtest', () => ({ getSpeedtest: () => new Promise(() => {}) }));
 vi.mock('$lib/api/events', () => import('$lib/test-utils/coreStream'));
 vi.mock('$lib/stores/notifications', () => ({ notifications: { success: h.success, error: h.error, warning: vi.fn() } }));
-vi.mock('$app/navigation', () => ({ goto: vi.fn(), beforeNavigate: vi.fn() }));
-vi.mock('$app/stores', async () => {
-	const { readable } = await import('svelte/store');
-	return { page: readable({ params: { id: 'Wireguard3' }, url: new URL('http://localhost/tunnels/router/Wireguard3') }) };
-});
+vi.mock('$app/navigation', async () => (await import('$lib/test-utils/appMocks')).navigation);
+vi.mock('$app/stores', async () => (await import('$lib/test-utils/appMocks')).pageStores('/tunnels/router/Wireguard3', 'Wireguard3'));
 
 import { event } from '$lib/test-utils/coreStream';
 import Page from './+page.svelte';

@@ -3974,5 +3974,17 @@
 				"countPlural=other": "Будут удалены {count} туннеля, которых нет в копии:"
 			}
 		}
-	]
+	],
+	"tunnels_module_section_title": "Туннели компонентов",
+	"tunnels_module_section_desc": "Подключения, которые ведут установленные компоненты. Включает и настраивает их компонент; трафик и проверку связи считает панель",
+	"tunnels_module_load_failed": "Туннели компонентов не прочитаны",
+	"tunnels_module_component": "компонент {name}",
+	"tunnels_module_down": "Компонент «{name}» не работает",
+	"tunnels_module_no_list": "Компонент не отдал список туннелей",
+	"tunnels_module_no_data": "Нет данных",
+	"tunnels_module_reconnecting": "Подключается снова",
+	"tunnels_module_open": "Открыть в компоненте",
+	"tunnels_module_check_count": "{fails} из {total}",
+	"tunnels_module_check_help": "Роутер регулярно проверяет связь через туннель. Подключением управляет компонент: панель только показывает, есть ли связь.",
+	"tunnels_module_check_threshold_help": "После стольких неудач туннель считается неработающим. Обычно 3. Рабочим туннель снова станет после двух удач подряд."
 }
