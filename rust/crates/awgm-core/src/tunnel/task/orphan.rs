@@ -59,13 +59,19 @@ impl Task {
         if t.enabled() || t.stale() || self.holds(p) || self.raised(t).await != Some(false) {
             return;
         }
-        let Ok(via) = via_of(&self.w.store.get(), &on) else { return };
-        let r = native::bind(&self.w, &self.id, &on, via.as_deref()).await;
-        self.stepped(r.sent, t);
+        let sent = self.bind(&on, p).await;
+        self.stepped(sent, t);
+    }
+
+    /// Привязка выключенного к нынешней записи родителя, одной командой. Не встала — строка в журнал, причины нет.
+    async fn bind(&mut self, on: &Tunnel, p: &TunnelId) -> Sent {
+        let Ok(via) = via_of(&self.w.store.get(), on) else { return Sent::default() };
+        let r = native::bind(&self.w, &self.id, on, via.as_deref()).await;
         match r.result {
             Ok(()) => self.bound = via,
             Err(e) => crate::log::warn(format_args!("туннель {}: привязка к родителю {p}: {e}", self.id)),
         }
+        r.sent
     }
 
     /// Записи родителя, через которого туннель идёт, на роутере нет — поднятый гасится, первой же командой;
@@ -75,7 +81,8 @@ impl Task {
     ///
     /// Выключенного только что включили в веб-морде (хук `conf running`, проба впереди), а записи родителя нет:
     /// гасится сразу, намерение — «включён». Пробу здесь заменяет свежий список: запоздавший хук и отскок он
-    /// покажет выключенными. Родитель есть или список не прочитан — решит проба.
+    /// покажет выключенными. Родитель есть — намерение решит проба, а привязан не к нему — привязывается сразу.
+    /// Список не прочитан — всё решит проба.
     pub(super) async fn orphaned(&mut self, t: &Tunnel) -> bool {
         let (Some((on, p)), Some(l)) = (self.led(t).filter(|_| t.enabled() || self.window.raising()), t.link()) else { return false };
         let map = match self.w.ndms.ifaces().confirm_all().await {
@@ -93,6 +100,11 @@ impl Task {
             self.bound = None;
         }
         if !t.enabled() {
+            // Мимо `stepped`: своё окно отменило бы пробу.
+            if there && up && !t.stale() && !self.holds(&p) {
+                self.bind(&on, &p).await;
+                self.prebound = self.holds(&p);
+            }
             if there || !up {
                 return false;
             }
