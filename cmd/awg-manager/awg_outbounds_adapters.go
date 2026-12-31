@@ -17,6 +17,7 @@ import (
 	"github.com/hoaxisr/awg-manager/internal/storage"
 	"github.com/hoaxisr/awg-manager/internal/tunnel"
 	"github.com/hoaxisr/awg-manager/internal/tunnel/nwg"
+	tunnelservice "github.com/hoaxisr/awg-manager/internal/tunnel/service"
 )
 
 // settingsManagedServersAdapter satisfies awgoutbounds.ManagedServersQuery
@@ -218,9 +219,26 @@ func awgOutboundSettingsRefs(st *storage.Settings) []string {
 
 // awgCRUDReferences — ссылки для защиты удаления и переименования выхода:
 // только значения ключей-ссылок sing-box (O3), иначе совпавший с тегом домен
-// или тип запирает правку.
-func awgCRUDReferences(orch *singboxorch.Orchestrator, settings *storage.SettingsStore, proxySelected func(string) bool) func([]string) (map[string]bool, error) {
-	return awgOutboundReferences(orch.ReferencedByKeyAmong, settings, proxySelected)
+// или тип запирает правку. Каскад подписки спрашивается ещё и по настройкам: в
+// слоте её серверов может не быть.
+func awgCRUDReferences(orch *singboxorch.Orchestrator, settings *storage.SettingsStore, proxySelected func(string) bool, cascade tunnelservice.CascadeRefChecker) func([]string) (map[string]bool, error) {
+	find := awgOutboundReferences(orch.ReferencedByKeyAmong, settings, proxySelected)
+	return func(tags []string) (map[string]bool, error) {
+		refs, err := find(tags)
+		if err != nil {
+			return nil, err
+		}
+		for _, t := range tags {
+			subs, tunnels, err := cascade.CascadeUsers([]string{t})
+			if err != nil {
+				return nil, err
+			}
+			if len(subs)+len(tunnels) > 0 {
+				refs[t] = true
+			}
+		}
+		return refs, nil
+	}
 }
 
 // awgMigrationReferences — ссылки для миграции: строка тега где угодно —

@@ -152,6 +152,7 @@ type SingboxHandler struct {
 	settingsStore   *storage.SettingsStore
 	deviceProxyRefs tunnelservice.DeviceProxyRefChecker
 	routerRefs      tunnelservice.RouterRefChecker
+	cascadeRefs     tunnelservice.CascadeRefChecker
 	bindValidator   func(ctx context.Context, name string) error
 }
 
@@ -226,9 +227,10 @@ func (h *SingboxHandler) validateOutboundBind(ctx context.Context, raw json.RawM
 
 // SetOutboundRefCheckers wires device-proxy and router reference guards for
 // sing-box tunnel deletion (refuse when tag is still in a composite/rule).
-func (h *SingboxHandler) SetOutboundRefCheckers(dp tunnelservice.DeviceProxyRefChecker, r tunnelservice.RouterRefChecker) {
+func (h *SingboxHandler) SetOutboundRefCheckers(dp tunnelservice.DeviceProxyRefChecker, r tunnelservice.RouterRefChecker, c tunnelservice.CascadeRefChecker) {
 	h.deviceProxyRefs = dp
 	h.routerRefs = r
+	h.cascadeRefs = c
 }
 
 // ToggleNDMSProxyRequest is the body for POST /singbox/ndms-proxy.
@@ -845,7 +847,7 @@ type SingboxRenameRequest struct {
 //	@Success		200		{object}	SingboxTunnelsResponse
 //	@Failure		400		{object}	APIErrorEnvelope
 //	@Failure		404		{object}	APIErrorEnvelope
-//	@Failure		409		{object}	APIErrorEnvelope
+//	@Failure		409		{object}	TunnelReferencedResponse	"через туннель ходят другие (каскад), error=tunnel_referenced; занятый тег — APIErrorEnvelope с code=TAG_CONFLICT"
 //	@Failure		500		{object}	APIErrorEnvelope
 //	@Router			/singbox/tunnels/rename [patch]
 func (h *SingboxHandler) RenameTunnel(w http.ResponseWriter, r *http.Request) {
@@ -863,6 +865,13 @@ func (h *SingboxHandler) RenameTunnel(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.log.Info("single-rename", body.OldTag, "requested via API")
+	// Правила и группы переименование переносит само, каскад — нет: тег цели
+	// записан и в настройках подписок.
+	body.OldTag = strings.TrimSpace(body.OldTag)
+	if err := tunnelservice.CheckOutboundTagReferences(body.OldTag, body.OldTag, nil, nil, h.cascadeRefs); refusedByReferences(w, err) {
+		h.log.Info("single-rename", body.OldTag, "Refused: "+err.Error())
+		return
+	}
 	if err := h.op.RenameTunnel(r.Context(), body.OldTag, body.NewTag); err != nil {
 		switch {
 		case errors.Is(err, singbox.ErrInvalidTunnelTag):
@@ -1182,6 +1191,7 @@ func (h *SingboxHandler) SpeedTestStream(w http.ResponseWriter, r *http.Request)
 //	@Security		CookieAuth
 //	@Success		200	{object}	SingboxTunnelsResponse
 //	@Failure		400	{object}	APIErrorEnvelope
+//	@Failure		409	{object}	TunnelReferencedResponse
 //	@Failure		500	{object}	APIErrorEnvelope
 //	@Router			/singbox/tunnels [delete]
 func (h *SingboxHandler) DeleteTunnel(w http.ResponseWriter, r *http.Request) {
@@ -1195,13 +1205,9 @@ func (h *SingboxHandler) DeleteTunnel(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.log.Info("single-remove", tag, "requested via API")
-	if err := tunnelservice.CheckOutboundTagReferences(tag, tag, h.deviceProxyRefs, h.routerRefs); err != nil {
-		var refErr tunnelservice.ErrTunnelReferenced
-		if errors.As(err, &refErr) {
-			h.log.Info("single-remove", tag, "Refused: "+refErr.Error())
-			WriteTunnelReferenced(w, refErr)
-			return
-		}
+	if err := tunnelservice.CheckOutboundTagReferences(tag, tag, h.deviceProxyRefs, h.routerRefs, h.cascadeRefs); refusedByReferences(w, err) {
+		h.log.Info("single-remove", tag, "Refused: "+err.Error())
+		return
 	}
 	if err := h.op.RemoveTunnel(r.Context(), tag); err != nil {
 		response.InternalError(w, err.Error())

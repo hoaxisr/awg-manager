@@ -1,7 +1,6 @@
 package api
 
 import (
-	"errors"
 	"net/http"
 
 	"github.com/hoaxisr/awg-manager/internal/response"
@@ -133,12 +132,8 @@ func (h *SingboxRouterHandler) DeleteOutbound(w http.ResponseWriter, r *http.Req
 		response.BadRequest(w, err.Error())
 		return
 	}
-	if err := tunnelservice.CheckOutboundTagReferences(body.Tag, body.Tag, h.deviceProxyRefs, h.routerRefs); err != nil {
-		var refErr tunnelservice.ErrTunnelReferenced
-		if errors.As(err, &refErr) {
-			WriteTunnelReferenced(w, refErr)
-			return
-		}
+	if refusedByReferences(w, tunnelservice.CheckOutboundTagReferences(body.Tag, body.Tag, h.deviceProxyRefs, h.routerRefs, h.cascadeRefs)) {
+		return
 	}
 	if err := h.svc.DeleteCompositeOutbound(r.Context(), body.Tag, body.Force); err != nil {
 		h.handleErr(w, "request", err)

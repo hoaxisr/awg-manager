@@ -25,6 +25,7 @@ type SingboxRouterHandler struct {
 	log             *logging.ScopedLogger
 	deviceProxyRefs tunnelservice.DeviceProxyRefChecker
 	routerRefs      tunnelservice.RouterRefChecker
+	cascadeRefs     tunnelservice.CascadeRefChecker
 	// autolistRunning — «сателлит Autolist сейчас работает» (опционально):
 	// teardown объектов при работающем сателлите отвечают 409.
 	autolistRunning func(r *http.Request) bool
@@ -59,9 +60,10 @@ func NewSingboxRouterHandler(svc router.Service, appLogger logging.AppLogger) *S
 // SetOutboundRefCheckers wires device-proxy and router reference guards for
 // composite-outbound deletion (refuse 409 when the tag is still selected by a
 // device-proxy instance).
-func (h *SingboxRouterHandler) SetOutboundRefCheckers(dp tunnelservice.DeviceProxyRefChecker, r tunnelservice.RouterRefChecker) {
+func (h *SingboxRouterHandler) SetOutboundRefCheckers(dp tunnelservice.DeviceProxyRefChecker, r tunnelservice.RouterRefChecker, c tunnelservice.CascadeRefChecker) {
 	h.deviceProxyRefs = dp
 	h.routerRefs = r
+	h.cascadeRefs = c
 }
 
 // GetStatus returns the current sing-box router engine status.

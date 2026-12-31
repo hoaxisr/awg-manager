@@ -2,6 +2,7 @@ package subscription
 
 import (
 	"errors"
+	"slices"
 	"strings"
 )
 
@@ -60,4 +61,24 @@ func (s *Service) memberDial(sub *Subscription, prevDetour string) (memberDial, 
 	var err error
 	d.detourDNS, err = s.cascade.DetourDNS(sub.Detour)
 	return d, err
+}
+
+// CascadeUsers делит тех, кто ходит через tags: subs — имена подписок (и
+// выключенная держит цель: включится со своей ссылкой), rest — теги из
+// slotUsers (orchestrator.DetourUsers), не принадлежащие подпискам.
+func (s *Service) CascadeUsers(tags, slotUsers []string) (subs, rest []string) {
+	rest = slices.Clone(slotUsers)
+	for _, sub := range s.store.List() {
+		before := len(rest)
+		rest = slices.DeleteFunc(rest, func(t string) bool { return strings.HasPrefix(t, sub.SelectorTag+"-") })
+		if (sub.Detour == "" || !slices.Contains(tags, sub.Detour)) && len(rest) == before {
+			continue
+		}
+		name := sub.Label
+		if name == "" {
+			name = sub.SelectorTag
+		}
+		subs = append(subs, name)
+	}
+	return subs, rest
 }

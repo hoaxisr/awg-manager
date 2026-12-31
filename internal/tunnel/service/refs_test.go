@@ -4,6 +4,7 @@ package service
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
@@ -34,7 +35,7 @@ func (f *fakeRouterRefs) OutboundReferenceLocations(tag string) []string {
 func TestCheckTunnelReferences_NoRefs(t *testing.T) {
 	dp := &fakeDeviceProxyRefs{}
 	r := &fakeRouterRefs{}
-	if err := CheckOutboundTagReferences("awg-tun-a", "tun-a", dp, r); err != nil {
+	if err := CheckOutboundTagReferences("awg-tun-a", "tun-a", dp, r, nil); err != nil {
 		t.Errorf("expected nil, got %v", err)
 	}
 }
@@ -42,7 +43,7 @@ func TestCheckTunnelReferences_NoRefs(t *testing.T) {
 func TestCheckTunnelReferences_DeviceProxyRef(t *testing.T) {
 	dp := &fakeDeviceProxyRefs{references: map[string]bool{"awg-tun-a": true}}
 	r := &fakeRouterRefs{}
-	err := CheckOutboundTagReferences("awg-tun-a", "tun-a", dp, r)
+	err := CheckOutboundTagReferences("awg-tun-a", "tun-a", dp, r, nil)
 	if err == nil {
 		t.Fatalf("expected error, got nil")
 	}
@@ -61,7 +62,7 @@ func TestCheckTunnelReferences_DeviceProxyRef(t *testing.T) {
 func TestCheckTunnelReferences_RouterRulesRef(t *testing.T) {
 	dp := &fakeDeviceProxyRefs{}
 	r := &fakeRouterRefs{rules: map[string][]int{"awg-tun-a": {3, 7}}}
-	err := CheckOutboundTagReferences("awg-tun-a", "tun-a", dp, r)
+	err := CheckOutboundTagReferences("awg-tun-a", "tun-a", dp, r, nil)
 	if err == nil {
 		t.Fatalf("expected error, got nil")
 	}
@@ -77,7 +78,7 @@ func TestCheckTunnelReferences_RouterRulesRef(t *testing.T) {
 func TestCheckTunnelReferences_BothRefs(t *testing.T) {
 	dp := &fakeDeviceProxyRefs{references: map[string]bool{"awg-tun-a": true}}
 	r := &fakeRouterRefs{rules: map[string][]int{"awg-tun-a": {1}}}
-	err := CheckOutboundTagReferences("awg-tun-a", "tun-a", dp, r)
+	err := CheckOutboundTagReferences("awg-tun-a", "tun-a", dp, r, nil)
 	if err == nil {
 		t.Fatalf("expected error, got nil")
 	}
@@ -88,7 +89,7 @@ func TestCheckTunnelReferences_BothRefs(t *testing.T) {
 }
 
 func TestCheckTunnelReferences_NilCheckers(t *testing.T) {
-	if err := CheckOutboundTagReferences("awg-tun-a", "tun-a", nil, nil); err != nil {
+	if err := CheckOutboundTagReferences("awg-tun-a", "tun-a", nil, nil, nil); err != nil {
 		t.Errorf("nil checkers should yield no error, got %v", err)
 	}
 }
@@ -98,7 +99,7 @@ func TestCheckTunnelReferences_RouterOtherRef(t *testing.T) {
 	r := &fakeRouterRefs{other: map[string][]string{
 		"awg-tun-a": {"route.final", `dns.servers[0="dns1"].detour`},
 	}}
-	err := CheckOutboundTagReferences("awg-tun-a", "tun-a", dp, r)
+	err := CheckOutboundTagReferences("awg-tun-a", "tun-a", dp, r, nil)
 	if err == nil {
 		t.Fatalf("expected error, got nil")
 	}
@@ -123,7 +124,7 @@ func TestCheckTunnelReferences_AllThreeRefs(t *testing.T) {
 		rules: map[string][]int{"awg-tun-a": {2}},
 		other: map[string][]string{"awg-tun-a": {"route.final"}},
 	}
-	err := CheckOutboundTagReferences("awg-tun-a", "tun-a", dp, r)
+	err := CheckOutboundTagReferences("awg-tun-a", "tun-a", dp, r, nil)
 	if err == nil {
 		t.Fatalf("expected error, got nil")
 	}
@@ -146,7 +147,7 @@ func TestCheckOutboundTagReferences_SingboxTag(t *testing.T) {
 	r := &fakeRouterRefs{other: map[string][]string{
 		"my-vless": {`outbounds[0="vpn-default"].outbounds[1]`},
 	}}
-	err := CheckOutboundTagReferences("my-vless", "my-vless", nil, r)
+	err := CheckOutboundTagReferences("my-vless", "my-vless", nil, r, nil)
 	if err == nil {
 		t.Fatal("expected error, got nil")
 	}
@@ -164,7 +165,7 @@ func TestCheckOutboundTagsReferenced_MergesTags(t *testing.T) {
 		rules: map[string][]int{"sub-sel": {1}},
 		other: map[string][]string{"sub-m1": {"route.final"}},
 	}
-	err := CheckOutboundTagsReferenced("sub-1", []string{"sub-sel", "sub-m1"}, nil, r)
+	err := CheckOutboundTagsReferenced("sub-1", []string{"sub-sel", "sub-m1"}, nil, r, nil)
 	if err == nil {
 		t.Fatal("expected error, got nil")
 	}
@@ -229,5 +230,31 @@ func TestDelete_NotRefused_WithoutBoundOutbound(t *testing.T) {
 	err := s.Delete(context.Background(), "awg3")
 	if _, ok := err.(ErrTunnelReferenced); ok {
 		t.Fatalf("refused: %v", err)
+	}
+}
+
+type fakeCascadeRefs map[string][2][]string
+
+func (f fakeCascadeRefs) CascadeUsers(tags []string) ([]string, []string, error) {
+	tag := tags[0]
+	if tag == "unreadable" {
+		return nil, nil, errors.New("slot unreadable")
+	}
+	return f[tag][0], f[tag][1], nil
+}
+
+func TestCheckOutboundTagReferences_CascadeRefs(t *testing.T) {
+	c := fakeCascadeRefs{"awg-nl": {{"Provider"}, {"A", "B"}}}
+	var refErr ErrTunnelReferenced
+	err := CheckOutboundTagReferences("awg-nl", "awg-nl", nil, nil, c)
+	if !errors.As(err, &refErr) || !slices.Equal(refErr.Subscriptions, []string{"Provider"}) || !slices.Equal(refErr.SingboxTunnels, []string{"A", "B"}) {
+		t.Fatalf("got %v", err)
+	}
+	if err := CheckOutboundTagReferences("free", "free", nil, nil, c); err != nil {
+		t.Fatalf("free: %v", err)
+	}
+	// Слоты не прочитаны — не «ссылок нет».
+	if err := CheckOutboundTagReferences("unreadable", "unreadable", nil, nil, c); err == nil || errors.As(err, &refErr) {
+		t.Fatalf("unreadable: %v", err)
 	}
 }

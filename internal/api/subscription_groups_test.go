@@ -376,7 +376,7 @@ func TestSubscriptionGroupHandler_ReferencedRefused(t *testing.T) {
 		return g.ID
 	}
 	on, off := create(true), create(false)
-	h.SetOutboundRefCheckers(fakeDPRefs{ref: true}, nil)
+	h.SetOutboundRefCheckers(fakeDPRefs{ref: true}, nil, nil)
 
 	for name, rr := range map[string]*httptest.ResponseRecorder{
 		"удаление":   remove(h, on),
@@ -398,7 +398,7 @@ func TestSubscriptionGroupHandler_ReferencedRefused(t *testing.T) {
 		}
 	}
 
-	h.SetOutboundRefCheckers(fakeDPRefs{ref: false}, nil)
+	h.SetOutboundRefCheckers(fakeDPRefs{ref: false}, nil, nil)
 	if rr := update(h, on, `{"enabled":false}`); rr.Code != http.StatusOK {
 		t.Fatalf("выключение без ссылок: %d %s", rr.Code, rr.Body.String())
 	}

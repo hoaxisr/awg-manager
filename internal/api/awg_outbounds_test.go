@@ -43,7 +43,7 @@ func TestAWGOutboundsTags_Success(t *testing.T) {
 	svc := &fakeAWGOutbounds{tags: []awgoutbounds.TagInfo{
 		{Tag: "awg-x", Label: "X", Kind: "managed", Iface: "t2s0"},
 	}}
-	h := NewAWGOutboundsHandler(svc)
+	h := NewAWGOutboundsHandler(svc, nil)
 	rr := httptest.NewRecorder()
 	req := httptest.NewRequest("GET", "/api/singbox/awg-outbounds/tags", nil)
 	h.ServeHTTP(rr, req)
@@ -67,7 +67,7 @@ func TestAWGOutboundsTags_Success(t *testing.T) {
 
 func TestAWGOutboundsTags_Empty(t *testing.T) {
 	svc := &fakeAWGOutbounds{tags: nil}
-	h := NewAWGOutboundsHandler(svc)
+	h := NewAWGOutboundsHandler(svc, nil)
 	rr := httptest.NewRecorder()
 	req := httptest.NewRequest("GET", "/api/singbox/awg-outbounds/tags", nil)
 	h.ServeHTTP(rr, req)
@@ -84,7 +84,7 @@ func TestAWGOutboundsTags_Empty(t *testing.T) {
 
 func TestAWGOutboundsTags_MethodNotAllowed(t *testing.T) {
 	svc := &fakeAWGOutbounds{}
-	h := NewAWGOutboundsHandler(svc)
+	h := NewAWGOutboundsHandler(svc, nil)
 	rr := httptest.NewRecorder()
 	req := httptest.NewRequest("POST", "/api/singbox/awg-outbounds/tags", nil)
 	h.ServeHTTP(rr, req)
@@ -104,7 +104,7 @@ func doAWG(h http.HandlerFunc, method, body string) *httptest.ResponseRecorder {
 // dns_via_interface не прислан — nil (сервис сохранит текущее), false — снять.
 func TestAWGOutboundsUpdate_DNSFlagOptional(t *testing.T) {
 	svc := &fakeAWGOutbounds{}
-	h := NewAWGOutboundsHandler(svc)
+	h := NewAWGOutboundsHandler(svc, nil)
 	rec := doAWG(h.Update, http.MethodPost, `{"tag":"nl","outbound":{"tag":"nl2","bind_interface":"nwg0"}}`)
 	if rec.Code != http.StatusOK || svc.tag != "nl" || svc.in.Tag != "nl2" || svc.in.DNSViaInterface != nil {
 		t.Fatalf("code=%d tag=%q in=%+v", rec.Code, svc.tag, svc.in)
@@ -128,13 +128,13 @@ func TestAWGOutbounds_ErrorStatuses(t *testing.T) {
 	}
 	for _, tc := range cases {
 		svc := &fakeAWGOutbounds{err: tc.err}
-		h := NewAWGOutboundsHandler(svc)
+		h := NewAWGOutboundsHandler(svc, nil)
 		if rec := doAWG(h.Delete, http.MethodPost, `{"tag":"nl"}`); rec.Code != tc.code {
 			t.Errorf("%v: code=%d want %d", tc.err, rec.Code, tc.code)
 		}
 	}
 	svc := &fakeAWGOutbounds{}
-	h := NewAWGOutboundsHandler(svc)
+	h := NewAWGOutboundsHandler(svc, nil)
 	if rec := doAWG(h.Create, http.MethodPost, `{"tag":"nl","bind_interface":"nwg0","dns_via_interface":true}`); rec.Code != http.StatusOK || svc.in.DNSViaInterface == nil || !*svc.in.DNSViaInterface {
 		t.Fatalf("create: code=%d in=%+v", rec.Code, svc.in)
 	}

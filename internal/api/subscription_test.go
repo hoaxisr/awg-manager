@@ -755,7 +755,7 @@ func TestSubscriptionHandler_Delete_RefusesReferencedOrphan(t *testing.T) {
 		t.Fatalf("create: %d %s", rr.Code, rr.Body.String())
 	}
 	mut.extra = created.Data.SelectorTag + "-deadbeef"
-	h.SetOutboundRefCheckers(nil, routerRefsFor(mut.extra))
+	h.SetOutboundRefCheckers(nil, routerRefsFor(mut.extra), nil)
 
 	rr = httptest.NewRecorder()
 	h.Delete(rr, httptest.NewRequest(http.MethodDelete, "/api/singbox/subscriptions/delete?id="+created.Data.ID, nil))
@@ -788,7 +788,7 @@ func TestSubscriptionHandler_RemoveMember_LastRefusedWhileReferenced(t *testing.
 		return rr
 	}
 
-	h.SetOutboundRefCheckers(nil, routerRefsFor(tag))
+	h.SetOutboundRefCheckers(nil, routerRefsFor(tag), nil)
 	if rr := remove(); rr.Code != http.StatusConflict || !strings.Contains(rr.Body.String(), "tunnel_referenced") {
 		t.Fatalf("последний член со ссылкой из правила: %d %s, want 409 tunnel_referenced", rr.Code, rr.Body.String())
 	}
@@ -796,7 +796,7 @@ func TestSubscriptionHandler_RemoveMember_LastRefusedWhileReferenced(t *testing.
 		t.Fatalf("подписка не должна быть снята: %v", err)
 	}
 
-	h.SetOutboundRefCheckers(nil, routerRefsFor("другой-тег"))
+	h.SetOutboundRefCheckers(nil, routerRefsFor("другой-тег"), nil)
 	if rr := remove(); rr.Code != http.StatusOK {
 		t.Fatalf("без ссылок: %d %s, want 200", rr.Code, rr.Body.String())
 	}

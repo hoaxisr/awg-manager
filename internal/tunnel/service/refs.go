@@ -46,6 +46,10 @@ type ErrTunnelReferenced struct {
 	DeviceProxy bool
 	RouterRules []int
 	RouterOther []string
+	// Subscriptions и SingboxTunnels — кто ходит до своих серверов через этот
+	// тег (каскад): имена подписок и теги туннелей.
+	Subscriptions  []string
+	SingboxTunnels []string
 }
 
 func (e ErrTunnelReferenced) Error() string {
@@ -58,6 +62,12 @@ func (e ErrTunnelReferenced) Error() string {
 	}
 	if len(e.RouterOther) > 0 {
 		parts = append(parts, fmt.Sprintf("%d router outbound reference(s)", len(e.RouterOther)))
+	}
+	if len(e.Subscriptions) > 0 {
+		parts = append(parts, fmt.Sprintf("%d subscription(s)", len(e.Subscriptions)))
+	}
+	if len(e.SingboxTunnels) > 0 {
+		parts = append(parts, fmt.Sprintf("%d sing-box tunnel(s)", len(e.SingboxTunnels)))
 	}
 	return "tunnel " + e.TunnelID + " is referenced by: " + strings.Join(parts, ", ")
 }
@@ -75,6 +85,12 @@ type RouterRefChecker interface {
 	OutboundReferenceLocations(tag string) []string
 }
 
+// CascadeRefChecker — кто ходит до своих серверов через tags (каскад): имена
+// подписок и теги туннелей. Ошибка — неизвестно: вызывающий отказывает.
+type CascadeRefChecker interface {
+	CascadeUsers(tags []string) (subscriptions, tunnels []string, err error)
+}
+
 // BoundOutboundChecker — места («файл: outbounds["тег"]») outbound'ов sing-box,
 // привязанных к iface: 15-awg.json и слоты роутера. Ошибка — файл не прочитан.
 type BoundOutboundChecker interface {
@@ -82,19 +98,16 @@ type BoundOutboundChecker interface {
 }
 
 // CheckOutboundTagReferences returns ErrTunnelReferenced when tag is still
-// referenced by deviceproxy or sing-box router config. displayID is echoed
-// back in the error for UI (may differ from tag, e.g. AWG tunnel id vs awg-{id}).
-func CheckOutboundTagReferences(tag, displayID string, dp DeviceProxyRefChecker, r RouterRefChecker) error {
-	refs := ErrTunnelReferenced{TunnelID: displayID}
-	if mergeTagReferences(tag, &refs, dp, r) {
-		return refs
-	}
-	return nil
+// referenced by deviceproxy, sing-box router config or a cascade. displayID is
+// echoed back in the error for UI (may differ from tag, e.g. AWG tunnel id vs
+// awg-{id}). Любая другая ошибка — ссылки не прочитаны: удалять нельзя.
+func CheckOutboundTagReferences(tag, displayID string, dp DeviceProxyRefChecker, r RouterRefChecker, c CascadeRefChecker) error {
+	return CheckOutboundTagsReferenced(displayID, []string{tag}, dp, r, c)
 }
 
 // CheckOutboundTagsReferenced aggregates references across multiple outbound
 // tags (e.g. subscription selector + members) into a single refusal error.
-func CheckOutboundTagsReferenced(displayID string, tags []string, dp DeviceProxyRefChecker, r RouterRefChecker) error {
+func CheckOutboundTagsReferenced(displayID string, tags []string, dp DeviceProxyRefChecker, r RouterRefChecker, c CascadeRefChecker) error {
 	refs := ErrTunnelReferenced{TunnelID: displayID}
 	refused := false
 	for _, tag := range tags {
@@ -104,6 +117,13 @@ func CheckOutboundTagsReferenced(displayID string, tags []string, dp DeviceProxy
 		if mergeTagReferences(tag, &refs, dp, r) {
 			refused = true
 		}
+	}
+	if c != nil {
+		var err error
+		if refs.Subscriptions, refs.SingboxTunnels, err = c.CascadeUsers(tags); err != nil {
+			return fmt.Errorf("check cascade references: %w", err)
+		}
+		refused = refused || len(refs.Subscriptions)+len(refs.SingboxTunnels) > 0
 	}
 	if refused {
 		return refs

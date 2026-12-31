@@ -1396,11 +1396,12 @@ func (s *Server) registerMcpRoutes(mux *http.ServeMux, h *routeHandlers) {
 	var subsForMcp localdeps.SubscriptionService
 	var deviceProxyRefs tunnelservice.DeviceProxyRefChecker
 	var routerRefs tunnelservice.RouterRefChecker
+	var cascadeRefs tunnelservice.CascadeRefChecker
 	if s.subscriptionHandler != nil {
 		if svc := s.subscriptionHandler.Service(); svc != nil {
 			subsForMcp = svc
 		}
-		deviceProxyRefs, routerRefs = s.subscriptionHandler.OutboundRefCheckers()
+		deviceProxyRefs, routerRefs, cascadeRefs = s.subscriptionHandler.OutboundRefCheckers()
 	}
 	var clashForMcp localdeps.ClashState
 	if s.singboxOp != nil {
@@ -1482,6 +1483,7 @@ func (s *Server) registerMcpRoutes(mux *http.ServeMux, h *routeHandlers) {
 		Subscriptions:   subsForMcp,
 		DeviceProxyRefs: deviceProxyRefs,
 		RouterRefs:      routerRefs,
+		CascadeRefs:     cascadeRefs,
 		Clash:           clashForMcp,
 		SystemInfo:      h.systemHandler.InfoData,
 		FIRC:            fircRuntime,

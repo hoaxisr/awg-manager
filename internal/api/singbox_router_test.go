@@ -311,7 +311,7 @@ func (f fakeDPRefs) HasSelectorReference(_ string) bool { return f.ref }
 func TestRouterDeleteOutbound_ReferencedByProxy_Returns409(t *testing.T) {
 	svc := &mockRouterSvc{}
 	h := newMockRouterHandler(svc)
-	h.SetOutboundRefCheckers(fakeDPRefs{ref: true}, nil)
+	h.SetOutboundRefCheckers(fakeDPRefs{ref: true}, nil, nil)
 
 	body := strings.NewReader(`{"tag":"grp-eu","force":true}`)
 	req := httptest.NewRequest(http.MethodPost, "/api/singbox/router/outbounds/delete", body)

@@ -144,7 +144,7 @@ func TestAWGCRUDReferences_ReferenceKeysOnly(t *testing.T) {
 	writeRel(t, configDir, "20-router.json", `{"outbounds":[{"type":"vless","tag":"g","server":"srv"}],"dns":{"servers":[{"type":"udp","tag":"d","server":"1.1.1.1"}]},"route":{"rules":[{"domain_suffix":["nl"],"outbound":"de"}]}}`)
 	orch := newMigrateOrch(t, configDir)
 	settings := storage.NewSettingsStore(dataDir)
-	got, err := awgCRUDReferences(orch, settings, nil)([]string{"nl", "de", "vless", "udp"})
+	got, err := awgCRUDReferences(orch, settings, nil, newCascadeRefs(t, orch))([]string{"nl", "de", "vless", "udp"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -166,7 +166,8 @@ func TestAWGOutboundReferences_DNSTagAndAutolistBackup(t *testing.T) {
 	dataDir, configDir := t.TempDir(), t.TempDir()
 	writeRel(t, configDir, "20-router.json", `{"dns":{"rules":[{"domain_suffix":["corp"],"server":"dns-nl"}]}}`)
 	writeRel(t, dataDir, "autolist-removed-backup.json", `{"version":1,"capturedAt":"2026-12-01T00:00:00Z","rule":{"outbound":"de"}}`)
-	refs := awgCRUDReferences(newMigrateOrch(t, configDir), storage.NewSettingsStore(dataDir), nil)
+	orch := newMigrateOrch(t, configDir)
+	refs := awgCRUDReferences(orch, storage.NewSettingsStore(dataDir), nil, newCascadeRefs(t, orch))
 	got, err := refs([]string{"nl", "dns-nl", "de", "dns-de"})
 	if err != nil {
 		t.Fatal(err)
