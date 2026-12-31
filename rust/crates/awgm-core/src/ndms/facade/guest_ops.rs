@@ -169,15 +169,19 @@ impl Ndms {
         // Замок до конца: `set_acl`, вставший в очередь, увидит интерфейс снятым, а не привяжет список заново.
         let _flight = self.creation_flight().await;
         let map = self.ifaces.confirm_all().await.map_err(|e| vec![Unremoved { id: None, why: guest_rci(e) }])?;
-        let ours = |i: &Iface| owner_of(&i.description).is_some_and(|(m, _)| module.is_none_or(|n| *n == m));
-        let own: Vec<&str> = map.values().filter(|i| ours(i)).map(|i| i.id.as_str()).collect();
+        let ours = |i: &Iface| owner_of(&i.description).map(|(m, _)| m).filter(|m| module.is_none_or(|n| n == m));
+        let own: Vec<(&str, ModuleName)> = map.values().filter_map(|i| Some((i.id.as_str(), ours(i)?))).collect();
         if own.is_empty() {
             return Ok(Vec::new());
         }
         let hold = self.saver.hold_for_removal().await;
         let (mut gone, mut left) = (Vec::new(), Vec::new());
-        for id in own {
-            match self.remove(id, &hold).await.map_err(guest_write) {
+        for (id, owner) in own {
+            let removed = match self.remove(id, &hold).await {
+                Ok(removed) => self.acl_out_leftovers(&owner, id).await.map(|()| removed),
+                Err(e) => Err(e),
+            };
+            match removed.map_err(guest_write) {
                 Ok(Removed::Gone) => gone.push(id.to_owned()),
                 Ok(Removed::AlreadyAbsent) => {}
                 Err(why) => {

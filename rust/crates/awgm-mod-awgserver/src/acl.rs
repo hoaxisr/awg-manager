@@ -1,4 +1,4 @@
-//! Доступ клиентов в домашние сети (B24): модуль считает полный набор пар, а строки списка доступа ставит и снимает ядро.
+//! Доступ клиентов в домашние сети (B24) и к самим клиентам (B46): модуль считает полный набор пар, а строки списка доступа ставит и снимает ядро.
 
 use std::collections::BTreeSet;
 
@@ -30,17 +30,29 @@ pub fn chosen(s: &Server, list: &[IfaceOut]) -> Vec<Net> {
     s.lan_segments.iter().filter_map(|id| segment(found(list, id)?)).collect()
 }
 
-/// {подсеть сервера и сети за клиентами} × {подсети выбранных сегментов}. Сегмента на роутере нет — пар о нём нет.
+/// Набор сервера не пуст: выбраны сегменты (B24) или открыт доступ к клиентам (B46).
+pub fn asked(s: &Server) -> bool {
+    !s.lan_segments.is_empty() || s.clients_access
+}
+
+/// Вход: {подсеть сервера и сети за клиентами} × {подсети выбранных сегментов}. Выход, при доступе к клиентам:
+/// {те же сегменты, подсеть сервера и сети за клиентами} × {подсеть сервера и сети за клиентами}. Сегмента на
+/// роутере нет — пар о нём нет.
 pub fn permits(s: &Server, list: &[IfaceOut]) -> Result<AclSet, Fail> {
     let nets = s.peers.iter().flat_map(|p| &p.remote_subnets).filter_map(|n| Net::parse(n));
-    let from: BTreeSet<_> = nets.chain([server_net(s.address, s.prefix)]).collect();
-    let to: BTreeSet<_> = chosen(s, list).into_iter().collect();
-    if from.len() * to.len() > ACL_MAX {
-        let message = format!("правил доступа {}: сетей {}, сегментов {}; больше {ACL_MAX} роутеру не поставить", from.len() * to.len(), from.len(), to.len());
-        return Err(Fail::common(Code::InvalidBody, message));
-    }
-    let pair = |from: &Net, to: &Net| AclPair { from: from.to_string(), to: to.to_string() };
-    Ok(AclSet { permit: from.iter().flat_map(|f| to.iter().map(move |t| pair(f, t))).collect() })
+    let own: BTreeSet<_> = nets.chain([server_net(s.address, s.prefix)]).collect();
+    let home: BTreeSet<_> = chosen(s, list).into_iter().collect();
+    let to_clients = if s.clients_access { home.union(&own).copied().collect() } else { BTreeSet::new() };
+    let pairs = |from: &BTreeSet<Net>, to: &BTreeSet<Net>| {
+        let count = from.len() * to.len();
+        if count > ACL_MAX {
+            let message = format!("правил доступа {count}: сетей {}, сегментов {}; больше {ACL_MAX} роутеру не поставить", own.len(), home.len());
+            return Err(Fail::common(Code::InvalidBody, message));
+        }
+        let pair = |from: &Net, to: &Net| AclPair { from: from.to_string(), to: to.to_string() };
+        Ok(from.iter().flat_map(|f| to.iter().map(move |t| pair(f, t))).collect())
+    };
+    Ok(AclSet { permit: pairs(&own, &home)?, permit_out: pairs(&to_clients, &own)? })
 }
 
 /// Списки доступа, которые привязал к интерфейсу человек. `settings` — `show/rc/interface/<свой>`; список, куда

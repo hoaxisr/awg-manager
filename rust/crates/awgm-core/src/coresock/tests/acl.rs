@@ -1,5 +1,7 @@
 //! Тесты списков доступа интерфейсов модуля.
 
+mod out;
+
 use super::*;
 
 fn ssh() -> Value {
@@ -148,7 +150,7 @@ async fn coresock_acl_put_behind_module_removal() {
     within(c.f.wait_post(&forms::remove("Wireguard5"))).await;
     assert!(tokio::time::timeout(Duration::from_millis(100), c.w.ndms.creation_flight()).await.is_err(), "замок свободен посреди снятия");
     let core = c.core("hello");
-    let put = tokio::spawn(async move { core.set_acl("Wireguard5", &AclSet { permit: vec![AclPair { from: "10.8.0.0/24".into(), to: "192.168.1.0/24".into() }] }).await });
+    let put = tokio::spawn(async move { core.set_acl("Wireguard5", &AclSet { permit: vec![AclPair { from: "10.8.0.0/24".into(), to: "192.168.1.0/24".into() }], permit_out: Vec::new() }).await });
     assert_eq!(within(rm).await.unwrap(), Ok(vec!["Wireguard5".to_owned()]));
     let e = within(put).await.unwrap().unwrap_err();
     assert!(matches!(e, CoreError::Api { status: 404, .. }), "{e:?}");
@@ -376,7 +378,7 @@ async fn coresock_acl_waits_creation_flight() {
     let c = acl_cx().await;
     let flight = c.w.ndms.creation_flight().await;
     let core = c.core("hello");
-    let set = AclSet { permit: vec![AclPair { from: "10.8.0.0/24".into(), to: "192.168.1.0/24".into() }] };
+    let set = AclSet { permit: vec![AclPair { from: "10.8.0.0/24".into(), to: "192.168.1.0/24".into() }], permit_out: Vec::new() };
     let task = tokio::spawn(async move { core.set_acl("Wireguard5", &set).await });
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!((task.is_finished(), acl_cmds(&c.f)), (false, vec![]));

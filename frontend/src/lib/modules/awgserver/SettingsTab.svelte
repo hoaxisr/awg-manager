@@ -1,7 +1,7 @@
 <!-- Закладка «Настройки»: поля черновика; сохраняет их полоса внизу страницы. -->
 <script lang="ts">
 	import { onMount, type Snippet } from 'svelte';
-	import { Button, Checkbox, Dropdown, Input } from '$lib/components/ui';
+	import { Button, Checkbox, Dropdown, FormToggle, Input } from '$lib/components/ui';
 	import Plate from '$lib/components/ui/Plate.svelte';
 	import { m } from '$lib/i18n';
 	import { reasonText } from '$lib/utils/failure';
@@ -108,6 +108,10 @@
 	{#if at('lanSegments')}<p class="error" role="alert">{at('lanSegments')}</p>{/if}
 {/snippet}
 
+{#snippet clients()}
+	<FormToggle label={m.m_awgserver_clients_access()} hint={m.m_awgserver_clients_access_hint()} bind:checked={form.clientsAccess} />
+{/snippet}
+
 {#snippet policy()}
 	<Dropdown label={m.m_awgserver_policy()} bind:value={form.policy} options={policies} hint={policyHint} error={at('policy')} fullWidth />
 {/snippet}
@@ -149,6 +153,7 @@
 		<h2>{m.m_awgserver_access()}</h2>
 		{@render line(m.m_awgserver_nat(), nat)}
 		{@render line(m.m_awgserver_segments(), lan)}
+		{@render line('', clients)}
 		{@render line(m.m_awgserver_policy_line(), policy)}
 		{#if server.foreignAcl?.length}
 			<p class="muted">{m.m_awgserver_foreign_acl({ names: server.foreignAcl.join(', ') })}</p>

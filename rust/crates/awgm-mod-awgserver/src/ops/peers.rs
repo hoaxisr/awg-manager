@@ -273,13 +273,13 @@ fn replace(data: &mut Data, server: &OwnId, peer: Peer) {
     }
 }
 
-/// Набор доступа без сетей удаляемого клиента (B24); `false` — он не изменился.
+/// Набор доступа без сетей удаляемого клиента (B24, B46); `false` — он не изменился.
 async fn recount(st: &St, own: &OwnedIface, list: &[IfaceOut], server: &Server, gone: &str) -> Result<bool, Broken> {
     let mut left = server.clone();
     left.peers.retain(|p| p.id != gone);
     let set = acl::permits(&left, list).map_err(Broken::clean)?;
     let same = acl::permits(server, list).is_ok_and(|stands| stands == set);
-    if server.lan_segments.is_empty() || (same && !st.is_mismatched(&server.id)) {
+    if !acl::asked(server) || (same && !st.is_mismatched(&server.id)) {
         return Ok(false);
     }
     let sent = st.core.set_acl(own.id(), &set).await;

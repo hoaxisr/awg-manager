@@ -876,6 +876,8 @@
 	"m_awgserver_nat_none": "No masquerading",
 	"m_awgserver_nat_none_desc": "Clients will have no internet access.",
 	"m_awgserver_segments": "Home networks",
+	"m_awgserver_clients_access": "Access to clients",
+	"m_awgserver_clients_access_hint": "Devices in the selected home networks will be able to reach clients and the networks behind them, and clients will reach each other",
 	"m_awgserver_no_segments": "No home networks found on the router",
 	"m_awgserver_policy": "Policy",
 	"m_awgserver_policy_line": "Access policy",

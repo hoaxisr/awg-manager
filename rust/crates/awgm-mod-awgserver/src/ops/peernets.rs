@@ -158,10 +158,10 @@ impl Client<'_> {
         Ok(Stood { allow, routes, acl: None })
     }
 
-    /// Набор доступа сервера (B24), у клиента которого за спиной `nets`; `None` в `nets` — как в записи. Сегменты
-    /// не выбраны — набора нет.
+    /// Набор доступа сервера (B24, B46), у клиента которого за спиной `nets`; `None` в `nets` — как в записи. Ни
+    /// сегментов, ни доступа к клиентам — набора нет.
     fn access(&self, nets: Option<&[Net]>) -> Result<Option<AclSet>, Fail> {
-        if self.server.lan_segments.is_empty() {
+        if !acl::asked(self.server) {
             return Ok(None);
         }
         let mut server = self.server.clone();

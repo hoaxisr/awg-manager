@@ -143,7 +143,7 @@ async fn core_publications_calls() {
 #[tokio::test]
 async fn core_set_acl_call() {
     let (_s, fake, core) = setup().await;
-    let set = AclSet { permit: vec![AclPair { from: "10.8.0.0/24".into(), to: "192.168.1.0/24".into() }] };
+    let set = AclSet { permit: vec![AclPair { from: "10.8.0.0/24".into(), to: "192.168.1.0/24".into() }], permit_out: Vec::new() };
     fake.rule("PUT", "/ndms/interfaces/", 200, json!({"permit":[{"from":"10.8.0.0/24","to":"192.168.1.0/24"}]}));
     assert_eq!(core.set_acl("Wireguard5", &set).await.unwrap(), set);
     let r = fake.requests().pop().unwrap();

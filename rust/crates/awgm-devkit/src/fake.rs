@@ -66,6 +66,9 @@ pub(super) struct FakeState {
     pub(super) acl: Vec<Value>,
     /// Привязки списков на вход: интерфейс, список.
     acl_in: Vec<(String, String)>,
+    /// Привязки на выход и списки, бывшие на выходе (`true` — с `auto-delete`).
+    acl_out: Vec<(String, String)>,
+    acl_heads: std::collections::BTreeMap<String, bool>,
     /// Остальное в `show/rc/ip/http` (`FakeNdms::ip_http`).
     pub(super) ip_http: serde_json::Map<String, Value>,
     /// Записи `ip http proxy` по имени — как в `show/rc/ip/http` (`FakeNdms::proxies`).
@@ -158,6 +161,8 @@ impl FakeState {
     }
 
     fn drop_iface(&mut self, id: &str) {
+        self.acl_out.retain(|(i, _)| i != id);
+        self.auto_delete();
         if let Some(k) = self.key_of(id) {
             self.list.remove(&k);
         }
@@ -206,7 +211,8 @@ impl FakeState {
     pub(super) fn rc_ifaces(&self) -> Value {
         let mut out = serde_json::Map::new();
         for id in self.list.values().filter_map(|e| e["id"].as_str()) {
-            let groups: Vec<Value> = self.acl_in.iter().filter(|(i, _)| i == id).map(|(_, a)| json!({"acl": a, "direction": "in"})).collect();
+            let side = |all: &[(String, String)], way: &str| all.iter().filter(|(i, _)| i == id).map(|(_, a)| json!({"acl": a, "direction": way})).collect::<Vec<_>>();
+            let groups: Vec<Value> = [side(&self.acl_in, "in"), side(&self.acl_out, "out")].concat();
             let peers: Vec<Value> = self.peers.iter().filter(|p| p.iface == id).map(FakePeer::rc).collect();
             let mut rc = if groups.is_empty() { json!({}) } else { json!({"ip": {"access-group": groups}}) };
             if !peers.is_empty() {
@@ -221,10 +227,32 @@ impl FakeState {
     /// стенд KN-1810, 5.02.C.2; снятие с `index` сносит весь список, как у роутера.
     pub(super) fn acl_cmd(&mut self, cmd: &Value) -> Option<Value> {
         if let Some(p) = cmd["parse"].as_str() {
-            let ["interface", id, "ip", "access-group", acl, "in"] = p.split(' ').collect::<Vec<_>>()[..] else { return None };
-            let b = (id.to_owned(), acl.to_owned());
-            if !self.acl_in.contains(&b) {
-                self.acl_in.push(b);
+            match p.split(' ').collect::<Vec<_>>()[..] {
+                ["interface", id, "ip", "access-group", acl, way] => {
+                    let b = (id.to_owned(), acl.to_owned());
+                    let bound = if way == "out" { &mut self.acl_out } else { &mut self.acl_in };
+                    if !bound.contains(&b) {
+                        bound.push(b);
+                    }
+                    if way == "out" {
+                        self.acl_heads.entry(acl.to_owned()).or_insert(false);
+                    }
+                }
+                ["interface", id, "no", "ip", "access-group", acl, "out"] => {
+                    self.acl_out.retain(|(i, a)| !(i == id && a == acl));
+                    self.auto_delete();
+                }
+                ["access-list", acl, "auto-delete"] => {
+                    if !self.acl_in.iter().chain(&self.acl_out).any(|(_, a)| a == acl) {
+                        return Some(json!({"access-list": {"status": [{"status": "error", "message": "cannot enable auto-deletion for unreferenced lists."}]}}));
+                    }
+                    self.acl_heads.insert(acl.to_owned(), true);
+                }
+                ["no", "access-list", acl] => {
+                    self.acl.retain(|x| x["acl"] != acl);
+                    self.acl_heads.remove(acl);
+                }
+                _ => return None,
             }
             return Some(json!({}));
         }
@@ -255,6 +283,23 @@ impl FakeState {
             said.push(json!({"status": status, "message": message}));
         }
         Some(json!({"access-list": {"status": said}}))
+    }
+
+    /// Списки с `auto-delete` без привязок прошивка убирает вместе со строками.
+    fn auto_delete(&mut self) {
+        let bound: Vec<&String> = self.acl_in.iter().chain(&self.acl_out).map(|(_, a)| a).collect();
+        let gone: Vec<String> = self.acl_heads.iter().filter(|(a, auto)| **auto && !bound.contains(a)).map(|(a, _)| a.clone()).collect();
+        for acl in gone {
+            self.acl_heads.remove(&acl);
+            self.acl.retain(|x| x["acl"] != acl.as_str());
+        }
+    }
+
+    /// `show/rc/access-list`: записи о списках на выход и строки.
+    pub(super) fn rc_access_lists(&self) -> Value {
+        let head = |(a, auto): (&String, &bool)| if *auto { json!({"acl": a, "auto-delete": true}) } else { json!({"acl": a}) };
+        let all: Vec<Value> = self.acl_heads.iter().map(head).chain(self.acl.iter().cloned()).collect();
+        if all.is_empty() { json!({}) } else { json!(all) }
     }
 
     /// Id голой формы создания (`{"interface":{"<id>":{}}}`, `forms::create` ядра), которого
@@ -381,6 +426,13 @@ impl FakeNdms {
         let mut st = self.st.lock().unwrap();
         let st = &mut *st;
         f(&mut st.acl, &mut st.acl_in)
+    }
+
+    /// Привязки на выход и списки на выход (`true` — с `auto-delete`).
+    pub fn acl_out<T>(&self, f: impl FnOnce(&mut Vec<(String, String)>, &mut std::collections::BTreeMap<String, bool>) -> T) -> T {
+        let mut st = self.st.lock().unwrap();
+        let st = &mut *st;
+        f(&mut st.acl_out, &mut st.acl_heads)
     }
 
     /// Записи `ip http proxy` — посмотреть или поправить, как человек в веб-интерфейсе.

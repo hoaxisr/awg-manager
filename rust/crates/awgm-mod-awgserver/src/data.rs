@@ -63,6 +63,9 @@ pub struct Server {
     pub dns: Vec<String>,
     pub nat: Nat,
     pub lan_segments: Vec<String>,
+    /// Из домашних сетей — к клиентам и сетям за ними, и клиентам друг к другу (B46).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub clients_access: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub policy: Option<String>,
     pub peers: Vec<Peer>,

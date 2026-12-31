@@ -2,7 +2,10 @@
 //! вместе с правилами пользователя (стенд KN-1810, 5.02.C.2) — `index` отсюда не уходит, список
 //! целиком не снимается никогда.
 
+mod dir;
 mod set;
+
+use dir::Dir;
 
 pub(crate) use set::EDITED;
 pub use set::acl_edited;
@@ -160,8 +163,8 @@ pub fn remove(acl: &str, r: &Rule) -> Value {
     json!({"access-list": [o]})
 }
 
-fn bind(iface: &str, acl: &str) -> Value {
-    json!({"parse": format!("interface {iface} ip access-group {acl} in")})
+fn bind(iface: &str, acl: &str, dir: Dir) -> Value {
+    json!({"parse": format!("interface {iface} ip access-group {acl} {}", dir.word())})
 }
 
 /// `show/rc/access-list`: плоский массив строк всех списков, порядок — как у роутера. Пустой
@@ -258,14 +261,20 @@ fn no_rule(msg: &str) -> bool {
 pub struct Lists {
     pub lines: Vec<(String, Line)>,
     bound: BTreeMap<String, Result<Vec<(String, bool)>, String>>,
+    /// Списки, названные прошивкой отдельной записью (пустой или со свойством); `true` — с `auto-delete`.
+    heads: BTreeMap<String, bool>,
 }
 
 impl Lists {
     /// Списки, привязанные к `iface` на вход, по порядку: в первый пишет и веб-интерфейс роутера.
     /// Интерфейса в настройках нет — отказ: привязка по имени создала бы его.
     pub fn bound_in(&self, iface: &str) -> Result<Vec<String>, String> {
+        self.bound_to(iface, Dir::In)
+    }
+
+    fn bound_to(&self, iface: &str, dir: Dir) -> Result<Vec<String>, String> {
         match self.bound.get(iface) {
-            Some(b) => b.as_ref().map(|b| b.iter().filter(|(_, i)| *i).map(|(a, _)| a.clone()).collect()).map_err(Clone::clone),
+            Some(b) => b.as_ref().map(|b| b.iter().filter(|(_, i)| *i == (dir == Dir::In)).map(|(a, _)| a.clone()).collect()).map_err(Clone::clone),
             None => Err(format!("интерфейса {iface:?} нет в настройках роутера")),
         }
     }
@@ -285,7 +294,9 @@ impl Ndms {
             let o = v.as_object().ok_or("настройки интерфейсов: не объект")?;
             Ok(o.iter().map(|(id, i)| (id.clone(), bound_groups(id, i))).collect())
         });
-        Ok(Lists { bound: bound.await?, lines: self.acl_lines().await? })
+        let bound = bound.await?;
+        let (lines, heads) = self.acl_read().await?;
+        Ok(Lists { bound, lines, heads })
     }
 
     async fn rc<T>(&self, path: &str, f: impl FnOnce(&Value) -> Result<T, String>) -> Result<T, RciError> {
@@ -298,9 +309,22 @@ impl Ndms {
     /// не ставит (NDMS отказал бы с E в журнале), недостающую привязку добавляет. Отвязанный список
     /// с чужими строками не привязывается: они начали бы действовать.
     pub async fn acl_add(&self, iface: &str, r: &Rule, seen: &mut Lists) -> Result<Added, WriteError> {
-        let bound = seen.bound_in(iface).map_err(|msg| RciError::Body { op: format!("привязка списка к {iface}"), msg })?.first().cloned();
-        let acl = bound.clone().unwrap_or_else(|| default_list(iface));
-        if bound.is_none() && seen.lines.iter().any(|(a, l)| *a == acl && owner_of(l.description()).is_none()) {
+        self.acl_add_to(iface, r, seen, Dir::In).await
+    }
+
+    /// [`Ndms::acl_add`] в обе стороны. На выход список всегда свой, `AWGM_<iface>`, и после привязки получает
+    /// `auto-delete`: без него он пережил бы интерфейс.
+    async fn acl_add_to(&self, iface: &str, r: &Rule, seen: &mut Lists, dir: Dir) -> Result<Added, WriteError> {
+        let ins = seen.bound_to(iface, dir).map_err(|msg| RciError::Body { op: format!("привязка списка к {iface}"), msg })?;
+        let (acl, bound) = match dir {
+            Dir::In => (ins.first().cloned().unwrap_or_else(|| default_list(iface)), !ins.is_empty()),
+            Dir::Out => {
+                let own = dir::out_list(iface);
+                let bound = ins.contains(&own);
+                (own, bound)
+            }
+        };
+        if !bound && seen.lines.iter().any(|(a, l)| *a == acl && owner_of(l.description()).is_none()) {
             let why = ErrorBody::new(PortReason::ListUnbound, format!("список {acl} не привязан к интерфейсу {iface}, и в нём есть чужие правила"));
             return Ok(Added::NotOpen(why.with_details(json!({ "list": acl, "wan": iface }))));
         }
@@ -319,9 +343,14 @@ impl Ndms {
             let why = ErrorBody::new(PortReason::RuleDisabled, format!("в списке {acl} такое правило уже есть, но выключено или изменено"));
             return Ok(Added::NotOpen(why.with_details(json!({ "list": acl }))));
         };
-        if bound.is_none() {
-            self.write(&bind(iface, &acl), tolerate_none).await?;
-            seen.bound.insert(iface.to_owned(), Ok(vec![(acl, true)]));
+        if !bound {
+            self.write(&bind(iface, &acl, dir), tolerate_none).await?;
+            if let Some(Ok(b)) = seen.bound.get_mut(iface) {
+                b.push((acl.clone(), dir == Dir::In));
+            }
+        }
+        if dir == Dir::Out {
+            self.acl_auto_delete(&acl, seen).await?;
         }
         Ok(if own { Added::Own } else { Added::Foreign })
     }

@@ -28,8 +28,9 @@ pub fn exit_iface(id: &str) -> IfaceOut {
 
 /// Тело правки, совпадающей с записью сервера.
 pub fn settings(record: &Value) -> Value {
-    let fields = ["name", "address", "prefix", "port", "mtu", "asc", "dns", "nat", "lanSegments"];
-    fields.iter().map(|f| ((*f).to_owned(), record[f].clone())).collect::<serde_json::Map<_, _>>().into()
+    let fields = ["name", "address", "prefix", "port", "mtu", "asc", "dns", "nat", "lanSegments", "clientsAccess"];
+    let present = fields.iter().filter(|f| !record[**f].is_null());
+    present.map(|f| ((*f).to_owned(), record[f].clone())).collect::<serde_json::Map<_, _>>().into()
 }
 
 /// [`run`] для проверок каркаса: клиентов читать неоткуда.
