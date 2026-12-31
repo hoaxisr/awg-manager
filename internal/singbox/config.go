@@ -754,29 +754,31 @@ func OutboundSupportedByFeatures(features []string, outboundType string) bool {
 // are NOT created here — they live in 15-awg.json owned by the
 // awgoutbounds package. Spec only references their tags.
 type DeviceProxySpec struct {
-	Enabled         bool
-	ListenAddr      string // already resolved to an IP literal
-	Port            int
-	Auth            DeviceProxyAuth
-	SelectedTag     string   // member tag that becomes selector.default
-	UseGeneralRules bool     // omit selector + binding rule; traffic follows general routing rules
-	AWGTags         []string // canonical tags from awgoutbounds (e.g. "awg-foo", "awg-sys-Wireguard0")
-	SBTags          []string // sing-box tunnel tags (user outbounds)
+	Enabled     bool
+	ListenAddr  string // already resolved to an IP literal
+	Port        int
+	Auth        DeviceProxyAuth
+	SelectedTag string   // member tag that becomes selector.default
+	AWGTags     []string // canonical tags from awgoutbounds (e.g. "awg-foo", "awg-sys-Wireguard0")
+	SBTags      []string // sing-box tunnel tags (user outbounds)
+
+	UseGeneralRules bool // omit selector + binding rule; traffic follows general routing rules
 }
 
 // DeviceProxyInstanceSpec describes one user-facing proxy instance.
 // ID controls generated inbound/selector tags. ID "default" keeps the
 // legacy tags device-proxy-in / device-proxy-selector for compatibility.
 type DeviceProxyInstanceSpec struct {
-	ID              string
-	Enabled         bool
-	ListenAddr      string
-	Port            int
-	Auth            DeviceProxyAuth
-	SelectedTag     string
+	ID          string
+	Enabled     bool
+	ListenAddr  string
+	Port        int
+	Auth        DeviceProxyAuth
+	SelectedTag string
+	AWGTags     []string
+	SBTags      []string
+
 	UseGeneralRules bool
-	AWGTags         []string
-	SBTags          []string
 }
 
 type DeviceProxyAuth struct {
@@ -847,15 +849,16 @@ func isDeviceProxyOutboundTag(tag string) bool {
 // from pre-refactor builds are stripped on every call (idempotent).
 func (c *Config) EnsureDeviceProxy(spec DeviceProxySpec) error {
 	return c.EnsureDeviceProxyInstance(DeviceProxyInstanceSpec{
-		ID:              "default",
-		Enabled:         spec.Enabled,
-		ListenAddr:      spec.ListenAddr,
-		Port:            spec.Port,
-		Auth:            spec.Auth,
-		SelectedTag:     spec.SelectedTag,
+		ID:          "default",
+		Enabled:     spec.Enabled,
+		ListenAddr:  spec.ListenAddr,
+		Port:        spec.Port,
+		Auth:        spec.Auth,
+		SelectedTag: spec.SelectedTag,
+		AWGTags:     spec.AWGTags,
+		SBTags:      spec.SBTags,
+
 		UseGeneralRules: spec.UseGeneralRules,
-		AWGTags:         spec.AWGTags,
-		SBTags:          spec.SBTags,
 	})
 }
 

@@ -44,6 +44,9 @@ type Instance struct {
 	Port             int      `json:"port"`
 	Auth             AuthSpec `json:"auth"`
 	SelectedOutbound string   `json:"selectedOutbound"`
+	// MissingOutbound — имя пропавшего выхода, из-за которого прокси выключен
+	// (SelectedOutbound при этом пуст). Уходит, когда выбран новый выход.
+	MissingOutbound string `json:"missingOutbound,omitempty"`
 }
 
 // Snapshot holds the current set of proxy instances.

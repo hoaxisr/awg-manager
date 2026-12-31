@@ -288,15 +288,16 @@ func (a *app) setupSingboxRuntime() {
 	// А вот LoadFromDisk обязан идти ПОСЛЕ Bootstrap: он приводит память
 	// адаптера в соответствие с тем, что оказалось на диске.
 	subStorePath := filepath.Join(a.dataDir, "subscriptions.json")
+	subsChanged := func() {
+		a.eventBus.PublishInvalidated(events.ResourceSingboxSubscriptions, "subscriptions")
+	}
 	a.subStore, err = subscription.NewStore(subStorePath)
 	if err != nil {
 		a.bootLog.Error("subscription-store", "", err.Error())
 	} else {
 		// Любая запись подписки — подсказка фронту вместо 30-секундного
-		// опроса (MC9).
-		a.subStore.SetOnChange(func() {
-			a.eventBus.PublishInvalidated(events.ResourceSingboxSubscriptions, "subscriptions")
-		})
+		// опроса (MC9); прокси для устройств по ней сверяет свои выходы.
+		a.subStore.SetOnChange(subsChanged)
 	}
 	subProxyMgr := singbox.NewProxyManager(a.ndmsQueries, a.ndmsCommands)
 	a.subAdapter = subscription.NewOperatorAdapter(a.sbOrch, a.singboxOp.SubscriptionProxyRegistrar(subProxyMgr), a.singboxOp.Clash())
@@ -343,6 +344,7 @@ func (a *app) setupSingboxRuntime() {
 		}
 	}
 	if a.subGroupStore != nil {
+		a.subGroupStore.SetOnChange(subsChanged)
 		a.subSvc.SetGroupStore(a.subGroupStore)
 	}
 

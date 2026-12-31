@@ -102,7 +102,10 @@ type fakeSingboxOperator struct {
 	applyInstancesCalls int                    // number of ApplyDeviceProxyInstances invocations
 	applyInstancesErr   error                  // error to return from ApplyDeviceProxyInstances (nil = succeed)
 	availableTags       map[string]bool        // enabled-slot outbound tags; nil = "unknown" (legacy)
+	routingOff          bool                   // слоты маршрутизации выключены (RoutingRulesActive = false)
 }
+
+func (f *fakeSingboxOperator) RoutingRulesActive() bool { return !f.routingOff }
 
 // AvailableOutboundTags satisfies availableOutboundTagsProvider — the fake
 // mirrors the production SingboxAdapter: nil means the oracle is unknown.
@@ -207,8 +210,11 @@ func (f *fakeAWGOutboundsCatalog) ListTags(_ context.Context) ([]AWGTagInfo, err
 }
 
 type fakeSubscriptionOutboundsCatalog struct {
-	items []SubscriptionOutboundInfo
+	items  []SubscriptionOutboundInfo
+	labels map[string]string // названия выходов, которых уже нет в items
 }
+
+func (f *fakeSubscriptionOutboundsCatalog) OutboundLabel(tag string) string { return f.labels[tag] }
 
 func (f *fakeSubscriptionOutboundsCatalog) ListDeviceProxyOutbounds() []SubscriptionOutboundInfo {
 	return append([]SubscriptionOutboundInfo(nil), f.items...)
@@ -808,11 +814,9 @@ func TestService_SubscribeBus_RouterOutboundsTriggersReconcile(t *testing.T) {
 	t.Fatal("reconcile не сработал на событие singbox-router:outbounds")
 }
 
-// F66: подписчик ждал ключ "singbox.subscriptions", которого не публиковал
-// никто — ветка фильтра была мертва. После сноса реконсиляция обязана
-// по-прежнему просыпаться на tunnels/singbox.tunnels и НЕ просыпаться на
-// снесённом ключе.
-func TestSubscribeBus_DeadSubscriptionsKeyDoesNotWake(t *testing.T) {
+// Реконсиляция просыпается на ресурсах, от которых зависят выходы, и не
+// просыпается на остальных. Ключ singbox.subscriptions — в lost_outbound_test.go.
+func TestSubscribeBus_UnrelatedResourceDoesNotWake(t *testing.T) {
 	store := NewStore(filepath.Join(t.TempDir(), "deviceproxy.json"))
 	var calls atomic.Int32
 	sb := &fakeSingboxOperator{tagsHook: func() { calls.Add(1) }}
@@ -822,14 +826,14 @@ func TestSubscribeBus_DeadSubscriptionsKeyDoesNotWake(t *testing.T) {
 	unsub := s.SubscribeBus(context.Background())
 	defer unsub()
 
-	// Сначала ТОЛЬКО снесённый ключ. Счётчик считает обращения к TunnelTags
+	// Сначала ТОЛЬКО посторонний ключ. Счётчик считает обращения к TunnelTags
 	// (за один проход их несколько), поэтому проверяем не число проходов, а
 	// сам факт: разбудил или нет. Settle-окно обязательно — без него ассерт
 	// прошёл бы зелёным на старом коде, просто не дождавшись реконсиляции.
-	bus.PublishInvalidated(events.Resource("singbox.subscriptions"), "test")
+	bus.PublishInvalidated(events.ResourceServers, "test")
 	time.Sleep(500 * time.Millisecond)
 	if got := calls.Load(); got != 0 {
-		t.Fatalf("снесённый ключ разбудил реконсиляцию (обращений: %d)", got)
+		t.Fatalf("посторонний ключ разбудил реконсиляцию (обращений: %d)", got)
 	}
 
 	// Теперь живой — он будить обязан.

@@ -50,6 +50,9 @@ type AWGTagInfo struct {
 // outbounds that can be used as device-proxy targets.
 type SubscriptionOutboundsCatalog interface {
 	ListDeviceProxyOutbounds() []SubscriptionOutboundInfo
+	// OutboundLabel — название подписки или сводной группы по тегу, даже если
+	// сейчас она в списке выходов не значится; "" — тег не их.
+	OutboundLabel(tag string) string
 }
 
 // SubscriptionOutboundInfo describes a subscription selector/urltest outbound
@@ -118,27 +121,29 @@ type NDMSInterfaceQuery interface {
 // package to keep deviceproxy independent of singbox at the type
 // level. The adapter translates.
 type ExternalSpec struct {
-	Enabled         bool
-	ListenAddr      string
-	Port            int
-	Auth            AuthSpec
-	SelectedTag     string
+	Enabled     bool
+	ListenAddr  string
+	Port        int
+	Auth        AuthSpec
+	SelectedTag string
+	AWGTags     []string
+	SBTags      []string
+
 	UseGeneralRules bool
-	AWGTags         []string
-	SBTags          []string
 }
 
 // ExternalInstanceSpec mirrors singbox.DeviceProxyInstanceSpec.
 type ExternalInstanceSpec struct {
-	ID              string
-	Enabled         bool
-	ListenAddr      string
-	Port            int
-	Auth            AuthSpec
-	SelectedTag     string
+	ID          string
+	Enabled     bool
+	ListenAddr  string
+	Port        int
+	Auth        AuthSpec
+	SelectedTag string
+	AWGTags     []string
+	SBTags      []string
+
 	UseGeneralRules bool
-	AWGTags         []string
-	SBTags          []string
 }
 
 // TunnelInboundPortsFn returns the set of listen_ports currently used
@@ -233,6 +238,10 @@ func (s *Service) SaveInstance(ctx context.Context, in Instance) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	if err := s.refuseLostOutboundLocked(ctx, in.ID, cfg); err != nil {
+		return err
+	}
+
 	prev = s.d.Store.Snapshot()
 
 	if err := s.d.Store.SaveInstance(in); err != nil {
@@ -286,15 +295,16 @@ func (s *Service) buildInstanceSpec(ctx context.Context, in Instance) (ExternalI
 	}
 
 	return ExternalInstanceSpec{
-		ID:              in.ID,
-		Enabled:         base.Enabled,
-		ListenAddr:      base.ListenAddr,
-		Port:            base.Port,
-		Auth:            base.Auth,
-		SelectedTag:     base.SelectedTag,
+		ID:          in.ID,
+		Enabled:     base.Enabled,
+		ListenAddr:  base.ListenAddr,
+		Port:        base.Port,
+		Auth:        base.Auth,
+		SelectedTag: base.SelectedTag,
+		AWGTags:     append([]string(nil), base.AWGTags...),
+		SBTags:      append([]string(nil), base.SBTags...),
+
 		UseGeneralRules: base.UseGeneralRules,
-		AWGTags:         append([]string(nil), base.AWGTags...),
-		SBTags:          append([]string(nil), base.SBTags...),
 	}, nil
 }
 
@@ -471,6 +481,9 @@ func (s *Service) SaveConfig(ctx context.Context, cfg Config) error {
 	if err := s.validateLocked(cfg); err != nil {
 		return err
 	}
+	if err := s.refuseLostOutboundLocked(ctx, "default", cfg); err != nil {
+		return err
+	}
 
 	oldCfg := s.d.Store.Get()
 
@@ -545,6 +558,7 @@ func (s *Service) ForceApply(ctx context.Context) error {
 			// Running but selector is absent (e.g. transitioning rules→fixed
 			// while the live config still has no selector): the full apply
 			// below recreates it with the persisted default.
+			s.appLog.Warn("force-apply", cfg.SelectedOutbound, "read active selector: "+err.Error())
 		} else {
 			selectorLive = true
 			if active != "" && active != cfg.SelectedOutbound {
@@ -584,8 +598,13 @@ func (s *Service) ForceApply(ctx context.Context) error {
 // differs between old and new is SelectedOutbound AND both states are
 // Enabled. Used by SaveConfig to decide whether to skip the sing-box
 // reload (live selector.now must be preserved through the save).
+// Переход «по общим правилам» ↔ выход сюда не относится: селектор и правило
+// привязки появляются или исчезают, без reload живой конфиг остался бы прежним.
 func onlySelectedOutboundChanged(oldCfg, newCfg Config) bool {
 	if !oldCfg.Enabled || !newCfg.Enabled {
+		return false
+	}
+	if isGeneralRulesOutbound(oldCfg.SelectedOutbound) != isGeneralRulesOutbound(newCfg.SelectedOutbound) {
 		return false
 	}
 	copyNew := newCfg
@@ -630,9 +649,9 @@ func (s *Service) buildSpec(ctx context.Context, instanceID string, cfg Config) 
 
 	if spec.UseGeneralRules {
 		// Селектор не эмитится: трафик идёт по общим правилам маршрутизации
-		// (20-router.json + route.final). Члены селектора и деградация не
-		// нужны — выходим до collectSelectorMembers (дорого на MIPS).
-		delete(s.lastDegradedWarn, instanceID)
+		// (20-router.json + route.final). Члены селектора не нужны — выходим
+		// до collectSelectorMembers (дорого на MIPS).
+		s.noteGeneralRulesLocked(instanceID)
 		return spec, nil
 	}
 
@@ -704,6 +723,10 @@ func (s *Service) warnDegradationLocked(instanceID string, deg *OutboundDegradat
 		s.lastDegradedWarn = make(map[string]string)
 	}
 	s.lastDegradedWarn[instanceID] = key
+	if isGeneralRulesOutbound(deg.SelectedTag) {
+		s.appLog.Warn("degraded-outbound", instanceID, "Маршрутизация sing-box выключена, общих правил нет — прокси временно идёт напрямую")
+		return
+	}
 	s.appLog.Warn("degraded-outbound", deg.SelectedTag,
 		fmt.Sprintf("Выход %q недоступен в текущем конфиге (слот-источник выключен) — прокси временно через %q", deg.SelectedTag, deg.FallbackTag))
 }
@@ -717,6 +740,10 @@ func (s *Service) clearDegradationLocked(instanceID string) {
 	}
 	delete(s.lastDegradedWarn, instanceID)
 	selected, _, _ := strings.Cut(prev, degradedWarnSep)
+	if isGeneralRulesOutbound(selected) {
+		s.appLog.Info("degraded-outbound", instanceID, "Маршрутизация sing-box включена — прокси снова идёт по общим правилам")
+		return
+	}
 	s.appLog.Info("degraded-outbound", selected,
 		fmt.Sprintf("Выход %q снова доступен — прокси снова идёт через него", selected))
 }
@@ -877,8 +904,11 @@ func (s *Service) runtimeDegradation(ctx context.Context, selected string) *Outb
 	// невозможна (direct — встроенный член каждого селектора), а runtime-
 	// endpoint'ы UI опрашивает постоянно — гонять оракул слотов и каталоги
 	// (туннели/подписки/роутер/awg) на каждый poll дорого на MIPS-роутерах.
-	if selected == "" || selected == "direct" || isGeneralRulesOutbound(selected) {
+	if selected == "" || selected == "direct" {
 		return nil
+	}
+	if isGeneralRulesOutbound(selected) {
+		return generalRulesDegradation(s.d.Singbox)
 	}
 	s.mu.Lock()
 	catalog := s.routerOutbounds
@@ -1205,8 +1235,7 @@ func (s *Service) Reconcile(ctx context.Context) error {
 		}
 
 		missingTags = append(missingTags, in.SelectedOutbound)
-		in.Enabled = false
-		in.SelectedOutbound = ""
+		s.disableLostOutboundLocked(in)
 		changed = true
 
 		// Persist the changed instance immediately.
@@ -1313,13 +1342,10 @@ func (s *Service) SubscribeBus(ctx context.Context) func() {
 				if !ok {
 					continue
 				}
-				// Ключа singbox.subscriptions здесь больше нет: его не публиковал
-				// НИКТО, ветка была мертва (F66). Прежний довод «оставить, чтобы
-				// не замаскировать будущего публикатора» обесценен закрытым
-				// набором ключей (F62): новый ключ теперь не пройдёт мимо
-				// events.AllResources и union фронта. CRUD подписок будит
-				// реконсиляцию через tunnels/singbox.tunnels, как и раньше.
+				// singbox.subscriptions публикует каждая запись подписок и
+				// сводных групп (singbox_core.go): группа могла опустеть.
 				if payload.Resource != events.ResourceTunnels &&
+					payload.Resource != events.ResourceSingboxSubscriptions &&
 					payload.Resource != events.ResourceSingboxTunnels {
 					continue
 				}

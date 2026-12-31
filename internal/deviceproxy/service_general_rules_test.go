@@ -111,25 +111,109 @@ func TestService_SaveConfig_GeneralRules_AppliesSpecWithoutSelector(t *testing.T
 	}
 }
 
-func TestService_SaveConfig_GeneralRules_DefaultOnly_SkipsReload(t *testing.T) {
-	sb := &fakeSingboxOperator{running: true, tags: []string{"VLESS-RU"}}
-	store := NewStore(filepath.Join(t.TempDir(), "deviceproxy.json"))
-	start := Config{Enabled: true, ListenAll: true, Port: 1099, SelectedOutbound: "direct"}
-	if err := store.Save(start); err != nil {
-		t.Fatalf("store.Save: %v", err)
-	}
-	s := NewService(Deps{Store: store, Singbox: sb})
+// Переход «по общим правилам» ↔ выход добавляет или убирает селектор и правило
+// привязки: без reload прокси жил бы по прежнему конфигу до перезапуска.
+func TestService_SaveConfig_GeneralRulesSwitch_Reloads(t *testing.T) {
+	for _, tc := range []struct{ name, from, to string }{
+		{"выход → общие правила", "direct", GeneralRulesOutbound},
+		{"общие правила → выход", GeneralRulesOutbound, "VLESS-RU"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sb := &fakeSingboxOperator{running: true, tags: []string{"VLESS-RU"}}
+			store := NewStore(filepath.Join(t.TempDir(), "deviceproxy.json"))
+			start := Config{Enabled: true, ListenAll: true, Port: 1099, SelectedOutbound: tc.from}
+			if err := store.Save(start); err != nil {
+				t.Fatalf("store.Save: %v", err)
+			}
+			s := NewService(Deps{Store: store, Singbox: sb})
 
-	next := start
-	next.SelectedOutbound = GeneralRulesOutbound
-	if err := s.SaveConfig(context.Background(), next); err != nil {
-		t.Fatalf("SaveConfig: %v", err)
+			next := start
+			next.SelectedOutbound = tc.to
+			if err := s.SaveConfig(context.Background(), next); err != nil {
+				t.Fatalf("SaveConfig: %v", err)
+			}
+			if sb.lastSpecNR != nil {
+				t.Fatalf("запись без reload при смене режима: %+v", sb.lastSpecNR)
+			}
+			if sb.lastSpec == nil || sb.lastSpec.UseGeneralRules != (tc.to == GeneralRulesOutbound) {
+				t.Fatalf("спек с reload = %+v", sb.lastSpec)
+			}
+		})
 	}
-	if sb.lastSpec != nil {
-		t.Fatalf("reload path called for SelectedOutbound-only change")
+}
+
+// Маршрутизация выключена — правил нет, прокси идёт напрямую: это видно в
+// runtime обоих видов прокси, а в журнал попадает один раз.
+func TestGeneralRules_RoutingOff_NotedAsDirect(t *testing.T) {
+	sb := &fakeSingboxOperator{running: true, routingOff: true}
+	store := NewStore(filepath.Join(t.TempDir(), "deviceproxy.json"))
+	if err := store.Save(Config{Enabled: true, ListenAll: true, Port: 1099, SelectedOutbound: GeneralRulesOutbound}); err != nil {
+		t.Fatal(err)
 	}
-	if sb.lastSpecNR == nil || !sb.lastSpecNR.UseGeneralRules || sb.lastSpecNR.SelectedTag != "" {
-		t.Fatalf("no-reload spec = %+v, want UseGeneralRules with empty SelectedTag", sb.lastSpecNR)
+	log := &recAppLogger{}
+	s := NewService(Deps{Store: store, Singbox: sb, AppLogger: log})
+	ctx := context.Background()
+
+	for i := 0; i < 2; i++ {
+		if err := s.ApplyInstances(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n := log.count("warn:degraded-outbound"); n != 1 {
+		t.Fatalf("предупреждений %d, want 1: %v", n, log.snapshot())
+	}
+	if st := s.GetRuntimeState(ctx); st.DegradedOutbound != GeneralRulesOutbound || st.FallbackTag != "direct" {
+		t.Fatalf("runtime = %+v, want пометку про прямой выход", st)
+	}
+	st, err := s.GetInstanceRuntimeState(ctx, "default")
+	if err != nil || st.DegradedOutbound != GeneralRulesOutbound || st.FallbackTag != "direct" {
+		t.Fatalf("runtime инстанса = %+v (%v), want пометку про прямой выход", st, err)
+	}
+
+	sb.routingOff = false
+	if err := s.ApplyInstances(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if n := log.count("info:degraded-outbound"); n != 1 {
+		t.Fatalf("записей о возврате %d, want 1: %v", n, log.snapshot())
+	}
+	if st := s.GetRuntimeState(ctx); st.DegradedOutbound != "" {
+		t.Fatalf("пометка осталась после включения маршрутизации: %+v", st)
+	}
+}
+
+func TestSingboxAdapter_RoutingRulesActive(t *testing.T) {
+	orch := orchestrator.New(filepath.Join(t.TempDir(), "config.d"), nil)
+	for slot, file := range map[orchestrator.Slot]string{
+		orchestrator.SlotRouter:      "20-router.json",
+		orchestrator.SlotFakeIP:      "21-fakeip.json",
+		orchestrator.SlotDeviceProxy: "30-deviceproxy.json",
+	} {
+		if err := orch.Register(orchestrator.SlotMeta{Slot: slot, Filename: file}); err != nil {
+			t.Fatal(err)
+		}
+		if err := orch.SetEnabledSilent(slot, slot == orchestrator.SlotDeviceProxy); err != nil {
+			t.Fatal(err)
+		}
+	}
+	adapter := NewSingboxAdapter(nil)
+	if !adapter.RoutingRulesActive() {
+		t.Fatal("без оркестратора ответ неизвестен, want true")
+	}
+	adapter.SetOrch(orch)
+	if adapter.RoutingRulesActive() {
+		t.Fatal("оба слота маршрутизации выключены, want false")
+	}
+	for _, slot := range []orchestrator.Slot{orchestrator.SlotRouter, orchestrator.SlotFakeIP} {
+		if err := orch.SetEnabledSilent(slot, true); err != nil {
+			t.Fatal(err)
+		}
+		if !adapter.RoutingRulesActive() {
+			t.Fatalf("слот %s включён, want true", slot)
+		}
+		if err := orch.SetEnabledSilent(slot, false); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 
@@ -307,7 +391,8 @@ func TestService_ForceApply_RulesToFixed_ToleratesMissingSelector(t *testing.T) 
 	}); err != nil {
 		t.Fatalf("store.Save: %v", err)
 	}
-	s := NewService(Deps{Store: store, Singbox: sb})
+	log := &recAppLogger{}
+	s := NewService(Deps{Store: store, Singbox: sb, AppLogger: log})
 
 	if err := s.ForceApply(context.Background()); err != nil {
 		t.Fatalf("ForceApply: %v", err)
@@ -323,6 +408,9 @@ func TestService_ForceApply_RulesToFixed_ToleratesMissingSelector(t *testing.T) 
 	}
 	if got := store.Get().SelectedOutbound; got != "VLESS-RU" {
 		t.Fatalf("persisted SelectedOutbound = %q, want VLESS-RU", got)
+	}
+	if n := log.count("warn:force-apply:VLESS-RU:read active selector"); n != 1 {
+		t.Fatalf("ошибка чтения селектора не в журнале: %v", log.snapshot())
 	}
 }
 

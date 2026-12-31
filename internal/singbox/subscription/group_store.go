@@ -104,7 +104,13 @@ type GroupStore struct {
 	path string
 	mu   sync.RWMutex
 	data map[string]*AggregateGroup
+	// onChange зовётся после каждой успешной записи на диск, как у Store.
+	onChange func()
 }
+
+// SetOnChange подключает уведомление об изменении; правила те же, что у
+// Store.SetOnChange.
+func (s *GroupStore) SetOnChange(fn func()) { s.onChange = fn }
 
 func NewGroupStore(path string) (*GroupStore, error) {
 	s := &GroupStore{path: path, data: make(map[string]*AggregateGroup)}
@@ -147,7 +153,13 @@ func (s *GroupStore) saveLocked() error {
 	if err != nil {
 		return err
 	}
-	return storage.AtomicWrite(s.path, b)
+	if err := storage.AtomicWrite(s.path, b); err != nil {
+		return err
+	}
+	if s.onChange != nil {
+		s.onChange()
+	}
+	return nil
 }
 
 // clone — глубокая копия группы: срез UseSubscriptionIDs и указатель URLTest

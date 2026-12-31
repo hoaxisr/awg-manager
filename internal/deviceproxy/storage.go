@@ -50,6 +50,7 @@ func (s *Store) Save(cfg Config) error {
 			if in.Name != "" {
 				next.Name = in.Name
 			}
+			next.keepMissing(in)
 			s.snapshot.Instances[i] = next
 			found = true
 			break
@@ -93,6 +94,7 @@ func (s *Store) SaveInstance(in Instance) error {
 
 	for i, existing := range s.snapshot.Instances {
 		if existing.ID == in.ID {
+			in.keepMissing(existing)
 			s.snapshot.Instances[i] = in
 			return s.saveLocked()
 		}
@@ -100,6 +102,14 @@ func (s *Store) SaveInstance(in Instance) error {
 
 	s.snapshot.Instances = append(s.snapshot.Instances, in)
 	return s.saveLocked()
+}
+
+// keepMissing переносит причину выключения из прежней записи, пока новый
+// выход не выбран: правка порта её не снимает.
+func (in *Instance) keepMissing(old Instance) {
+	if in.SelectedOutbound == "" && in.MissingOutbound == "" {
+		in.MissingOutbound = old.MissingOutbound
+	}
 }
 
 // DeleteInstance removes one proxy instance by id.

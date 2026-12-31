@@ -32,10 +32,6 @@ func (a *deviceproxySubscriptionOutboundsAdapter) ListDeviceProxyOutbounds() []d
 		if !sub.Enabled || sub.SelectorTag == "" || len(sub.MemberTags) == 0 {
 			continue
 		}
-		label := strings.TrimSpace(sub.Label)
-		if label == "" {
-			label = sub.ID
-		}
 		active := sub.ActiveMember
 		if active == "" && len(sub.MemberTags) > 0 {
 			active = sub.MemberTags[0]
@@ -63,7 +59,7 @@ func (a *deviceproxySubscriptionOutboundsAdapter) ListDeviceProxyOutbounds() []d
 		out = append(out, deviceproxy.SubscriptionOutboundInfo{
 			Tag:    sub.SelectorTag,
 			Kind:   "subscription",
-			Label:  label,
+			Label:  labelOr(sub.Label, sub.ID),
 			Detail: detail,
 		})
 	}
@@ -79,10 +75,6 @@ func (a *deviceproxySubscriptionOutboundsAdapter) ListDeviceProxyOutbounds() []d
 		if err != nil || len(members) == 0 {
 			continue
 		}
-		label := strings.TrimSpace(g.Label)
-		if label == "" {
-			label = g.Tag
-		}
 		mode := g.EffectiveMode()
 		detail := fmt.Sprintf("%s · %d", mode, len(members))
 		if mode == subscription.ModeFallback && g.DirectFirst {
@@ -91,7 +83,7 @@ func (a *deviceproxySubscriptionOutboundsAdapter) ListDeviceProxyOutbounds() []d
 		out = append(out, deviceproxy.SubscriptionOutboundInfo{
 			Tag:    g.Tag,
 			Kind:   "group",
-			Label:  label,
+			Label:  labelOr(g.Label, g.Tag),
 			Detail: detail,
 		})
 	}
@@ -103,6 +95,32 @@ func (a *deviceproxySubscriptionOutboundsAdapter) ListDeviceProxyOutbounds() []d
 		return out[i].Tag < out[j].Tag
 	})
 	return out
+}
+
+// OutboundLabel — название подписки или группы по тегу её outbound'а, в том
+// числе выключенной или опустевшей; "" — тег не их.
+func (a *deviceproxySubscriptionOutboundsAdapter) OutboundLabel(tag string) string {
+	if a.src == nil || tag == "" {
+		return ""
+	}
+	for _, g := range a.src.ListGroups() {
+		if g.Tag == tag {
+			return labelOr(g.Label, g.Tag)
+		}
+	}
+	for _, sub := range a.src.List() {
+		if sub.SelectorTag == tag {
+			return labelOr(sub.Label, sub.ID)
+		}
+	}
+	return ""
+}
+
+func labelOr(label, fallback string) string {
+	if label = strings.TrimSpace(label); label != "" {
+		return label
+	}
+	return fallback
 }
 
 // deviceproxyRouterOutboundsAdapter adapts *router.ServiceImpl to the

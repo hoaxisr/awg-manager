@@ -204,3 +204,25 @@ func TestDeviceproxySubscriptionOutboundsAdapter_IncludesAggregateGroups(t *test
 		t.Errorf("outbounds count = %d, want %d (%+v)", len(got), wantLen, got)
 	}
 }
+
+// Название нужно как раз тогда, когда выхода в списке уже нет.
+func TestDeviceproxySubscriptionOutboundsAdapter_OutboundLabel(t *testing.T) {
+	svc, subStore, groupStore := newSubscriptionServiceWithGroups(t)
+	sub, err := subStore.Create(subscription.CreateInput{Label: "Основная"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	g, err := groupStore.Create(subscription.GroupCreateInput{Label: " Европа ", UseSubscriptionIDs: []string{sub.ID}, Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := &deviceproxySubscriptionOutboundsAdapter{src: svc}
+	if listed := a.ListDeviceProxyOutbounds(); len(listed) != 0 {
+		t.Fatalf("пустые выходы в списке: %+v", listed)
+	}
+	for tag, want := range map[string]string{g.Tag: "Европа", sub.SelectorTag: "Основная", "awg-x": "", "": ""} {
+		if got := a.OutboundLabel(tag); got != want {
+			t.Errorf("OutboundLabel(%q) = %q, want %q", tag, got, want)
+		}
+	}
+}
