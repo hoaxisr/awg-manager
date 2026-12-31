@@ -23,10 +23,10 @@ const (
 	multipartMemoryBytes = 4 << 20
 )
 
-// BackupQuiescer stops awg-manager child processes before backup/restore.
+// BackupQuiescer stops awg-manager child processes before restore.
 type BackupQuiescer func(ctx context.Context) error
 
-// BackupResumer restarts child processes after export quiesce (not used on import).
+// BackupResumer restarts child processes after a failed restore.
 type BackupResumer func(ctx context.Context)
 
 // BackupHandler serves full awg-manager data-dir export/import.
@@ -67,7 +67,7 @@ func NewBackupHandler(dataDir, appVersion string, quiesce BackupQuiescer, resume
 // Export streams a gzip tar of the awg-manager data directory.
 //
 //	@Summary		Export full data-dir backup
-//	@Description	Останавливает дочерние процессы, стримит tar.gz каталога данных и поднимает их обратно.
+//	@Description	Стримит tar.gz каталога данных. Ничего не останавливает: sing-box и туннели работают.
 //	@Tags			system
 //	@Produce		application/gzip
 //	@Security		CookieAuth
@@ -85,26 +85,10 @@ func (h *BackupHandler) Export(w http.ResponseWriter, r *http.Request) {
 		response.ErrorWithStatus(w, http.StatusConflict, backup.ErrPartialRestore.Error(), "BACKUP_PARTIAL_RESTORE")
 		return
 	}
-	ctx := r.Context()
-	quiesced := false
-	if h.quiesce != nil {
-		if err := h.quiesce(ctx); err != nil {
-			if h.log != nil {
-				h.log.Warn("export", "", "quiesce: "+err.Error())
-			}
-			response.Error(w, "не удалось остановить службы перед резервным копированием: "+err.Error(), "BACKUP_QUIESCE_FAILED")
-			return
-		}
-		quiesced = true
-	}
-
 	// Стримим прямо в ответ: каталог данных с историей трафика и логами тянет
 	// на десятки мегабайт, а роутеры — mipsel со 128-256 МБ. Промежуточный
 	// bytes.Buffer держал бы весь архив в куче.
 	if err := backup.CheckDataDir(h.dataDir); err != nil {
-		if quiesced && h.resume != nil {
-			h.resume(ctx)
-		}
 		if h.log != nil {
 			h.log.Warn("export", "", err.Error())
 		}
@@ -115,9 +99,6 @@ func (h *BackupHandler) Export(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/gzip")
 	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", filename))
 	err := backup.Export(h.dataDir, h.appVersion, w)
-	if quiesced && h.resume != nil {
-		h.resume(ctx)
-	}
 	if h.log == nil {
 		return
 	}

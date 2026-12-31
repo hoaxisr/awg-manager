@@ -204,16 +204,16 @@ func TestBackupImport_RejectsBadFormatAndQuiesceFailure(t *testing.T) {
 	}
 }
 
-// Export: GET → gzip-архив с settings.json, quiesce до и resume после.
-func TestBackupExport_StreamsArchiveAndResumes(t *testing.T) {
+// Export: GET → gzip-архив с settings.json; службы не останавливаются (F1031).
+func TestBackupExport_StreamsArchiveWithoutQuiesce(t *testing.T) {
 	bh := newBackupHarness(t, nil)
 	rr := httptest.NewRecorder()
 	bh.h.Export(rr, httptest.NewRequest(http.MethodGet, "/api/backup/export", nil))
 	if rr.Code != 200 || rr.Header().Get("Content-Type") != "application/gzip" {
 		t.Fatalf("code=%d ct=%q", rr.Code, rr.Header().Get("Content-Type"))
 	}
-	if want := []string{"quiesce", "resume"}; !reflect.DeepEqual(bh.events, want) {
-		t.Fatalf("порядок = %v, want %v", bh.events, want)
+	if len(bh.events) != 0 {
+		t.Fatalf("выгрузка тронула службы: %v", bh.events)
 	}
 	gr, err := gzip.NewReader(bytes.NewReader(rr.Body.Bytes()))
 	if err != nil {
