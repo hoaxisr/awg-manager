@@ -29,6 +29,7 @@
     } from '$lib/stores/singbox';
     import { subscriptionsStore } from '$lib/stores/subscriptions';
     import { notifications } from '$lib/stores/notifications';
+    import { singboxErrorMessage } from '$lib/utils/singboxError';
     import type { Subscription, SubscriptionMember } from '$lib/types';
     import { formatBitRate, formatBytes, formatRelativeTime } from '$lib/utils/format';
     import { isCardNestedInteraction } from '$lib/utils/cardClick';
@@ -212,7 +213,7 @@
             if (showOutboundReferencedError(e, name, m.tunnels_entity_subscription())) {
                 confirmDeleteOpen = false;
             } else {
-                notifications.error(e instanceof Error ? e.message : m.tunnels_subscription_delete_failed());
+                notifications.error(singboxErrorMessage(e, m.tunnels_subscription_delete_failed));
             }
         } finally {
             deleting = false;

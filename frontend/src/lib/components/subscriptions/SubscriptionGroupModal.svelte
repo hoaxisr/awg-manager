@@ -12,6 +12,7 @@
 	} from '$lib/types';
 	import { api } from '$lib/api/client';
 	import { notifications } from '$lib/stores/notifications';
+	import { singboxErrorMessage } from '$lib/utils/singboxError';
 	import { resolveGroupPreview } from '$lib/utils/subscriptionGroupPreview';
 	import { showOutboundReferencedError } from '$lib/utils/outboundReferenced';
 	import { Button, Modal } from '$lib/components/ui';
@@ -113,7 +114,7 @@
 			onclose();
 		} catch (e) {
 			if (showOutboundReferencedError(e, group?.label ?? '', m.subscriptions_group_entity())) return;
-			error = e instanceof Error ? e.message : m.subscriptions_group_modal_save_failed();
+			error = singboxErrorMessage(e, m.subscriptions_group_modal_save_failed);
 		} finally {
 			saving = false;
 		}

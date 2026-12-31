@@ -13,6 +13,7 @@
 	import { subscriptionMembersTableSort } from '$lib/stores/tunnelTableSort';
 	import { bandwidthCheck, bandwidthKbps, bandwidthSupported, checkBandwidth, stopBandwidthChecks } from '$lib/stores/memberBandwidth.svelte';
 	import { notifications } from '$lib/stores/notifications';
+	import { singboxErrorMessage } from '$lib/utils/singboxError';
 	import { translateKnownError, groupLinkImportErrors } from '$lib/utils/linkImportError';
 	import { showOutboundReferencedError } from '$lib/utils/outboundReferenced';
 	import SubscriptionMemberList from './SubscriptionMemberList.svelte';
@@ -88,7 +89,7 @@
 			await api.removeSubscriptionInfoItem(subscription.id, itemId);
 			onUpdated();
 		} catch (e) {
-			lastError = e instanceof Error ? e.message : m.subscriptions_members_remove_info_failed();
+			lastError = singboxErrorMessage(e, m.subscriptions_members_remove_info_failed);
 		} finally {
 			removingInfoId = null;
 		}
@@ -102,7 +103,7 @@
 			await api.moveSubscriptionRejectedToInfo(subscription.id, memberTag);
 			onUpdated();
 		} catch (e) {
-			lastError = e instanceof Error ? e.message : m.subscriptions_members_move_info_failed();
+			lastError = singboxErrorMessage(e, m.subscriptions_members_move_info_failed);
 		} finally {
 			movingToInfo = null;
 		}
@@ -119,7 +120,7 @@
 			addOpen = false;
 			onUpdated();
 		} catch (e) {
-			addError = e instanceof Error ? e.message : m.subscriptions_members_add_failed();
+			addError = singboxErrorMessage(e, m.subscriptions_members_add_failed);
 		} finally {
 			adding = false;
 		}
@@ -148,7 +149,7 @@
 				pendingRemove = null;
 				return;
 			}
-			lastError = e instanceof Error ? e.message : m.subscriptions_members_delete_failed();
+			lastError = singboxErrorMessage(e, m.subscriptions_members_delete_failed);
 		} finally {
 			removingTag = null;
 		}
@@ -290,7 +291,7 @@
 		} catch (e) {
 			// Сообщение несёт внутри английскую строку разбора («Первая ошибка
 			// парсера: …») — прогоняем через ту же обёртку, что и остальные.
-			lastError = e instanceof Error ? translateKnownError(e.message) : m.subscriptions_members_refresh_failed();
+			lastError = translateKnownError(singboxErrorMessage(e, m.subscriptions_members_refresh_failed));
 		} finally {
 			refreshing = false;
 		}
@@ -317,7 +318,7 @@
 				onUpdated();
 			}
 		} catch (e) {
-			lastError = e instanceof Error ? e.message : m.subscriptions_picker_switch_failed();
+			lastError = singboxErrorMessage(e, m.subscriptions_picker_switch_failed);
 		} finally {
 			switching = null;
 		}
@@ -401,7 +402,7 @@
 			confirmClearOrphans = false;
 			onUpdated();
 		} catch (e) {
-			lastError = e instanceof Error ? e.message : m.subscriptions_members_clear_orphans_failed();
+			lastError = singboxErrorMessage(e, m.subscriptions_members_clear_orphans_failed);
 		} finally {
 			clearingOrphans = false;
 		}
@@ -440,7 +441,7 @@
 			pendingExclude = null;
 			onUpdated();
 		} catch (e) {
-			lastError = e instanceof Error ? e.message : m.subscriptions_members_exclude_failed();
+			lastError = singboxErrorMessage(e, m.subscriptions_members_exclude_failed);
 		} finally {
 			excluding = false;
 		}
@@ -457,7 +458,7 @@
 			confirmExcludeSelected = false;
 			onUpdated();
 		} catch (e) {
-			lastError = e instanceof Error ? e.message : m.subscriptions_members_exclude_failed();
+			lastError = singboxErrorMessage(e, m.subscriptions_members_exclude_failed);
 		} finally {
 			excluding = false;
 		}

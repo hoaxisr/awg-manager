@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { subscriptionName } from '$lib/utils/subscriptionMember';
 	import { m, uiText, type UiText } from '$lib/i18n';
+	import { singboxErrorText } from '$lib/utils/singboxError';
 	import { isAutoSelectMode } from '$lib/utils/subscriptionMode';
 	import { page } from '$app/stores';
 	import { startVisiblePoll } from '$lib/utils/visiblePoll';
@@ -83,7 +84,7 @@
 			await api.restoreSubscriptionMembers(id, tags);
 			loadStream();
 		} catch (e) {
-			error = e instanceof Error ? e.message : () => m.subscriptions_page_restore_failed();
+			error = e instanceof Error ? singboxErrorText(e) : () => m.subscriptions_page_restore_failed();
 		} finally {
 			excludedRestoring = false;
 		}

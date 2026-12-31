@@ -2,6 +2,7 @@
 	import BandwidthTestFields from './BandwidthTestFields.svelte';
 	import { isAutoSelectMode } from '$lib/utils/subscriptionMode';
 	import { m, uiText, type UiText } from '$lib/i18n';
+	import { singboxErrorText } from '$lib/utils/singboxError';
 	import { goto } from '$app/navigation';
 	import { Modal, Button, Dropdown } from '$lib/components/ui';
 	import { api } from '$lib/api/client';
@@ -448,7 +449,7 @@
 			reset();
 			goto(`/subscriptions/${sub.id}`);
 		} catch (e) {
-			error = e instanceof Error ? e.message : () => m.subscriptions_wizard_create_failed();
+			error = e instanceof Error ? singboxErrorText(e) : () => m.subscriptions_wizard_create_failed();
 		} finally {
 			submitting = false;
 		}
