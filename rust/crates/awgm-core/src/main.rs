@@ -80,6 +80,7 @@ use sys::nginx::Nginx;
 use sys::kmod::Kmod;
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::time::Instant;
+use tunnel::guest::Guests;
 use tunnel::speed::Speed;
 use tunnel::supervisor;
 use tunnel::world::World;
@@ -412,6 +413,8 @@ pub(crate) async fn serve_with(
                 modules: running_modules.pids(),
             };
             let stats = sys::stats::spawn(proc.clone(), under(&env.root, sys::stats::THERMAL), bus.clone(), ndms.ifaces().clone(), procs);
+            let guests = Guests::new(w.clone(), modules.clone());
+            let guests_task = guests.start();
             let traffic = tunnel::traffic::spawn(w, unix_now);
             let nginx = Nginx::new(env.root, run.clone(), Arc::new(SysRunner { timeout: EXEC_TIMEOUT }));
             let publications = Publications::new(store.clone(), bus.clone(), ndms.clone(), modules.clone(), publications::Cfg { proc, ingress: ingress.clone(), nginx, fixed });
@@ -442,6 +445,7 @@ pub(crate) async fn serve_with(
             let served = halt(&bus, (http, &what), installer, modules, cs, &cs_path).await;
             ports_task.abort();
             publications_task.abort();
+            guests_task.abort();
             ingress.shutdown();
             stats.shutdown();
             traffic.shutdown();

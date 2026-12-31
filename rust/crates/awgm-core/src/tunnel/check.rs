@@ -193,15 +193,25 @@ impl Checker {
     /// Блок `check` ответа туннеля; `common` — общий адрес проверки, `now` — секунды Unix.
     pub fn view(&self, s: &CheckSettings, common: &str, now: u64) -> TunnelCheck {
         TunnelCheck {
-            settings: s.clone(),
             state: if s.enabled { self.state } else { CheckState::Off },
             fails: self.fails,
             failing_since: self.failing_since.map(|t| now.saturating_sub(t.elapsed().as_secs())),
-            target: effective_target(s, common),
             last: self.last.clone(),
-            // Удержания — в записи, не в счёте: их кладёт `checks::shown`.
-            holds: Vec::new(),
+            ..idle(s, common)
         }
+    }
+}
+
+/// Блок `check` туннеля, чья проверка не идёт. Удержания — в записи, не в счёте: их кладёт `checks::shown`.
+pub fn idle(s: &CheckSettings, common: &str) -> TunnelCheck {
+    TunnelCheck {
+        settings: s.clone(),
+        state: if s.enabled { CheckState::Paused } else { CheckState::Off },
+        fails: 0,
+        failing_since: None,
+        target: effective_target(s, common),
+        last: None,
+        holds: Vec::new(),
     }
 }
 

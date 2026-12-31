@@ -35,8 +35,13 @@ use crate::tunnel::world::{World, test_world};
 
 /// Модули из `test_module` под надзором: без туннелей, каталоги — в `d`.
 pub(crate) fn modules_up(d: &Path, mods: Vec<Installed>) -> Modules {
+    modules_on(Bus::new("t".into()), d, mods)
+}
+
+/// То же на шине мира.
+pub(crate) fn modules_on(bus: Bus, d: &Path, mods: Vec<Installed>) -> Modules {
     let paths = Paths { run: d.join("run"), data: d.join("data"), fetch: d.join("awgm-fetch") };
-    crate::module::spawn(Registry::of(mods), paths, Bus::new("t".into()), None, Boot::Run)
+    crate::module::spawn(Registry::of(mods), paths, bus, None, Boot::Run)
 }
 
 /// Фейковый сервер на сокете модуля; звать после `modules_up`: запуск снимает прежний файл сокета.

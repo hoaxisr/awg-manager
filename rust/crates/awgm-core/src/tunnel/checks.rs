@@ -11,7 +11,7 @@ use awgm_proto::check::{CheckCause, CheckState, TunnelCheck};
 use serde::Serialize;
 use tokio::time::Instant;
 
-use super::check::Checker;
+use super::check::idle;
 use super::probe::effective_target;
 use super::record::{Probe, Tunnel, TunnelId};
 
@@ -91,11 +91,11 @@ impl Book {
 /// Состояние проверки записи `t`; `common` — общий адрес: его меняют и между пробами. `counted` — счёт и то,
 /// о чём он: он показан, только если запись с его начала не правили; иначе последняя проба о прежнем сервере,
 /// и видны настройки записи и «не идёт».
-pub fn shown(id: &TunnelId, t: &Tunnel, common: &str, counted: Option<(&Probe, TunnelCheck)>) -> TunnelCheck {
+pub fn shown(t: &Tunnel, common: &str, counted: Option<(&Probe, TunnelCheck)>) -> TunnelCheck {
     let holds = t.holds().iter().map(|h| h.name.clone()).collect();
     let check = match counted {
         Some((of, c)) if *of == t.probe() => TunnelCheck { target: effective_target(t.check(), common), ..c },
-        _ => Checker::new(id.clone()).view(t.check(), common, 0),
+        _ => idle(t.check(), common),
     };
     TunnelCheck { holds, ..check }
 }
@@ -169,6 +169,7 @@ impl Checks {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tunnel::check::Checker;
     use crate::tunnel::record;
     use awgm_proto::check::{CheckProbe, CheckSettings};
 
@@ -329,7 +330,7 @@ mod tests {
         let t = d.tunnels.get(&id(0)).unwrap();
         let (of, counted) = (t.probe(), state(CheckState::Ok, None));
         for counted in [None, Some((&of, counted))] {
-            assert_eq!(shown(&id(0), t, "http://a/", counted).holds, ["Гости"]);
+            assert_eq!(shown(t, "http://a/", counted).holds, ["Гости"]);
         }
     }
 
