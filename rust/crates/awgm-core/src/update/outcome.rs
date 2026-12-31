@@ -5,6 +5,7 @@ use std::io;
 use std::path::Path;
 
 use awgm_proto::error::Code;
+use awgm_proto::package;
 use serde::{Deserialize, Serialize};
 
 use crate::sys::tmpfs;
@@ -77,7 +78,7 @@ impl Outcome {
 pub fn collected(output: &str) -> Vec<String> {
     let mut found: Vec<String> = Vec::new();
     let theirs = output.lines().skip_while(|l| !l.starts_with("Collected errors:")).filter_map(|l| l.strip_prefix(" * "));
-    for l in output.lines().filter_map(|l| l.strip_prefix("awgm: ")).chain(theirs) {
+    for l in output.lines().filter_map(|l| l.strip_prefix(package::NAME)?.strip_prefix(": ")).chain(theirs) {
         let mut l = without_logins(l.trim());
         l.truncate(l.floor_char_boundary(ERROR_MAX));
         if !l.is_empty() && !l.starts_with("remove_obsolesced_files:") && !found.contains(&l) {
