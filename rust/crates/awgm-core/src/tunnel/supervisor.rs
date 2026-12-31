@@ -38,9 +38,11 @@ mod check_url;
 mod commands;
 mod dispatch;
 mod boot;
+mod restore;
 
 use boot::run;
 use boot::read_hooks;
+pub use restore::{Named, Plan};
 
 /// Старт ядра: столько WAN должен простоять поднятым без переходов, прежде чем лежащие
 /// туннели получат `Boot` (B22). Одиночное ожидание, не повтор.
@@ -189,6 +191,7 @@ mod tests {
     mod speed;
     mod router_tunnels;
     mod no_nativewg;
+    mod restore;
 
     use harness::*;
     use super::*;
