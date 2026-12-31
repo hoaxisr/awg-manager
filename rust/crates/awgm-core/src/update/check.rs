@@ -1,5 +1,6 @@
 //! Проверка новой версии (B28): только по поводу — старт ядра, подъём WAN, первый зритель панели, просьба, смена
-//! канала или туннеля загрузок. На повод — одна попытка; пришедшие во время проверки дают одну следующую. Таймера нет.
+//! канала или туннеля загрузок, его подъём (`ready`). На повод — одна попытка; пришедшие во время проверки дают одну
+//! следующую. Таймера нет.
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -15,6 +16,7 @@ use tokio::task::{JoinHandle, spawn_blocking};
 
 use super::feed::{self, Channel, Feed};
 use super::index::{self, Entry};
+use super::ready;
 use super::via::Via;
 use crate::auth::access::detached;
 use crate::bus::{Bus, Event, Resource};
@@ -35,6 +37,8 @@ struct Inner {
     state: Mutex<State>,
     /// Просьба проверить.
     want: watch::Sender<()>,
+    /// Путь загрузок появился.
+    ready: watch::Sender<u64>,
     stop: watch::Sender<bool>,
     /// Раздел `updates` меняет один за раз.
     writing: tokio::sync::Mutex<()>,
@@ -104,7 +108,7 @@ struct Latest {
     size: u64,
 }
 
-fn changed(reason: &str) -> Event {
+pub(super) fn changed(reason: &str) -> Event {
     Event::Invalidated { resource: Resource::Update.into(), reason: reason.to_owned() }
 }
 
@@ -112,17 +116,20 @@ fn changed(reason: &str) -> Event {
 pub fn spawn(root: PathBuf, fetch: PathBuf, via: Via, bus: Bus, wan_ups: watch::Receiver<u64>, now: fn() -> u64) -> Updates {
     let u = Updates::new(root, via, bus, now);
     let client = FetchClient::new(Some(fetch), Some(u.0.stop.subscribe()));
-    let (want, tap) = (u.0.want.subscribe(), u.0.bus.tap());
-    let task = tokio::spawn(run(u.0.clone(), client, want, wan_ups, tap));
+    let checks = run(u.0.clone(), client, u.0.want.subscribe(), u.ready(), u.0.bus.tap());
+    let me = u.clone();
+    let reasons = ready::watch(u.0.via.clone(), wan_ups, u.0.bus.tap(), u.0.ready.clone(), move || me.check());
+    // Конец один — остановка: её видит `run`.
+    let task = tokio::spawn(async move { tokio::select! { biased; () = checks => {}, () = reasons => {} } });
     *lock(&u.0.task) = Some(task);
     u
 }
 
-async fn run(x: Arc<Inner>, client: FetchClient, mut want: watch::Receiver<()>, mut wan_ups: watch::Receiver<u64>, mut tap: mpsc::UnboundedReceiver<Arc<Event>>) {
+async fn run(x: Arc<Inner>, client: FetchClient, mut want: watch::Receiver<()>, mut ready: watch::Receiver<u64>, mut tap: mpsc::UnboundedReceiver<Arc<Event>>) {
     loop {
         // Эта проверка — на все поводы до неё; пришедшие позже дадут следующую.
         want.mark_unchanged();
-        wan_ups.mark_unchanged();
+        ready.mark_unchanged();
         while tap.try_recv().is_ok() {}
         x.check(&client).await;
         loop {
@@ -130,7 +137,7 @@ async fn run(x: Arc<Inner>, client: FetchClient, mut want: watch::Receiver<()>, 
                 biased;
                 () = client.stopped() => return,
                 Ok(()) = want.changed() => break,
-                Ok(()) = wan_ups.changed() => break,
+                Ok(()) = ready.changed() => break,
                 Some(e) = tap.recv() => if matches!(*e, Event::Core(CoreEvent::Viewers { present: true })) { break },
             }
         }
@@ -206,8 +213,8 @@ async fn ask(client: &FetchClient, feed: &Feed) -> Outcome {
 
 impl Updates {
     fn new(root: PathBuf, via: Via, bus: Bus, now: fn() -> u64) -> Updates {
-        let (want, stop) = (watch::channel(()).0, watch::channel(false).0);
-        Updates(Arc::new(Inner { root, via, bus, now, state: Mutex::default(), want, stop, writing: Default::default(), task: Mutex::default() }))
+        let (want, ready, stop) = (watch::channel(()).0, watch::channel(0).0, watch::channel(false).0);
+        Updates(Arc::new(Inner { root, via, bus, now, state: Mutex::default(), want, ready, stop, writing: Default::default(), task: Mutex::default() }))
     }
 
     pub async fn view(&self) -> View {
@@ -245,6 +252,11 @@ impl Updates {
         self.0.via.setting()
     }
 
+    /// Растёт, когда загрузки снова могут пройти: повод и для компонентов, чья загрузка не удалась.
+    pub fn ready(&self) -> watch::Receiver<u64> {
+        self.0.ready.subscribe()
+    }
+
     /// Просьба: проверку не ждёт.
     pub fn check(&self) {
         self.0.want.send_replace(());
@@ -262,11 +274,15 @@ impl Updates {
                 Some(c) => me.0.write_channel(c).await,
                 None => Ok(false),
             };
-            if matches!(moved, Ok(true)) {
+            let rechannelled = matches!(moved, Ok(true));
+            if rechannelled {
                 me.0.bus.publish(Event::Invalidated { resource: Resource::Settings.into(), reason: "changed".to_owned() });
             }
-            if routed || matches!(moved, Ok(true)) {
+            if routed || rechannelled {
                 me.0.bus.publish(changed("settings"));
+            }
+            // О новом пути проверку просит `ready::watch`: вторая была бы лишней.
+            if rechannelled && !routed {
                 me.check();
             }
             moved.map(drop)

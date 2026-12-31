@@ -1,7 +1,7 @@
 //! «Скачивать через» (package.md Q6): архивы компонентов идут через выбранный туннель или не идут вовсе.
 
 use super::*;
-use crate::update::via_kit::{DEV, UP, delete, link, up};
+use crate::update::via_kit::{DEV, UP, delete, lower, raise, touched, up};
 
 const DOWN: &str = "туннель «tun» не работает";
 
@@ -61,7 +61,7 @@ async fn q6_no_tunnel_no_download() {
     let need = 16 + disk::SPACE_RESERVE;
     std::fs::write(x.d.join("space"), (need - 1).to_string()).unwrap();
     let files = x.ls("mods/aa/current");
-    link(&x.w, &x.f, "down");
+    lower(&x.w, &x.f);
     refused_by(&x.install("aa").await.unwrap(), DOWN);
     refused_by(&x.probe(URL).await.unwrap(), DOWN);
     delete(&x.w).await;
@@ -75,10 +75,46 @@ async fn q6_no_tunnel_no_download() {
 async fn q6_local_file_needs_no_tunnel() {
     let mut x = routed(|_| Vec::new()).await;
     x.fetch(&third_archive(&x.d, "x-foo", "0.4.1", 'a'));
-    link(&x.w, &x.f, "down");
+    lower(&x.w, &x.f);
     let req = Request::post("/api/modules/probe-file").header("content-type", "application/octet-stream").body(Body::from("архив")).unwrap();
     assert_eq!(x.app.clone().oneshot(req).await.unwrap().status(), 202);
     x.finished().await;
     assert_eq!((x.pending(), x.bound()), (Some(("x-foo".into(), "0.4.1".into())), vec![(None, None)]));
+    x.fin().await;
+}
+
+// Q2, Q6: обновление, отказавшее при лежащем туннеле, идёт после его подъёма, одной попыткой; повтор того же состояния
+// не повод, новый путь — повод. Мутации: `ready` туннеля не видит → висит; не помнит состояния → лишняя попытка; смена
+// пути мимо `ready` → висит; красный.
+#[tokio::test(start_paused = true)]
+async fn q6_refused_update_waits_for_the_tunnel() {
+    let mut h = hold();
+    let mut x = ix(|d| {
+        tree(d, "aa", |_| {});
+        vec![stale(d, "aa")]
+    })
+    .await;
+    x.fetch(&refuse("aa"));
+    // Подъёмов WAN здесь нет.
+    let wan_ups = watch::channel(0).1;
+    let ready = tokio::spawn(crate::update::watch(x.via.clone(), wan_ups, x.w.bus.tap(), x.wan.clone(), || ()));
+    up(&x.w, &x.f).await;
+    lower(&x.w, &x.f);
+    x.choose(json!(UP)).await;
+    h = x.quiet(h).await;
+    x.inst.update();
+    refused_by(&x.done("aa").await.unwrap(), DOWN);
+    raise(&x.w, &x.f);
+    x.w.bus.publish(touched());
+    assert_eq!(x.done("aa").await.unwrap().message, "E сеть");
+    x.w.bus.publish(touched());
+    h = x.quiet(h).await;
+    assert_eq!(x.bound(), [(Some(json!(DEV)), None)]);
+    x.fetch(GOT);
+    x.choose(Value::Null).await;
+    assert_eq!(x.done("aa").await, None);
+    x.fresh("aa");
+    x.quiet(h).await;
+    ready.abort();
     x.fin().await;
 }

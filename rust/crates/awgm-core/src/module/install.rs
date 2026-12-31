@@ -106,7 +106,7 @@ enum Op {
     /// Стереть файлы неподтверждённого: в `View` его уже нет. Через очередь, чтобы не задеть файлы
     /// следующего `probe`; операцией не считается. Ответ — когда файлов нет.
     Cancel(oneshot::Sender<()>),
-    /// Повод обновить модули: заявка или подъём WAN. В очередь не ставится.
+    /// Повод обновить модули: заявка или появившийся путь загрузок. В очередь не ставится.
     Update,
 }
 
@@ -145,25 +145,25 @@ pub(super) fn changed(reason: &str) -> Event {
     Event::Invalidated { resource: Resource::Modules.into(), reason: reason.to_owned() }
 }
 
-/// Установщик. Старт ядра — первый повод обновить модули (B18); `wan_ups` — `Tunnels::wan_ups`.
-pub fn spawn(ctx: Ctx, wan_ups: watch::Receiver<u64>) -> Installer {
-    let i = launch(ctx, wan_ups);
+/// Установщик. Старт ядра — первый повод обновить модули (B18); `ready` — `Updates::ready`.
+pub fn spawn(ctx: Ctx, ready: watch::Receiver<u64>) -> Installer {
+    let i = launch(ctx, ready);
     i.update();
     i
 }
 
-fn launch(ctx: Ctx, wan_ups: watch::Receiver<u64>) -> Installer {
+fn launch(ctx: Ctx, ready: watch::Receiver<u64>) -> Installer {
     let view = Arc::new(Mutex::new(View { id: first_id(), ..View::default() }));
     let (tx, rx) = mpsc::unbounded_channel();
     let (halt, stop) = watch::channel(());
     let (want, wanted) = watch::channel(());
     let (modules, bus, catalog) = (ctx.modules.clone(), ctx.bus.clone(), ctx.cfg.catalog.clone());
     let (root, space) = (ctx.cfg.modules.clone(), ctx.cfg.space);
-    let task = tokio::spawn(run(ctx, view.clone(), rx, stop, wanted, wan_ups));
+    let task = tokio::spawn(run(ctx, view.clone(), rx, stop, wanted, ready));
     Installer(Arc::new(Inner { modules, bus, catalog, root, space, want, view, hand: Mutex::new(Some(Hand { tx, stop: halt, probe: None, reserved: None, apply: None, task })) }))
 }
 
-/// Очередь закрыта (`shutdown`) — задача кончается после начатой операции. `want` и `wan_ups` —
+/// Очередь закрыта (`shutdown`) — задача кончается после начатой операции. `want` и `ready` —
 /// поводы обновить модули: пришедшие во время операции ждут её конца и дают один проход (П15).
 /// Операция пользователя — раньше прохода: она уже принята.
 async fn run(
@@ -172,14 +172,14 @@ async fn run(
     mut rx: mpsc::UnboundedReceiver<Op>,
     mut stop: watch::Receiver<()>,
     mut want: watch::Receiver<()>,
-    mut wan_ups: watch::Receiver<u64>,
+    mut ready: watch::Receiver<u64>,
 ) {
     loop {
         let op = tokio::select! {
             biased;
             op = rx.recv() => op,
             Ok(()) = want.changed() => Some(Op::Update),
-            Ok(()) = wan_ups.changed() => Some(Op::Update),
+            Ok(()) = ready.changed() => Some(Op::Update),
         };
         let Some(op) = op else { return };
         match op {
@@ -241,7 +241,7 @@ async fn run(
             Op::Update => {
                 // Этот проход — на все поводы до него; пришедшие позже дадут следующий.
                 want.mark_unchanged();
-                wan_ups.mark_unchanged();
+                ready.mark_unchanged();
                 let todo = outdated(&ctx).await;
                 let Some(first) = todo.first() else { continue };
                 {

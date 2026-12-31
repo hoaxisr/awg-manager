@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::update::rig::{NOW, Rig, index_of, rig};
-use crate::update::via_kit::{UP, link, up};
+use crate::update::via_kit::{UP, lower, raise, up};
 
 const PUT: &str = "/api/settings/updates";
 
@@ -64,10 +64,10 @@ async fn update_via_setting() {
     assert_eq!(std::fs::read(&conf).unwrap(), before);
     assert_eq!(r.told("checked").await, ["settings changed", "update settings", "update checking", "update checked"]);
     assert_eq!(x.call("GET", "/api/settings", None).await.1["updates"], own);
-    link(&r.w, &r.f, "down");
+    lower(&r.w, &r.f);
     let v = x.call("GET", "/api/update", None).await.1;
     assert_eq!((&v["via"], &v["viaDown"]), (&json!(UP), &json!("туннель «tun» не работает")));
-    link(&r.w, &r.f, "up");
+    raise(&r.w, &r.f);
     assert_eq!(x.call("GET", "/api/update", None).await.1.get("viaDown"), None);
     crate::update::via_kit::delete(&r.w).await;
     let gone = json!({"channel": "beta", "via": UP});

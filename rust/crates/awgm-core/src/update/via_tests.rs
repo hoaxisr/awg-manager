@@ -1,9 +1,11 @@
 //! «Скачивать через» у проверки новой версии и сама настройка. У установщика — `module/install/tests/via.rs`.
 
 use awgm_devkit::fetch::FakeReply;
+use awgm_proto::events::CoreEvent;
 use serde_json::json;
 
 use super::*;
+use crate::bus::Event;
 use crate::data::CoreData;
 use crate::testutil::{FakeNdms, TmpDir, tunnels_on};
 use crate::tunnel::record;
@@ -20,10 +22,29 @@ pub(crate) async fn up(w: &World, f: &FakeNdms) {
     test_up(w, f, UP).await;
 }
 
-/// Связь туннеля `UP`; его интерфейс остаётся поднятым.
-pub(crate) fn link(w: &World, f: &FakeNdms, state: &str) {
+/// Интерфейс туннеля `UP` опустили мимо ядра; запись остаётся включённой.
+pub(crate) fn lower(w: &World, f: &FakeNdms) {
+    conf(w, f, "down", "disabled");
+}
+
+pub(crate) fn raise(w: &World, f: &FakeNdms) {
+    conf(w, f, "up", "running");
+}
+
+fn conf(w: &World, f: &FakeNdms, state: &str, conf: &str) {
+    f.set_iface("Wireguard2", json!({"state": state, "summary": {"layer": {"conf": conf}}, "conf-layer": conf}));
+    w.ndms.ifaces().mark_dirty();
+}
+
+/// Рукопожатие туннеля `UP`; его интерфейс остаётся поднятым.
+fn link(w: &World, f: &FakeNdms, state: &str) {
     f.set_iface("Wireguard2", json!({ "link": state }));
     w.ndms.ifaces().mark_dirty();
+}
+
+/// Наблюдаемое туннеля `UP` могло смениться.
+pub(crate) fn touched() -> Event {
+    Event::Core(CoreEvent::TunnelChanged { id: UP.parse().unwrap() })
 }
 
 pub(crate) async fn delete(w: &World) {
@@ -34,8 +55,8 @@ fn id() -> Option<TunnelId> {
     Some(UP.parse().unwrap())
 }
 
-// Q6: работает — это «Работает» в списке туннелей, а не поднятый интерфейс. Мутации: `Down` → `Ok(None)`; судить по
-// `is_up`; удаление меняет настройку; незнакомый записан → красный.
+// Q6: годен поднятый, пусть и без рукопожатия: простаивающий загрузка разбудит. Мутации: `Down` → `Ok(None)`; ждать
+// `Running`; остановленный годен; удаление меняет настройку; незнакомый записан → красный.
 #[tokio::test]
 async fn q6_interface_follows_the_tunnel() {
     let (d, f) = (TmpDir::new("via"), FakeNdms::start("{}").await);
@@ -52,7 +73,9 @@ async fn q6_interface_follows_the_tunnel() {
     assert_eq!(disk.settings.updates.via, id());
     assert_eq!(now().await, Ok(Some(DEV.to_owned())));
     link(&w, &f, "down");
-    assert!(via.0.is_up(&UP.parse().unwrap()).await);
+    assert_eq!(via.0.view(&UP.parse().unwrap()).await.unwrap().observed.state, State::Starting);
+    assert_eq!(now().await, Ok(Some(DEV.to_owned())));
+    lower(&w, &f);
     assert_eq!(now().await, Err(ViaError::Down { name: "tun".to_owned() }));
     delete(&w).await;
     assert_eq!((now().await, via.setting()), (Err(ViaError::Gone), id()));
@@ -61,7 +84,7 @@ async fn q6_interface_follows_the_tunnel() {
 }
 
 /// Первая проверка — напрямую — прошла; туннель `UP` работает.
-async fn direct(reply: fn(&serde_json::Value) -> FakeReply) -> Rig {
+pub(crate) async fn direct(reply: fn(&serde_json::Value) -> FakeReply) -> Rig {
     let mut r = rig(Some("http://h/x"), reply).await;
     r.told("checked").await;
     up(&r.w, &r.f).await;
@@ -87,21 +110,25 @@ async fn q6_check_goes_through_the_tunnel() {
     r.updates.shutdown().await;
 }
 
-// Q6: туннель лежит — отказ с его именем, загрузчик не запускался; туннель поднялся — проверку не начинает и он.
+// Q6: туннель лежит — отказ с его именем, загрузчик не запускался; поднялся — проверка идёт через него.
 // Мутации: уйти на прямой путь; `viaDown` — из итога проверки → красный.
 #[tokio::test]
 async fn q6_check_refuses_when_the_tunnel_is_down() {
     let mut r = direct(|_| index_of("999.0.0")).await;
-    link(&r.w, &r.f, "down");
+    lower(&r.w, &r.f);
     r.updates.edit(None, id()).await.unwrap();
     r.told("checked").await;
     let (v, why) = (r.json().await, "туннель «tun» не работает");
     assert_eq!((&v["via"], &v["viaDown"], &v["checkError"], v.get("latest")), (&json!(UP), &json!(why), &json!({"code": "download_failed", "message": why}), None));
     assert_eq!(r.server.calls().len(), 1);
-    link(&r.w, &r.f, "up");
-    r.quiet(1).await;
+    raise(&r.w, &r.f);
     let v = r.json().await;
     assert_eq!((v.get("viaDown"), &v["checkError"]["message"]), (None, &json!(why)));
+    r.bus.publish(touched());
+    r.told("checked").await;
+    assert_eq!(r.json().await["latest"]["version"], "999.0.0");
+    assert_eq!(r.server.calls()[1]["interface"], DEV);
+    r.quiet(2).await;
     r.updates.shutdown().await;
 }
 

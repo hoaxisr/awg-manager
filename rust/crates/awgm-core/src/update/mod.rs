@@ -3,6 +3,7 @@
 mod check;
 mod feed;
 mod index;
+mod ready;
 mod via;
 
 pub use check::{Updates, View, spawn};
@@ -11,5 +12,7 @@ pub use via::Via;
 
 #[cfg(test)]
 pub(crate) use check::tests as rig;
+#[cfg(test)]
+pub(crate) use ready::watch;
 #[cfg(test)]
 pub(crate) use via::tests as via_kit;
