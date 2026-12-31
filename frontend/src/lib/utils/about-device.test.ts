@@ -10,7 +10,6 @@ describe('awgmServicesRows', () => {
 		settings: null,
 		authDisabled: true,
 		authenticated: false,
-		login: null,
 		singbox: null,
 		deviceProxy: { enabled: false, port: 1080, selectedOutbound: '' } as never,
 		deviceProxyRuntime: null,

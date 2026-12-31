@@ -192,9 +192,20 @@ func (h *AuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Set cookie. Max-Age reflects the TTL configured at login time;
-	// already-issued cookies keep their old Max-Age until the next login,
-	// but the server-side sliding-expiry check is authoritative.
+	h.setSessionCookie(w, token)
+
+	h.log.Info("login", req.Login, "User logged in (source: "+req.Method+")")
+
+	response.JSON(w, map[string]interface{}{
+		"success": true,
+		"login":   req.Login,
+	})
+}
+
+// setSessionCookie ставит cookie сессии: при входе и при каждой проверке живой
+// сессии (/auth/status). Без продления браузер выбросил бы cookie через TTL
+// после входа, хотя сервер сессию продлевает (F1071).
+func (h *AuthHandler) setSessionCookie(w http.ResponseWriter, token string) {
 	http.SetCookie(w, &http.Cookie{
 		Name:     auth.SessionCookie,
 		Value:    token,
@@ -202,13 +213,6 @@ func (h *AuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 		HttpOnly: true,
 		SameSite: http.SameSiteStrictMode,
 		MaxAge:   int(h.sessions.TTL().Seconds()),
-	})
-
-	h.log.Info("login", req.Login, "User logged in (source: "+req.Method+")")
-
-	response.JSON(w, map[string]interface{}{
-		"success": true,
-		"login":   req.Login,
 	})
 }
 
@@ -344,6 +348,7 @@ func (h *AuthHandler) Status(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	h.setSessionCookie(w, cookie.Value)
 	response.JSON(w, map[string]interface{}{
 		"authenticated": true,
 		"login":         session.Login,

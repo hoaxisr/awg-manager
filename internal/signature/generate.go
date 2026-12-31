@@ -155,6 +155,11 @@ func generateWithOptions(profile string, r *mrand.Rand, opts GenerateOptions) (R
 	if err != nil {
 		return Result{}, err
 	}
+	// Свой длинный домен входит в пару REGISTER десять раз и может не влезть в
+	// предел; одиночный REGISTER годен и сам по себе (F1087).
+	if key == "sip" && CheckSize(packets) != nil {
+		packets.I2 = ""
+	}
 	if err := CheckSize(packets); err != nil {
 		return Result{}, err
 	}

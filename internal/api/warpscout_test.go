@@ -1059,8 +1059,8 @@ func (s *stubSystemTunnelSvc) List(context.Context) ([]ndms.SystemWireguardTunne
 	return nil, nil
 }
 
-func (s *stubSystemTunnelSvc) ListFresh(context.Context) ([]ndms.SystemWireguardTunnel, error) {
-	return nil, nil
+func (s *stubSystemTunnelSvc) ListFresh(ctx context.Context) ([]ndms.SystemWireguardTunnel, error) {
+	return s.List(ctx)
 }
 
 func (s *stubSystemTunnelSvc) Get(ctx context.Context, _ string) (*ndms.SystemWireguardTunnel, error) {
@@ -1410,6 +1410,10 @@ func (s *stubSystemListSvc) List(context.Context) ([]ndms.SystemWireguardTunnel,
 		return nil, nil
 	}
 	return []ndms.SystemWireguardTunnel{*s.tunnel}, nil
+}
+
+func (s *stubSystemListSvc) ListFresh(ctx context.Context) ([]ndms.SystemWireguardTunnel, error) {
+	return s.List(ctx)
 }
 
 func TestWarpTunnelOps_ObfuscationSources_AWG3AndExportHandler(t *testing.T) {
@@ -2096,6 +2100,10 @@ func (s *stubSystemInventorySvc) List(context.Context) ([]ndms.SystemWireguardTu
 	return append([]ndms.SystemWireguardTunnel(nil), s.tunnels...), nil
 }
 
+func (s *stubSystemInventorySvc) ListFresh(ctx context.Context) ([]ndms.SystemWireguardTunnel, error) {
+	return s.List(ctx)
+}
+
 func (s *stubSystemInventorySvc) Get(_ context.Context, name string) (*ndms.SystemWireguardTunnel, error) {
 	for i := range s.tunnels {
 		if s.tunnels[i].ID == name {
@@ -2314,5 +2322,25 @@ func TestWarpOps_Get_TunnelGone(t *testing.T) {
 	}
 	if _, err := ops.Get(ctx, warpscout.TargetNative, "awg22"); err == nil || errors.Is(err, warpscout.ErrTunnelGone) {
 		t.Errorf("нечитаемая запись: %v", err)
+	}
+}
+
+// removedSystemSvc: интерфейс уже снят на роутере, но ещё лежит в кэше состава.
+type removedSystemSvc struct{ *stubSystemTunnelSvc }
+
+func (removedSystemSvc) List(context.Context) ([]ndms.SystemWireguardTunnel, error) {
+	return []ndms.SystemWireguardTunnel{{ID: "Wireguard2", Description: "ProtonVPN", PublicKey: "k"}}, nil
+}
+
+func (removedSystemSvc) ListFresh(context.Context) ([]ndms.SystemWireguardTunnel, error) {
+	return nil, nil
+}
+
+// F973: ключ только что удалённого Native-туннеля не числится занятым.
+func TestWarpListKeys_IgnoresCachedRemovedInterface(t *testing.T) {
+	ops := &WarpTunnelOps{System: removedSystemSvc{&stubSystemTunnelSvc{}}}
+	keys, err := ops.ListKeys(context.Background())
+	if err != nil || len(keys) != 0 {
+		t.Fatalf("ListKeys = %+v, %v; want пусто", keys, err)
 	}
 }

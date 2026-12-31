@@ -878,6 +878,48 @@ func TestReconcileFakeIPTun_PruneGatedOnRemoteComplete(t *testing.T) {
 	}
 }
 
+// F947: набор сверх предела не ставит ни одного маршрута и не снимает стоящие;
+// ровно на пределе ставится весь.
+func TestReconcileFakeIPTun_RemoteCIDRLimit(t *testing.T) {
+	origDL, origDC := ruleSetDownload, ruleSetDecompileExec
+	t.Cleanup(func() { ruleSetDownload, ruleSetDecompileExec = origDL, origDC })
+	ruleSetDownload = func(context.Context, string, string, string) (string, error) {
+		return filepath.Join(t.TempDir(), "big.srs"), nil
+	}
+	cfg := `{"outbounds":[{"tag":"proxy","type":"direct"}],` +
+		`"route":{"final":"direct","rules":[{"action":"route","outbound":"proxy","rule_set":["big"]}],` +
+		`"rule_set":[{"tag":"big","type":"remote","url":"https://example.invalid/big.srs","format":"binary"}]}}`
+
+	for _, tc := range []struct{ size, wantAdds int }{
+		{maxRemoteCIDRRoutes, maxRemoteCIDRRoutes - 1}, // одна уже стоит
+		{maxRemoteCIDRRoutes + 1, 0},
+	} {
+		cidrs := make([]string, tc.size)
+		for i := range cidrs {
+			cidrs[i] = fmt.Sprintf("%q", fmt.Sprintf("57.%d.%d.0/24", i/256, i%256))
+		}
+		ruleSetDecompileExec = func(context.Context, string, string) ([]byte, error) {
+			return []byte(`{"version":3,"rules":[{"ip_cidr":[` + strings.Join(cidrs, ",") + `]}]}`), nil
+		}
+		stubFakeIPTunRoutes(t, "57.0.0.0/24")
+
+		calls := reconcileWithFakeIPConfig(t, cfg).log.calls
+
+		adds := 0
+		for _, c := range calls {
+			if strings.HasPrefix(c, "AddRoute:57.") {
+				adds++
+			}
+		}
+		if adds != tc.wantAdds {
+			t.Errorf("набор %d: поставлено %d, want %d", tc.size, adds, tc.wantAdds)
+		}
+		if got := removals(calls); len(got) != 0 {
+			t.Errorf("набор %d: сняты стоящие маршруты: %v", tc.size, got)
+		}
+	}
+}
+
 // Правка конфига, прошедшая, пока reconcile качал remote-наборы, уже поставила
 // свой маршрут; снос по снимку начала тика снял бы его (ревью F756). Снос идёт
 // по свежему конфигу под fakeipCfgMu — маршрут правки остаётся.

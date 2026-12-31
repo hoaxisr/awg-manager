@@ -373,7 +373,6 @@ export function buildAwgmServicesSnapshot(input: {
 	settings: Settings | null;
 	authDisabled: boolean;
 	authenticated: boolean;
-	login: string | null;
 	singbox: SingboxStatus | null;
 	deviceProxy: DeviceProxyConfig | null;
 	deviceProxyRuntime: DeviceProxyRuntime | null;
@@ -396,7 +395,7 @@ export function buildAwgmServicesSnapshot(input: {
 	let auth = '—';
 	if (input.settings) {
 		if (input.authDisabled) auth = m.about_device_value_auth_disabled();
-		else if (input.authenticated) auth = m.about_device_value_auth_login({ login: input.login || '?' });
+		else if (input.authenticated) auth = m.about_device_value_auth_login();
 		else auth = m.about_device_value_auth_none();
 	}
 
