@@ -34,6 +34,7 @@ fn expected() -> Manifest {
         card: None,
         diagnostics: false,
         tunnels: false,
+        traffic: false,
         release: false,
         backup: None,
         schema: 1,
@@ -510,6 +511,14 @@ fn manifest_tunnels_need_resource() {
     let e = with_resources(json!(["ingress.card"]));
     assert!(matches!(&e, Err(ManifestError::Invalid(e)) if e.contains("tunnels: нужен ресурс \"ingress.tunnels\"")), "{e:?}");
     assert!(with_resources(json!(["ingress.tunnels"])).unwrap().tunnels);
+}
+
+// Мутация: снять запрет обоих полей → красный.
+#[test]
+fn manifest_traffic_excludes_tunnels() {
+    let set = |tunnels: bool| Manifest::parse(&with(|v| (v["traffic"], v["tunnels"], v["resources"]) = (json!(true), json!(tunnels), json!(["ingress.tunnels"]))));
+    assert!(set(false).unwrap().traffic);
+    assert!(matches!(set(true), Err(ManifestError::Invalid(e)) if e.starts_with("traffic: ")));
 }
 
 // Мутация: свой разбор адреса вместо `addr` → красный.

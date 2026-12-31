@@ -1,19 +1,25 @@
-//! История и поток трафика туннелей (system B19–B21, Q2(а)). Хранятся интервалы, а не точки: два кольца
-//! постоянной длины на туннель, только в памяти. Счётчики — те же чтения, что у наблюдения туннеля, без NDMS.
+//! История и поток трафика туннелей и прокси модулей (system B19–B21, Q2(а)). Хранятся интервалы, а не точки: два
+//! кольца постоянной длины на ряд, только в памяти. Счётчики туннелей — те же чтения, что у их наблюдения, без NDMS.
+
+mod proxies;
 
 use std::collections::BTreeMap;
+use std::fmt;
 use std::time::Duration;
 
 use awgm_proto::error::Code;
+use awgm_proto::name::ModuleName;
+use awgm_proto::proxy_traffic::LineId;
 use awgm_proto::tunnel::AnyTunnelId;
 use axum::Json;
 use axum::extract::{FromRef, State};
 use axum::http::Uri;
 use axum::response::{IntoResponse, Response};
-use serde::Serialize;
+use serde::{Serialize, Serializer};
 use tokio::sync::watch;
 use tokio::time::{Instant, MissedTickBehavior, interval};
 
+use proxies::{Proxies, Proxy};
 use super::observe;
 use super::guest::Guests;
 use super::world::World;
@@ -36,6 +42,31 @@ const GAP: u64 = 180;
 
 /// Приём и отдача, байты.
 type Bytes2 = [u64; 2];
+
+/// Чей ряд. Прокси — `<модуль>:<id>`; туннелей у такого модуля нет (манифест), ключи не совпадут.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum Key {
+    Tunnel(AnyTunnelId),
+    Proxy(ModuleName, LineId),
+}
+
+impl fmt::Display for Key {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Key::Tunnel(id) => id.fmt(f),
+            Key::Proxy(module, id) => write!(f, "{module}:{id}"),
+        }
+    }
+}
+
+impl Serialize for Key {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.collect_str(self)
+    }
+}
+
+/// Чтение ряда; `None` — стоит или счётчики не прочитались.
+type Read = (Key, Option<Bytes2>);
 
 #[derive(Clone)]
 struct Ring {
@@ -146,7 +177,9 @@ pub(crate) struct Out<'a> {
     /// Секунды.
     step: u64,
     start: u64,
-    tunnels: BTreeMap<&'a AnyTunnelId, Series>,
+    /// Ряды прокси — здесь же.
+    tunnels: BTreeMap<&'a Key, Series>,
+    proxies: &'a [Proxy],
 }
 
 #[derive(Serialize)]
@@ -163,12 +196,13 @@ pub struct History {
     /// Последнее чтение, секунды Unix; 0 — его не было. Завершённость интервала — по нему, а не по часам: объём
     /// после него ещё не известен.
     at: u64,
-    lines: BTreeMap<AnyTunnelId, Line>,
+    lines: BTreeMap<Key, Line>,
+    proxies: Vec<Proxy>,
 }
 
 impl History {
-    /// Чтение всех туннелей; `None` — туннель стоит или счётчики не прочитались. Кого в `read` нет — забыт.
-    fn feed(&mut self, at: u64, read: Vec<(AnyTunnelId, Option<Bytes2>)>) {
+    /// Чтение всех рядов; кого в `read` нет — забыт.
+    fn feed(&mut self, at: u64, read: Vec<Read>) {
         let mut old = std::mem::take(&mut self.lines);
         for (id, bytes) in read {
             // Память — с первого чтения: выключенному туннелю кольца не нужны.
@@ -200,7 +234,7 @@ impl History {
             let sum = |i: usize| (from..end).map(|k| (k * per..(k + 1) * per).map(|c| r.cells[(c % len) as usize][i]).sum()).collect();
             Series { rx: sum(0), tx: sum(1), rx_total: l.total[0], tx_total: l.total[1] }
         };
-        Out { step, start: from * step, tunnels: self.lines.iter().map(|(id, l)| (id, series(l))).collect() }
+        Out { step, start: from * step, tunnels: self.lines.iter().map(|(id, l)| (id, series(l))).collect(), proxies: &self.proxies }
     }
 }
 
@@ -221,44 +255,62 @@ pub(crate) async fn get_view(State(t): State<Traffic>, uri: Uri) -> Result<Respo
 
 /// `now` — секунды Unix.
 pub fn spawn(w: World, guests: Guests, now: impl Fn() -> u64 + Send + Sync + 'static) -> Traffic {
-    Sampler::spawn(|history| run(w, guests, now, history))
+    let sources = Sources { w, proxies: Proxies::new(guests.modules().clone()), guests };
+    Sampler::spawn(|history| run(sources, now, history))
 }
 
-async fn run(w: World, guests: Guests, now: impl Fn() -> u64, history: watch::Sender<History>) {
+async fn run(mut sources: Sources, now: impl Fn() -> u64, history: watch::Sender<History>) {
     let mut last: Option<Instant> = None;
     let mut tick = interval(WATCHED_EVERY);
     tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
     loop {
         // Срок — по назначенному времени тика: опоздание самого чтения сдвинуло бы минуту на лишний тик.
         let t = tick.tick().await;
-        let viewers = w.bus.viewers();
+        let viewers = sources.w.bus.viewers();
         if !viewers && last.is_some_and(|l| t - l < IDLE_EVERY) {
             continue;
         }
         last = Some(t);
-        let at = now();
-        let read = counters(&w, &guests).await;
+        sources.take(now(), viewers, &history).await;
+    }
+}
+
+struct Sources {
+    w: World,
+    guests: Guests,
+    proxies: Proxies,
+}
+
+impl Sources {
+    /// Одно чтение в момент `at`; `viewers` — завершённые им интервалы нужны панели.
+    async fn take(&mut self, at: u64, viewers: bool, history: &watch::Sender<History>) {
+        // Молчащий модуль не сдвигает чтение туннелей: оно идёт рядом.
+        let ((mut read, devices), proxies) = tokio::join!(counters(&self.w, &self.guests), self.proxies.read());
+        read.extend(proxies);
+        let proxies = self.proxies.list(&devices);
         let mut closed = None;
         history.send_modify(|h| {
             let since = h.at;
             h.feed(at, read);
+            h.proxies = proxies;
             closed = h.closed(since).filter(|_| viewers).map(|o| serde_json::to_value(o).expect("ключи — строки, значения — числа"));
         });
         if let Some(data) = closed {
-            w.bus.publish(Event::Stream { name: EVENT.to_owned(), data });
+            self.w.bus.publish(Event::Stream { name: EVENT.to_owned(), data });
         }
     }
 }
 
-/// Счётчики по записям, своим и модулей: выключенный туннель не читается.
-async fn counters(w: &World, guests: &Guests) -> Vec<(AnyTunnelId, Option<Bytes2>)> {
+/// Счётчики по записям, своим и модулей, и чьё какое устройство ядра: выключенный туннель не читается.
+async fn counters(w: &World, guests: &Guests) -> (Vec<Read>, BTreeMap<String, Key>) {
     let snap = w.store.get();
-    let mut out = guests.counters().await;
+    let mut rows = guests.counters().await;
     for (id, t) in snap.tunnels.iter() {
         let bytes = if t.enabled() { observe::counters(w, t).await.1 } else { None };
-        out.push((id.clone().into(), bytes.map(|(rx, tx)| [rx, tx])));
+        rows.push((id.clone().into(), t.link().map(|l| l.kernel().to_owned()), bytes.map(|(rx, tx)| [rx, tx])));
     }
-    out
+    let devices = rows.iter().filter_map(|(id, dev, _)| Some((dev.clone()?, Key::Tunnel(id.clone())))).collect();
+    (rows.into_iter().map(|(id, _, bytes)| (Key::Tunnel(id), bytes)).collect(), devices)
 }
 
 #[cfg(test)]

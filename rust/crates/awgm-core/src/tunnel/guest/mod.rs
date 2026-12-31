@@ -42,6 +42,11 @@ pub use view::View;
 /// Причина отказа в журнале, символов: в ней бывает и тело ответа модуля.
 const WHY_MAX: usize = 300;
 
+/// Причина отказа модуля — для журнала.
+pub(super) fn why(e: &str) -> String {
+    escape(&cut(e, WHY_MAX))
+}
+
 #[derive(Clone)]
 pub struct Guests(Arc<Inner>);
 
@@ -107,6 +112,10 @@ impl Guests {
         tokio::spawn(async { tokio::join!(lists, checks); })
     }
 
+    pub(super) fn modules(&self) -> &Modules {
+        &self.0.modules
+    }
+
     fn want(&self, reads: &mut Reads, name: &ModuleName) {
         if self.declares(name) && self.0.modules.state(name.as_str()) == Some(ModuleState::Running) {
             reads.want(name);
@@ -163,7 +172,7 @@ impl Guests {
         let Some(m) = self.0.modules.manifest(name.as_str()) else { return };
         let list = match read::list(&self.0.modules, &m).await {
             Ok(l) => l.tunnels,
-            Err(why) => return log::warn(format_args!("компонент {name}: список туннелей не принят: {}", escape(&cut(&why, WHY_MAX)))),
+            Err(e) => return log::warn(format_args!("компонент {name}: список туннелей не принят: {}", why(&e))),
         };
         let (n, listed) = (name.clone(), list.clone());
         if let Err(e) = self.update(move |d| record::sync(d, &n, &listed)).await {
@@ -265,10 +274,11 @@ impl Guests {
         self.rows().into_iter().filter_map(view).collect()
     }
 
-    /// Для опроса трафика: туннель без счётчиков стоит, а не удалён.
-    pub async fn counters(&self) -> Vec<(AnyTunnelId, Option<[u64; 2]>)> {
+    /// Для опроса трафика: устройство ядра и счётчики. Туннель без них стоит, а не удалён.
+    pub async fn counters(&self) -> Vec<(AnyTunnelId, Option<String>, Option<[u64; 2]>)> {
         let map = self.map().await;
-        self.rows().into_iter().map(|(id, _, known)| (id.into(), self.bytes(&map, known.as_ref()))).collect()
+        let one = |(id, _, known): Row| (id.into(), self.dev(&map, known.as_ref()), self.bytes(&map, known.as_ref()));
+        self.rows().into_iter().map(one).collect()
     }
 
     fn known(&self, id: &GuestTunnelId) -> Result<(), ApiError> {

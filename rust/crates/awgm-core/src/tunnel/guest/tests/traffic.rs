@@ -25,6 +25,7 @@ async fn guest_traffic_is_collected_under_its_id() {
     set_counters(&x.w.sysfs, "opkgtun7", 6000, 80);
     tokio::time::sleep(Duration::from_secs(60)).await;
     let v = series(&t).await;
+    assert_eq!(x.g.counters().await[0].1.as_deref(), Some("opkgtun7"), "по устройству узнают, через кого идёт прокси");
     let sum: u64 = v["x-foo:de-1"]["rx"].as_array().unwrap().iter().map(|n| n.as_u64().unwrap()).sum();
     assert_eq!((sum, &v["x-foo:de-1"]["txTotal"]), (6000, &json!(80)));
     // Чтение по сокету — на идущих часах: остановленные перескочили бы на его срок.

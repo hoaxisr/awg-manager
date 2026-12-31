@@ -88,6 +88,8 @@ macro_rules! string_newtype {
     };
 }
 
+pub(crate) use string_newtype;
+
 string_newtype!(ModuleName);
 string_newtype!(OwnId);
 
