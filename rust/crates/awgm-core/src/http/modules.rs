@@ -44,6 +44,9 @@ struct ModuleOut<'a> {
     /// Хук удаления запустить нечем: удаление его пропустит. Обычно ключа нет.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     hookless: bool,
+    /// В манифесте есть `backup`: на время сохранения копии ядро модуль останавливает. Обычно ключа нет.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    backup_stops: bool,
     menu: &'a [MenuItem],
     ui: &'a Ui,
     /// Вход страницы стороннего модуля; у прочих ключа нет (panel B26).
@@ -136,6 +139,7 @@ fn module_out<'a>(i: &'a ModuleInfo, busy: bool, exclusive: Option<ExclusiveStat
         actions,
         exclusive,
         hookless: i.hookless,
+        backup_stops: m.is_some_and(|m| m.backup.is_some()),
         menu: m.map_or(&[], |m| &m.menu),
         ui: m.map_or(&NO_UI, |m| &m.ui),
         entry,

@@ -205,7 +205,7 @@ pub(crate) fn app(w: &World, dir: &Path, tunnels: Tunnels, modules: Modules, acc
         installer: Installer::idle(empty_catalog()),
         saver: w.ndms.saver().clone(),
         diag: Default::default(),
-        backup: Default::default(),
+        backup: crate::backup::Backup::new(dir.join("root"), modules.unrestored(w.store.clone())),
         tunnels,
         guests: Guests::new(w.clone(), modules.clone()),
         modules,

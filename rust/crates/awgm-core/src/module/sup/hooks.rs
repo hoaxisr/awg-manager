@@ -1,23 +1,17 @@
-//! Uninstall-хук модуля, его снятие перед удалением и `release` после конца без перезапуска.
+//! Вызовы `bin uninstall` и `bin backup-scope`, его снятие перед удалением и `release` после конца без перезапуска.
 
 use super::*;
+
+mod verb;
+
+pub(super) use verb::version;
+pub(in crate::module) use verb::{Said, Verb};
 
 /// Ждавшим конца процесса.
 pub(super) fn answer(waiters: Vec<oneshot::Sender<Result<(), ActionError>>>) {
     for w in waiters {
         let _ = w.send(Ok(()));
     }
-}
-
-/// Отказ хука удаления — в журнал и вызвавшему.
-pub(super) fn hook_failed(name: &ModuleName, why: String) -> HookError {
-    log::error(format_args!("модуль {name}: хук удаления: {why}"));
-    HookError::Failed(why)
-}
-
-/// Хук запустить нечем: удаление идёт без него, остальные его шаги — как обычно (B14).
-pub(super) fn hook_skipped(name: &ModuleName, why: &str) {
-    log::warn(format_args!("модуль {name}: хук удаления пропущен: {why}"));
 }
 
 /// `prior` повреждённого; живой процесс снимается.
@@ -48,9 +42,9 @@ pub(super) fn broken_reason(slot: &Slot, bus: &Bus, left: Option<&Left>) {
 }
 
 impl Owner {
-    /// Идёт хук удаления.
+    /// Идёт вызов занявшего модуль.
     pub(super) fn hooking(&self) -> bool {
-        self.run.as_ref().is_some_and(|r| matches!(r.kind, Kind::Hook(_)))
+        self.run.as_ref().is_some_and(|r| matches!(r.kind, Kind::Hook(..)))
     }
 
     /// Модуль кончился, и ядро его не перезапускает: один вызов `bin release` — «сними правила»
@@ -62,7 +56,7 @@ impl Owner {
             return;
         }
         self.last_e = None;
-        match self.spawn_proc(&["release"], None, HOOK_BOUND) {
+        match self.spawn_proc(Some(&Verb::Release), HOOK_BOUND) {
             Ok(run) => self.track(run, Kind::Release),
             Err(e) => log::error(format_args!("модуль {}: release: {}", self.name(), e.message)),
         }
@@ -97,11 +91,11 @@ impl Owner {
         let _ = reply.send(Ok(()));
     }
 
-    /// Хук удаления (Q3): `bin uninstall` по тем же правилам, что модуль, — окружение, группа,
+    /// Вызов занявшего: `bin uninstall` (Q3) или `bin backup-scope` по тем же правилам, что модуль, — окружение, группа,
     /// замок, stderr в журнал. Вызвавшего хук не требует: брошенный идёт до конца или срока, и
     /// повторный вызов ждёт его же. Брошенный раньше запуска — не запускается. Чужой версии и чужого
     /// контракта — тоже выполняется: форма `bin uninstall` у всех номеров контракта одна.
-    pub(super) fn hook(&mut self, reply: oneshot::Sender<Result<(), HookError>>, by: Option<&ModuleName>) {
+    pub(super) fn hook(&mut self, reply: oneshot::Sender<Said>, verb: Verb) {
         if reply.is_closed() {
             return;
         }
@@ -109,21 +103,24 @@ impl Owner {
             let _ = reply.send(Err(HookError::Closed));
             return;
         }
-        if let Some(Kind::Hook(acks)) = self.run.as_mut().map(|r| &mut r.kind) {
-            acks.push(reply);
+        if let Some(Kind::Hook(now, acks)) = self.run.as_mut().map(|r| &mut r.kind) {
+            if *now == verb {
+                acks.push(reply);
+            } else {
+                let _ = reply.send(Err(HookError::Failed(format!("ещё идёт {}", now.title()))));
+            }
             return;
         }
         if self.me.bare {
-            hook_skipped(self.name(), "от прежней версии остался один манифест");
-            let _ = reply.send(Ok(()));
+            let _ = reply.send(verb.no_bin(self.name(), "от прежней версии остался один манифест"));
             return;
         }
         self.last_e = None;
-        push_tail(&mut lock(&self.slot.sh).tail, "--- хук удаления ---".to_owned());
-        match self.spawn_proc(&["uninstall"], by, HOOK_BOUND) {
-            Ok(run) => self.track(run, Kind::Hook(vec![reply])),
+        push_tail(&mut lock(&self.slot.sh).tail, format!("--- {} ---", verb.title()));
+        match self.spawn_proc(Some(&verb), HOOK_BOUND) {
+            Ok(run) => self.track(run, Kind::Hook(verb, vec![reply])),
             Err(e) => {
-                let _ = reply.send(Err(hook_failed(self.name(), e.message)));
+                let _ = reply.send(Err(verb.refused(self.name(), e.message)));
             }
         }
     }

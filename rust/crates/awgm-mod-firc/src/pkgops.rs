@@ -20,6 +20,8 @@ mod feed;
 mod tests;
 mod workdir;
 
+pub(crate) use workdir::PACKAGE_DIR;
+
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::error::Error;

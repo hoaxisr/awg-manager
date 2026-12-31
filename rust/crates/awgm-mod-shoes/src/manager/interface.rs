@@ -60,7 +60,12 @@ impl Manager {
         let owned = self.store.get().owned.clone();
         // The recorded one too: the core's list can lag behind.
         let mut ids: BTreeSet<String> = found.into_iter().map(|i| i.id).collect();
-        ids.extend(owned.tun.clone());
+        if let Some(tun) = &owned.tun
+            && !ids.contains(tun)
+            && !self.block(tun::foreign(&self.core, tun))?
+        {
+            ids.insert(tun.clone());
+        }
         for id in &ids {
             let recorded = match &owned.tun {
                 Some(tun) if tun == id => owned.routes.as_slice(),

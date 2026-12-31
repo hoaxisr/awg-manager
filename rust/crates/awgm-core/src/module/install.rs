@@ -47,6 +47,7 @@ use tokio::task::{JoinHandle, spawn_blocking};
 use super::exclusive::Exclusive;
 use super::ports::Ports;
 use super::publications::Publications;
+use super::unrestored::Unrestored;
 use crate::grant::{self, Granted};
 use super::sup::{self, STDERR_LINE_MAX};
 use super::{ActionError, Claim, HookError, ModuleInfo, Modules, Source, data_path, disk, lock};
@@ -85,6 +86,7 @@ pub struct Ctx {
     pub ports: Ports,
     pub publications: Publications,
     pub guests: Guests,
+    pub unrestored: Unrestored,
     pub ndms: Ndms,
     pub bus: Bus,
 }

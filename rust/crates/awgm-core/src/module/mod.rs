@@ -10,8 +10,6 @@ mod handle;
 mod claim;
 
 use types::*;
-use errors::*;
-use claim::*;
 
 pub(crate) mod ask;
 pub mod disk;
@@ -22,8 +20,9 @@ pub mod ports;
 pub mod proxy;
 pub mod publications;
 mod sup;
+pub mod unrestored;
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -38,11 +37,12 @@ use crate::bus::{Bus, Event, Resource};
 use crate::log;
 use crate::sys::sync::lock;
 use crate::tunnel::supervisor::Tunnels;
-use sup::Cmd;
+use sup::{Cmd, Said, Verb};
 pub use types::{Source, Installed, Broken, Found};
 pub use reason::{Reason, ReasonCode};
 pub use registry::{Registry, Paths, data_path, sock_path, ModuleInfo};
-pub use errors::{ReadyError, ActionError};
+pub use errors::{ReadyError, ActionError, HookError};
+pub use claim::Claim;
 
 #[cfg(test)]
 pub(crate) use sup::tests::{alive, await_exit, hold as hold_clock, module as test_module};

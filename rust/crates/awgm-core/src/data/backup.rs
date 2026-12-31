@@ -34,7 +34,7 @@ pub struct AuthBackup {
 
 impl CoreData {
     pub fn backup(&self) -> CoreBackup {
-        let CoreData { schema, settings, listen: _, tunnels, guest_tunnels, exclusive, ports: _, publications: _ } = self;
+        let CoreData { schema, settings, listen: _, tunnels, guest_tunnels, exclusive, ports: _, publications: _, restoring: _ } = self;
         CoreBackup {
             schema: *schema,
             tunnels: tunnels.iter().map(|(id, t)| (id.clone(), t.backup())).collect(),
@@ -107,6 +107,7 @@ mod tests {
             "guestTunnels": {"x-foo:de-1": {"name": "Берлин", "kind": "WDTT", "check": intent()["check"]}},
             "exclusive": {"routing": "shoes"},
             "ports": {"tcp/2053": {"module": "shoes", "on": ["PPPoE0"], "closed": []}},
+            "restoring": ["awgserver"],
             "publications": {"owned": ["cloud"], "claims": {"cloud": {"shoes": [{"pathPrefix": "/", "target": {"port": 8080}}]}}},
         }))
         .unwrap()
@@ -119,7 +120,7 @@ mod tests {
         let mut v = serde_json::to_value(full().backup()).unwrap();
         let settings = json!({"auth": {"sessionTtlHours": 48}, "checks": {"url": "http://b/"}});
         assert_eq!(v, json!({"schema": CORE_SCHEMA, "tunnels": {"t-aaaaaa": intent()}, "settings": settings, "exclusive": {"routing": "shoes"}, "guestChecks": {"x-foo:de-1": intent()["check"]}}));
-        for hidden in [OLD, "cafebabe", "Wireguard3", "Policy0", "Bridge1", "2053", "cloud", "Берлин"] {
+        for hidden in [OLD, "cafebabe", "Wireguard3", "Policy0", "Bridge1", "2053", "cloud", "Берлин", "awgserver"] {
             assert!(!v.to_string().contains(hidden), "{hidden}");
         }
         assert!(serde_json::from_value::<CoreBackup>(v.clone()).unwrap() == full().backup());
