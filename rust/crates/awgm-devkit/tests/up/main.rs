@@ -247,7 +247,15 @@ struct Dev {
     rx: Receiver<String>,
 }
 
+/// Проверка новой версии отказывает на чтении источника: ни сети, ни лишнего `awgm-fetch` среди детей ядра.
+fn no_update_check(d: &Path) {
+    let dir = d.join("root/opt/etc/opkg");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("awgm.conf"), "src/gz awgm file:///\n").unwrap();
+}
+
 fn start_up(args: &[&str], d: &Path) -> Dev {
+    no_update_check(d);
     let mut c = Command::new(env!("CARGO_BIN_EXE_awgm-devkit"))
         .arg("up")
         .args(args)
