@@ -76,7 +76,7 @@
 
 	.ping-target-controls {
 		display: grid;
-		grid-template-columns: minmax(8rem, 0.78fr) minmax(16rem, 1.22fr) 7.5rem;
+		grid-template-columns: minmax(0, 0.78fr) minmax(0, 1.22fr) 7.5rem;
 		gap: 0.5rem 0.625rem;
 		width: 100%;
 		min-width: 0;

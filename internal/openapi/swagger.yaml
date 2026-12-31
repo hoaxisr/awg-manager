@@ -20184,8 +20184,8 @@ paths:
       - system
   /system/backup/export:
     get:
-      description: Останавливает дочерние процессы, стримит tar.gz каталога данных
-        и поднимает их обратно.
+      description: 'Стримит tar.gz каталога данных. Ничего не останавливает: sing-box
+        и туннели работают.'
       produces:
       - application/gzip
       responses:

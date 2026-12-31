@@ -101,6 +101,11 @@ func exportLocked(dataDir, appVersion string, w io.Writer) (err error) {
 	}
 
 	return filepath.WalkDir(dataDir, func(path string, d os.DirEntry, walkErr error) error {
+		// Выгрузка идёт при работающих службах: файл может исчезнуть между
+		// чтением каталога и обращением к нему.
+		if errors.Is(walkErr, fs.ErrNotExist) {
+			return nil
+		}
 		if walkErr != nil {
 			return walkErr
 		}
@@ -119,6 +124,9 @@ func exportLocked(dataDir, appVersion string, w io.Writer) (err error) {
 			return nil
 		}
 		info, err := d.Info()
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
 		if err != nil {
 			return err
 		}
@@ -137,23 +145,49 @@ func exportLocked(dataDir, appVersion string, w io.Writer) (err error) {
 		if !info.Mode().IsRegular() {
 			return nil
 		}
-		f, err := os.Open(path)
-		if err != nil {
-			return err
-		}
-		defer f.Close()
-		hdr := &tar.Header{
-			Name:    relSlash,
-			Mode:    int64(info.Mode().Perm()),
-			Size:    info.Size(),
-			ModTime: info.ModTime(),
-		}
-		if err := tw.WriteHeader(hdr); err != nil {
-			return err
-		}
-		_, err = io.Copy(tw, f)
-		return err
+		return writeTarFile(tw, relSlash, path)
 	})
+}
+
+// writeTarFile кладёт в архив файл, который службы могут менять прямо сейчас.
+// Размер в заголовке берётся у открытого файла и выдерживается точно:
+// дописанное сверх него отбрасывается, а укороченный файл добивается нулями —
+// иначе tar обрывает весь архив (write too long / missed writing).
+func writeTarFile(tw *tar.Writer, name, path string) error {
+	f, err := os.Open(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	hdr := &tar.Header{
+		Name:    name,
+		Mode:    int64(info.Mode().Perm()),
+		Size:    info.Size(),
+		ModTime: info.ModTime(),
+	}
+	if err := tw.WriteHeader(hdr); err != nil {
+		return err
+	}
+	n, err := io.Copy(tw, io.LimitReader(f, hdr.Size))
+	if err != nil {
+		return err
+	}
+	_, err = io.CopyN(tw, zeroReader{}, hdr.Size-n)
+	return err
+}
+
+type zeroReader struct{}
+
+func (zeroReader) Read(p []byte) (int, error) {
+	clear(p)
+	return len(p), nil
 }
 
 // restoreTmpDir — каталог распаковки архива ВНУТРИ каталога данных: всё

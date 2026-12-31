@@ -18,7 +18,6 @@ const snapshot = () =>
 		settings: null,
 		authDisabled: true,
 		authenticated: false,
-		login: null,
 		singbox: null,
 		deviceProxy: null,
 		deviceProxyRuntime: null,

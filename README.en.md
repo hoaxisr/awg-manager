@@ -2,6 +2,8 @@
 
 > [Russian](README.md)
 
+> **The 2.22.x branch is complete.** 2.22.3 is its last version: no new features, and only security fixes until 3.0 is stable. Development continues in [AWG Manager 3](https://github.com/hoaxisr/awg-manager/tree/module/30-with-rust), currently in beta. 3.0 is a separate package: settings from 2.x are not carried over, and KeeneticOS 5.0 or newer is required. [Learn more](https://awgm.hoaxisr.ru/3/)
+
 > A web interface for managing AmneziaWG VPN tunnels on Keenetic routers.
 Experimental support for Sing-box has been added (vless tcp, hysteria, trojan, etc.)
 
