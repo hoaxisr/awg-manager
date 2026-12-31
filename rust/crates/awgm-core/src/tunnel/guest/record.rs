@@ -41,7 +41,7 @@ pub(super) fn forget_module(d: &mut CoreData, module: &ModuleName) {
 mod tests {
     use super::*;
     use crate::data::CORE_SCHEMA;
-    use crate::store::Changed;
+    use crate::store::{Changed, StoreHandle};
     use crate::testutil::TmpDir;
     use serde_json::json;
 
@@ -54,6 +54,14 @@ mod tests {
         serde_json::from_value(of.iter().map(one).collect()).unwrap()
     }
 
+    async fn edit(s: &StoreHandle<CoreData>, f: impl FnOnce(&mut CoreData) + Send + 'static) -> Changed {
+        let done = s.update(move |d| {
+            f(d);
+            Ok::<_, String>(())
+        });
+        done.await.unwrap()
+    }
+
     // Мутации: `sync` перезаписывает `check`; не удаляет пропавших; стирает чужие; пишет при том же списке → красный.
     #[tokio::test]
     async fn guest_records_follow_accepted_list() {
@@ -62,7 +70,7 @@ mod tests {
         let s = crate::store::load::<CoreData>(path.clone(), CORE_SCHEMA, |m| crate::log::warn(m)).unwrap();
         let put = async |module: &str, of: &[(&str, &str)]| {
             let (module, list) = (m(module), listed(of));
-            s.update(move |d| Ok::<_, String>(sync(d, &module, &list))).await.unwrap()
+            edit(&s, move |d| sync(d, &module, &list)).await
         };
         put("x-bar", &[("de-1", "Чужой")]).await;
         assert_eq!(put("x-foo", &[("de-1", "Германия"), ("fi", "Финляндия")]).await, Changed::Written);
@@ -71,7 +79,7 @@ mod tests {
 
         let edited = CheckSettings { interval_sec: 90, ..CheckSettings::default() };
         let check = edited.clone();
-        s.update(move |d| Ok::<_, String>(d.guest_tunnels.get_mut(&id("x-foo:de-1")).unwrap().check = check)).await.unwrap();
+        edit(&s, move |d| d.guest_tunnels.get_mut(&id("x-foo:de-1")).unwrap().check = check).await;
         assert_eq!(put("x-foo", &[("de-1", "Берлин")]).await, Changed::Written);
         let berlin = GuestRecord { name: "Берлин".into(), kind: "WDTT".into(), check: edited };
         assert_eq!(s.get().guest_tunnels.iter().map(|(id, r)| (id.to_string(), r.name.as_str())).collect::<Vec<_>>(), [("x-bar:de-1".into(), "Чужой"), ("x-foo:de-1".into(), "Берлин")]);
@@ -81,7 +89,7 @@ mod tests {
         let on_disk: CoreData = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
         assert_eq!(on_disk.guest_tunnels, s.get().guest_tunnels);
 
-        s.update(|d| Ok::<_, String>(forget_module(d, &m("x-foo")))).await.unwrap();
+        edit(&s, |d| forget_module(d, &m("x-foo"))).await;
         assert_eq!(s.get().guest_tunnels.keys().map(ToString::to_string).collect::<Vec<_>>(), ["x-bar:de-1"]);
         put("x-bar", &[]).await;
         assert!(!std::fs::read_to_string(&path).unwrap().contains("guestTunnels"));

@@ -81,7 +81,7 @@ async fn starting(tap: &mut mpsc::UnboundedReceiver<Arc<Event>>) {
 }
 
 async fn seen(tap: &mut mpsc::UnboundedReceiver<Arc<Event>>, want: impl Fn(&Event) -> bool) {
-    timeout(Duration::from_secs(60), async { while !want(&*tap.recv().await.unwrap()) {} }).await.expect("события нет");
+    timeout(Duration::from_secs(60), async { while !want(&tap.recv().await.unwrap()) {} }).await.expect("события нет");
 }
 
 impl Gx {
