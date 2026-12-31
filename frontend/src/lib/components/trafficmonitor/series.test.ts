@@ -4,7 +4,7 @@ import { byVolume, format, measure, scaleTop, view } from './series';
 
 const row = (rx: number[], tx = rx.map(() => 0)) => ({ rx, tx, rxTotal: 0, txTotal: 0 });
 const named = (...ids: string[]) => ids.map((id) => ({ id, name: `имя ${id}` }));
-const out = (start: number, step: number, tunnels: TrafficOut['tunnels']): TrafficOut => ({ start, step, tunnels });
+const out = (start: number, step: number, tunnels: TrafficOut['tunnels']): TrafficOut => ({ start, step, tunnels, proxies: [] });
 
 describe('view', () => {
 	it('bars break at even times: only the outer ones are short', () => {
@@ -55,6 +55,22 @@ describe('view', () => {
 			['', 2, 3, 2, 'var(--traffic-rest)'],
 		]);
 		expect(seven.bars[0].parts).toEqual([11, 31, 41, 61, 71, 5]);
+	});
+
+	it('a proxy inside a tunnel has no column of its own, only a line under its host', () => {
+		const v = view(out(0, 10, { a: row([10], [1]), p: row([4], [2]), q: row([3]) }), [...named('a'), { id: 'p', name: 'Кино', through: 'a' }, { id: 'q', name: 'США', through: 'нет', proxy: true }], 10);
+		expect(v.lines.map((l) => [l.id, l.proxy, l.inside?.map((i) => [i.id, i.rx, i.tx])])).toEqual([
+			['a', undefined, [['p', 4, 2]]],
+			['q', true, []],
+		]);
+		expect(v.bars[0].parts).toEqual([11, 3]);
+	});
+
+	it('a host that went to the rest takes its inner lines away', () => {
+		const ids = ['a', 'b', 'c', 'd', 'e', 'f'];
+		const data = Object.fromEntries(ids.map((id, i) => [id, row([10 - i])]));
+		const v = view(out(0, 10, { ...data, p: row([9]) }), [...named(...ids), { id: 'p', name: 'p', through: 'f' }], 10);
+		expect(v.lines.map((l) => [l.rest, l.inside?.length])).toEqual([[undefined, 0], [undefined, 0], [undefined, 0], [undefined, 0], [undefined, 0], [1, undefined]]);
 	});
 
 	it('no history yet: lines without bars', () => {
