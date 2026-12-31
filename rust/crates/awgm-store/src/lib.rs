@@ -122,15 +122,12 @@ where
         Err(e) => return Err(io_err(&path)(e)),
     };
     let mut bytes = serde_json::to_vec_pretty(&state).map_err(encode_err(&path))?;
-    if upgraded {
-        match write_atomic(&path, &bytes) {
-            Ok(()) => sync_dir(&path, warn),
-            Err(e) => {
-                warn(&format_args!("store: поднятая схема {schema} не записана: {e}"));
-                // На диске не это: равные байты первую правку не остановят.
-                bytes.clear();
-            }
-        }
+    if upgraded
+        && let Err(e) = write_atomic(&path, &bytes, warn)
+    {
+        warn(&format_args!("store: поднятая схема {schema} не записана: {e}"));
+        // На диске не это: равные байты первую правку не остановят.
+        bytes.clear();
     }
     Ok(spawn(state, bytes, Some(path), warn))
 }
@@ -265,18 +262,17 @@ fn apply<T: Serialize + Clone, E>(
         return Ok(Changed::Unchanged);
     }
     if let Some(path) = path {
-        write_atomic(path, &bytes).map_err(UpdateError::Io)?;
+        write_atomic(path, &bytes, warn).map_err(UpdateError::Io)?;
     }
     // Память и watch меняются только после rename: ошибка записи оставляет прежнее состояние.
     tx.send_replace(Arc::new(next));
     *cur_bytes = bytes;
-    if let Some(path) = path {
-        sync_dir(path, warn);
-    }
     Ok(Changed::Written)
 }
 
-fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), StoreError> {
+/// Заменить файл целиком: `<путь>.part` с правами 0600 → fsync → rename → fsync каталога. `Err` — прежний файл цел.
+/// Блокирующее.
+pub fn write_atomic(path: &Path, bytes: &[u8], warn: Warn) -> Result<(), StoreError> {
     let part = part_path(path);
     match std::fs::remove_file(&part) {
         Ok(()) => {}
@@ -294,8 +290,9 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), StoreError> {
         f.sync_all().map_err(io_err(&part))?;
         std::fs::rename(&part, path).map_err(io_err(path))
     })();
-    if r.is_err() {
-        let _ = std::fs::remove_file(&part);
+    match &r {
+        Ok(()) => sync_dir(path, warn),
+        Err(_) => drop(std::fs::remove_file(&part)),
     }
     r
 }

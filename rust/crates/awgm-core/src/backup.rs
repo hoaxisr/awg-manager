@@ -2,16 +2,20 @@
 //! ядро — в слоте установщика; итог последнего восстановления живёт в памяти до следующего или перезапуска.
 
 mod archive;
+mod modules;
 mod reason;
 
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 
 use awgm_proto::error::ErrorBody as Reason;
+use awgm_proto::manifest::L10n;
+use awgm_proto::name::ModuleName;
 use serde::Serialize;
 
 use crate::auth::access::detached;
 use crate::bus::{Event, Resource};
+use crate::data::CoreBackup;
 use crate::http::App;
 use crate::log;
 use crate::module::install::{Refused as Slot, Reserved};
@@ -20,8 +24,9 @@ use crate::sys::clock::unix_now;
 use crate::sys::sync::lock;
 use crate::tunnel::record::TunnelId;
 use crate::tunnel::supervisor::{Named, Plan};
-use archive::Archive;
+use archive::{Archive, ModulePart};
 pub use archive::ARCHIVE_MAX;
+pub use modules::Largest;
 use reason::ReasonCode;
 
 /// Часть ядра: туннели и настройки.
@@ -55,6 +60,9 @@ struct Last {
 #[derive(Clone, Serialize)]
 struct Part {
     id: String,
+    /// Компонента; `core` называет панель.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    title: Option<L10n>,
     state: PartState,
     #[serde(skip_serializing_if = "Option::is_none")]
     reason: Option<Reason>,
@@ -79,8 +87,17 @@ pub struct Preview {
     tunnels: usize,
     deletes: Vec<Named>,
     restarts: Vec<Named>,
-    /// Компонентов ядро ещё не восстанавливает.
-    modules: [(); 0],
+    modules: Vec<Verdict>,
+}
+
+/// Компонент в копии: `restore` или `skip` с причиной.
+#[derive(Serialize)]
+struct Verdict {
+    name: ModuleName,
+    title: L10n,
+    verdict: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reason: Option<Reason>,
 }
 
 pub enum Refused {
@@ -89,7 +106,8 @@ pub enum Refused {
     Invalid(String),
     /// Удалить пришлось бы не то, с чем согласился человек; нынешний список.
     Deletes(Vec<Named>),
-    TooLarge,
+    /// Самый большой файл данных, если компоненты есть.
+    TooLarge(Option<Largest>),
 }
 
 pub struct Exported {
@@ -108,10 +126,15 @@ impl Backup {
         detached(async move {
             let _run = run;
             let at = unix_now();
-            let archive = Archive::new(at, a.tunnels.world().store.get().backup());
-            // Ключи карт — строки, отказать сериализации нечем.
-            let bytes = serde_json::to_vec(&archive).expect("архив сериализуется");
-            if bytes.len() > ARCHIVE_MAX { Err(Refused::TooLarge) } else { Ok(Exported { at, bytes }) }
+            let mut archive = Archive::new(at, a.tunnels.world().store.get().backup());
+            let mods = modules::installed(&a.modules);
+            let build = move || {
+                let top = modules::collect(&mut archive, mods).map_err(|l| Refused::TooLarge(Some(l)))?;
+                // Ключи карт — строки, отказать сериализации нечем.
+                let bytes = serde_json::to_vec(&archive).expect("архив сериализуется");
+                if bytes.len() > ARCHIVE_MAX { Err(Refused::TooLarge(top)) } else { Ok(Exported { at, bytes }) }
+            };
+            tokio::task::spawn_blocking(build).await.expect("сборка архива не паникует")
         })
         .await
     }
@@ -119,7 +142,13 @@ impl Backup {
     /// Проверка без изменений; слота не занимает.
     pub fn check(&self, a: &App, bytes: &[u8]) -> Result<Preview, Refused> {
         let (archive, Plan { deletes, restarts }) = open(a, bytes)?;
-        Ok(Preview { exported_at: archive.exported_at, tunnels: archive.core.tunnels.len(), core_version: archive.core_version, deletes, restarts, modules: [] })
+        let now = modules::installed(&a.modules);
+        let of = |(name, part): (ModuleName, ModulePart)| {
+            let reason = modules::verdict(&now, &name, &part).err();
+            Verdict { name, title: part.title, verdict: if reason.is_some() { "skip" } else { "restore" }, reason }
+        };
+        let modules = archive.modules.into_iter().map(of).collect();
+        Ok(Preview { exported_at: archive.exported_at, tunnels: archive.core.tunnels.len(), core_version: archive.core_version, deletes, restarts, modules })
     }
 
     /// Проверка и занятие слота — здесь, работа — в задаче; её итог — в `view`.
@@ -128,8 +157,10 @@ impl Backup {
         if plan.doomed() != deletes {
             return Err(Refused::Deletes(plan.deletes));
         }
-        let core = Part { id: CORE.to_owned(), state: PartState::Pending, reason: None };
-        let run = Run::begin(&a, "restore", "restore", vec![core])?;
+        let part = |id: &str, title| Part { id: id.to_owned(), title, state: PartState::Pending, reason: None };
+        let mut parts = vec![part(CORE, None)];
+        parts.extend(archive.modules.iter().map(|(n, p)| part(n.as_str(), Some(p.title.clone()))));
+        let run = Run::begin(&a, "restore", "restore", parts)?;
         tokio::spawn(restore(run, archive, deletes));
         Ok(())
     }
@@ -143,28 +174,53 @@ fn open(a: &App, bytes: &[u8]) -> Result<(Archive, Plan), Refused> {
     Ok((archive, plan))
 }
 
+fn stopping() -> Reason {
+    Reason::new(ReasonCode::Stopping, "ядро останавливается")
+}
+
+/// Туннели — первыми и без них — ничего: файлы компонентов ссылаются на туннели копии (B13).
 async fn restore(run: Run, archive: Archive, deletes: BTreeSet<TunnelId>) {
-    let Archive { exported_at, core, .. } = archive;
+    let Archive { exported_at, core, modules, .. } = archive;
+    let holders = core.exclusive.clone();
     log::info("восстановление из копии начато");
-    let a = &run.a;
-    if run.slot.as_ref().is_some_and(Reserved::stopping) {
-        run.part(CORE, PartState::Skipped, Some(Reason::new(ReasonCode::Stopping, "ядро останавливается")));
-    } else {
-        run.part(CORE, PartState::Running, None);
-        match a.tunnels.restore(core, deletes).await {
-            Ok(()) => run.part(CORE, PartState::Restored, None),
-            Err(why) => {
-                log::error(format_args!("восстановление из копии: туннели и настройки: {}", escape(&why)));
-                run.part(CORE, PartState::Failed, Some(Reason::new(ReasonCode::TunnelsFailed, why)));
-            }
+    let done = run.stands(CORE) && restore_core(&run, core, deletes).await;
+    for (name, part) in modules {
+        let id = name.as_str();
+        if !run.stands(id) {
+            continue;
         }
-        // И при отказе: часть туннелей уже могла уйти.
-        a.access.reload_ttl();
-        for r in [Resource::Tunnels, Resource::Settings] {
-            a.bus.publish(Event::Invalidated { resource: r.into(), reason: "restored".to_owned() });
+        if !done {
+            run.part(id, PartState::Skipped, Some(Reason::new(ReasonCode::TunnelsFailed, "туннели из копии не восстановлены")));
+            continue;
         }
+        run.part(id, PartState::Running, None);
+        let (state, reason) = modules::restore(&run.a, &name, part, &holders).await;
+        if let (PartState::Failed, Some(why)) = (state, &reason) {
+            log::error(format_args!("восстановление из копии: модуль {name}: {}", escape(&why.message)));
+        }
+        run.part(id, state, reason);
     }
     run.finish(exported_at);
+}
+
+async fn restore_core(run: &Run, core: CoreBackup, deletes: BTreeSet<TunnelId>) -> bool {
+    let a = &run.a;
+    run.part(CORE, PartState::Running, None);
+    let r = a.tunnels.restore(core, deletes).await;
+    let done = r.is_ok();
+    match r {
+        Ok(()) => run.part(CORE, PartState::Restored, None),
+        Err(why) => {
+            log::error(format_args!("восстановление из копии: туннели и настройки: {}", escape(&why)));
+            run.part(CORE, PartState::Failed, Some(Reason::new(ReasonCode::TunnelsFailed, why)));
+        }
+    }
+    // И при отказе: часть туннелей уже могла уйти.
+    a.access.reload_ttl();
+    for r in [Resource::Tunnels, Resource::Settings] {
+        a.bus.publish(Event::Invalidated { resource: r.into(), reason: "restored".to_owned() });
+    }
+    done
 }
 
 /// Идущая операция. `Drop` освобождает слот и при панике задачи.
@@ -189,6 +245,15 @@ impl Run {
             (p.state, p.reason) = (state, reason);
         }
         self.told("step");
+    }
+
+    /// Ядро не останавливается: часть можно начинать. Иначе она пропущена.
+    fn stands(&self, id: &str) -> bool {
+        let stop = self.slot.as_ref().is_some_and(Reserved::stopping);
+        if stop {
+            self.part(id, PartState::Skipped, Some(stopping()));
+        }
+        !stop
     }
 
     /// Итог — раньше конца операции: панель не увидит промежутка без обоих.

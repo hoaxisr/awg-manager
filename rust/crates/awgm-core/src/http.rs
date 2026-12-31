@@ -352,12 +352,18 @@ mod tests {
         }
 
         fn registry(&mut self, reg: Registry) -> Modules {
+            let a = self.core(reg);
+            self.app = router(a.clone());
+            a.modules
+        }
+
+        /// Ядро с модулями `reg`; установщик стоит.
+        fn core(&self, reg: Registry) -> App {
             let p = Paths { run: self.d.join("run"), data: self.d.join("data"), fetch: self.d.join("awgm-fetch") };
             let exclusive = Exclusive::new(self.w.store.clone(), self.w.bus.clone(), self.d.join("root"), reg.clone());
             let m = crate::module::spawn(reg, p, self.w.bus.clone(), Some(self.t.clone()), Boot::Run);
-            let app = test_app(&self.w, &self.d, self.t.clone(), m.clone(), self.access.clone());
-            self.app = router(App { system: self.system.clone(), exclusive, installer: Installer::idle(self.catalog.clone()), ..app });
-            m
+            let app = test_app(&self.w, &self.d, self.t.clone(), m, self.access.clone());
+            App { system: self.system.clone(), exclusive, installer: Installer::idle(self.catalog.clone()), ..app }
         }
 
         /// Запрос со страницы панели через допуск; `who` — заголовок входа.

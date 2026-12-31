@@ -9,7 +9,7 @@ use axum::{Json, Router};
 use awgm_proto::error::Code;
 
 use super::{ApiError, App, Raw, param, refused};
-use crate::backup::{ARCHIVE_MAX, Exported, Preview, Refused, View};
+use crate::backup::{ARCHIVE_MAX, Exported, Largest, Preview, Refused, View};
 use crate::module::install::Refused as Slot;
 
 pub(super) fn routes() -> Router<App> {
@@ -47,7 +47,12 @@ impl From<Refused> for ApiError {
             Refused::Slot(e) => refused("", e),
             Refused::Invalid(why) => ApiError::new(Code::InvalidBody, why),
             Refused::Deletes(now) => ApiError::new(Code::Conflict, "список туннелей, которые удалит восстановление, изменился").with_details(serde_json::json!({ "deletes": now })),
-            Refused::TooLarge => ApiError::new(Code::Conflict, format!("копия больше {} МиБ", ARCHIVE_MAX >> 20)),
+            Refused::TooLarge(top) => {
+                let e = |of: String| ApiError::new(Code::Conflict, format!("копия больше {} МиБ{of}", ARCHIVE_MAX >> 20));
+                let Some(Largest { module, bytes }) = top else { return e(String::new()) };
+                let size = format!("{:.1}", bytes as f64 / f64::from(1 << 20)).replace('.', ",");
+                e(format!(": больше всего занимают настройки компонента {module}, {size} МиБ")).with_details(serde_json::json!({"module": module, "bytes": bytes}))
+            }
         }
     }
 }

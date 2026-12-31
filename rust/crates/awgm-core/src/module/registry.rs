@@ -64,6 +64,11 @@ pub fn sock_path(run: &Path, name: &ModuleName) -> PathBuf {
     run.join(awgm_proto::module_sock_file(name))
 }
 
+/// Файл данных модуля `<имя>.json` в каталоге `data`.
+pub fn data_path(data: &Path, name: &ModuleName) -> PathBuf {
+    data.join(format!("{name}.json"))
+}
+
 /// Строка списка модулей (`GET /api/modules`, В9).
 #[derive(Debug, Clone)]
 pub struct ModuleInfo {
