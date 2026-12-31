@@ -20,7 +20,7 @@ use run::*;
 pub(super) use prior::{broken, run_path};
 pub(super) use crate::sys::{lines::text, process::{ended, kill}};
 use prior::*;
-use hooks::*;
+pub(super) use hooks::*;
 
 use std::os::fd::OwnedFd;
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
@@ -42,7 +42,7 @@ use tokio::task::JoinSet;
 use tokio::time::{Instant, sleep_until, timeout};
 
 use super::reason::{ended_reason, wrong_contract_reason};
-use super::{ActionError, Boot, Env, Found, HookError, Installed, NO_KMOD, Paths, Reason, ReasonCode, Registry, Shared, Slot, data_path, lock, orphan, released, sock_path, wrong_contract};
+use super::{ActionError, Boot, Env, Found, HookError, Installed, NO_KMOD, Paths, Reason, ReasonCode, Registry, Shared, Slot, data_path, lock, orphan, released, sock_path, unrestored, wrong_contract};
 use crate::bus::{Bus, Event};
 use crate::{log, sys::{flock, lines::Lines}};
 use crate::tunnel::record::TunnelId;
@@ -50,7 +50,7 @@ use crate::tunnel::supervisor::Tunnels;
 
 /// Срок от запуска до `POST /ready`.
 pub const READY_BOUND: Duration = Duration::from_secs(60);
-/// Срок хука удаления (`bin uninstall`) и `bin release` от запуска до SIGTERM.
+/// Срок вызова с аргументом (`Verb`) от запуска до SIGTERM.
 pub const HOOK_BOUND: Duration = Duration::from_secs(60);
 /// Срок от SIGTERM до SIGKILL группе и процессу.
 pub const STOP_BOUND: Duration = Duration::from_secs(5);
@@ -66,8 +66,8 @@ pub(crate) enum Cmd {
     Stop(oneshot::Sender<Result<(), ActionError>>),
     /// Процесса нет и не будет: `Shared::claimed` уже стоит (`Modules::claim`).
     Claim(oneshot::Sender<Result<(), ActionError>>),
-    /// Хук удаления; шлёт только живой `Claim`.
-    Hook(oneshot::Sender<Result<(), HookError>>, Option<ModuleName>),
+    /// `bin uninstall` или `bin backup-scope`; шлёт только живой `Claim`.
+    Hook(oneshot::Sender<Said>, Verb),
     Shutdown,
     #[cfg(test)]
     Sync(oneshot::Sender<()>),
@@ -304,7 +304,7 @@ impl Owner {
         let (waiting_for, startable) = match (state, &self.wait) {
             (Waiting, Some(Wait::Blocked(d))) => (Some(d.clone()), true),
             (Waiting, Some(Wait::Requires(d))) => (Some(d.clone()), false),
-            (Stopped | Failed, _) => (None, true),
+            (Stopped | Failed, _) => (None, !self.reg.unrestored(self.name())),
             _ => (None, false),
         };
         match (state, &reason) {

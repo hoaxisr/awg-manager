@@ -1,0 +1,34 @@
+Package: awgm
+Version: 3.0.0~beta2
+Depends: ip-full, wireguard-tools, iptables
+Conflicts: awg-manager
+Section: net
+Architecture: mipsel-3.4
+Installed-Size: 8719616
+Maintainer: hoaxisr
+Description: AmneziaWG tunnel manager with web interface
+ AmneziaWG VPN tunnels and add-on components for Keenetic routers.
+Filename: awgm_3.0.0-beta2_mipsel-3.4-kn.ipk
+Size: 4253792
+SHA256sum: 59a2f584d13618b19643dae0ddb38d4a92dd99962d255a23e2c4c993cebc814f
+
+Package: firc
+Version: 1.0.1-1
+Depends: libc, libssp, librt, libpthread, libyaml, libpcre2, libmnl, libcurl, libopenssl, zlib, cJSON, socat, ca-bundle
+Conflicts: tunvless
+Provides: firc-any
+Source: /feed/firc
+SourceName: firc
+License: GPL-3.0-or-later
+LicenseFiles: LICENSE
+Section: net
+SourceDateEpoch: 1791658084
+URL: https://github.com/hoaxisr/firc
+Maintainer: hoaxisr <https://github.com/hoaxisr>
+Architecture: mipsel-3.4
+Installed-Size: 6533120
+Description:  FakeIP-based routing with built-in VLESS/HYSTERIA2/TrustTunnel
+Filename: firc_1.0.1-1_entware_mipsel-3.4_kn.ipk
+Size: 2796252
+SHA256sum: 696202d6b7cf29f11f94ceff1ed9f62a5eaa981e4e18c80539e6aefd8a4e2ac6
+

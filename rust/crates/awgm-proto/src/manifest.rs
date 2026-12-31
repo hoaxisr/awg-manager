@@ -7,6 +7,7 @@ use std::path::{Component, Path};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::backup::BackupDecl;
 use crate::card::CardDecl;
 use crate::name::{ModuleName, THIRD_PARTY};
 
@@ -62,6 +63,9 @@ pub struct Manifest {
     /// Модуль понимает `bin release`: ядро зовёт его после конца без перезапуска (§4).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub release: bool,
+    /// Файлы модуля вне файла данных, которые входят в резервную копию; бинарь понимает `backup-scope` (§4).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backup: Option<BackupDecl>,
     pub schema: u32,
 }
 
@@ -321,6 +325,13 @@ impl Manifest {
                 }
                 text(format!("exclusive.locks[{i}].path"), &l.path, TEXT_MAX)?;
                 text(format!("exclusive.locks[{i}].title"), &l.title, LABEL_MAX)?;
+            }
+        }
+        if let Some(b) = &self.backup {
+            b.check().map_err(ManifestError::Invalid)?;
+            // Этот замок у права группы держит само ядро: копия всегда отказывала бы.
+            if let Some(l) = b.lock.as_ref().filter(|l| self.exclusive.iter().flat_map(|x| &x.locks).any(|o| o.path == **l)) {
+                return bad("backup.lock".to_owned(), l, "замок уже назван в exclusive.locks");
             }
         }
         if let Some(i) = self.requires.modules.iter().position(|m| *m == self.name) {

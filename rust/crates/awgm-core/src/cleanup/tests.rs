@@ -1,6 +1,7 @@
 //! Тесты `awgm-core cleanup`.
 
 use super::*;
+use std::os::unix::fs::PermissionsExt;
 use crate::sys::exec::Recorder;
 use awgm_devkit::{FakeNdms, KN1810, Reply, TmpDir};
 use serde_json::json;

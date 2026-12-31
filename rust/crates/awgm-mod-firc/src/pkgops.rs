@@ -20,6 +20,8 @@ mod feed;
 mod tests;
 mod workdir;
 
+pub(crate) use workdir::PACKAGE_DIR;
+
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::error::Error;
@@ -33,13 +35,14 @@ use std::time::Duration;
 use awgm_proto::fetch::FileRequest;
 use awgm_proto::fetch::file::{self, Fail, FileErrorKind};
 use awgm_proto::flock;
+use awgm_proto::opkg::compare_versions;
 
 use crate::command::{self, Limits, Output, with_detail};
 use crate::ipk::{MAX_IPK, version_from_ipk};
 use crate::opkg::{PackageRecord, newest_record};
 use crate::oplock::OwnedOpGuard;
 use crate::package::{
-    MINIMUM_VERSION, PackageInfo, UnsupportedReason, compare_versions, detect, is_supported,
+    MINIMUM_VERSION, PackageInfo, UnsupportedReason, detect, is_supported,
 };
 use crate::process::{ExitInfo, ReadyCancel};
 

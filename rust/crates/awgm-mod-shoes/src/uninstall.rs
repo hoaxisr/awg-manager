@@ -148,7 +148,12 @@ async fn network(core: &Core, owned: &Owned, store: Option<&StoreHandle<Data>>) 
         }
     };
     let mut ids = found.clone();
-    ids.extend(owned.tun.clone());
+    // An unread list says nothing of the record: it is taken for the module's.
+    if let Some(tun) = &owned.tun
+        && !(ids.contains(tun) || tun::foreign(core, tun).await.unwrap_or(false))
+    {
+        ids.insert(tun.clone());
+    }
     let mut kept = BTreeSet::new();
     for id in &ids {
         // The record is of the recorded interface.

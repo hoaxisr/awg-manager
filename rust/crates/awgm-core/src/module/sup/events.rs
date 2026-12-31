@@ -54,8 +54,8 @@ impl Owner {
             }
             RunEv::Deadline => {
                 let s = HOOK_BOUND.as_secs();
-                match r.kind {
-                    Kind::Hook(_) => log::warn(format_args!("модуль {name}: хук удаления не закончил за {s} с, остановка")),
+                match &r.kind {
+                    Kind::Hook(v, _) => log::warn(format_args!("модуль {name}: {} не закончил за {s} с, остановка", v.title())),
                     Kind::Release => log::warn(format_args!("модуль {name}: release не закончил за {s} с, остановка")),
                     Kind::Module => log::warn(format_args!("модуль {name}: не готов за {} с, остановка", READY_BOUND.as_secs())),
                 }
@@ -123,14 +123,14 @@ impl Owner {
                 }
                 return;
             }
-            Kind::Hook(acks) => {
+            Kind::Hook(verb, acks) => {
                 let res = match why {
                     // Прерван остановкой ядра, чем бы ни кончился.
                     _ if self.closing => Err(HookError::Closed),
-                    None if clean => Ok(()),
+                    None if clean => Ok(r.out.take().and_then(|mut o| version(self.name(), &o.drain()))),
                     _ => {
                         let how = how(self.last_e.take());
-                        Err(hook_failed(self.name(), how))
+                        Err(verb.refused(self.name(), how))
                     }
                 };
                 for a in acks {

@@ -3,14 +3,22 @@
 	import { SaveError } from '$lib/components/layout';
 	import { Button } from '$lib/components/ui';
 	import Plate from '$lib/components/ui/Plate.svelte';
-	import { m } from '$lib/i18n';
+	import { locale, m } from '$lib/i18n';
+	import { modules } from '$lib/stores/modules';
 	import type { BackupState } from './backupState.svelte';
 
 	let { state: backup, busy }: { state: BackupState; busy: boolean } = $props();
+
+	const stops = $derived(
+		($modules.data ?? [])
+			.filter((r) => r.backupStops && ['starting', 'running', 'waiting'].includes(r.state))
+			.map((r) => r.title[locale.current])
+			.join(', '),
+	);
 </script>
 
 <h2 class="kv-title">{m.backup_save_title()}</h2>
-<p class="kv-desc">{m.backup_save_desc()}</p>
+<p class="kv-desc">{m.backup_save_desc()}{stops ? ` ${m.backup_save_stops({ names: stops })}` : ''}</p>
 <Plate tone="warn">
 	<b>{m.backup_keys_title()}</b>
 	<div>{m.backup_keys_text()}</div>

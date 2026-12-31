@@ -15,6 +15,7 @@ mod package;
 mod pkgops;
 mod process;
 pub mod proxy;
+mod scope;
 mod system;
 #[cfg(test)]
 mod test_ipk;
@@ -35,7 +36,7 @@ pub use opkg::{MetadataError, PackageRecord, newest_record};
 pub use oplock::{Action, OpLock, OpStatus, OwnedOpGuard};
 pub use package::{
     MINIMUM_VERSION, PackageInfo, PackageStateError, UnsupportedReason, binary_path,
-    compare_versions, detect, is_supported,
+    detect, is_supported,
 };
 pub use pkgops::{PackageOpError, PackageOps, Prepared};
 pub use process::{
@@ -47,5 +48,6 @@ pub use system::{
     ReleaseOutcome, StartOutcome, StopOutcome, disabled_present, remove_disabled, restart_standalone,
     run_release, set_disabled, start_standalone, stop_standalone,
 };
+pub use scope::scope;
 pub use uninstall::{uninstall, uninstall_at};
 pub use watch::Watch;

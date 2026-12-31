@@ -1,8 +1,7 @@
-use std::collections::HashMap;
 use std::error::Error;
 use std::fmt;
 
-use crate::package::compare_versions;
+use awgm_proto::opkg::{Blocks, Fields, compare_versions};
 
 /// Запись пакета из вывода `opkg info`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -36,30 +35,16 @@ impl Error for MetadataError {}
 /// равенстве остаётся первая. `Size` отсутствует как `None`; отрицательное
 /// значение, которое Go трактует как отсутствие размера, тоже даёт `None`.
 pub fn newest_record(info: &str, package: &str) -> Result<Option<PackageRecord>, MetadataError> {
-    let normalized = info.replace("\r\n", "\n");
-    let mut best: Option<HashMap<String, String>> = None;
-
-    for block in normalized.split("\n\n") {
-        let mut fields = HashMap::new();
-        for line in block.split('\n') {
-            if let Some((key, value)) = line.split_once(':') {
-                fields.insert(key.to_owned(), value.trim().to_owned());
-            }
-        }
-        if fields.get("Package").map(String::as_str) != Some(package)
-            || fields.get("Filename").is_none_or(String::is_empty)
-        {
+    fn version(f: &Fields) -> &str {
+        f.get("Version").unwrap_or_default()
+    }
+    let mut best: Option<Fields> = None;
+    // Чтение из памяти не отказывает.
+    for fields in Blocks::new(info.as_bytes()).map_while(Result::ok) {
+        if fields.get("Package") != Some(package) || fields.get("Filename").is_none_or(str::is_empty) {
             continue;
         }
-        let newer = match &best {
-            None => true,
-            Some(current) => {
-                let version = fields.get("Version").map(String::as_str).unwrap_or("");
-                let current_version = current.get("Version").map(String::as_str).unwrap_or("");
-                compare_versions(version, current_version).is_gt()
-            }
-        };
-        if newer {
+        if best.as_ref().is_none_or(|b| compare_versions(version(&fields), version(b)).is_gt()) {
             best = Some(fields);
         }
     }
@@ -67,16 +52,7 @@ pub fn newest_record(info: &str, package: &str) -> Result<Option<PackageRecord>,
     let Some(fields) = best else {
         return Ok(None);
     };
-    let package = fields
-        .get("Package")
-        .cloned()
-        .expect("Package проверен при выборе записи");
-    let version = fields.get("Version").cloned().unwrap_or_default();
-    let filename = fields
-        .get("Filename")
-        .cloned()
-        .expect("Filename проверен при выборе записи");
-    let size = match fields.get("Size").map(String::as_str) {
+    let size = match fields.get("Size") {
         None | Some("") => None,
         Some(value) => {
             let parsed = value
@@ -89,9 +65,9 @@ pub fn newest_record(info: &str, package: &str) -> Result<Option<PackageRecord>,
     };
 
     Ok(Some(PackageRecord {
-        package,
-        version,
-        filename,
+        package: package.to_owned(),
+        version: version(&fields).to_owned(),
+        filename: fields.get("Filename").unwrap_or_default().to_owned(),
         size,
     }))
 }

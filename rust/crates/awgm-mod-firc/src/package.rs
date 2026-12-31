@@ -5,6 +5,8 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use awgm_proto::opkg::compare_versions;
+
 /// Минимальная поддерживаемая версия пакета firc — одна на статус и запуск (B4, B35).
 ///
 /// Решение владельца: страницы модуля рассчитаны на ручки и поля `fircd` 0.11.0.
@@ -163,17 +165,6 @@ pub fn is_supported(version: &str, minimum_version: &str) -> bool {
     !version.is_empty() && compare_versions(version, minimum_version) != Ordering::Less
 }
 
-/// Сравнивает версии по правилам opkg/dpkg.
-///
-/// Учитываются ревизия после последнего `-`, `~` младше конца строки, буквы
-/// младше прочих нецифровых символов и числовые группы без переполнения.
-pub fn compare_versions(left: &str, right: &str) -> Ordering {
-    let (left_upstream, left_revision) = split_revision(left);
-    let (right_upstream, right_revision) = split_revision(right);
-
-    verrevcmp(left_upstream, right_upstream).then_with(|| verrevcmp(left_revision, right_revision))
-}
-
 /// Путь к бинарю `fircd` пакета под указанным корнем (`/opt/bin/fircd`).
 pub fn binary_path(root: &Path) -> PathBuf {
     rooted(root, BIN_FIRCD)
@@ -191,81 +182,6 @@ fn control_version(control: &str) -> String {
         }
     }
     String::new()
-}
-
-fn split_revision(version: &str) -> (&str, &str) {
-    match version.rsplit_once('-') {
-        Some((upstream, revision)) => (upstream, revision),
-        None => (version, ""),
-    }
-}
-
-fn is_digit(byte: u8) -> bool {
-    byte.is_ascii_digit()
-}
-
-fn is_letter(byte: u8) -> bool {
-    byte.is_ascii_alphabetic()
-}
-
-fn order(byte: u8) -> i32 {
-    match byte {
-        0 => 0,
-        b if is_digit(b) => 0,
-        b if is_letter(b) => i32::from(b),
-        b'~' => -1,
-        b => i32::from(b) + 256,
-    }
-}
-
-fn at(bytes: &[u8], index: usize) -> u8 {
-    bytes.get(index).copied().unwrap_or(0)
-}
-
-fn verrevcmp(left: &str, right: &str) -> Ordering {
-    let left = left.as_bytes();
-    let right = right.as_bytes();
-    let mut i = 0;
-    let mut j = 0;
-
-    while i < left.len() || j < right.len() {
-        while (i < left.len() && !is_digit(left[i])) || (j < right.len() && !is_digit(right[j])) {
-            match order(at(left, i)).cmp(&order(at(right, j))) {
-                Ordering::Equal => {}
-                other => return other,
-            }
-            i += 1;
-            j += 1;
-        }
-
-        while i < left.len() && left[i] == b'0' {
-            i += 1;
-        }
-        while j < right.len() && right[j] == b'0' {
-            j += 1;
-        }
-
-        let mut first_difference = 0i32;
-        while i < left.len() && j < right.len() && is_digit(left[i]) && is_digit(right[j]) {
-            if first_difference == 0 {
-                first_difference = i32::from(left[i]) - i32::from(right[j]);
-            }
-            i += 1;
-            j += 1;
-        }
-
-        if i < left.len() && is_digit(left[i]) {
-            return Ordering::Greater;
-        }
-        if j < right.len() && is_digit(right[j]) {
-            return Ordering::Less;
-        }
-        if first_difference != 0 {
-            return first_difference.cmp(&0);
-        }
-    }
-
-    Ordering::Equal
 }
 
 #[cfg(test)]

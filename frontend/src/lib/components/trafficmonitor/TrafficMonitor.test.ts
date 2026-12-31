@@ -33,8 +33,9 @@ const history = (start = 6000) => ({
 		a: { rx: [6 * MB, 12 * MB], tx: [0, 0], rxTotal: 0, txTotal: 0 },
 		b: { rx: [0, 0], tx: [0, 2 * MB], rxTotal: 0, txTotal: 0 },
 	},
+	proxies: [] as { id: string; name: string; href: string; through?: string }[],
 });
-const event = (end: number) => ({ step: 10, start: end - 10, tunnels: { a: { rx: [0], tx: [0], rxTotal: 0, txTotal: 0 } } });
+const event = (end: number) => ({ step: 10, start: end - 10, tunnels: { a: { rx: [0], tx: [0], rxTotal: 0, txTotal: 0 } }, proxies: [] });
 
 const slider = () => screen.getByRole('slider');
 const press = (key: string) => fireEvent.keyDown(slider(), { key });
@@ -102,6 +103,31 @@ describe('что показано', () => {
 		expect(screen.getByRole('button', { name: 'Добавить туннель' })).toBeTruthy();
 		expect(screen.queryByRole('button', { name: 'Скорость' })).toBeNull();
 	});
+});
+
+// Мутации: прокси не в списке; без пометки; идущий через туннель — своей линией; «Туннелей нет» при одних прокси.
+it('прокси — линия с пометкой, идущий через туннель — строкой под ним', async () => {
+	const base = history();
+	getTraffic.mockResolvedValue({
+		...base,
+		tunnels: { ...base.tunnels, 'firc:us': base.tunnels.a, 'firc:tv': base.tunnels.b },
+		proxies: [
+			{ id: 'firc:us', name: 'США', href: '/engine/firc/proxy' },
+			{ id: 'firc:tv', name: 'Кино', href: '/engine/firc/proxy', through: 'a' },
+		],
+	});
+	list.set({ data: [{ id: 'a', name: 'WARP' }] });
+	await shown();
+	await choose('Трафик');
+	expect(rows()).toEqual(['WARP 50 % ↓ 18 МБ ↑ 0 Б в том числе прокси Кино↓ 0 Б ↑ 2 МБ', 'СШАпрокси 50 % ↓ 18 МБ ↑ 0 Б']);
+	expect(screen.getByRole('link', { name: 'Кино' }).getAttribute('href')).toBe('/engine/firc/proxy');
+});
+
+it('туннелей нет, а прокси есть — график', async () => {
+	getTraffic.mockResolvedValue({ ...history(), proxies: [{ id: 'a', name: 'США', href: '/engine/firc/proxy' }] });
+	list.set({ data: [] });
+	await shown();
+	expect(screen.queryByText('Туннелей нет')).toBeNull();
 });
 
 // Мутация: названия только из стора туннелей ядра → красный.

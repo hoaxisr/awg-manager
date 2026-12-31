@@ -55,7 +55,7 @@ async fn cleanup_with(data_dir: &Path, root: &Path, cfg: NdmsConfig, runner: Arc
     let auth_file = paths.run.join(AUTH_FILE);
     failed.extend(sys::tmpfs::remove(&auth_file).err().map(|e| format!("{}: {e}", auth_file.display())));
     let listener = coresock::bind(&paths.run);
-    let modules = module::spawn(reg, paths, bus.clone(), None, Boot::Held);
+    let modules = module::spawn(reg.clone(), paths, bus.clone(), None, Boot::Held);
     // Закрыть порт можно и без WAN, а открывать здесь некому.
     let ports = Ports::new(store.clone(), bus.clone(), ndms.clone(), modules.clone(), under(root, "/proc"), tokio::sync::watch::channel(tunnel::wan::Wans::default()).1);
     // Без `start`: здесь только снимают, вход не занимается.
@@ -82,7 +82,8 @@ async fn cleanup_with(data_dir: &Path, root: &Path, cfg: NdmsConfig, runner: Arc
     let sys = (under(root, "/sys/class/net"), under(root, "/proc"));
     let w = World { run: runner, ..World::system(ndms.clone(), store.clone(), kmod, sys, None, bus.clone(), Speed::new(root, bus.clone())) };
     let guests = Guests::new(w.clone(), modules.clone());
-    let ctx = install::Ctx { cfg: icfg, modules, exclusive: exclusive.clone(), ports, publications, guests, ndms: ndms.clone(), bus };
+    let unrestored = Unrestored::load(store.clone(), reg, false).await;
+    let ctx = install::Ctx { cfg: icfg, modules, exclusive: exclusive.clone(), ports, publications, guests, unrestored, ndms: ndms.clone(), bus };
     let refused: BTreeSet<_> = install::remove_all(&ctx).await.into_iter().map(|(n, _)| n).collect();
     if let Some(cs) = cs {
         failed.extend(stop_core_sock(cs, &cs_path, Instant::now() + HTTP_DRAIN_BOUND).await.err());
@@ -94,6 +95,7 @@ async fn cleanup_with(data_dir: &Path, root: &Path, cfg: NdmsConfig, runner: Arc
             // Модулей больше нет — права тоже. После каталога: на полном `/opt` место для записи
             // `core.json` освобождает он.
             failed.extend(exclusive.forget_all().await.into_iter().map(|(n, e)| format!("право модуля {n}: {}", e.text())));
+            failed.extend(ctx.unrestored.clear_all().await.err());
         }
         failed.extend(left.into_iter().map(|e| format!("каталог модулей {e}")));
         for n in refused.iter().filter(|n| ctx.cfg.modules.join(n.as_str()).symlink_metadata().is_err_and(|e| e.kind() == ErrorKind::NotFound)) {

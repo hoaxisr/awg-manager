@@ -29,6 +29,7 @@ mod sys;
 mod testutil;
 mod tunnel;
 mod ui;
+mod update;
 
 use args::*;
 use auth::access::Access;
@@ -39,7 +40,6 @@ use halt::*;
 use std::collections::BTreeSet;
 use std::io::{ErrorKind, Read};
 use std::net::{SocketAddr, SocketAddrV4};
-use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -61,6 +61,7 @@ use module::install::{self, Installer};
 use ingress::Ingress;
 use module::ports::Ports;
 use module::publications::{self, Publications};
+use module::unrestored::Unrestored;
 #[cfg(feature = "dev")]
 use module::Found;
 use module::{Boot, Modules, Paths, Registry};
@@ -151,18 +152,9 @@ fn main() -> ExitCode {
     }
 }
 
-/// Без каталога первое сохранение core.json упало бы уже после старта. Созданным нами
-/// каталогам 0700 ставится явно: `mode` у `DirBuilder` режется umask. Права
-/// существующего не меняются.
+/// Без каталога первое сохранение core.json упало бы уже после старта.
 pub(crate) fn create_data_dir(dir: &Path) -> Result<(), String> {
-    let err = |e: std::io::Error| format!("каталог данных {}: {e}", dir.display());
-    let missing: Vec<&Path> =
-        dir.ancestors().take_while(|p| !p.as_os_str().is_empty() && std::fs::symlink_metadata(p).is_err()).collect();
-    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir).map_err(err)?;
-    for p in missing {
-        std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o700)).map_err(err)?;
-    }
-    Ok(())
+    sys::dirs::create(dir, 0o700).map_err(|e| format!("каталог данных {}: {e}", dir.display()))
 }
 
 /// Окружение туннелей, кроме канала NDMS (его даёт старт канала в `serve_with`).
@@ -351,6 +343,7 @@ pub(crate) async fn serve_with(
     // это время заняла бы замок.
     let exclusive = Exclusive::new(env.store.clone(), env.bus.clone(), env.root.clone(), env.modules.clone());
     exclusive.start().await;
+    let backup = backup::Backup::start(env.store.clone(), env.modules.clone(), env.root.clone(), env.modules_read).await;
     notify::send(Notice::Locked { port });
     let (sysfs, ndm) = (cfg.sysfs.clone(), cfg.ndm_dir.clone());
     let started = tokio::select! {
@@ -403,6 +396,7 @@ pub(crate) async fn serve_with(
         }
         Ok(cl) => {
             let icfg = install::Cfg { modules: env.modules_dir, ndm, data: env.paths.data.clone(), catalog: Arc::new(env.catalog), fetch: env.paths.fetch.clone(), space: disk::free_space };
+            let updates = update::spawn(env.root.clone(), env.paths.fetch.clone(), bus.clone(), tunnels.wan_ups(), unix_now);
             let run = env.paths.run.clone();
             let modules = module::spawn(env.modules, env.paths, bus.clone(), Some(tunnels.clone()), Boot::Run);
             let ports = Ports::new(store.clone(), bus.clone(), ndms.clone(), modules.clone(), proc.clone(), tunnels.wans());
@@ -420,7 +414,7 @@ pub(crate) async fn serve_with(
             let nginx = Nginx::new(env.root, run.clone(), Arc::new(SysRunner { timeout: EXEC_TIMEOUT }));
             let publications = Publications::new(store.clone(), bus.clone(), ndms.clone(), modules.clone(), publications::Cfg { proc, ingress: ingress.clone(), nginx, fixed });
             let publications_task = publications.start(env.modules_read);
-            let installer = install::spawn(install::Ctx { cfg: icfg, modules: modules.clone(), exclusive: exclusive.clone(), ports: ports.clone(), publications: publications.clone(), guests: guests.clone(), ndms: ndms.clone(), bus: bus.clone() }, tunnels.wan_ups());
+            let installer = install::spawn(install::Ctx { cfg: icfg, modules: modules.clone(), exclusive: exclusive.clone(), ports: ports.clone(), publications: publications.clone(), guests: guests.clone(), unrestored: backup.unrestored().clone(), ndms: ndms.clone(), bus: bus.clone() }, tunnels.wan_ups());
             let r = coresock::router(CoreSock { tunnels: Some(tunnels.clone()), guests: Some(guests.clone()), ndms, store, bus: bus.clone(), modules: modules.clone(), exclusive: exclusive.clone(), ports: ports.clone(), publications: publications.clone() });
             // Подключения модулей до `serve` ждут в очереди `listen`.
             let cs = Server::spawn(|rx| {
@@ -428,7 +422,7 @@ pub(crate) async fn serve_with(
                     let _ = rx.await;
                 })
             });
-            let app = App { system, stats: stats.clone(), traffic: traffic.clone(), journal: journal::journal(), saver, diag: Default::default(), backup: Default::default(), tunnels: tunnels.clone(), guests, modules: modules.clone(), exclusive, ports, publications, bus: bus.clone(), installer: installer.clone(), access: access.clone(), listen: listen.clone(), restart: env.restart, run: run.into() };
+            let app = App { system, stats: stats.clone(), traffic: traffic.clone(), journal: journal::journal(), saver, diag: Default::default(), backup, tunnels: tunnels.clone(), guests, modules: modules.clone(), exclusive, ports, publications, bus: bus.clone(), installer: installer.clone(), access: access.clone(), listen: listen.clone(), restart: env.restart, updates: updates.clone(), run: run.into() };
             // Раньше ответа панели: кому она ответила, тот вправе считать ядро готовым и не ждать в `status`.
             drop(env.starting);
             notify::send(Notice::Ready);
@@ -443,7 +437,7 @@ pub(crate) async fn serve_with(
                 }
             }
             let settled = access.settle();
-            let served = halt(&bus, (http, &what), installer, modules, cs, &cs_path).await;
+            let (served, ()) = tokio::join!(halt(&bus, (http, &what), installer, modules, cs, &cs_path), updates.shutdown());
             ports_task.abort();
             publications_task.abort();
             guests_task.abort();

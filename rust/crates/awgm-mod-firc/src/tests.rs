@@ -240,6 +240,8 @@ fn firc_b39_manifest_is_valid_and_minimal() {
     let x = m.exclusive.unwrap();
     assert_eq!(x.group, "routing");
     assert!(x.locks.is_empty());
+    let b = m.backup.unwrap();
+    assert_eq!((b.files.len(), b.dirs.len(), b.lock.as_deref()), (3, 2, Some("/tmp/firc/fircd.lock")));
 }
 
 /// Макросы печати мимо `log.rs`: имя с `!(` (в тексте теста имён с `!(` нет).
