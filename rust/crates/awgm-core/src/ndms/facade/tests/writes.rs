@@ -243,3 +243,16 @@ async fn write_unsaved_holds_shutdown() {
     assert!(write.is_finished(), "остановка не дождалась записи");
     within(write).await.unwrap().unwrap();
 }
+
+// Сквозной: команда снятия → фейк → чтение. Мутация: другой путь GET → красный.
+#[tokio::test]
+async fn policies_read_follows_writes() {
+    let c = chan().await;
+    assert_eq!(c.r.ndms.policies().await.unwrap(), []);
+    c.f.set_iface("OpkgTun10", json!({"global": true}));
+    let allow = json!({"ip":{"policy":{"Policy0":{"permit":{"global":true,"interface":"OpkgTun10","order":0}}}}});
+    c.r.ndms.write_unsaved(&allow, tolerate_none).await.unwrap();
+    assert_eq!(c.r.ndms.policies().await.unwrap()[0].permits, ["OpkgTun10"]);
+    c.r.ndms.write_unsaved(&deny_body(), tolerate_none).await.unwrap();
+    assert!(c.r.ndms.policies().await.unwrap()[0].permits.is_empty());
+}
