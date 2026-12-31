@@ -50,4 +50,9 @@
 	.last {
 		margin-top: 26px;
 	}
+
+	/* Причина в несколько строк на телефоне: без отступа соседние строки слипаются. */
+	.last :global(.kv-row) {
+		padding-block: 4px;
+	}
 </style>
