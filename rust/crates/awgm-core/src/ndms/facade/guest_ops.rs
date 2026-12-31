@@ -101,9 +101,12 @@ impl Ndms {
     /// `ownId` из метки своего интерфейса по свежей карте: нет интерфейса — `Unknown`, чужой или
     /// без метки — `NotOwned`.
     pub(crate) async fn own_id(&self, module: &ModuleName, id: &str) -> Result<OwnId, GuestError> {
-        let Some(i) = self.ifaces.confirm(id).await.map_err(guest_rci)? else {
-            return Err(GuestError::Unknown(format!("интерфейса {id:?} нет")));
-        };
+        Ndms::own_on(&self.ifaces.confirm_all().await.map_err(guest_rci)?, module, id)
+    }
+
+    /// То же по уже прочитанной карте.
+    pub(crate) fn own_on(map: &ifaces::Map, module: &ModuleName, id: &str) -> Result<OwnId, GuestError> {
+        let i = map.get(id).ok_or_else(|| GuestError::Unknown(format!("интерфейса {id:?} нет")))?;
         owner_of(&i.description).filter(|(m, _)| m == module).map(|(_, own)| own).ok_or(GuestError::NotOwned)
     }
 

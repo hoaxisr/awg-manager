@@ -2,14 +2,9 @@
 
 use awgm_proto::DIAGNOSTICS_PATH;
 use awgm_proto::events::ModuleState;
-use axum::body::{Body, to_bytes};
-use axum::extract::Request;
 use serde_json::{Value, json};
-use tokio::time::timeout;
 
-use crate::guard::Entry;
-use crate::module::proxy::BOUND;
-use crate::module::{ModuleInfo, Modules, proxy};
+use crate::module::{ModuleInfo, Modules, ask};
 
 const BODY_MAX: usize = 256 * 1024;
 
@@ -27,23 +22,13 @@ pub(super) async fn list(modules: &Modules) -> Vec<Value> {
 async fn about(modules: Modules, m: ModuleInfo) -> Value {
     let mut v = json!({ "name": m.name, "version": m.version, "state": m.state, "reason": m.reason, "stderr": m.stderr_tail });
     if m.state == ModuleState::Running && m.manifest.is_some_and(|x| x.diagnostics) {
-        // Срок — вместе с телом.
-        v["diagnostics"] = match timeout(BOUND, section(&modules, m.name.as_str())).await {
-            Ok(r) => r.unwrap_or_else(|e| json!({ "error": e })),
-            Err(_) => json!({ "error": format!("нет ответа за {BOUND:?}") }),
-        };
+        v["diagnostics"] = section(&modules, m.name.as_str()).await.unwrap_or_else(|e| json!({ "error": e }));
     }
     v
 }
 
 async fn section(modules: &Modules, name: &str) -> Result<Value, String> {
-    let req = Request::get(DIAGNOSTICS_PATH).header("host", "localhost").body(Body::empty()).expect("запрос годен");
-    let r = proxy::forward(modules, name, Entry::Open, req).await;
-    let status = r.status();
-    let b = to_bytes(r.into_body(), BODY_MAX).await.map_err(|e| format!("ответ не прочитан, предел {BODY_MAX} байт: {e}"))?;
-    if !status.is_success() {
-        return Err(format!("ответ {status}: {}", String::from_utf8_lossy(&b)));
-    }
+    let b = ask::read(modules, name, DIAGNOSTICS_PATH, BODY_MAX).await?;
     serde_json::from_slice(&b).map_err(|e| format!("ответ не JSON: {e}"))
 }
 
