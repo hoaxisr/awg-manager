@@ -10,15 +10,15 @@ use awgm_mod_firc::{
     detect,
 };
 use awgm_mod_firc::proxy::Proxy;
-use awgm_proto::DIAGNOSTICS_PATH;
+use awgm_proto::{DIAGNOSTICS_PATH, SHARED_PATH};
 use awgm_proto::core::Core;
 use awgm_proto::error::{Code, ErrorBody};
 use awgm_proto::fail::Fail;
 use awgm_proto::routes::{refusals, same_version};
 use axum::Router;
 use axum::extract::{Request, State};
-use axum::http::StatusCode;
-use axum::response::{Json, Response};
+use axum::http::{Method, StatusCode};
+use axum::response::{IntoResponse, Json, Response};
 use axum::routing::{any, get, post};
 use serde::Serialize;
 
@@ -49,7 +49,8 @@ pub fn router(st: St) -> Router {
         .route("/api/m/firc/restart", post(restart))
         .route("/api/m/firc/install", post(api_package::install))
         .route("/api/m/firc/upgrade", post(api_package::upgrade))
-        .route("/api/m/firc/v1/{*path}", any(v1));
+        .route("/api/m/firc/v1/{*path}", any(v1))
+        .route(&format!("{SHARED_PATH}/firc.groups"), get(groups));
     same_version(refusals(app)).with_state(st)
 }
 
@@ -89,6 +90,12 @@ fn package(st: &St) -> Result<PackageInfo, Fail> {
 async fn v1(State(st): State<St>, req: Request) -> Result<Response, Fail> {
     gate::admit(&package(&st)?, st.manager.owner(), req.method()).map_err(to_fail)?;
     Ok(st.proxy.handle(req, &st.core).await)
+}
+
+/// Открытое соседям: пускает ядро по `reads`, панели путь недостижим. Гейт — как у чтения `/v1/*`.
+async fn groups(State(st): State<St>) -> Result<Response, Fail> {
+    gate::admit(&package(&st)?, st.manager.owner(), &Method::GET).map_err(to_fail)?;
+    Ok(st.proxy.groups().await.map(Json).into_response())
 }
 
 /// B39.
