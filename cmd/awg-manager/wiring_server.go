@@ -352,6 +352,11 @@ func (a *app) setupDeviceProxy() {
 		AppLog:    logging.NewScopedLogger(a.loggingService, logging.GroupRouting, logging.SubAWGOutbounds),
 		Bus:       a.eventBus,
 	})
+	if a.subStore != nil {
+		if err := a.subSvc.HealMemberDial(context.Background()); err != nil {
+			a.bootLog.Warn("subscription-adapter", "heal-member-dial", err.Error())
+		}
+	}
 
 	// Device-proxy service — LAN-facing SOCKS/HTTP proxy managed through
 	// sing-box. See docs/superpowers/specs/2026-04-24-device-proxy-design.md.

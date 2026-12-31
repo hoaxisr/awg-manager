@@ -2150,12 +2150,6 @@ func TestService_Create_TrimSpaceBindInterface(t *testing.T) {
 }
 
 func TestService_Update_BindAndMode_Together(t *testing.T) {
-	tempNet := t.TempDir()
-	_ = os.MkdirAll(filepath.Join(tempNet, "eth3"), 0755)
-	oldRoot := sysClassNet
-	sysClassNet = tempNet
-	t.Cleanup(func() { sysClassNet = oldRoot })
-
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Write([]byte("vless://3a3b1c2e-9999-4321-aaaa-1234567890ab@h.example:443?security=tls&sni=a#A\n"))
 	}))
@@ -2217,12 +2211,6 @@ func TestService_Update_BindAndMode_Together(t *testing.T) {
 }
 
 func TestService_Update_RollbackRestoresAllFields(t *testing.T) {
-	tempNet := t.TempDir()
-	_ = os.MkdirAll(filepath.Join(tempNet, "eth0"), 0755)
-	oldRoot := sysClassNet
-	sysClassNet = tempNet
-	t.Cleanup(func() { sysClassNet = oldRoot })
-
 	store, _ := NewStore(filepath.Join(t.TempDir(), "sub.json"))
 	mut := &fakeMutator{}
 	svc := NewService(store, mut)
@@ -2329,12 +2317,6 @@ func TestService_Create_BindNotSelectableIsInvalidInput(t *testing.T) {
 // Провал применения bind-only правки должен вернуть store в прежнее состояние:
 // иначе настройки показывают новый интерфейс, а в конфиге его нет.
 func TestService_Update_BindOnly_RollsBackOnFailure(t *testing.T) {
-	tempNet := t.TempDir()
-	_ = os.MkdirAll(filepath.Join(tempNet, "eth3"), 0755)
-	oldRoot := sysClassNet
-	sysClassNet = tempNet
-	t.Cleanup(func() { sysClassNet = oldRoot })
-
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte("vless://3a3b1c2e-9999-4321-aaaa-1234567890ab@h.example:443?security=tls&sni=a#A\n"))
 	}))
@@ -2367,12 +2349,6 @@ func TestService_Update_BindOnly_RollsBackOnFailure(t *testing.T) {
 
 // bind вместе со сменой mode — одна транзакция и один SIGHUP.
 func TestService_Update_BindAndMode_SingleReload(t *testing.T) {
-	tempNet := t.TempDir()
-	_ = os.MkdirAll(filepath.Join(tempNet, "eth3"), 0755)
-	oldRoot := sysClassNet
-	sysClassNet = tempNet
-	t.Cleanup(func() { sysClassNet = oldRoot })
-
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte("vless://3a3b1c2e-9999-4321-aaaa-1234567890ab@h.example:443?security=tls&sni=a#A\n"))
 	}))

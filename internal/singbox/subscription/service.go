@@ -973,7 +973,7 @@ func (s *Service) applyDiff(ctx context.Context, sub *Subscription, diff DiffRes
 		}
 		// Пропускаемый, но лежащий в слоте (исключён, на него ссылается другой
 		// слот, F761) — обновляем тело; снимет его, если нужно, чистка сирот.
-		jsonWithTag := materializeMemberOutbound(n.Out.Outbound, n.Tag, sub.BindInterface, sub.MLKEMOff, s.logWarn)
+		jsonWithTag := materializeMemberOutbound(n.Out.Outbound, n.Tag, sub.BindInterface, sub.MLKEMOff)
 		if err := s.mutator.AddOutbound(n.Tag, jsonWithTag); err != nil {
 			return err
 		}
@@ -985,7 +985,7 @@ func (s *Service) applyDiff(ctx context.Context, sub *Subscription, diff DiffRes
 			// (F761). Тело на следующих обновлениях освежает ветка New выше.
 			continue
 		}
-		jsonWithTag := materializeMemberOutbound(e.Out.Outbound, e.Tag, sub.BindInterface, sub.MLKEMOff, s.logWarn)
+		jsonWithTag := materializeMemberOutbound(e.Out.Outbound, e.Tag, sub.BindInterface, sub.MLKEMOff)
 		if err := s.mutator.UpdateOutbound(e.Tag, jsonWithTag); err != nil {
 			return err
 		}
@@ -1450,7 +1450,7 @@ func (s *Service) stageMemberRematerialize(sub *Subscription, rebuildGroup, clea
 		if clearMLKEM {
 			raw = clearRealityMLKEM(raw)
 		}
-		jsonWithTag := materializeMemberOutbound(raw, tag, sub.BindInterface, sub.MLKEMOff, s.logWarn)
+		jsonWithTag := materializeMemberOutbound(raw, tag, sub.BindInterface, sub.MLKEMOff)
 		if err := s.mutator.UpdateOutbound(tag, jsonWithTag); err != nil {
 			return err
 		}
@@ -1742,7 +1742,7 @@ func (s *Service) AddManualMember(ctx context.Context, id, shareLink string) (*S
 	// адаптера не должен коммититься/откатываться параллельной операцией
 	// между нашим staging и нашим Reload.
 	if err := s.withTx(func() error {
-		if err := s.mutator.AddOutbound(tag, materializeMemberOutbound(out.Outbound, tag, sub.BindInterface, sub.MLKEMOff, s.logWarn)); err != nil {
+		if err := s.mutator.AddOutbound(tag, materializeMemberOutbound(out.Outbound, tag, sub.BindInterface, sub.MLKEMOff)); err != nil {
 			s.logWarn("subscription-member-add", id, "failed to add outbound: "+err.Error())
 			return fmt.Errorf("add outbound: %w", err)
 		}
