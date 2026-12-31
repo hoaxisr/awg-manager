@@ -323,7 +323,6 @@
 			<div class="inactive-title-row">
 				<h3 class="inactive-title">{subscriptionName(subscription)}</h3>
 				<Badge variant="accent" size="sm">{sourceKindLabel}</Badge>
-				{#if subscription.detour}<CascadeBadge detour={subscription.detour} />{/if}
 			</div>
 			<div class="inactive-meta-dense mono">
 				{#if proxyIface}
@@ -356,6 +355,9 @@
 			</span>
 		{/if}
 	</div>
+	{#if subscription.detour}
+		<div class="inactive-note"><CascadeBadge detour={subscription.detour} /></div>
+	{/if}
 	{#if renderMode !== 'list-card'}
 	<hr class="divider" />
 	<div class="inactive-meta-dense secondary mono">
@@ -408,17 +410,10 @@
 			<h3 class="inactive-title">{subscriptionName(subscription)}</h3>
 			<div class="inactive-meta-line">
 				{#if proxyIface}
-					<span class="inactive-iface mono">{proxyIface}{#if kernelIface} · {kernelIface}{/if}</span>
+					<span class="inactive-iface mono">{proxyIface}{kernelIface ? ` · ${kernelIface}` : ''} · :{subscription.listenPort}</span>
 				{:else}
-					<span class="inactive-iface mono">{subscription.inboundTag}</span>
+					<span class="inactive-iface mono">{subscription.inboundTag} · :{subscription.listenPort}</span>
 				{/if}
-				<span class="inactive-kind">{modeLabel}</span>
-			</div>
-			<div class="inactive-note">
-				<Badge variant="accent" size="sm">{sourceKindLabel}</Badge>
-				{#if subscription.detour}<CascadeBadge detour={subscription.detour} />{/if}
-				<span class="meta-dot" aria-hidden="true">·</span>
-				:{subscription.listenPort}
 			</div>
 		</div>
 		<div class="inactive-status-wrap">
@@ -433,6 +428,12 @@
 				{feedStatusLabel}
 			</span>
 		</div>
+	</div>
+
+	<div class="inactive-note">
+		<span class="inactive-kind">{modeLabel}</span>
+		<Badge variant="accent" size="sm">{sourceKindLabel}</Badge>
+		{#if subscription.detour}<CascadeBadge detour={subscription.detour} />{/if}
 	</div>
 
 	<div class="inactive-details">
@@ -649,6 +650,10 @@
 		color: var(--color-accent);
 	}
 	.inactive-note {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 6px;
 		font-size: var(--sbx-card-note);
 		color: var(--color-text-muted);
 	}
