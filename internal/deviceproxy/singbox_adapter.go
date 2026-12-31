@@ -161,6 +161,21 @@ func (a *SingboxAdapter) AvailableOutboundTags() map[string]bool {
 	return a.orch.EnabledOutboundTags(orchestrator.SlotDeviceProxy)
 }
 
+// RoutingRulesActive — включён ли слот маршрутизации (20-router или
+// 21-fakeip): только там живут общие правила и route.final. Без оркестратора
+// ответ неизвестен — считаем, что включён.
+func (a *SingboxAdapter) RoutingRulesActive() bool {
+	if a.orch == nil {
+		return true
+	}
+	for _, st := range a.orch.Snapshot() {
+		if st.Enabled && (st.Slot == orchestrator.SlotRouter || st.Slot == orchestrator.SlotFakeIP) {
+			return true
+		}
+	}
+	return false
+}
+
 // GetSelectorActive returns the currently-active member of the named
 // selector. Thin pass-through — see singbox.Operator for the contract.
 func (a *SingboxAdapter) GetSelectorActive(ctx context.Context, selectorTag string) (string, error) {
@@ -214,6 +229,8 @@ func toSingboxSpec(s ExternalSpec) singbox.DeviceProxySpec {
 		Port:        s.Port,
 		SelectedTag: s.SelectedTag,
 		SBTags:      s.SBTags,
+
+		UseGeneralRules: s.UseGeneralRules,
 	}
 	if s.Auth.Enabled {
 		out.Auth = singbox.DeviceProxyAuth{
@@ -234,6 +251,8 @@ func toSingboxInstanceSpec(s ExternalInstanceSpec) singbox.DeviceProxyInstanceSp
 		Port:        s.Port,
 		SelectedTag: s.SelectedTag,
 		SBTags:      s.SBTags,
+
+		UseGeneralRules: s.UseGeneralRules,
 	}
 	if s.Auth.Enabled {
 		out.Auth = singbox.DeviceProxyAuth{

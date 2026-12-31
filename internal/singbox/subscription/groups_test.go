@@ -765,3 +765,35 @@ func TestService_UpdateGroup_LabelAfterRouter(t *testing.T) {
 		t.Fatalf("Label=%q", got.Label)
 	}
 }
+
+// Каждая запись групп объявляется: прокси для устройств по этому сигналу
+// сверяет свои выходы. Несостоявшаяся запись — не объявляется.
+func TestGroupStore_OnChangeAfterEachWrite(t *testing.T) {
+	gs, err := NewGroupStore(filepath.Join(t.TempDir(), "groups.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := 0
+	gs.SetOnChange(func() { n++ })
+
+	g, err := gs.Create(GroupCreateInput{Label: "a", UseSubscriptionIDs: []string{"s1", "s2"}, Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	off := false
+	if _, err := gs.Update(g.ID, GroupUpdatePatch{Enabled: &off}); err != nil {
+		t.Fatal(err)
+	}
+	if err := gs.RemoveSubscriptionRef("s1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := gs.mutate(g.ID, func(*AggregateGroup) error { return errors.New("отказ") }); err == nil {
+		t.Fatal("ждали отказ мутатора")
+	}
+	if err := gs.Delete(g.ID); err != nil {
+		t.Fatal(err)
+	}
+	if n != 4 {
+		t.Fatalf("уведомлений %d, want 4 (create, update, ref, delete)", n)
+	}
+}

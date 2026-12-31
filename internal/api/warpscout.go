@@ -1564,7 +1564,8 @@ func WarpFallbackClients(ctx context.Context, dp *deviceproxy.Service, dl *downl
 	}
 	if dp != nil {
 		for _, inst := range dp.GetSnapshot().Instances {
-			if !inst.Enabled || inst.Port <= 0 || inst.Port > 65535 || strings.EqualFold(strings.TrimSpace(inst.SelectedOutbound), "direct") {
+			if !inst.Enabled || inst.Port <= 0 || inst.Port > 65535 || strings.EqualFold(strings.TrimSpace(inst.SelectedOutbound), "direct") ||
+				inst.SelectedOutbound == deviceproxy.GeneralRulesOutbound { // может оказаться прямым
 				continue
 			}
 			addr := findListeningLocalProxy(inst.Port)

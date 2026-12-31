@@ -32,6 +32,7 @@
     DNSGlobalsEditModal,
   } from '$lib/components/routing/singboxRouter';
   import type { OutboundGroup } from '$lib/components/routing/singboxRouter/outboundOptions';
+  import { GENERAL_RULES_OUTBOUND } from '$lib/types';
   import type {
     CatalogPreset,
     SingboxRouterRule,
@@ -44,6 +45,7 @@
     DeviceProxyInstance,
     SingboxInboundEntry,
   } from '$lib/types';
+  import { deviceProxyStates } from '$lib/stores/deviceProxyStates';
   import { newDeviceProxyInstance } from '$lib/utils/deviceProxyInstance';
   import { inboundsPanelTotal } from '$lib/utils/singboxInbounds';
   import { deleteDeviceProxyInstanceWithNotice } from '$lib/utils/deviceProxyDeleteNotice';
@@ -151,42 +153,15 @@
     dnsGlobalsModalOpen = true;
   }
 
-  let activeProxyCount = $state<number | null>(null);
-  let totalProxyCount = $state<number | null>(null);
-  let deviceProxyInstances = $state<DeviceProxyInstance[]>([]);
-
-  async function loadActiveProxyCount() {
-    try {
-      const proxyInstances = await api.listDeviceProxyInstances();
-      deviceProxyInstances = proxyInstances;
-      totalProxyCount = proxyInstances.length;
-
-        const runtimeEntries = await Promise.all(
-          proxyInstances.map(async (in_) => {
-            const runtime = await api.getDeviceProxyInstanceRuntime(in_.id).catch(() => null);
-            return { instance: in_, runtime };
-        }),
-      );
-
-        activeProxyCount = runtimeEntries.filter(({ instance, runtime }) => {
-          return instance.enabled && runtime?.alive === true;
-        }).length;
-      } catch {
-        activeProxyCount = null;
-      totalProxyCount = null;
-      deviceProxyInstances = [];
-    }
-  }
-
   const outboundUsageContext = $derived({
     rules: $storeRules,
     routeFinal: $storeStatus?.final || 'direct',
     outbounds: $storeOutbounds,
     dnsServers: $storeDnsServers,
     ruleSets: $storeRuleSets,
-    deviceProxyOutbounds: deviceProxyInstances
-      .map((in_) => in_.selectedOutbound)
-      .filter((tag): tag is string => !!tag),
+    deviceProxyOutbounds: ($deviceProxyStates.data ?? [])
+      .map(({ instance }) => instance.selectedOutbound)
+      .filter((tag): tag is string => !!tag && tag !== GENERAL_RULES_OUTBOUND),
   });
 
   const dnsServerUsageContext = $derived({
@@ -195,9 +170,11 @@
     dnsFinal: $storeDnsGlobals.final || '',
   });
 
-  const activeProxyCountLabel = $derived(
-    activeProxyCount === null || totalProxyCount === null ? '—' : `${activeProxyCount}/${totalProxyCount}`,
-  );
+  const activeProxyCountLabel = $derived.by(() => {
+    const all = $deviceProxyStates.data;
+    if (!all) return '—';
+    return `${all.filter(({ instance, runtime }) => instance.enabled && runtime.alive).length}/${all.length}`;
+  });
 
   // ── Зеркало inbound'ов merged-конфига (GET /api/singbox/inbounds) ────
   // Панель «Inbounds» показывает ВСЕ inbound'ы, а не только device-proxy:
@@ -226,7 +203,7 @@
   const inboundsPanelCountLabel = $derived(
     allInbounds === null
       ? activeProxyCountLabel
-      : String(inboundsPanelTotal(allInbounds, deviceProxyInstances.map((in_) => in_.id))),
+      : String(inboundsPanelTotal(allInbounds, ($deviceProxyStates.data ?? []).map(({ instance }) => instance.id))),
   );
 
   // Refetch при разворачивании панели «Inbounds» (mount покрыт в onMount).
@@ -260,7 +237,6 @@
 
   let inboundDrawerInstance = $state<DeviceProxyInstance | null>(null);
   let inboundDrawerOpen = $state(false);
-  let dpReloadKey = $state(0);
 
   // Унифицированное подтверждение удаления (rule / rule-set / inbound)
   let pendingConfirm = $state<{ title: () => string; message: () => string; run: () => Promise<void> } | null>(null);
@@ -293,8 +269,7 @@
   }
   function onInboundSaved() {
     inboundDrawerOpen = false;
-    dpReloadKey += 1;
-    void loadActiveProxyCount();
+    void deviceProxyStates.refetch();
     void loadAllInbounds();
   }
   function deleteInbound(in_: DeviceProxyInstance) {
@@ -307,8 +282,7 @@
             successMessage: m.sb_router_expert_inbound_deleted(),
             pendingApplyMessage: m.sb_router_expert_inbound_deleted_pending(),
           });
-          dpReloadKey += 1;
-          await loadActiveProxyCount();
+          await deviceProxyStates.refetch();
           await loadAllInbounds();
         } catch (e) {
           notifications.error(m.sb_router_expert_delete_failed({ message: e instanceof Error ? e.message : String(e) }));
@@ -339,7 +313,6 @@
   onMount(() => {
     void singboxRouterStore.loadAll();
     void loadDnsChainPreset();
-    void loadActiveProxyCount();
     void loadAllInbounds();
   });
 
@@ -1204,9 +1177,7 @@
           actionVariant="filled"
           onAction={addInbound}
         >
-        {#key dpReloadKey}
-          <DeviceProxyCompact bare onSelect={openInbound} onDelete={deleteInbound} />
-        {/key}
+        <DeviceProxyCompact bare onSelect={openInbound} onDelete={deleteInbound} />
         {#if mirrorInbounds.length > 0 || inboundWarnings.length > 0}
           <div class="inbounds-mirror-wrap">
             <InboundsMirror entries={mirrorInbounds} warnings={inboundWarnings} />

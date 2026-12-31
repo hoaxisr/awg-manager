@@ -13,13 +13,13 @@
   import {
     outboundDegradedText,
     outboundDisplayLabel,
+    outboundLostText,
     outboundName,
     outboundNowTag,
   } from '$lib/utils/deviceProxyOutboundLabel';
-  import type {
-    DeviceProxyRuntime,
-    DeviceProxyInstance,
-  } from '$lib/types';
+  import { deviceProxyStates, type DeviceProxyState } from '$lib/stores/deviceProxyStates';
+  import { GENERAL_RULES_OUTBOUND } from '$lib/types';
+  import type { DeviceProxyInstance } from '$lib/types';
 
   interface ListenChoices {
     lanIP: string;
@@ -36,52 +36,16 @@
 
   let { onConfigure, bare = false, onSelect, onDelete }: Props = $props();
 
-  type RuntimeById = Record<string, DeviceProxyRuntime>;
-
-  let instances = $state<DeviceProxyInstance[]>([]);
-  let runtimes = $state<RuntimeById>({});
+  const states = $derived($deviceProxyStates.data ?? []);
   let listenChoices = $state<ListenChoices | null>(null);
-  let loadError = $state<string | null>(null);
-  let loaded = $state(false);
 
   onMount(async () => {
-    try {
-      const [ins, choices] = await Promise.all([
-        api.listDeviceProxyInstances(),
-        api.getDeviceProxyListenChoices().catch(() => null),
-      ]);
-      instances = ins;
-      listenChoices = choices;
-
-      const runtimeEntries = await Promise.all(
-        ins.map(async (in_) => {
-          const rt = await api.getDeviceProxyInstanceRuntime(in_.id).catch((): DeviceProxyRuntime => ({
-            alive: false,
-            activeTag: '',
-            defaultTag: '',
-          }));
-          return [in_.id, rt] as const;
-        }),
-      );
-      runtimes = Object.fromEntries(runtimeEntries) as RuntimeById;
-    } catch (e) {
-      loadError = e instanceof Error ? e.message : String(e);
-    } finally {
-      loaded = true;
-    }
+    listenChoices = await api.getDeviceProxyListenChoices().catch(() => null);
   });
 
-  function runtimeFor(id: string): DeviceProxyRuntime {
-    return runtimes[id] ?? { alive: false, activeTag: '', defaultTag: '' };
-  }
-
-  function isInstanceActive(in_: DeviceProxyInstance): boolean {
-    return in_.enabled && runtimeFor(in_.id).alive;
-  }
-
-  function toneFor(in_: DeviceProxyInstance): 'success' | 'error' | 'muted' {
-    if (!in_.enabled) return 'muted';
-    return runtimeFor(in_.id).alive ? 'success' : 'error';
+  function toneFor({ instance, runtime }: DeviceProxyState): 'success' | 'error' | 'muted' {
+    if (!instance.enabled) return 'muted';
+    return runtime.alive ? 'success' : 'error';
   }
 
   function clientListenHost(in_: DeviceProxyInstance): string {
@@ -105,43 +69,26 @@
   // «По умолчанию направлять в»: бейджи резолвят сырые теги в те же подписи.
   const outboundCatalog = $derived($deviceProxyOutbounds.data ?? []);
 
-  function outboundTagFor(in_: DeviceProxyInstance): string {
-    return outboundName({ selectedOutbound: in_.selectedOutbound, runtime: runtimeFor(in_.id) });
-  }
-
-  function outboundLabelFor(in_: DeviceProxyInstance): string {
-    return outboundDisplayLabel(outboundTagFor(in_), outboundCatalog);
-  }
-
-  function outboundNowFor(in_: DeviceProxyInstance): string | null {
-    const tag = outboundNowTag({ selectedOutbound: in_.selectedOutbound, runtime: runtimeFor(in_.id) });
-    return tag ? outboundDisplayLabel(tag, outboundCatalog) : null;
-  }
-
-  function outboundDegradedFor(in_: DeviceProxyInstance): string | null {
-    return outboundDegradedText(
-      { selectedOutbound: in_.selectedOutbound, runtime: runtimeFor(in_.id) },
-      outboundCatalog,
-    );
-  }
-
   function outboundVariantFor(tag: string): 'accent' | 'muted' {
-    return tag === 'direct' || tag === '—' ? 'muted' : 'accent';
+    return tag === 'direct' || tag === GENERAL_RULES_OUTBOUND || tag === '—' ? 'muted' : 'accent';
   }
 </script>
 
 {#snippet icon()}<ChevronRight size={12} />{/snippet}
 
 <div class="panel" class:bare>
-  {#if instances.length > 0}
+  {#if states.length > 0}
     <div class="proxy-list">
-      {#each instances as in_ (in_.id)}
-        {@const outboundTag = outboundTagFor(in_)}
-        {@const outboundLabel = outboundLabelFor(in_)}
-        {@const nowTag = outboundNowFor(in_)}
-        {@const degradedText = outboundDegradedFor(in_)}
+      {#each states as state (state.instance.id)}
+        {@const in_ = state.instance}
+        {@const choice = { selectedOutbound: in_.selectedOutbound, runtime: state.runtime }}
+        {@const outboundTag = outboundName(choice)}
+        {@const outboundLabel = outboundDisplayLabel(outboundTag, outboundCatalog)}
+        {@const nowTag = outboundNowTag(choice)}
+        {@const lostText = outboundLostText(in_)}
+        {@const degradedText = outboundDegradedText(choice, outboundCatalog)}
         <div class="proxy-row">
-          <span class="dot" data-tone={toneFor(in_)}></span>
+          <span class="dot" data-tone={toneFor(state)}></span>
           <button
             type="button"
             class="proxy-click"
@@ -155,19 +102,23 @@
                 <span class="mono listen" title={listenLabelFor(in_)}>{listenLabelFor(in_)}</span>
               </div>
               <div class="proxy-sub">
-                {#if isInstanceActive(in_)}
+                {#if in_.enabled && state.runtime.alive}
                   <Badge variant="success" size="sm" mono>active</Badge>
                 {:else}
                   <Badge variant="muted" size="sm" mono>{m.sb_router_device_proxy_off()}</Badge>
                 {/if}
-                <span class="arrow">→</span>
-                <span class="outbound-wrap">
-                  <Badge variant={outboundVariantFor(outboundTag)} size="sm" mono>{outboundLabel}</Badge>
-                </span>
-                {#if in_.enabled && degradedText}
-                  <span class="degraded" title={m.sb_router_device_proxy_missing_exit({ label: outboundLabel })}>{degradedText}</span>
-                {:else if in_.enabled && nowTag}
-                  <span class="now mono">{m.sb_router_device_proxy_now({ tag: nowTag })}</span>
+                {#if lostText}
+                  <span class="degraded">{lostText}</span>
+                {:else}
+                  <span class="arrow">→</span>
+                  <span class="outbound-wrap">
+                    <Badge variant={outboundVariantFor(outboundTag)} size="sm" mono>{outboundLabel}</Badge>
+                  </span>
+                  {#if in_.enabled && degradedText}
+                    <span class="degraded" title={outboundTag === GENERAL_RULES_OUTBOUND ? undefined : m.sb_router_device_proxy_missing_exit({ label: outboundLabel })}>{degradedText}</span>
+                  {:else if in_.enabled && nowTag}
+                    <span class="now mono">{m.sb_router_device_proxy_now({ tag: outboundDisplayLabel(nowTag, outboundCatalog) })}</span>
+                  {/if}
                 {/if}
               </div>
             </div>
@@ -200,12 +151,12 @@
         </div>
       {/each}
     </div>
-  {:else if loadError}
+  {:else if $deviceProxyStates.error}
     <div class="info">
       <div class="title">{m.sb_router_device_proxy_load_failed()}</div>
-      <div class="sub error">{loadError}</div>
+      <div class="sub error">{$deviceProxyStates.error}</div>
     </div>
-  {:else if !loaded}
+  {:else if !$deviceProxyStates.data}
     <div class="info">
       <div class="title">{m.sb_router_device_proxy_loading()}</div>
       <div class="sub">device proxy</div>
@@ -371,9 +322,6 @@
   .degraded {
     font-size: 11px;
     color: var(--color-warning, #d97706);
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
   }
   .outbound-wrap :global(.badge) {
     max-width: 100%;

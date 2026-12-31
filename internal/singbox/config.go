@@ -761,6 +761,8 @@ type DeviceProxySpec struct {
 	SelectedTag string   // member tag that becomes selector.default
 	AWGTags     []string // canonical tags from awgoutbounds (e.g. "awg-foo", "awg-sys-Wireguard0")
 	SBTags      []string // sing-box tunnel tags (user outbounds)
+
+	UseGeneralRules bool // omit selector + binding rule; traffic follows general routing rules
 }
 
 // DeviceProxyInstanceSpec describes one user-facing proxy instance.
@@ -775,6 +777,8 @@ type DeviceProxyInstanceSpec struct {
 	SelectedTag string
 	AWGTags     []string
 	SBTags      []string
+
+	UseGeneralRules bool
 }
 
 type DeviceProxyAuth struct {
@@ -853,6 +857,8 @@ func (c *Config) EnsureDeviceProxy(spec DeviceProxySpec) error {
 		SelectedTag: spec.SelectedTag,
 		AWGTags:     spec.AWGTags,
 		SBTags:      spec.SBTags,
+
+		UseGeneralRules: spec.UseGeneralRules,
 	})
 }
 
@@ -887,27 +893,35 @@ func (c *Config) EnsureDeviceProxyInstance(spec DeviceProxyInstanceSpec) error {
 	// era. AWG outbounds now live in 15-awg.json.
 	c.pruneAWGOutbounds(nil)
 
-	tags := append([]string{"direct"}, spec.SBTags...)
-	awgTagsCopy := append([]string(nil), spec.AWGTags...)
-	sort.Strings(awgTagsCopy)
-	tags = append(tags, awgTagsCopy...)
-	// Источники членов независимы: тег композита маршрутизатора не сверяется
-	// с тегами туннелей и с "direct", — повтор свёртываем, с ним sing-box
-	// не стартует (F731).
-	members := []any{}
-	for _, tag := range router.UniqueMemberTags(tags) {
-		members = append(members, tag)
-	}
+	if spec.UseGeneralRules {
+		// «По общим правилам»: селектор не создаём (и убираем устаревший при
+		// переключении с фиксированного выхода). Трафик инбаунда не
+		// привязывается к селектору и проваливается в 20-router.json и
+		// route.final. LAN-outbound/DNS и guard-правила остаются.
+		c.removeOutbound(selectorTag)
+	} else {
+		tags := append([]string{"direct"}, spec.SBTags...)
+		awgTagsCopy := append([]string(nil), spec.AWGTags...)
+		sort.Strings(awgTagsCopy)
+		tags = append(tags, awgTagsCopy...)
+		// Источники членов независимы: тег композита маршрутизатора не сверяется
+		// с тегами туннелей и с "direct", — повтор свёртываем, с ним sing-box
+		// не стартует (F731).
+		members := []any{}
+		for _, tag := range router.UniqueMemberTags(tags) {
+			members = append(members, tag)
+		}
 
-	selector := map[string]any{
-		"type":      "selector",
-		"tag":       selectorTag,
-		"outbounds": members,
+		selector := map[string]any{
+			"type":      "selector",
+			"tag":       selectorTag,
+			"outbounds": members,
+		}
+		if spec.SelectedTag != "" {
+			selector["default"] = spec.SelectedTag
+		}
+		c.upsertOutbound(selectorTag, selector)
 	}
-	if spec.SelectedTag != "" {
-		selector["default"] = spec.SelectedTag
-	}
-	c.upsertOutbound(selectorTag, selector)
 
 	// Любой *_bind_address отключает автопривязку sing-box к интерфейсу
 	// (common/dialer/default.go, disableDefaultBind): под auto_detect_interface
@@ -926,7 +940,7 @@ func (c *Config) EnsureDeviceProxyInstance(spec DeviceProxyInstanceSpec) error {
 		"domain_resolver":    lanDNSTag,
 	})
 
-	c.ensureDeviceProxyInstanceRouteRule(inboundTag, selectorTag, lanTag)
+	c.ensureDeviceProxyInstanceRouteRule(inboundTag, selectorTag, lanTag, !spec.UseGeneralRules)
 	return nil
 }
 
@@ -1176,7 +1190,7 @@ func (c *Config) pruneAWGOutbounds(keep map[string]string) {
 	c.setOutbounds(out)
 }
 
-func (c *Config) ensureDeviceProxyInstanceRouteRule(inboundTag, selectorTag, lanTag string) {
+func (c *Config) ensureDeviceProxyInstanceRouteRule(inboundTag, selectorTag, lanTag string, bindSelector bool) {
 	// LAN-адреса — мимо туннеля. Слот грузится раньше правил маршрутизатора
 	// (F701), и его системное ip_is_private → direct до этого входа не доходит.
 	privateDirect := map[string]any{
@@ -1203,9 +1217,12 @@ func (c *Config) ensureDeviceProxyInstanceRouteRule(inboundTag, selectorTag, lan
 		"domain_regex":  []any{deviceProxyLANNameRegex},
 		"outbound":      lanTag,
 	}
-	rule := map[string]any{
-		"inbound":  inboundTag,
-		"outbound": selectorTag,
+	prefix := []any{rejectLoopback, rejectLocalhost, lanNames, privateDirect}
+	if bindSelector {
+		prefix = append(prefix, map[string]any{
+			"inbound":  inboundTag,
+			"outbound": selectorTag,
+		})
 	}
 	rules := c.routeRules()
 	filtered := make([]any, 0, len(rules))
@@ -1220,7 +1237,7 @@ func (c *Config) ensureDeviceProxyInstanceRouteRule(inboundTag, selectorTag, lan
 		}
 		filtered = append(filtered, v)
 	}
-	c.setRouteRules(append([]any{rejectLoopback, rejectLocalhost, lanNames, privateDirect, rule}, filtered...))
+	c.setRouteRules(append(prefix, filtered...))
 }
 
 func (c *Config) removeDeviceProxyInstanceRouteRule(inboundTag string) {

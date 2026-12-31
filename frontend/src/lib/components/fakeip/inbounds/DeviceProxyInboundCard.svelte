@@ -20,6 +20,8 @@
 		enabled: boolean;
 		/** runtime.alive — жив ли инстанс (для статус-точки). */
 		alive: boolean;
+		/** Почему прокси выключен или идёт не туда, куда настроен. */
+		warning?: string | null;
 		/** Движок запущен → точка достоверна, иначе muted. */
 		live?: boolean;
 		toggling?: boolean;
@@ -33,6 +35,7 @@
 		authEnabled,
 		enabled,
 		alive,
+		warning = null,
 		live = false,
 		toggling = false,
 		onEdit,
@@ -64,6 +67,9 @@
 			<span class="v dim">{m.fakeip_inbounds_card_purpose_value()}</span>
 		</div>
 	</div>
+	{#if warning}
+		<p class="warning">{warning}</p>
+	{/if}
 
 	<div class="foot">
 		<button
@@ -182,6 +188,12 @@
 
 	.v.mono {
 		font-family: var(--font-mono);
+	}
+
+	.warning {
+		margin: 0.25rem 0 0;
+		font-size: 0.75rem;
+		color: var(--color-warning, #d97706);
 	}
 
 	.foot {

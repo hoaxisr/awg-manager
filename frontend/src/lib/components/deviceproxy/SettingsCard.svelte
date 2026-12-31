@@ -4,6 +4,7 @@
 	import { notifications } from '$lib/stores/notifications';
 	import { Toggle, Button, Dropdown, type DropdownOption } from '$lib/components/ui';
 	import { outboundOptionLabel } from '$lib/utils/deviceProxyOutboundLabel';
+	import { GENERAL_RULES_OUTBOUND } from '$lib/types';
 	import type { DeviceProxyConfig, DeviceProxyOutbound } from '$lib/types';
 
 	interface Props {
@@ -100,9 +101,10 @@
 		const direct = outbounds.filter((o) => o.kind === 'direct');
 		const sb = outbounds.filter((o) => o.kind === 'singbox');
 		const sub = outbounds.filter((o) => o.kind === 'subscription');
+		const group = outbounds.filter((o) => o.kind === 'group');
 		const awg = outbounds.filter((o) => o.kind === 'awg');
 		const router = outbounds.filter((o) => o.kind === 'router');
-		return { direct, sb, sub, awg, router };
+		return { direct, sb, sub, group, awg, router };
 	});
 
 	let listenOpts = $derived<DropdownOption[]>([
@@ -112,10 +114,18 @@
 
 	// Подписи опций — общий outboundOptionLabel: тот же формат видят бейджи
 	// карточки Inbounds (DeviceProxyCompact), расхождение тег/имя исключено.
+	let outboundHint = $derived(
+		draft.selectedOutbound === GENERAL_RULES_OUTBOUND
+			? m.device_proxy_default_out_rules_hint()
+			: m.device_proxy_default_out_hint(),
+	);
+
 	let outboundOpts = $derived<DropdownOption[]>([
+		{ value: GENERAL_RULES_OUTBOUND, label: m.device_proxy_default_out_rules() },
 		...grouped.direct.map((ob) => ({ value: ob.tag, label: outboundOptionLabel(ob) })),
 		...grouped.sb.map((ob) => ({ value: ob.tag, label: outboundOptionLabel(ob), group: m.device_proxy_group_singbox() })),
 		...grouped.sub.map((ob) => ({ value: ob.tag, label: outboundOptionLabel(ob), group: m.device_proxy_group_subscriptions() })),
+		...grouped.group.map((ob) => ({ value: ob.tag, label: outboundOptionLabel(ob), group: m.device_proxy_group_groups() })),
 		...grouped.awg.map((ob) => ({ value: ob.tag, label: outboundOptionLabel(ob), group: m.device_proxy_group_tunnels() })),
 		...grouped.router.map((ob) => ({ value: ob.tag, label: outboundOptionLabel(ob), group: m.device_proxy_group_router() })),
 	]);
@@ -148,7 +158,7 @@
 		<div class="field">
 			<div class="lbl">{m.device_proxy_default_out_label()}</div>
 			<Dropdown bind:value={draft.selectedOutbound} options={outboundOpts} fullWidth />
-			<div class="hint">{m.device_proxy_default_out_hint()}</div>
+			<div class="hint">{outboundHint}</div>
 		</div>
 
 		<div class="field field-toggle">
@@ -238,7 +248,7 @@
 				<div class="setting-row setting-row-field">
 					<div class="flex flex-col gap-1">
 						<span class="font-medium">{m.device_proxy_default_out_label()}</span>
-						<span class="setting-description">{m.device_proxy_default_out_hint()}</span>
+						<span class="setting-description">{outboundHint}</span>
 					</div>
 					<div class="setting-control control-select">
 						<Dropdown bind:value={draft.selectedOutbound} options={outboundOpts} fullWidth />

@@ -35,6 +35,8 @@ func BuildDeviceProxyConfig(spec DeviceProxySpec) ([]byte, error) {
 			SelectedTag: spec.SelectedTag,
 			AWGTags:     spec.AWGTags,
 			SBTags:      spec.SBTags,
+
+			UseGeneralRules: spec.UseGeneralRules,
 		},
 	})
 }

@@ -95,11 +95,17 @@ type fakeSingboxOperator struct {
 	lastSelector        string
 	lastMember          string
 	runtimeActive       string                 // what GetSelectorActive returns
+	runtimeActiveErr    error                  // error returned by GetSelectorActive (nil = running check only)
+	selectorGetCalls    int                    // number of GetSelectorActive invocations
+	selectorSetCalls    int                    // number of SetSelectorDefault invocations
 	lastInstanceSpecs   []ExternalInstanceSpec // last ApplyDeviceProxyInstances call payload
 	applyInstancesCalls int                    // number of ApplyDeviceProxyInstances invocations
 	applyInstancesErr   error                  // error to return from ApplyDeviceProxyInstances (nil = succeed)
 	availableTags       map[string]bool        // enabled-slot outbound tags; nil = "unknown" (legacy)
+	routingOff          bool                   // слоты маршрутизации выключены (RoutingRulesActive = false)
 }
+
+func (f *fakeSingboxOperator) RoutingRulesActive() bool { return !f.routingOff }
 
 // AvailableOutboundTags satisfies availableOutboundTagsProvider — the fake
 // mirrors the production SingboxAdapter: nil means the oracle is unknown.
@@ -124,12 +130,17 @@ func (f *fakeSingboxOperator) TunnelOutbounds() []TunnelOutboundInfo {
 }
 func (f *fakeSingboxOperator) IsRunning() bool { return f.running }
 func (f *fakeSingboxOperator) SetSelectorDefault(_ context.Context, selector, member string) error {
+	f.selectorSetCalls++
 	f.lastSelector, f.lastMember = selector, member
 	return nil
 }
 func (f *fakeSingboxOperator) GetSelectorActive(_ context.Context, _ string) (string, error) {
+	f.selectorGetCalls++
 	if !f.running {
 		return "", fmt.Errorf("not running")
+	}
+	if f.runtimeActiveErr != nil {
+		return "", f.runtimeActiveErr
 	}
 	return f.runtimeActive, nil
 }
@@ -199,8 +210,11 @@ func (f *fakeAWGOutboundsCatalog) ListTags(_ context.Context) ([]AWGTagInfo, err
 }
 
 type fakeSubscriptionOutboundsCatalog struct {
-	items []SubscriptionOutboundInfo
+	items  []SubscriptionOutboundInfo
+	labels map[string]string // названия выходов, которых уже нет в items
 }
+
+func (f *fakeSubscriptionOutboundsCatalog) OutboundLabel(tag string) string { return f.labels[tag] }
 
 func (f *fakeSubscriptionOutboundsCatalog) ListDeviceProxyOutbounds() []SubscriptionOutboundInfo {
 	return append([]SubscriptionOutboundInfo(nil), f.items...)
@@ -280,6 +294,67 @@ func TestService_ListOutbounds_ClassifiesSubscriptionOutbounds(t *testing.T) {
 		return
 	}
 	t.Fatalf("subscription-test-outbound not found in outbounds: %+v", out)
+}
+
+func TestService_ListOutbounds_ClassifiesGroupOutbounds(t *testing.T) {
+	store := NewStore(filepath.Join(t.TempDir(), "deviceproxy.json"))
+	sub := &fakeSubscriptionOutboundsCatalog{
+		items: []SubscriptionOutboundInfo{
+			{Tag: "agg-eu", Kind: "group", Label: "Европа", Detail: "urltest · 3"},
+		},
+	}
+	s := NewService(Deps{Store: store, SubscriptionOutbounds: sub})
+
+	out := s.ListOutbounds(context.Background())
+	for _, ob := range out {
+		if ob.Tag != "agg-eu" {
+			continue
+		}
+		if ob.Kind != "group" {
+			t.Fatalf("expected kind=group, got %q", ob.Kind)
+		}
+		if ob.Label != "Европа" || ob.Detail != "urltest · 3" {
+			t.Fatalf("unexpected group entry: %+v", ob)
+		}
+		return
+	}
+	t.Fatalf("agg-eu not found in outbounds: %+v", out)
+}
+
+func TestService_BuildSpec_GroupOutboundBecomesSelectorMemberAndSelected(t *testing.T) {
+	sb := &fakeSingboxOperator{
+		running:       true,
+		availableTags: map[string]bool{"direct": true, "agg-eu": true},
+	}
+	store := NewStore(filepath.Join(t.TempDir(), "deviceproxy.json"))
+	sub := &fakeSubscriptionOutboundsCatalog{
+		items: []SubscriptionOutboundInfo{
+			{Tag: "agg-eu", Kind: "group", Label: "Европа", Detail: "urltest · 3"},
+		},
+	}
+	s := NewService(Deps{Store: store, Singbox: sb, SubscriptionOutbounds: sub})
+
+	spec, err := s.buildSpec(context.Background(), "default", Config{
+		Enabled:          true,
+		ListenAll:        true,
+		Port:             1099,
+		SelectedOutbound: "agg-eu",
+	})
+	if err != nil {
+		t.Fatalf("buildSpec: %v", err)
+	}
+	if spec.SelectedTag != "agg-eu" {
+		t.Fatalf("SelectedTag = %q, want agg-eu", spec.SelectedTag)
+	}
+	found := false
+	for _, tag := range spec.SBTags {
+		if tag == "agg-eu" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("expected agg-eu in SBTags, got %v", spec.SBTags)
+	}
 }
 
 func TestService_SaveConfig_AppliesToSingbox_SystemTunnels(t *testing.T) {
@@ -739,11 +814,9 @@ func TestService_SubscribeBus_RouterOutboundsTriggersReconcile(t *testing.T) {
 	t.Fatal("reconcile не сработал на событие singbox-router:outbounds")
 }
 
-// F66: подписчик ждал ключ "singbox.subscriptions", которого не публиковал
-// никто — ветка фильтра была мертва. После сноса реконсиляция обязана
-// по-прежнему просыпаться на tunnels/singbox.tunnels и НЕ просыпаться на
-// снесённом ключе.
-func TestSubscribeBus_DeadSubscriptionsKeyDoesNotWake(t *testing.T) {
+// Реконсиляция просыпается на ресурсах, от которых зависят выходы, и не
+// просыпается на остальных. Ключ singbox.subscriptions — в lost_outbound_test.go.
+func TestSubscribeBus_UnrelatedResourceDoesNotWake(t *testing.T) {
 	store := NewStore(filepath.Join(t.TempDir(), "deviceproxy.json"))
 	var calls atomic.Int32
 	sb := &fakeSingboxOperator{tagsHook: func() { calls.Add(1) }}
@@ -753,14 +826,14 @@ func TestSubscribeBus_DeadSubscriptionsKeyDoesNotWake(t *testing.T) {
 	unsub := s.SubscribeBus(context.Background())
 	defer unsub()
 
-	// Сначала ТОЛЬКО снесённый ключ. Счётчик считает обращения к TunnelTags
+	// Сначала ТОЛЬКО посторонний ключ. Счётчик считает обращения к TunnelTags
 	// (за один проход их несколько), поэтому проверяем не число проходов, а
 	// сам факт: разбудил или нет. Settle-окно обязательно — без него ассерт
 	// прошёл бы зелёным на старом коде, просто не дождавшись реконсиляции.
-	bus.PublishInvalidated(events.Resource("singbox.subscriptions"), "test")
+	bus.PublishInvalidated(events.ResourceServers, "test")
 	time.Sleep(500 * time.Millisecond)
 	if got := calls.Load(); got != 0 {
-		t.Fatalf("снесённый ключ разбудил реконсиляцию (обращений: %d)", got)
+		t.Fatalf("посторонний ключ разбудил реконсиляцию (обращений: %d)", got)
 	}
 
 	// Теперь живой — он будить обязан.

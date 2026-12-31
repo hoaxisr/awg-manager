@@ -347,3 +347,124 @@ func TestBuildDeviceProxyConfig_CollapsesDuplicateSelectorMembers(t *testing.T) 
 	}
 	t.Fatalf("selector outbound %q missing in: %s", deviceProxySelectorTag, data)
 }
+
+// «По общим правилам»: селектор и привязка инбаунда к нему не эмитятся —
+// трафик проваливается в 20-router.json и route.final. LAN-outbound/DNS и
+// guard-правила (loopback, localhost, LAN-имена, private) остаются.
+func TestBuildDeviceProxyConfig_GeneralRules(t *testing.T) {
+	data, err := BuildDeviceProxyConfig(DeviceProxySpec{
+		Enabled:         true,
+		ListenAddr:      "192.168.1.1",
+		Port:            1099,
+		UseGeneralRules: true,
+		SBTags:          []string{"sb-x"},
+		AWGTags:         []string{"awg-vpn0"},
+	})
+	if err != nil {
+		t.Fatalf("build: %v", err)
+	}
+	cfg := NewConfig()
+	if err := json.Unmarshal(data, cfg); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if !hasInboundTag(cfg, deviceProxyInboundTag) {
+		t.Fatalf("device-proxy inbound missing: %s", data)
+	}
+	if hasOutboundTag(cfg, deviceProxySelectorTag) {
+		t.Fatalf("rules mode must not emit selector outbound: %s", data)
+	}
+	if !hasOutboundTag(cfg, deviceProxyLANTag("default")) {
+		t.Fatalf("rules mode must keep LAN outbound: %s", data)
+	}
+	rules := cfg.routeRules()
+	if len(rules) != 4 {
+		t.Fatalf("rules = %v, want 4 guard rules (no selector binding)", rules)
+	}
+	for i, v := range rules {
+		r, _ := v.(map[string]any)
+		if r["inbound"] != deviceProxyInboundTag {
+			t.Errorf("rule %d inbound = %v, want %q", i, r["inbound"], deviceProxyInboundTag)
+		}
+		if r["outbound"] == deviceProxySelectorTag {
+			t.Errorf("rule %d still binds inbound to selector: %v", i, r)
+		}
+	}
+	last, _ := rules[3].(map[string]any)
+	if last["ip_is_private"] != true || last["outbound"] != deviceProxyLANTag("default") {
+		t.Errorf("last guard rule = %v, want ip_is_private → device-proxy-lan", last)
+	}
+	if srv := deviceProxyDNSServers(cfg); len(srv) != 1 || srv[0]["tag"] != deviceProxyLANDNSTag("default") {
+		t.Errorf("dns servers = %v, want %s", srv, deviceProxyLANDNSTag("default"))
+	}
+}
+
+func hasInboundTag(c *Config, tag string) bool {
+	for _, v := range c.inbounds() {
+		if ib, ok := v.(map[string]any); ok && ib["tag"] == tag {
+			return true
+		}
+	}
+	return false
+}
+
+// Именованный инстанс в rules-режиме: свой LAN-outbound/DNS и 4 guard-правила,
+// без селектора; переключение с фиксированного выхода убирает старый селектор.
+func TestEnsureDeviceProxyInstance_GeneralRulesNamedAndCleansStaleSelector(t *testing.T) {
+	cfg := NewConfig()
+	if err := cfg.EnsureDeviceProxyInstance(DeviceProxyInstanceSpec{
+		ID: "kids", Enabled: true, ListenAddr: "0.0.0.0", Port: 1100, SelectedTag: "direct",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if !hasOutboundTag(cfg, "device-proxy-kids-selector") {
+		t.Fatalf("precondition: selector missing: %v", cfg.outbounds())
+	}
+
+	if err := cfg.EnsureDeviceProxyInstance(DeviceProxyInstanceSpec{
+		ID: "kids", Enabled: true, ListenAddr: "0.0.0.0", Port: 1100, UseGeneralRules: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if hasOutboundTag(cfg, "device-proxy-kids-selector") {
+		t.Fatalf("stale selector survived rules mode: %v", cfg.outbounds())
+	}
+	if !hasOutboundTag(cfg, "device-proxy-kids-lan") {
+		t.Fatalf("LAN outbound missing in rules mode: %v", cfg.outbounds())
+	}
+	rules := cfg.routeRules()
+	if len(rules) != 4 {
+		t.Fatalf("rules = %v, want 4 guard rules", rules)
+	}
+	for i, v := range rules {
+		r, _ := v.(map[string]any)
+		if r["inbound"] != "device-proxy-kids-in" {
+			t.Errorf("rule %d inbound = %v, want device-proxy-kids-in", i, r["inbound"])
+		}
+		if r["outbound"] == "device-proxy-kids-selector" {
+			t.Errorf("rule %d binds to selector: %v", i, r)
+		}
+	}
+
+	// Idempotent: повторный Ensure не плодит правила.
+	if err := cfg.EnsureDeviceProxyInstance(DeviceProxyInstanceSpec{
+		ID: "kids", Enabled: true, ListenAddr: "0.0.0.0", Port: 1100, UseGeneralRules: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(cfg.routeRules()); n != 4 {
+		t.Fatalf("after second Ensure rules = %d, want 4", n)
+	}
+
+	// Обратный переход на фиксированный выход возвращает селектор и binding.
+	if err := cfg.EnsureDeviceProxyInstance(DeviceProxyInstanceSpec{
+		ID: "kids", Enabled: true, ListenAddr: "0.0.0.0", Port: 1100, SelectedTag: "direct",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if !hasOutboundTag(cfg, "device-proxy-kids-selector") {
+		t.Fatalf("selector not recreated on fixed mode: %v", cfg.outbounds())
+	}
+	if n := len(cfg.routeRules()); n != 5 {
+		t.Fatalf("fixed-mode rules = %d, want 5", n)
+	}
+}

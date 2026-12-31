@@ -6,6 +6,7 @@
 	import type { Subscription, SubscriptionGroup } from '$lib/types';
 	import { api } from '$lib/api/client';
 	import { notifications } from '$lib/stores/notifications';
+	import { showOutboundReferencedError } from '$lib/utils/outboundReferenced';
 	import { Button, Modal } from '$lib/components/ui';
 	import { Pencil, Trash2 } from 'lucide-svelte';
 	import CreateIcon from '$lib/components/ui/icons/CreateIcon.svelte';
@@ -64,14 +65,19 @@
 	}
 
 	async function confirmDelete(): Promise<void> {
-		if (!pendingDelete || deleting) return;
+		const g = pendingDelete;
+		if (!g || deleting) return;
 		deleting = true;
 		try {
-			await api.deleteSubscriptionGroup(pendingDelete.id);
+			await api.deleteSubscriptionGroup(g.id);
 			notifications.success(m.subscriptions_groups_deleted());
 			pendingDelete = null;
 			await load();
 		} catch (e) {
+			if (showOutboundReferencedError(e, g.label, m.subscriptions_group_entity())) {
+				pendingDelete = null;
+				return;
+			}
 			notifications.error(e instanceof Error ? e.message : m.subscriptions_groups_delete_failed());
 		} finally {
 			deleting = false;

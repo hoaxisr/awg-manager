@@ -1,4 +1,5 @@
 import { browser } from '$app/environment';
+import { GENERAL_RULES_OUTBOUND } from '$lib/types';
 import type {
 	AccessPolicy,
 	DeviceProxyConfig,
@@ -427,7 +428,10 @@ export function buildAwgmServicesSnapshot(input: {
 	if (input.deviceProxy) {
 		const cfg = input.deviceProxy;
 		const rt = input.deviceProxyRuntime;
-		const outbound = cfg.selectedOutbound || '—';
+		const outbound =
+			cfg.selectedOutbound === GENERAL_RULES_OUTBOUND
+				? m.device_proxy_default_out_rules()
+				: cfg.selectedOutbound || '—';
 		deviceProxy = cfg.enabled
 			? rt?.activeTag
 				? m.about_device_value_proxy_on_active({ port: cfg.port, outbound, active: rt.activeTag })

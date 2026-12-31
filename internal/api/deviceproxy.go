@@ -27,7 +27,7 @@ type DeviceProxyConfigData struct {
 	ListenInterface  string             `json:"listenInterface" example:"br0"`
 	Port             int                `json:"port" example:"1080"`
 	Auth             DeviceProxyAuthDTO `json:"auth"`
-	SelectedOutbound string             `json:"selectedOutbound" example:"proxy-01"`
+	SelectedOutbound string             `json:"selectedOutbound" example:"proxy-01"` // Тег выхода из /proxy/outbounds либо __rules__ — по общим правилам маршрутизации sing-box.
 }
 
 // DeviceProxyInstanceData mirrors deviceproxy.Instance for multi-instance API.
@@ -39,7 +39,9 @@ type DeviceProxyInstanceData struct {
 	ListenInterface  string             `json:"listenInterface" example:"br0"`
 	Port             int                `json:"port" example:"1099"`
 	Auth             DeviceProxyAuthDTO `json:"auth"`
-	SelectedOutbound string             `json:"selectedOutbound" example:"proxy-01"`
+	SelectedOutbound string             `json:"selectedOutbound" example:"proxy-01"` // Тег выхода из /proxy/outbounds либо __rules__ — по общим правилам маршрутизации sing-box.
+	// Только чтение: имя пропавшего выхода, из-за которого прокси выключен.
+	MissingOutbound string `json:"missingOutbound,omitempty" example:"Европа"`
 }
 
 // ProxyInstancesResponse is the envelope for GET /proxy/instances.
@@ -81,7 +83,7 @@ type ProxyRuntimeResponse struct {
 // DeviceProxyOutboundDTO mirrors frontend DeviceProxyOutbound.
 type DeviceProxyOutboundDTO struct {
 	Tag    string `json:"tag" example:"proxy-01"`
-	Kind   string `json:"kind" example:"singbox"`
+	Kind   string `json:"kind" example:"singbox" enums:"direct,singbox,subscription,group,awg,router"`
 	Label  string `json:"label" example:"proxy-01 (VLESS)"`
 	Detail string `json:"detail" example:"proxy.example.com:443"`
 }
@@ -149,6 +151,7 @@ func toDeviceProxyInstanceData(in deviceproxy.Instance) DeviceProxyInstanceData 
 			Password: in.Auth.Password,
 		},
 		SelectedOutbound: in.SelectedOutbound,
+		MissingOutbound:  in.MissingOutbound,
 	}
 }
 

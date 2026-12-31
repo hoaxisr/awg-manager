@@ -2,6 +2,12 @@
 // #region Device Proxy
 // ─────────────────────────────────────────────
 
+/**
+ * Значение selectedOutbound: у инбаунда нет собственного селектора, трафик
+ * идёт по общим правилам маршрутизации sing-box (20-router.json + route.final).
+ */
+export const GENERAL_RULES_OUTBOUND = '__rules__';
+
 export interface DeviceProxyAuth {
 	enabled: boolean;
 	username: string;
@@ -20,9 +26,11 @@ export interface DeviceProxyConfig {
 export interface DeviceProxyInstance extends DeviceProxyConfig {
 	id: string;
 	name: string;
+	/** Только чтение: имя пропавшего выхода, из-за которого прокси выключен. */
+	missingOutbound?: string;
 }
 
-export type DeviceProxyOutboundKind = 'direct' | 'singbox' | 'subscription' | 'awg' | 'router';
+export type DeviceProxyOutboundKind = 'direct' | 'singbox' | 'subscription' | 'group' | 'awg' | 'router';
 
 export interface DeviceProxyOutbound {
 	tag: string;
