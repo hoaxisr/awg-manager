@@ -30,6 +30,8 @@ pub struct Parsed {
     pub conf: String,
     /// Имена незнакомых ключей `[instance]` (B23).
     pub ignored: Vec<String>,
+    /// `MTU` текста, сниженный в `conf` из-за STUN.
+    pub lowered_mtu: Option<u16>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -54,6 +56,7 @@ fn checked(text: &str) -> Result<String, Fail> {
 
 pub fn parse(text: &str) -> Result<Parsed, Fail> {
     let text = checked(text)?;
+    let capped = format!("MTU = {}", params::STUN_MTU);
     let mut section = Section::Skipped;
     // Сколько было `[Interface]`, `[Peer]`, `[instance]`.
     let mut seen = [0u32; 3];
@@ -124,8 +127,21 @@ pub fn parse(text: &str) -> Result<Parsed, Fail> {
         return Err(refusal::config(name, "нужна ровно одна секция [Interface], [Peer] и [instance]"));
     }
     let Instance { params, relay_port, target, ignored } = read(&instance)?;
+    let mut lowered_mtu = None;
+    // Не заданный MTU ядро ставит 1280 — до предела он не достаёт.
+    for line in &mut interface {
+        if let Some(was) = mtu(line).filter(|m| params::over_stun(params.masking, *m)) {
+            (*line, lowered_mtu) = (capped.as_str(), Some(was));
+        }
+    }
     let conf = format!("[Interface]\n{}\n[Peer]\nEndpoint = {target}\n{}\n", interface.join("\n"), peer.join("\n"));
-    Ok(Parsed { params, relay_port, conf, ignored })
+    Ok(Parsed { params, relay_port, conf, ignored, lowered_mtu })
+}
+
+/// Число строки `MTU = …`; читается как у ядра: `#` — комментарий до конца строки.
+fn mtu(line: &str) -> Option<u16> {
+    let (name, value) = line.split('#').next()?.split_once('=')?;
+    name.trim().eq_ignore_ascii_case("mtu").then(|| value.trim().parse().ok())?
 }
 
 /// Имя поля в отказе — как в тексте автора.

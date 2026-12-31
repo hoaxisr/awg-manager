@@ -150,7 +150,7 @@ pub(crate) async fn execute_get_warp_task(
                 ("операция «Получить WARP»", true)
             };
             if news {
-                log::warn(format_args!("{what} завершилась ошибкой на этапе {stage:?}: {safe_msg}"));
+                log::warn(format_args!("{what} завершилась ошибкой на этапе «{stage}»: {safe_msg}"));
             }
             let won = found.winner();
             // Запасной сервер предлагают человеку: сама автоподмена в пропускаемый город не уходит.

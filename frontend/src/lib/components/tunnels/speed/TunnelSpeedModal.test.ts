@@ -54,4 +54,9 @@ describe('шкала и серверы', () => {
 		const labels = serverOptions('ru').map((o) => o.label);
 		expect(new Set(labels).size).toBe(SERVERS.length);
 	});
+
+	it('перебирают не больше десяти портов', () => {
+		const ports = SERVERS.map((s) => s.last! - s.port + 1);
+		expect([Math.min(...ports), Math.max(...ports)]).toEqual([1, 10]);
+	});
 });

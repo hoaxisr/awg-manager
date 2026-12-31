@@ -1,6 +1,8 @@
 //! Проверка ответа записи (rci B1): 200 от NDMS не значит успех — отказ может лежать
 //! на любой глубине ответа и в любом элементе батча (Go проверял только верх, F1017).
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use serde_json::Value;
 
 use super::transport::{Rci, RciError};
@@ -133,14 +135,31 @@ pub(crate) async fn post_batch_checked(
 /// `interface` (id интерфейса лежит значением в формах маршрута и сервера имён) и у `parse`
 /// (текст команды) — если в нём нет ни одного слова `awgm_proto::ndms::SECRET_KEYS` (без
 /// учёта регистра): `parse` пишут и модули, форма с секретом не должна утечь в журнал.
-/// Элементы массива — под путём массива.
+/// Элементы массива — под путём массива. Больше трёх листьев без значения у одного пути — одна запись
+/// `путь.*(сколько)` на месте первого (R138): иначе строку не прочесть.
 pub(crate) fn post_line(cmds: &[Value]) -> String {
     let mut out = Vec::new();
     cmds.iter().for_each(|c| leaves(c, "", "", &mut out));
-    format!("ndms: POST {}", out.join(","))
+    // Точки ключей и значений экранированы или стоят после `=`: последняя точка пути без значения — разделитель.
+    let parent = |(path, value): &(String, Option<String>)| value.is_none().then(|| path.rsplit_once('.')).flatten().map(|p| p.0.to_owned());
+    let mut bare: BTreeMap<String, usize> = BTreeMap::new();
+    out.iter().filter_map(parent).for_each(|p| *bare.entry(p).or_default() += 1);
+    let mut said = BTreeSet::new();
+    let line: Vec<String> = out
+        .iter()
+        .filter_map(|leaf| match parent(leaf) {
+            Some(p) if bare[&p] > 3 => said.insert(p.clone()).then(|| format!("{p}.*({})", bare[&p])),
+            _ => Some(match leaf {
+                (path, Some(value)) => format!("{path}={value}"),
+                (path, None) => path.clone(),
+            }),
+        })
+        .collect();
+    format!("ndms: POST {}", line.join(","))
 }
 
-fn leaves(v: &Value, path: &str, key: &str, out: &mut Vec<String>) {
+/// Лист: путь и значение, если его пишут.
+fn leaves(v: &Value, path: &str, key: &str, out: &mut Vec<(String, Option<String>)>) {
     match v {
         Value::Object(o) if !o.is_empty() => {
             for (k, c) in o {
@@ -150,9 +169,9 @@ fn leaves(v: &Value, path: &str, key: &str, out: &mut Vec<String>) {
             }
         }
         Value::Array(a) if !a.is_empty() => a.iter().for_each(|c| leaves(c, path, key, out)),
-        Value::Bool(b) => out.push(format!("{path}={b}")),
-        Value::String(s) if key == "interface" || (key == "parse" && !secret_words(s)) => out.push(format!("{path}={}", pct(s, ","))),
-        _ => out.push(path.to_owned()),
+        Value::Bool(b) => out.push((path.to_owned(), Some(b.to_string()))),
+        Value::String(s) if key == "interface" || (key == "parse" && !secret_words(s)) => out.push((path.to_owned(), Some(pct(s, ",")))),
+        _ => out.push((path.to_owned(), None)),
     }
 }
 
@@ -397,6 +416,20 @@ mod tests {
         let l = post_line(&[json!({"interface":{"X":{"a.b=true,c":1}}})]);
         assert_eq!(l, "ndms: POST interface.X.a%2Eb%3Dtrue%2Cc");
         assert_eq!(post_line(&[json!({"ip":{"route":{"interface":"GigabitEthernet0/Vlan2","host":"1.2.3.4"}}})]), "ndms: POST ip.route.host,ip.route.interface=GigabitEthernet0/Vlan2");
+    }
+
+    // R138. Мутации: сворачиваются три и меньше; листья со значением или чужого пути уходят в свёртку; свёртка
+    // не на месте первого; значения в строке → красный.
+    #[test]
+    fn rci_post_line_folds_many_bare_leaves() {
+        let l = post_line(&[
+            json!({"interface":{"W0":{"up":true,"asc":{"h1":"s1","h2":"s2","h3":"s3","h4":"s4"},"peer":{"a":1,"b":2,"c":3}}}}),
+            json!({"interface":{"W0":{"asc":{"jc":7}}}, "a":1, "b":2, "c":3, "d":4}),
+        ]);
+        assert_eq!(
+            l,
+            "ndms: POST interface.W0.asc.*(5),interface.W0.peer.a,interface.W0.peer.b,interface.W0.peer.c,interface.W0.up=true,a,b,c,d"
+        );
     }
 
     // Мутация: без `escape` → управляющий символ в тексте, красный.

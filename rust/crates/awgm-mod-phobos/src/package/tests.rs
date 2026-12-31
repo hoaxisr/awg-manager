@@ -127,7 +127,7 @@ async fn phobos_b34_certificate_waits_for_consent_and_pin_goes_as_is() {
     assert_eq!(posts(&p), Vec::<Value>::new());
     assert!(std::fs::read(p.h.rig.data()).map_or(true, |b| !String::from_utf8_lossy(&b).contains(ID)));
     let log = format!("{:?}", awgm_proto::log::take_lines());
-    assert!(!log.contains(TOKEN) && log.contains("panel.example: ***"), "{log}");
+    assert!(!log.contains(TOKEN) && log.contains("не получен, код 14: panel.example: ***"), "{log}");
     assert!(!answer.to_string().contains(TOKEN), "{answer}");
     // Отпечаток, которого загрузчик не называл, уходит как есть: решает он.
     let other = "cd".repeat(32);

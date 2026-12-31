@@ -224,3 +224,27 @@ fn phobos_b24_amneziawg_keys_refused() {
     }
     assert_eq!(refused(&with("jc", "4")), None);
 }
+
+// R135. Мутации: предела нет; режется при MEDIA, AUTO, none или без маскировки; меньший или равный MTU
+// меняется; граница не 1408; комментарий в строке прячет MTU → красный.
+#[test]
+fn phobos_r135_stun_caps_the_mtu_of_the_text() {
+    let conf = |text: &str| {
+        let p = parse(text).ok().unwrap();
+        (p.lowered_mtu, p.conf)
+    };
+    let (lowered, capped) = conf(AUTHOR);
+    assert_eq!(lowered, Some(1420));
+    let media = conf(&AUTHOR.replace("masking = STUN", "masking = MEDIA"));
+    assert_eq!(media.0, None);
+    assert_eq!(capped, media.1.replace("MTU = 1420", "MTU = 1408"), "прочий текст не меняется");
+    for other in ["masking = AUTO\n", "masking = none\n", ""] {
+        let (lowered, conf) = conf(&AUTHOR.replace("masking = STUN\n", other));
+        assert_eq!((lowered, conf.contains("MTU = 1420")), (None, true), "{other:?}");
+    }
+    for (line, want) in [("MTU = 1409", Some(1409)), ("mtu=1500 # c", Some(1500)), ("MTU = 1408", None), ("MTU = 1320", None), ("MTU = none", None)] {
+        let (lowered, conf) = conf(&AUTHOR.replace("MTU = 1420", line));
+        assert_eq!(lowered, want, "{line}");
+        assert_eq!(conf.contains("MTU = 1408"), want.is_some() || line == "MTU = 1408", "{line}: {conf}");
+    }
+}

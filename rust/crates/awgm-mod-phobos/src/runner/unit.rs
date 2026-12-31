@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use std::process::ExitStatus;
 
 use awgm_proto::child::{Process, ProcessError};
+use awgm_proto::exit::ended;
 use awgm_proto::tunnel::Tunnel;
 use tokio::task::{JoinHandle, spawn_blocking};
 
@@ -78,7 +79,7 @@ impl Unit {
         let how = self.leaving.as_mut()?.await;
         self.leaving = None;
         Some(match how {
-            Ok(Ok(status)) => format!("движок завершился ({status})"),
+            Ok(Ok(status)) => format!("движок завершился ({})", ended(Some(status))),
             Ok(Err(e)) => e.to_string(),
             Err(_) => "движок завершился".to_owned(),
         })

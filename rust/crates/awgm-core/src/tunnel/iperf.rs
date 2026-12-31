@@ -83,11 +83,18 @@ pub(super) fn error(text: &str) -> Option<&str> {
     text.lines().find_map(|l| Some(l.split_once("error - ")?.1.trim()))
 }
 
+/// Сервер занят другим замером: замер стоит повторить на соседнем порте (R141).
+pub(super) fn busy(error: &str) -> bool {
+    error.contains(BUSY)
+}
+
+const BUSY: &str = "server is busy";
+
 /// Причина словами; незнакомая — как есть, но коротко.
 pub(super) fn words(error: &str) -> String {
     const LOST: &str = "Соединение с сервером потеряно во время замера";
     let known = [
-        ("server is busy", "Сервер занят другим замером. Попробуйте позже или выберите другой сервер"),
+        (BUSY, "Сервер занят другим замером. Попробуйте позже или выберите другой сервер"),
         ("unable to connect", "Не удалось подключиться к серверу"),
         ("control message", LOST),
         ("control socket", LOST),

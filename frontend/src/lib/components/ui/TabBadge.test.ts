@@ -56,3 +56,16 @@ it('the words of a tab that does not fit are at the button that shows it', () =>
 	render(Tabs, { tabs: tabs(), active: 'a', onchange: () => {} });
 	expect(screen.getByRole('button', { name: '+2' })).toBeInTheDocument();
 });
+
+it('says which tab is chosen, in the copy for measuring too, and what the «+N» button opens', async () => {
+	row = 170;
+	vi.spyOn(Element.prototype, 'getBoundingClientRect').mockReturnValue({ width: 80 } as DOMRect);
+	const tabs = ['a', 'b', 'c'].map((id) => ({ id, label: id.toUpperCase() }));
+	const { container } = render(Tabs, { tabs, active: 'a', onchange: () => {} });
+	const current = [...container.querySelectorAll('[aria-current]')];
+	expect(current.map((x) => [x.textContent?.trim(), x.getAttribute('aria-current')])).toEqual([['A', 'true']]);
+	const more = screen.getByRole('button', { name: '+2' });
+	expect([more.getAttribute('aria-haspopup'), more.getAttribute('aria-expanded')]).toEqual(['menu', 'false']);
+	await fireEvent.click(more);
+	expect(more.getAttribute('aria-expanded')).toBe('true');
+});

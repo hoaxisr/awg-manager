@@ -39,7 +39,7 @@ fn published(h: &Stand) -> UnboundedReceiver<Recorded> {
 
 fn conf(endpoint: &str) -> String {
     format!(
-        "[Interface]\nPrivateKey = MBrnZoTdyT/LR4XpB7tElSxyVTQdXFw0tvVJOMSL/GI=\nAddress = 10.8.0.4/32, fdcc:ad94:bacf:61a4::cafe:4/128\nMTU = 1420\nDNS = 8.8.8.8, 2001:4860:4860::8888\n\
+        "[Interface]\nPrivateKey = MBrnZoTdyT/LR4XpB7tElSxyVTQdXFw0tvVJOMSL/GI=\nAddress = 10.8.0.4/32, fdcc:ad94:bacf:61a4::cafe:4/128\nMTU = 1408\nDNS = 8.8.8.8, 2001:4860:4860::8888\n\
          [Peer]\nEndpoint = {endpoint}\nPublicKey = g/G4y2XkTY5mPLMYYXXCarvyxUSHUzM1vpIYRHwwFT4=\nPresharedKey = l5TFWM3tIR0Dk87uPEnVkqql4LmkcPoeWmOKZKfyefY=\nAllowedIPs = 0.0.0.0/0, ::/0\nPersistentKeepalive = 0\n"
     )
 }
@@ -65,6 +65,7 @@ async fn phobos_b26_author_link_makes_one_tunnel_and_keeps_the_params() {
     finish(&mut listed).await;
     assert_eq!(h.rig.events().iter().filter(|e| e["reason"] == "import").map(|e| e["resource"].clone()).collect::<Vec<_>>(), [json!("phobos.state")]);
     let seen = format!("{body} {:?}", awgm_proto::log::take_lines());
+    assert!(seen.contains("t-cccccc: маскировка STUN, MTU снижен с 1420 до 1408"), "{seen}");
     assert!(SECRETS.iter().all(|s| !seen.contains(s)), "{seen}");
     assert_eq!(m.stop().await, awgm_proto::exit::OK);
 }

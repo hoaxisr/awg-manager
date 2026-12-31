@@ -39,7 +39,7 @@ fn tunnels_r26_nativewg_parent_is_nativewg() {
     assert!(refused(create(&mut d, id("t-dddddd"), native(child("n", "t-aaaaaa")), None, 2)));
     assert!(refused(edit(&mut d, &kid, via("t-aaaaaa"), None)));
     assert_eq!(edit(&mut d, &par, via("t-cccccc"), None), Err(RecordError::Cycle(par.clone())));
-    assert_eq!(remove(&mut d, &par), Err(RecordError::HasChildren { id: par.clone(), children: vec![kid.clone()] }));
+    assert_eq!(remove(&mut d, &par), Err(RecordError::HasChildren { name: "p".into(), children: vec!["n".into()] }));
     assert_eq!(d, before);
     edit(&mut d, &kernel, via("t-cccccc"), None).unwrap();
     edit(&mut d, &kid, TunnelEdit { wan: Some(WanRef::Auto), ..TunnelEdit::default() }, None).unwrap();
@@ -129,8 +129,8 @@ fn via(p: &str) -> TunnelEdit {
 fn tunnels_b25_old_parent_kept_while_edit_waits() {
     for be in [Backend::Kernel, Backend::NativeWg] {
         let mut d = waiting(be);
-        for p in [OLD, NEXT] {
-            let held = RecordError::HasChildren { id: id(p), children: vec![id(KID)] };
+        for (p, name) in [(OLD, "old"), (NEXT, "next")] {
+            let held = RecordError::HasChildren { name: name.into(), children: vec!["kid".into()] };
             let text = held.to_string();
             assert_eq!(remove(&mut d, &id(p)), Err(held), "{be:?}");
             assert!(text.contains("уже ждёт нового родителя") && text.contains("выключите"), "{text}");

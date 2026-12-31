@@ -4,6 +4,8 @@
 
 use std::collections::{BTreeMap, VecDeque};
 use std::convert::Infallible;
+use std::fs;
+use std::io::ErrorKind;
 use std::path::PathBuf;
 use std::process::Command;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -157,9 +159,13 @@ impl Runner {
 
     /// Туннеля больше нет: процесс остановлен, параметры стёрты (B47).
     pub async fn forget(&self, id: &TunnelId) -> bool {
-        if let Some(mut unit) = self.0.fleet.lock().await.units.remove(id) {
+        let mut fleet = self.0.fleet.lock().await;
+        if let Some(unit) = fleet.units.get_mut(id) {
             unit.stop().await;
+            fleet.units.remove(id);
         }
+        self.erase(id);
+        drop(fleet);
         self.show(id, None);
         if !self.0.store.get().tunnels.contains_key(id) {
             return false;
@@ -208,8 +214,25 @@ impl Runner {
         for unit in fleet.units.values_mut() {
             unit.leave();
         }
-        for unit in fleet.units.values_mut() {
+        for (id, unit) in &mut fleet.units {
             unit.stop().await;
+            self.erase(id);
+        }
+    }
+
+    fn conf_path(&self, id: &TunnelId) -> PathBuf {
+        self.0.run_dir.join(format!("{id}.conf"))
+    }
+
+    /// Файл запуска без процесса не нужен (R136). Звать после выхода прежнего и под замком `fleet`: запуск
+    /// пишет файл под ним же.
+    fn erase(&self, id: &TunnelId) {
+        let path = self.conf_path(id);
+        match fs::remove_file(&path) {
+            Err(e) if e.kind() != ErrorKind::NotFound => {
+                log::warn(format_args!("туннель {id}: файл запуска {} не удалён: {e}", path.display()));
+            }
+            _ => {}
         }
     }
 
@@ -254,9 +277,16 @@ impl Runner {
         seen.enabled.then(|| conf::render(params, port, target).map(|text| (text, seen.wan.clone())))
     }
 
-    /// Процесс туннеля — к тому, каким он должен быть. Без перемен не трогается ни работающий (B46), ни
-    /// отказавший (B49).
+    /// Процесс туннеля — к тому, каким он должен быть, и без процесса — без файла запуска.
     async fn settle(&self, fleet: &mut Fleet, id: &TunnelId, cause: Cause) {
+        self.bring(fleet, id, cause).await;
+        if fleet.units.get(id).is_some_and(|u| u.running.is_none()) {
+            self.erase(id);
+        }
+    }
+
+    /// Без перемен не трогается ни работающий (B46), ни отказавший (B49).
+    async fn bring(&self, fleet: &mut Fleet, id: &TunnelId, cause: Cause) {
         let engine = fleet.engine.clone();
         let Some(unit) = fleet.units.get_mut(id) else { return };
         let (conf, wan) = match unit.seen.as_ref().and_then(|seen| self.wanted(id, seen)) {
@@ -311,7 +341,7 @@ impl Runner {
 
     /// В командной строке — только путь конфига (B43); ключ из строк движка вырезан (B52).
     fn spawn(&self, id: &TunnelId, run: u32, spec: &Spec) -> Result<Process, (Why, String)> {
-        let path = self.0.run_dir.join(format!("{id}.conf"));
+        let path = self.conf_path(id);
         child::write_config(&path, &spec.conf)
             .map_err(|e| (cause::write(&e, Why::StartFailed), format!("конфиг движка {}: {e}", path.display())))?;
         let key = self.0.store.get().tunnels.get(id).map(|p| p.key.clone()).unwrap_or_default();

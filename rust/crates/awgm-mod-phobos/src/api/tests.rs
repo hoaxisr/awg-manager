@@ -160,3 +160,29 @@ async fn phobos_b49_disabled_tunnel_is_not_started() {
     assert_eq!((status, answer["code"].as_str()), (409, Some("phobos.tunnel_disabled")), "{answer}");
     f.stop().await;
 }
+
+// R135. Мутации: MTU не уходит в правке со STUN; уходит при другой маскировке или меньшем MTU; с `privateKey`
+// или без прочих полей интерфейса; без строки в журнале → красный.
+#[tokio::test]
+async fn phobos_r135_stun_edit_carries_the_mtu() {
+    let f = fleet("api135", "run", &[tunnel(MINE, false)]).await;
+    f.h.rig.fake.rule("PUT", "/tunnels/", 200, json!({}));
+    for (masking, mtu, capped) in [("STUN", 1420, true), ("MEDIA", 1420, false), ("AUTO", 1420, false), ("STUN", 1408, false), ("STUN", 1280, false)] {
+        let mut t = tunnel(MINE, false);
+        t["interface"]["mtu"] = json!(mtu);
+        f.h.tunnels(&[t.clone()]);
+        awgm_proto::log::take_lines();
+        let body = json!({"server": "vpn.example:51820", "relayPort": 13255, "masking": masking});
+        assert_eq!(put(&f, TUNNEL, &body).await.0, 204);
+        let mut want = json!({"peer": t["peer"], "relayPort": 13255});
+        want["peer"]["endpoint"] = json!("vpn.example:51820");
+        if capped {
+            want["interface"] = t["interface"].clone();
+            want["interface"]["mtu"] = json!(1408);
+        }
+        assert_eq!(edits(&f).pop(), Some(want), "{masking} {mtu}");
+        let said = awgm_proto::log::take_lines().iter().any(|l| l.contains("MTU снижен с 1420 до 1408"));
+        assert_eq!(said, capped, "{masking} {mtu}");
+    }
+    f.stop().await;
+}

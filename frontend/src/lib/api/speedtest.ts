@@ -7,6 +7,8 @@ export type Direction = 'download' | 'upload';
 export interface SpeedServer {
 	host: string;
 	port: number;
+	/** Конец диапазона портов сервера: занят один — пробуют следующий. Ядру не уходит. */
+	last?: number;
 }
 
 /** Идущий замер; до первой секунды `second` и `mbps` нет. */
@@ -22,6 +24,8 @@ interface SpeedProgress {
 export interface SpeedEnd {
 	mbps?: number;
 	error?: string;
+	/** С `error`: сервер занят другим замером. */
+	busy?: true;
 	cancelled?: true;
 }
 

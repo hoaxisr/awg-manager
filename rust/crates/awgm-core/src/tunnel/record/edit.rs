@@ -194,10 +194,10 @@ pub(in crate::tunnel) fn goes_via(t: &Tunnel, id: &TunnelId) -> bool {
 
 /// Единственный отказ удаления — дети (ADR-0010).
 pub fn remove(d: &mut CoreData, id: &TunnelId) -> Result<(), RecordError> {
-    record(&d.tunnels, id)?;
-    let children: Vec<TunnelId> = d.tunnels.iter().filter(|(_, t)| goes_via(t, id)).map(|(c, _)| c.clone()).collect();
+    let parent = record(&d.tunnels, id)?;
+    let children: Vec<String> = d.tunnels.iter().filter(|(_, t)| goes_via(t, id)).map(|(_, t)| t.name.clone()).collect();
     if !children.is_empty() {
-        return Err(RecordError::HasChildren { id: id.clone(), children });
+        return Err(RecordError::HasChildren { name: parent.name.clone(), children });
     }
     d.tunnels.0.remove(id);
     Ok(())

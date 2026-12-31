@@ -3,9 +3,25 @@
 
 use std::net::Ipv4Addr;
 
+use awgm_proto::log;
 use awgm_proto::net::is_hostname;
+use awgm_proto::tunnel::TunnelId;
 
 use crate::data::Masking;
+
+/// Предел MTU туннеля при STUN (R135): 1408 + 32 (WireGuard) + 24 (STUN) + 28 (UDP/IPv4) = 1492, MTU PPPoE.
+/// Больше — пакеты дробятся. `MEDIA` укладывается и при 1420, а `AUTO` у клиента не маскирует
+/// (`threading.c`: кадр строится обработчиком из конфига, у `AUTO` его нет).
+pub const STUN_MTU: u16 = 1408;
+
+/// MTU, которому с этой маскировкой нужно снижение.
+pub fn over_stun(masking: Option<Masking>, mtu: u16) -> bool {
+    masking == Some(Masking::Stun) && mtu > STUN_MTU
+}
+
+pub fn log_lowered(id: &TunnelId, was: u16) {
+    log::info(format_args!("туннель {id}: маскировка STUN, MTU снижен с {was} до {STUN_MTU}"));
+}
 
 /// Порт 1…65535; только цифры (`+80` разбор числа принял бы).
 pub fn port(s: &str) -> Option<u16> {

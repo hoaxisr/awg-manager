@@ -22,6 +22,8 @@ use crate::instance::tests::AUTHOR;
 use crate::module::tests::{MINE, Stand, finish, sum, tunnel};
 use crate::pins::Pin;
 
+mod conf_file;
+
 /// Режим — из файла `mode`:
 /// - `run` — готов и работает; `mute` — работает молча; `bad` — жалуется и выходит;
 /// - `deaf` и `stay` — как `mute` и `run`, но SIGTERM им не указ;
@@ -314,7 +316,7 @@ async fn phobos_b48_one_restart_then_error_until_the_button() {
     assert_ne!(first.pid, second.pid);
     kill(&second);
     let t = f.until(MINE, "error").await;
-    assert!(t["reason"].as_str().unwrap().contains("signal: 9"), "{t}");
+    assert_eq!(t["reason"], "движок завершился (сигнал 9)", "{t}");
     f.h.changed();
     f.h.heard().await;
     assert_eq!(f.tunnel(MINE).await["state"], "error");

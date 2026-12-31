@@ -14,6 +14,7 @@ use serde_json::json;
 use crate::engine::{self, Engine};
 use crate::instance::{self, Parsed};
 use crate::link;
+use crate::params;
 use crate::refusal;
 
 /// Младший порт реле (B27).
@@ -49,8 +50,11 @@ fn chosen(page_name: Option<&str>, other: Option<String>) -> String {
 /// Создать туннель. Начатое доводится до конца и без клиента: иначе туннель остался бы без параметров.
 pub async fn create(engine: Engine, parsed: Parsed, name: String) -> Result<(TunnelId, Vec<String>), Fail> {
     awgm_proto::whole::whole(async move {
-        let Parsed { params, relay_port, conf, ignored } = parsed;
+        let Parsed { params, relay_port, conf, ignored, lowered_mtu } = parsed;
         let id = post(&engine.core, &name, &conf, relay_port).await?;
+        if let Some(was) = lowered_mtu {
+            params::log_lowered(&id, was);
+        }
         let saved_id = id.clone();
         engine
             .store

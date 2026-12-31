@@ -360,7 +360,7 @@ pub(super) async fn write_tunnel_stage(
             Err(err) => {
                 let msg = scrubber.redact(&err.to_string());
                 log::warn(format_args!(
-                    "операция отменена на этапе {stage:?}, запись туннеля кончилась ошибкой: {msg}"
+                    "операция отменена на этапе «{stage}», запись туннеля кончилась ошибкой: {msg}"
                 ));
                 if !matches!(err, FreeVpnError::OutcomeUnknown(_)) {
                     return;

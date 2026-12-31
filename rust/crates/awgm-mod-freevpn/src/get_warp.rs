@@ -103,6 +103,24 @@ pub enum GetWarpStage {
     Unknown,
 }
 
+/// Этап словом — для журнала.
+impl std::fmt::Display for GetWarpStage {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Idle => "ожидание",
+            Self::Account => "учётная запись",
+            Self::Search => "поиск сервера",
+            Self::Masking => "подбор маскировки",
+            Self::Create => "создание туннеля",
+            Self::Swap => "смена сервера",
+            Self::Done => "готово",
+            Self::Cancelled => "отмена",
+            Self::Failed => "ошибка",
+            Self::Unknown => "исход неизвестен",
+        })
+    }
+}
+
 impl GetWarpStage {
     /// Номер шага (1..=4) для отображения прогресса в интерфейсе.
     pub fn step_number(self) -> u32 {
