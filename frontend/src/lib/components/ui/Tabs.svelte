@@ -183,6 +183,8 @@
                     class="more-chip"
                     class:has-active={hasOverflowActive}
                     {disabled}
+                    aria-haspopup="menu"
+                    aria-expanded={overflowOpen}
                     onclick={() => {
                         menuOpenId = null;
                         overflowOpen = !overflowOpen;

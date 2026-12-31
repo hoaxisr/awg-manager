@@ -39,6 +39,7 @@
             title={hidden ? m.ui_tabs_hidden_items() : undefined}
             aria-haspopup="menu"
             aria-expanded={open}
+            aria-current={selected ? 'true' : undefined}
             onclick={interactive ? onmenu : undefined}
         >
             <span class="menu-tab-label">{tab.label}</span>
@@ -67,6 +68,7 @@
         type="button"
         class="tab"
         class:active={selected}
+        aria-current={selected ? 'true' : undefined}
         tabindex={interactive ? undefined : -1}
         disabled={interactive && disabled}
         onclick={interactive ? () => onselect(leaf?.id ?? tab.id) : undefined}
