@@ -248,3 +248,17 @@ describe('пределы ядра', () => {
         for (const v of bad) expect(err(field, v), String(v)).toBe(true);
     });
 });
+
+describe('адрес проверки ping', () => {
+    const err = (checkTarget: string) => {
+        // Негодное соседнее поле проверку адреса не выключает.
+        const res = editTunnelSchema.safeParse({ ...base('1.2.3.4:51820'), mtu: 1, checkMethod: 'icmp', checkTarget });
+        return res.error!.issues.filter((i) => i.path[0] === 'checkTarget').map((i) => i.message);
+    };
+
+    it.each(['', '1.1.1.1', ' example.com '])('берёт «%s»', (v) => expect(err(v)).toEqual([]));
+
+    it.each(['http://a', 'https://a', 'host:80', 'a/b', '::1', 'a b', 'a?b'])('не берёт «%s»', (v) =>
+        expect(err(v)).toEqual(['IP-адрес или имя узла — без http://, порта и пути']),
+    );
+});

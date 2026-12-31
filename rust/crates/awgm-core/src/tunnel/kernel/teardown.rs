@@ -31,13 +31,16 @@ async fn release(op: &Op<'_>, own: Option<&OwnedIface>) -> Result<(), Reason> {
 }
 
 /// Р24: запись NDMS `ndms` — уже не наша и остаётся пользователю; своё вне её — маршрут до endpoint —
-/// снимается. Серверы имён на чужой записи не трогаем (F517) — пользователю их список.
+/// снимается. Серверы имён и политики доступа чужой записи не трогаем (F517) — пользователю их список.
 pub(in crate::tunnel) async fn leave(w: &World, id: &TunnelId, ndms: &str) -> Result<(), Reason> {
     let op = Op::new(w, id);
-    let dns: Vec<String> = tunnel(&w.store.get(), id)?.dns_set().iter().map(ToString::to_string).collect();
+    let snap = w.store.get();
+    let t = tunnel(&snap, id)?;
+    let dns: Vec<String> = t.dns_set().iter().map(ToString::to_string).collect();
     release_route(&op).await?;
     let dns = if dns.is_empty() { String::new() } else { format!("; серверы имён остались: {}", dns.join(", ")) };
-    crate::log::warn(format_args!("туннель {id}: запись {ndms} оставлена пользователю{dns}"));
+    let holds = if t.holds().is_empty() { String::new() } else { format!("; {}", record::not_returned(t.holds())) };
+    crate::log::warn(format_args!("туннель {id}: запись {ndms} оставлена пользователю{dns}{holds}"));
     Ok(())
 }
 

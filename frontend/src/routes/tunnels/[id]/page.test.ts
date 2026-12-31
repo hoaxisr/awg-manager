@@ -189,6 +189,52 @@ describe('карточка туннеля', () => {
 		expect(sentBody()).toEqual({ check: { intervalSec: 60 } });
 	});
 
+	it('исключение из политик: уходит только check.hold', async () => {
+		render(Page);
+		await tab('Проверка');
+		await fireEvent.click(screen.getByRole('checkbox', { name: m.tunnel_card_check_hold() }));
+		await save();
+		expect(sentBody()).toEqual({ check: { hold: true } });
+	});
+
+	it('проверка выключена — исключать нечем: переключатель недоступен', async () => {
+		render(Page);
+		await tab('Проверка');
+		const hold = screen.getByRole<HTMLInputElement>('checkbox', { name: m.tunnel_card_check_hold() });
+		expect(hold.disabled).toBe(false);
+		await fireEvent.click(screen.getByRole('checkbox', { name: m.tunnel_card_check_enabled() }));
+		expect(hold.disabled).toBe(true);
+	});
+
+	const checked = (method: 'http' | 'icmp', target: string, live: string) =>
+		tunnel({ check: { ...tunnel().check, settings: { ...tunnel().check.settings, method, target }, target: live } });
+	const pick = async (name: string) => {
+		await fireEvent.click(screen.getByLabelText(m.tunnel_card_check_method()));
+		await fireEvent.click(screen.getByRole('option', { name }));
+	};
+
+	it('способ Ping: адрес очищается, подсказка своя, городов выхода нет', async () => {
+		set([checked('http', 'http://a/b', 'http://a/b')]);
+		render(Page);
+		await tab('Проверка');
+		await pick('Ping');
+		expect(field(m.tunnel_card_check_target()).value).toBe('');
+		expect(screen.getByText('IP-адрес или имя узла. Пусто — узел общего адреса')).toBeTruthy();
+		expect(screen.queryByLabelText(m.tunnel_card_check_colos())).toBeNull();
+		await save();
+		expect(sentBody()).toEqual({ check: { method: 'icmp', target: '' } });
+	});
+
+	it('после Ping узел не выдаётся за адрес страницы', async () => {
+		set([checked('icmp', '1.1.1.1', '1.1.1.1')]);
+		render(Page);
+		await tab('Проверка');
+		expect(field(m.tunnel_card_check_target()).value).toBe('1.1.1.1');
+		await pick(m.tunnel_card_check_http());
+		expect(field(m.tunnel_card_check_target()).value).toBe('');
+		expect(screen.queryByText(/Сейчас:/)).toBeNull();
+	});
+
 	it('свежие данные не затирают ввод, нетронутое обновляется; «не применено» у состояния', async () => {
 		render(Page);
 		await type('Название туннеля', 'Дом');

@@ -75,7 +75,7 @@ impl Task {
             // у поднятого применит приём (`syncconf`) шага, у лежащего — старт.
             Backend::Kernel => match t.link() {
                 None => Ok(()),
-                Some(l) => match self.kernel_own(t, l).await {
+                Some(l) => match self.proved(t, l).await {
                     Ok((own, up)) => self.kernel_record(t, &own, up, true, true).await,
                     Err(e) => Err(e),
                 },

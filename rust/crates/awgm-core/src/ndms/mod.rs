@@ -14,6 +14,7 @@ pub mod guest;
 pub mod hooks;
 pub mod httpproxy;
 pub mod ifaces;
+pub mod policy;
 #[cfg(test)]
 mod rci_guard_tests;
 pub mod save;

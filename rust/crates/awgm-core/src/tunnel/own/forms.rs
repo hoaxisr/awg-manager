@@ -63,6 +63,21 @@ pub(super) fn default_route6(n: &str, no: bool) -> Value {
     json!({"ipv6": {"route": route(n, no)}})
 }
 
+/// Разрешить `n` в политике доступа на месте `order` среди разрешённых. Политики нет —
+/// роутер её СОЗДАСТ, `order` больше числа разрешённых — отказ (стенд 5.2.2, 31.12).
+pub(super) fn policy_permit(n: &str, policy: &str, order: usize) -> Value {
+    permit(policy, json!({"global": true, "interface": n, "order": order}))
+}
+
+/// Снять разрешение; политики нет — роутер её СОЗДАСТ.
+pub(super) fn policy_deny(n: &str, policy: &str) -> Value {
+    permit(policy, json!({"global": true, "interface": n, "no": true}))
+}
+
+fn permit(policy: &str, v: Value) -> Value {
+    json!({"ip": {"policy": {policy: {"permit": v}}}})
+}
+
 fn route(n: &str, no: bool) -> Value {
     let mut v = json!({"default": true, "interface": n});
     with_no(&mut v, no);

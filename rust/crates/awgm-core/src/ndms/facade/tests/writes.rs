@@ -216,3 +216,43 @@ async fn peer_keys_refuse_unknown_form() {
         assert_eq!(got, want.map(|k| k.into_iter().map(str::to_owned).collect::<Vec<_>>()), "{rc}");
     }
 }
+
+fn deny_body() -> Value {
+    json!({"ip":{"policy":{"Policy0":{"permit":{"global":true,"interface":"OpkgTun10","no":true}}}}})
+}
+
+// Мутация: `write_unsaved` заказывает сохранение → красный.
+#[tokio::test]
+async fn write_unsaved_requests_no_save() {
+    let c = chan().await;
+    c.r.ndms.write_unsaved(&deny_body(), tolerate_none).await.unwrap();
+    // Остановка сохраняет всё заказанное: POST сохранения виден, если заказ был.
+    within(c.r.shutdown()).await.unwrap();
+    assert_eq!(c.f.posts(), [deny_body()]);
+}
+
+// Мутация: `write_unsaved` мимо учёта `inflight` → остановка не ждёт записи, красный.
+#[tokio::test]
+async fn write_unsaved_holds_shutdown() {
+    let c = chan().await;
+    c.f.rule("permit", Reply::Delay(Duration::from_millis(300), Box::new(Reply::Ok)));
+    let n = c.r.ndms.clone();
+    let write = tokio::spawn(async move { n.write_unsaved(&deny_body(), tolerate_none).await.map(drop) });
+    within(c.f.wait_post(&deny_body())).await;
+    within(c.r.ndms.close()).await.unwrap();
+    assert!(write.is_finished(), "остановка не дождалась записи");
+    within(write).await.unwrap().unwrap();
+}
+
+// Сквозной: команда снятия → фейк → чтение. Мутация: другой путь GET → красный.
+#[tokio::test]
+async fn policies_read_follows_writes() {
+    let c = chan().await;
+    assert_eq!(c.r.ndms.policies().await.unwrap(), []);
+    c.f.set_iface("OpkgTun10", json!({"global": true}));
+    let allow = json!({"ip":{"policy":{"Policy0":{"permit":{"global":true,"interface":"OpkgTun10","order":0}}}}});
+    c.r.ndms.write_unsaved(&allow, tolerate_none).await.unwrap();
+    assert_eq!(c.r.ndms.policies().await.unwrap()[0].permits, ["OpkgTun10"]);
+    c.r.ndms.write_unsaved(&deny_body(), tolerate_none).await.unwrap();
+    assert!(c.r.ndms.policies().await.unwrap()[0].permits.is_empty());
+}

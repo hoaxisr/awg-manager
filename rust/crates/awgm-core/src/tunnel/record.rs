@@ -15,15 +15,14 @@ use serde::{Deserialize, Serialize};
 use super::link::Link;
 use super::probe::{DEFAULT_URL, effective_target};
 use crate::data::CoreData;
+use crate::ndms::write::escape;
 
 mod edit;
 mod relay;
 mod validate;
 
 pub use edit::{EnabledProof, create, disable_external, edit, enable_external, enabled_proof, remove, set_enabled};
-pub(in crate::tunnel) use edit::{goes_via, release, set_creating, set_dns, set_endpoint_route, set_link, set_stale, set_working};
-#[cfg(test)]
-pub(in crate::tunnel) use edit::set_holds;
+pub(in crate::tunnel) use edit::{goes_via, release, set_creating, set_dns, set_endpoint_route, set_holds, set_link, set_stale, set_working};
 pub use validate::public_key;
 pub(in crate::tunnel) use validate::{V6_VIA_TUNNEL, is_check_url, is_endpoint, is_keepalive, is_prefix, is_server};
 
@@ -129,6 +128,12 @@ pub(in crate::tunnel) struct PolicyHold {
     pub policy: String,
     pub name: String,
     pub order: u32,
+}
+
+/// Хвост строки журнала: запись NDMS уже не наша, вернуть разрешения может только человек.
+pub(in crate::tunnel) fn not_returned<'a>(holds: impl IntoIterator<Item = &'a PolicyHold>) -> String {
+    let names: Vec<String> = holds.into_iter().map(|h| format!("«{}»", escape(&h.name))).collect();
+    format!("разрешение в политиках доступа {} не возвращено, верните вручную", names.join(", "))
 }
 
 /// Часть записи, которую kernel применяет только холодным стартом (Р14), а nativewg — целиком или никак.

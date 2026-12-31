@@ -12,7 +12,7 @@ vi.mock('$lib/api/events', async () => (await import('$lib/stores/fakeStream')).
 vi.mock('$lib/stores/traffic.svelte', async (original) => ({ ...(await original<object>()), traffic: { data: null } }));
 vi.mock('$lib/stores/tunnels', async () => {
 	const { writable } = await import('svelte/store');
-	const tunnel = (id: string, state: CheckState, last?: Partial<CheckProbe>) => ({
+	const tunnel = (id: string, state: CheckState, last?: Partial<CheckProbe>, holds?: string[]) => ({
 		id,
 		name: id,
 		state: 'running',
@@ -20,13 +20,13 @@ vi.mock('$lib/stores/tunnels', async () => {
 		tx: 0,
 		backend: 'kernel',
 		interface: { awg: {} },
-		check: { state, last },
+		check: { state, last, holds },
 	});
 	return {
 		tunnels: writable({
 			data: [
 				tunnel('отвечает', 'ok', { ok: true, latencyMs: 48 }),
-				tunnel('молчит', 'down', { ok: false }),
+				tunnel('молчит', 'down', { ok: false }, ['Гости']),
 				tunnel('пауза', 'paused', { ok: true, latencyMs: 30 }),
 				tunnel('без проверки', 'off'),
 			],
@@ -90,4 +90,11 @@ it('журнал не прочитался — без ленты, задержк
 	await show();
 	expect(ping('отвечает')).toMatchObject({ latency: '48 мс', strip: undefined });
 	expect(ping('молчит')).toMatchObject({ latency: 'нет ответа', strip: undefined });
+});
+
+it('удержание видно в строке туннеля', async () => {
+	await show();
+	const row = (name: string) => screen.getByRole('link', { name }).closest('li')!.textContent;
+	expect(row('молчит')).toContain('Исключён из политики «Гости» до восстановления связи');
+	expect(row('отвечает')).not.toContain('Исключён');
 });

@@ -173,7 +173,7 @@ impl Fx {
 }
 
 // Р14: список NDMS один раз не ответил — правка ждёт дальше, а не уходит в приём.
-// Мутация: отказ `kernel_own` — «устройства нет» → `syncconf`/признак снят, красный.
+// Мутация: отказ `proved` — «устройства нет» → `syncconf`/признак снят, красный.
 #[tokio::test(start_paused = true)]
 async fn tunnels_r14_waiting_edit_survives_list_failure() {
     let (x, dns) = waiting().await;

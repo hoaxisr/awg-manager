@@ -1,6 +1,8 @@
 //! Удаление туннеля (B25, Р24, B11).
 
 use super::*;
+use crate::tunnel::probe::FakeProbe;
+use awgm_proto::check::CheckEdit;
 
 // --- Удаление (B25, Р24, B11) ---
 
@@ -55,6 +57,30 @@ async fn tunnels_r24_delete_of_renamed_record_forgets_without_ndms() {
     assert_eq!(w.len(), 1);
     // Ревью M2: свои серверы имён на чужой записи не снимаются — их список пользователю.
     assert!(w[0].contains("192.0.2.53"), "{w:?}");
+}
+
+// Удержание уходит вместе с записью туннеля, а разрешение осталось снятым: политики названы в той же строке. Мутация: без
+// `holds` в `leave` → красный.
+#[tokio::test(start_paused = true)]
+async fn delete_of_foreign_record_names_held_policies() {
+    for be in [Backend::Kernel, Backend::NativeWg] {
+        let mut x = sx().await;
+        x.w.probe = Arc::new(FakeProbe::default());
+        let hold = CheckEdit { hold: Some(true), ..CheckEdit::default() };
+        x.add(A, be, 3, "running", Some("tun"), |c| c.check = Some(hold)).await;
+        x.iface(&names(be, 3).0, "Home VPN", "running");
+        x.owned(A, |d, id| {
+            let held = [("Policy0", "Гости"), ("Policy5", "Policy5")];
+            record::set_holds(d, id, held.map(|(p, n)| record::PolicyHold { policy: p.into(), name: n.into(), order: 0 }).into())
+        })
+        .await;
+        x.go();
+        x.sync().await;
+        crate::log::take_lines();
+        x.t().delete(&id(A)).await.unwrap();
+        let w = logged("W ", "оставлена пользователю");
+        assert!(w.len() == 1 && w[0].contains("«Гости», «Policy5» не возвращено"), "{be:?} {w:?}");
+    }
 }
 
 #[tokio::test(start_paused = true)]

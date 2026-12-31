@@ -249,8 +249,6 @@ pub(in crate::tunnel) fn set_endpoint_route(
     Ok(())
 }
 
-/// Зовёт его пока только тест: пишущий удержания появится вместе со снятием разрешений.
-#[cfg(test)]
 pub(in crate::tunnel) fn set_holds(d: &mut CoreData, id: &TunnelId, holds: Vec<PolicyHold>) -> Result<(), RecordError> {
     record_mut(d, id)?.owned.holds = holds;
     Ok(())

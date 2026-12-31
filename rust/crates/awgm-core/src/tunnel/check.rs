@@ -175,6 +175,12 @@ impl Checker {
         None
     }
 
+    /// Связь держится: столько удач подряд, что из `down` вывели бы. Не `Recovered`: после перезапуска ядра и смены
+    /// сервера он приходит с первой удачей или не приходит вовсе.
+    pub fn steady(&self) -> bool {
+        self.oks >= RECOVER
+    }
+
     pub fn state(&self) -> CheckState {
         self.state
     }

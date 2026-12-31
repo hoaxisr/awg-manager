@@ -106,6 +106,14 @@ impl OwnedIface {
         forms::no_ip_global(self.id())
     }
 
+    pub fn policy_permit(&self, policy: &str, order: usize) -> Value {
+        forms::policy_permit(self.id(), policy, order)
+    }
+
+    pub fn policy_deny(&self, policy: &str) -> Value {
+        forms::policy_deny(self.id(), policy)
+    }
+
     pub fn name_server(&self, addr: IpAddr, no: bool) -> Value {
         forms::name_server(self.id(), addr, no)
     }
@@ -216,6 +224,8 @@ mod tests {
             ("peer_full", forms::peer(N, peer_full(K, Psk::Set(K), Some(ep), &allowed, Some("25"), None))),
             ("ip_global", forms::ip_global(N)),
             ("no_ip_global", forms::no_ip_global(N)),
+            ("policy_permit", forms::policy_permit(N, "<P>", 0)),
+            ("policy_deny", forms::policy_deny(N, "<P>")),
             ("name_server", forms::name_server(N, ns, false)),
             ("name_server_no", forms::name_server(N, ns, true)),
             ("default_route", forms::default_route(N, false)),
@@ -370,6 +380,8 @@ mod tests {
             o.mtu_mss(1420),
             o.ip_global(),
             o.no_ip_global(),
+            o.policy_permit("Policy0", 1),
+            o.policy_deny("Policy0"),
             o.name_server("192.0.2.53".parse().unwrap(), false),
             o.default_route(false),
             o.default_route6(true),

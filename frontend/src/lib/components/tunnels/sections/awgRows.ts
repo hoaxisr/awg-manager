@@ -43,7 +43,7 @@ export function awgKind(t: Tunnel): string {
 	return AWG_VERSION[classifyAwgVersionFromAsc(t.interface.awg)] ?? 'AmneziaWG';
 }
 
-/** Пометка «не применено» и причина ошибки — рядом с состоянием. */
+/** Пометки («не применено», исключение из политик) и причина ошибки — рядом с состоянием. */
 export function stateDetail(t: Tunnel): string | undefined {
 	// Пробел после точки неразрывный: при переносе она не повисает в конце строки.
 	return [tunnelStatus(t).note?.(), t.reason].filter(Boolean).join(' ·\u00a0') || undefined;

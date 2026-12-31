@@ -53,9 +53,9 @@ impl Task {
         self.change_mem(|m| std::mem::replace(&mut m.active_wan, wan.clone()) != wan);
     }
 
-    /// Запись kernel по `link`, доказанно наша, и поднят ли интерфейс. Ревью I4: до любой
+    /// Запись по `link`, доказанно наша, и поднят ли интерфейс. Ревью I4: до любой
     /// команды; обращение к отсутствующей создало бы её (rci B8).
-    pub(super) async fn kernel_own(&self, t: &Tunnel, l: &link::Link) -> Result<(own::OwnedIface, bool), Reason> {
+    pub(super) async fn proved(&self, t: &Tunnel, l: &link::Link) -> Result<(own::OwnedIface, bool), Reason> {
         let iface = kernel::confirm(&self.w, l.ndms()).await?.ok_or(Reason::RemovedExternally)?;
         let dev = self.dev(t);
         let up = admin_up(t, Some(&iface), &dev);
@@ -104,7 +104,7 @@ impl Task {
         if !(name || dr || off || (t.enabled() && wan)) {
             return Ok(false);
         }
-        let (own, up) = self.kernel_own(t, l).await?;
+        let (own, up) = self.proved(t, l).await?;
         self.kernel_record(t, &own, up, name, dr).await?;
         // Поднятого не нами не трогаем (Р5).
         if off && !up {
@@ -176,7 +176,7 @@ impl Task {
     async fn kernel_catch_up(&mut self, ev: &Event, t: &Tunnel) -> Result<bool, Reason> {
         let Some(l) = t.link() else { return Ok(false) };
         let asked = matches!(ev, Event::Enable | Event::Boot | Event::Edited(_) | Event::KmodLoaded);
-        let up = match self.kernel_own(t, l).await {
+        let up = match self.proved(t, l).await {
             Ok((_, up)) => up,
             Err(Reason::RemovedExternally) => return Ok(false),
             Err(r) => {
@@ -205,7 +205,7 @@ impl Task {
         // Пока шёл резолв, запись могли сменить, а интерфейс выключить: решит событие об этом,
         // оно в очереди.
         let same = |n: &Tunnel| n.enabled() && n.interface() == t.interface() && n.peer() == t.peer();
-        if self.w.store.get().tunnels.get(&self.id).is_some_and(same) && self.kernel_own(t, l).await?.1 {
+        if self.w.store.get().tunnels.get(&self.id).is_some_and(same) && self.proved(t, l).await?.1 {
             self.kernel_restart(t, Some(ep)).await?;
         }
         Ok(true)

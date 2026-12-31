@@ -1,0 +1,34 @@
+{
+ "HydraRoute": {
+  "description": "awgm-probe",
+  "permit": [
+   {"enabled": true, "interface": "PPPoE0"},
+   {"enabled": true, "interface": "Wireguard0"},
+   {"enabled": true, "interface": "Wireguard9"}
+  ]
+ },
+ "Policy0": {
+  "description": "awgm-probe",
+  "permit": [
+   {"enabled": true, "interface": "PPPoE0"},
+   {"enabled": true, "interface": "Wireguard0"},
+   {"enabled": true, "interface": "Wireguard9"}
+  ]
+ },
+ "Policy1a": {
+  "description": "awgm-probe",
+  "permit": [
+   {"enabled": true, "interface": "PPPoE0"},
+   {"enabled": true, "interface": "Wireguard0"},
+   {"enabled": true, "interface": "Wireguard9"}
+  ]
+ },
+ "Policy5": {
+  "description": "awgm-probe",
+  "permit": [
+   {"enabled": true, "interface": "PPPoE0"},
+   {"enabled": true, "interface": "Wireguard9"},
+   {"no": true, "enabled": false, "interface": "Wireguard0"}
+  ]
+ }
+}

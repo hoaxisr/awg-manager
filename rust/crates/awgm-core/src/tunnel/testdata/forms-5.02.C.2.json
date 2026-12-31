@@ -5,6 +5,46 @@
   "n": "Wireguard2 (импорт), OpkgTun0 (kernel)",
   "keys": "<KEY> — ключи пробы"
  },
+ "policy_permit": {
+  "body": {
+   "ip": {
+    "policy": {
+     "<P>": {
+      "permit": {
+       "global": true,
+       "interface": "<N>",
+       "order": 0
+      }
+     }
+    }
+   }
+  },
+  "message": [
+   "\"<P>\": set permission to use <N>."
+  ],
+  "date": "2026-12-31",
+  "note": "KN-1810, 5.2.2; docs/rust/probes/2026-12-31-policy-permit-forms.txt"
+ },
+ "policy_deny": {
+  "body": {
+   "ip": {
+    "policy": {
+     "<P>": {
+      "permit": {
+       "global": true,
+       "interface": "<N>",
+       "no": true
+      }
+     }
+    }
+   }
+  },
+  "message": [
+   "\"<P>\": set no permission to use <N>."
+  ],
+  "date": "2026-12-31",
+  "note": "KN-1810, 5.2.2; docs/rust/probes/2026-12-31-policy-permit-forms.txt"
+ },
  "describe": {
   "body": {
    "interface": {
