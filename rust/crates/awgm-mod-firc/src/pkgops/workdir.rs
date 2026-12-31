@@ -3,7 +3,7 @@
 use std::fs::{self, DirBuilder};
 use std::io::ErrorKind;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use awgm_proto::flock;
 use tokio::sync::oneshot;
@@ -14,6 +14,14 @@ use super::{IPK, PackageOps};
 /// модуль. Замок POSIX, а не `flock(2)`: потомкам он не достаётся, и служба, запущенная сценарием
 /// зависимости, не держит его после конца `opkg`.
 const LOCK: &str = "opkg.lock";
+
+/// Каталог ipk: `/tmp` роутера — tmpfs. Не `AWGM_RUN_DIR`: его ядро стирает после выхода модуля, а
+/// `opkg`, переживший модуль, свой ipk ещё читает (B31).
+pub(crate) const PACKAGE_DIR: &str = "tmp/awgm-firc";
+
+fn held(path: &Path) -> Result<bool, String> {
+    flock::holder(path).map(|h| h.is_some()).map_err(|e| format!("{}: {e}", path.display()))
+}
 
 impl PackageOps {
     pub(super) fn lock_file(&self) -> PathBuf {
@@ -46,9 +54,12 @@ impl PackageOps {
     /// Идёт ли `opkg install`, начатый этим или прежним процессом модуля: пока идёт, `fircd` не
     /// запускать.
     pub fn installing(&self) -> Result<bool, String> {
-        let path = self.lock_file();
-        let holder = flock::holder(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-        Ok(holder.is_some())
+        held(&self.lock_file())
+    }
+
+    /// То же без менеджера: вызову бинаря с аргументом (`scope`).
+    pub(crate) fn installing_at(root: &Path) -> Result<bool, String> {
+        held(&root.join(PACKAGE_DIR).join(LOCK))
     }
 
     /// Готов, когда `opkg install`, переживший прежний процесс модуля, закончился; `None` — такого

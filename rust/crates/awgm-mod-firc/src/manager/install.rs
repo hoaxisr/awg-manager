@@ -2,11 +2,8 @@
 
 use super::*;
 use crate::oplock::{Action, OwnedOpGuard};
-use crate::pkgops::{PackageOpError, PackageOps};
+use crate::pkgops::{PACKAGE_DIR, PackageOpError, PackageOps};
 
-/// Каталог ipk: `/tmp` роутера — tmpfs. Не `AWGM_RUN_DIR`: его ядро стирает после выхода модуля, а
-/// `opkg`, переживший модуль, свой ipk ещё читает (B31).
-const PACKAGE_DIR: &str = "tmp/awgm-firc";
 const OPKG: &str = "opt/bin/opkg";
 /// Обновлять нечего: ответ, а не сбой операции.
 pub const UP_TO_DATE: &str = "firc.up_to_date";

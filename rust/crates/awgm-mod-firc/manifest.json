@@ -23,5 +23,11 @@
   ],
   "ui": {"routes": ["/engine/firc"]},
   "diagnostics": true,
+  "backup": {
+    "files": ["/opt/etc/firc/firc.conf", "/opt/etc/firc/groups.yaml", "/opt/etc/firc/tunnels.yaml"],
+    "dirs": [{"path": "/opt/etc/firc/strategies", "maxFiles": 65, "maxBytes": 16384},
+             {"path": "/opt/etc/firc/blobs", "maxFiles": 32, "maxBytes": 8192}],
+    "lock": "/tmp/firc/fircd.lock"
+  },
   "schema": 1
 }
