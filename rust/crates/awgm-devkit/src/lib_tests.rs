@@ -3,7 +3,7 @@
 use super::*;
 
 /// Один запрос на своём соединении; ответ — до EOF (`shutdown` клиента: сервер выходит из цикла).
-async fn call(addr: SocketAddr, method: &str, path: &str, body: &str) -> (String, String) {
+pub(super) async fn call(addr: SocketAddr, method: &str, path: &str, body: &str) -> (String, String) {
     let mut s = TcpStream::connect(addr).await.unwrap();
     let req = format!("{method} {path} HTTP/1.1\r\nhost: x\r\ncontent-length: {}\r\n\r\n{body}", body.len());
     s.write_all(req.as_bytes()).await.unwrap();
@@ -14,7 +14,7 @@ async fn call(addr: SocketAddr, method: &str, path: &str, body: &str) -> (String
     (head.lines().next().unwrap().to_owned(), body.to_owned())
 }
 
-async fn post(f: &FakeNdms, v: Value) -> Value {
+pub(super) async fn post(f: &FakeNdms, v: Value) -> Value {
     let (_, b) = call(f.addr(), "POST", "/rci/", &v.to_string()).await;
     serde_json::from_str(&b).unwrap()
 }
