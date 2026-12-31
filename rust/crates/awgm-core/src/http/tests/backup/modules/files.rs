@@ -77,6 +77,8 @@ async fn export_takes_files_of_a_stopped_module() {
     m.b.a.modules.stop("bb").await.unwrap();
     m.scope("aa", "echo 1.0-2");
     let (old, plain) = (m.pid("aa"), m.pid("plain"));
+    // Панель предупреждает, кто остановится. Мутация: ключ у всех или ни у кого → красный.
+    assert_eq!((&m.row("aa").await["backupStops"], m.row("plain").await.get("backupStops")), (&json!(true), None));
     for _ in 0..2 {
         let v = m.b.archive(|_| {}).await;
         let files = |n: &str| json!([{"path": format!("/opt/etc/{n}/a"), "mode": 0o644, "data": "0YHRgtCw0YDQvtC1"}, {"path": format!("/opt/etc/{n}/b"), "absent": true}]);

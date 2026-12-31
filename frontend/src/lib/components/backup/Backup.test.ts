@@ -2,8 +2,9 @@ import { fireEvent, render, screen } from '@testing-library/svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { BackupPreview, BackupView } from '$lib/api/backup';
 import { ApiError } from '$lib/api/core';
-import type { CatalogView } from '$lib/api/coreModules';
-import { both, catalog, single } from '$lib/components/updates/fixtures.test-helper';
+import type { CatalogView, ModuleRow } from '$lib/api/coreModules';
+import { both, catalog, row, single } from '$lib/components/updates/fixtures.test-helper';
+import { modules } from '$lib/stores/modules';
 import { invalidateResource, LISTENER_COALESCE_MS } from '$lib/stores/storeRegistry';
 
 const h = vi.hoisted(() => ({ fetch: vi.fn(), catalog: vi.fn(), download: vi.fn() }));
@@ -32,6 +33,7 @@ const preview = (over: Partial<BackupPreview> = {}): BackupPreview => ({
 let view: BackupView;
 let check: BackupPreview;
 let archive: string;
+let rows: ModuleRow[];
 const posts = () => h.fetch.mock.calls.filter(([, init]) => init?.method === 'POST').map(([path]) => path as string);
 const settled = () => new Promise((r) => setTimeout(r));
 const button = (name: string) => screen.getByRole<HTMLButtonElement>('button', { name });
@@ -53,11 +55,13 @@ beforeEach(() => {
 	view = { operation: null, last: null };
 	check = preview();
 	archive = '{}';
+	rows = [];
 	h.catalog(catalog());
 	h.fetch.mockImplementation(async (path: string) => {
 		if (path === '/api/backup') return view;
 		if (path === '/api/backup/check') return check;
 		if (path === '/api/backup/export') return archive;
+		if (path === '/api/modules') return rows;
 	});
 });
 afterEach(() => {
@@ -134,6 +138,15 @@ describe('восстановление', () => {
 });
 
 describe('выгрузка', () => {
+	// Мутации: не смотреть на `backupStops`; не смотреть на состояние → красный.
+	it('назван компонент, который на это время остановится', async () => {
+		const at = (name: string, over: Partial<ModuleRow>) => row(name, { title: both(name.toUpperCase()), state: 'running', ...over });
+		rows = [at('firc', { backupStops: true }), at('off', { backupStops: true, state: 'stopped' }), at('plain', {})];
+		await show();
+		await modules.refetch();
+		expect(await screen.findByText(/прервётся работа: FIRC\.$/)).toBeTruthy();
+	});
+
 	it('полная копия сохраняется сразу', async () => {
 		await show();
 		await fireEvent.click(button('Сохранить на компьютер'));

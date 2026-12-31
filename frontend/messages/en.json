@@ -3820,6 +3820,7 @@
 	"backup_desc": "Tunnels, panel and component settings in one file.",
 	"backup_save_title": "Save a backup",
 	"backup_save_desc": "Tunnels keep running.",
+	"backup_save_stops": "Stops for a few seconds: {names}.",
 	"backup_keys_title": "The file contains tunnel keys.",
 	"backup_keys_text": "Keep it like a password and do not share it.",
 	"backup_save_button": "Save to computer",
