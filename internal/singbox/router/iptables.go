@@ -685,6 +685,9 @@ func buildBlackholeRestoreInput(spec RestoreInputSpec) string {
 			fmt.Fprintf(&b, "-A %s -m dscp --dscp %d -j RETURN\n", BlackholeChain, q.DSCP)
 		}
 	}
+	// TCP клиентов IKE — тоже: см. buildNatRestoreInput (F953).
+	fmt.Fprintf(&b, "-A %s -i xfrms1 -p tcp -j RETURN\n", BlackholeChain)
+	fmt.Fprintf(&b, "-A %s -i xfrms2 -p tcp -j RETURN\n", BlackholeChain)
 	// Everything else that belongs to the policy: drop it (fail-closed).
 	fmt.Fprintf(&b, "-A %s -j DROP\n", BlackholeChain)
 	// Same PREROUTING selector as the real interception jump (connmark policy
@@ -853,6 +856,13 @@ func buildNatRestoreInput(spec RestoreInputSpec) string {
 		b.WriteString("COMMIT\n")
 		return b.String()
 	}
+
+	// Клиенты IKEv1/IKEv2 приходят через xfrms1/xfrms2 без IPv4-адреса, а
+	// REDIRECT на таком входе ядро дропает (nf_nat_redirect_ipv4) — их TCP
+	// идёт напрямую (F953). Обе ветки ниже: и catch-all, и классы policy-tun.
+	// Интерфейсы перечислены по одному: кодировщик -i не умеет `+`.
+	fmt.Fprintf(&b, "-A %s -i xfrms1 -j RETURN\n", RedirectChain)
+	fmt.Fprintf(&b, "-A %s -i xfrms2 -j RETURN\n", RedirectChain)
 
 	emitUserBypassReturns(&b, RedirectChain, spec.BypassCIDRs)
 	emitBypassSetReturn(&b, RedirectChain, spec)

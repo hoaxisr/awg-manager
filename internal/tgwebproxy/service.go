@@ -18,6 +18,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"runtime"
 	"slices"
 	"strings"
@@ -999,6 +1000,8 @@ func (s *Service) UpdateConfigWithDirectHost(cfg Config) error {
 	return s.updateConfig(cfg, true)
 }
 
+var endpointIDRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
+
 func (s *Service) updateConfig(cfg Config, setDirectHost bool) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -1019,6 +1022,21 @@ func (s *Service) updateConfig(cfg Config, setDirectHost bool) error {
 		if err := tproxyconfig.ValidateHostname(strings.ToLower(strings.TrimSpace(ep.Hostname))); err != nil {
 			return ConfigError{fmt.Errorf("домен %q: %w", ep.Hostname, err)}
 		}
+	}
+
+	// ID идёт в имена файлов config_<id>.json и profiles_<id>.json.
+	ids := map[string]bool{}
+	for i, ep := range cfg.Endpoints {
+		id := ep.ID
+		if id == "" {
+			id = fmt.Sprintf("ep-%d", i+1)
+		} else if !endpointIDRe.MatchString(id) && !slices.ContainsFunc(saved, func(old WebProxyEndpoint) bool { return old.ID == id }) {
+			return ConfigError{fmt.Errorf("недопустимый ID точки входа %q", id)}
+		}
+		if ids[id] {
+			return ConfigError{fmt.Errorf("повтор ID точки входа %q", id)}
+		}
+		ids[id] = true
 	}
 
 	// Страница, открытая до обновления панели, присылает удалённый режим.

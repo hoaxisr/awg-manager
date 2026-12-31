@@ -9,6 +9,12 @@ import (
 	"github.com/hoaxisr/awg-manager/internal/storage"
 )
 
+// maxRemoteCIDRRoutes — предел подсетей remote-наборов, уходящих статическими
+// маршрутами в NDMS. Каждая — отдельный POST (замерено ~12 в секунду, F770) и
+// строка конфигурации роутера: 5000 ставятся около 7 минут, а набор вроде
+// rknasnblock (53 734) грузил бы роутер больше часа (F947).
+const maxRemoteCIDRRoutes = 5000
+
 // reconcileFakeIPTun is the fakeip-tun arm of Reconcile (called from the
 // dispatch at the top of Reconcile). fakeip-tun installs no iptables, so the
 // tproxy switch's installed-check is meaningless here; this routine drives the
@@ -304,8 +310,18 @@ func (s *ServiceImpl) reconcileFakeIPTun(ctx context.Context, sr storage.Singbox
 			// не пишем «was absent, re-added»: для первичной установки это
 			// неправда, а отличить её от лечения дрейфа тут нечем.
 			rV4, rV6, remoteComplete := s.remoteTunCIDRs(ctx, cfg)
+			// Сверх предела новые не ставятся; стоящие не снимаются — в
+			// staleTunCIDRs ниже идёт полный набор. Строка на каждом тике
+			// одна и та же: журнал складывает повторы в одну запись.
+			add4, add6 := rV4, rV6
+			if n := len(rV4) + len(rV6); n > maxRemoteCIDRRoutes {
+				add4, add6 = nil, nil
+				s.appLog.Warn("fakeip-reconcile", iface, fmt.Sprintf(
+					"список подсетей слишком велик для FakeIP: %d, предел %d; новые маршруты по IP не ставятся",
+					n, maxRemoteCIDRRoutes))
+			}
 			added := 0
-			for _, c := range rV4 {
+			for _, c := range add4 {
 				if absent(c) {
 					rt, e := routes()
 					if e != nil {
@@ -323,7 +339,7 @@ func (s *ServiceImpl) reconcileFakeIPTun(ctx context.Context, sr storage.Singbox
 			// Remote v6 is gated on the same v6 route-present probe as Tier-1 v6 —
 			// per-CIDR, re-add only when absent. This closes the prior limitation that
 			// a remote set with v6 CIDRs but no v4 never self-healed its v6 routes.
-			for _, c := range rV6 {
+			for _, c := range add6 {
 				if absent(c) {
 					rt, e := routes()
 					if e != nil {
