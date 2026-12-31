@@ -63,7 +63,8 @@ impl Rig {
         finish(&mut self.cmd(&[]))
     }
 
-    /// Живые процессы этого каталога с командой `role`.
+    /// Живые процессы этого каталога с командой `role`. Дитя, ещё не дошедшее до `exec`, носит командную строку
+    /// родителя: рядом с ним оно не считается.
     pub(super) fn pids(&self, role: &str) -> Vec<i32> {
         let root = self.t.join("root");
         let ours = |pid: &i32| {
@@ -71,7 +72,12 @@ impl Rig {
             let mut args = args.split(|b| *b == 0);
             args.nth(1) == Some(role.as_bytes()) && args.any(|a| a == root.as_os_str().as_encoded_bytes())
         };
-        std::fs::read_dir("/proc").unwrap().filter_map(|e| e.unwrap().file_name().to_str()?.parse().ok()).filter(ours).collect()
+        let found: Vec<i32> = std::fs::read_dir("/proc").unwrap().filter_map(|e| e.unwrap().file_name().to_str()?.parse().ok()).filter(ours).collect();
+        let parent = |pid: i32| -> Option<i32> {
+            let status = std::fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
+            status.lines().find_map(|l| l.strip_prefix("PPid:"))?.trim().parse().ok()
+        };
+        found.iter().copied().filter(|&pid| parent(pid).is_some_and(|p| !found.contains(&p))).collect()
     }
 
     /// Надзор и ядро: по одному, и каждый держит свой замок.
@@ -126,6 +132,18 @@ pub(super) fn started(port: u16) -> (Option<i32>, String, String) {
 
 fn already() -> (Option<i32>, String, String) {
     (Some(0), "AWG Manager уже работает\n".to_owned(), String::new())
+}
+
+/// `sh serve <root>` с подоболочкой: у неё та же командная строка, что у дитяти ядра между `fork` и `exec`.
+#[test]
+fn pids_skips_child_before_exec() {
+    let r = Rig::new("fork", false);
+    r.t.file("serve", "exec 3<&0; (echo; read x <&3) & wait");
+    let mut sh = Command::new("sh").arg("serve").arg(r.t.join("root")).current_dir(r.t.join("")).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    BufReader::new(sh.stdout.take().unwrap()).read_line(&mut String::new()).unwrap();
+    assert_eq!(r.pids("serve"), [sh.id() as i32]);
+    // Конец ввода — конец подоболочки и `sh`.
+    sh.wait().unwrap();
 }
 
 // B10, B11. Роутер молчит: ответ — по замкам, а не по готовности. Мутации: `Locked` после `Ready` → отказ по
