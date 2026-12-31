@@ -41,7 +41,6 @@ describe('awgmServicesRows', () => {
 			settings: null,
 			authDisabled: true,
 			authenticated: false,
-			login: null,
 			singbox: null,
 			deviceProxy: {
 				enabled: true,
