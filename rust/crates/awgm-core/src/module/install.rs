@@ -49,7 +49,7 @@ use super::ports::Ports;
 use super::publications::Publications;
 use crate::grant::{self, Granted};
 use super::sup::{self, STDERR_LINE_MAX};
-use super::{ActionError, Claim, HookError, ModuleInfo, Modules, Source, disk, lock};
+use super::{ActionError, Claim, HookError, ModuleInfo, Modules, Source, data_path, disk, lock};
 use crate::bus::{Bus, Event, Resource};
 use crate::coresock::{guest_error, port_refused};
 use crate::http::{action_error, dependents, no_space, refused};

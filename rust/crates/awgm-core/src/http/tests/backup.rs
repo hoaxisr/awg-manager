@@ -1,5 +1,7 @@
 //! Резервная копия: выгрузка, проверка, восстановление и их отказы.
 
+mod modules;
+
 use super::*;
 use crate::backup::ARCHIVE_MAX;
 use crate::module::disk::empty_catalog;
@@ -20,8 +22,8 @@ struct Bx {
     tap: mpsc::UnboundedReceiver<Arc<Event>>,
 }
 
-async fn bx_of(x: Hx) -> Bx {
-    let a = test_app(&x.w, &x.d, x.t.clone(), Modules::fixed(Vec::new()), x.access.clone());
+async fn bx_of(x: Hx, mods: Vec<Found>) -> Bx {
+    let a = x.core(Registry::new(mods).unwrap());
     let cfg = install::Cfg { modules: x.d.join("mods"), ndm: x.d.join("ndm"), data: x.d.join("data"), catalog: Arc::new(empty_catalog()), fetch: x.d.join("awgm-fetch"), space: |_| None };
     let ctx = install::Ctx { cfg, modules: a.modules.clone(), exclusive: a.exclusive.clone(), ports: a.ports.clone(), publications: a.publications.clone(), ndms: x.w.ndms.clone(), bus: x.w.bus.clone() };
     let a = App { installer: install::spawn(ctx, x.t.wan_ups()), ..a };
@@ -30,13 +32,13 @@ async fn bx_of(x: Hx) -> Bx {
 }
 
 async fn bx() -> Bx {
-    bx_of(hx().await).await
+    bx_of(hx().await, Vec::new()).await
 }
 
 /// С работающим туннелем `UP`, который роутер удалять отказывается.
 async fn stuck() -> Bx {
     let p = Arc::new(FakeProbe::default());
-    bx_of(hx_prep(Some(&p), |f, _| f.rule("\"no\":true", Reply::Status("interface is busy"))).await).await
+    bx_of(hx_prep(Some(&p), |f, _| f.rule("\"no\":true", Reply::Status("interface is busy"))).await, Vec::new()).await
 }
 
 fn told(e: &Event) -> Option<(String, String)> {

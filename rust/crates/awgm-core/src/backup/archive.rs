@@ -7,9 +7,12 @@ use awgm_proto::manifest::L10n;
 use awgm_proto::name::ModuleName;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 use crate::data::{CORE_SCHEMA, CoreBackup};
+
+/// Файл данных компонента: корень — объект.
+pub type Data = Map<String, Value>;
 
 /// Предел архива (Q7).
 pub const ARCHIVE_MAX: usize = 4 << 20;
@@ -46,7 +49,7 @@ pub struct ModulePart {
     /// Файл данных модуля; нет — файла не было. Ядро его не разбирает.
     // ponytail: порядок ключей меняется, модуль читает по именам; понадобятся байты как есть — `RawValue`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub data: Option<Value>,
+    pub data: Option<Data>,
     /// Внешние файлы; нет — у модуля их нет или они не вошли (`files_skipped`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub files: Option<Vec<FileEntry>>,
@@ -148,7 +151,12 @@ fn refusal(e: &serde_json::Error) -> String {
     let text = e.to_string();
     let field = text.strip_prefix("unknown field `").and_then(|t| t.split('`').next());
     let field = field.map(|f| format!(", незнакомое поле «{}»", f.chars().take(64).collect::<String>())).unwrap_or_default();
-    format!("копия не читается: строка {}, столбец {}{field}", e.line(), e.column())
+    format!("копия не читается: {}{field}", place(e))
+}
+
+/// Место отказа: больше от него наружу ничего не идёт.
+pub(super) fn place(e: &serde_json::Error) -> String {
+    format!("строка {}, столбец {}", e.line(), e.column())
 }
 
 #[cfg(test)]
@@ -266,6 +274,8 @@ mod tests {
             ("/core/exclusive/routing", json!("S3CRET MARK")),
             ("/modules/shoes/files/0/mode", json!(MARK)),
             ("/modules/shoes/files/0", json!({"path": MARK})),
+            // Мутация: `data` — `Value` → принят, красный.
+            ("/modules/shoes/data", json!(MARK)),
         ] {
             let mut v = full();
             *v.pointer_mut(at).unwrap() = value;

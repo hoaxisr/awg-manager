@@ -2,6 +2,7 @@
 //! ядро — в слоте установщика; итог последнего восстановления живёт в памяти до следующего или перезапуска.
 
 mod archive;
+mod modules;
 mod reason;
 
 use std::collections::BTreeSet;
@@ -22,6 +23,7 @@ use crate::tunnel::record::TunnelId;
 use crate::tunnel::supervisor::{Named, Plan};
 use archive::Archive;
 pub use archive::ARCHIVE_MAX;
+pub use modules::Largest;
 use reason::ReasonCode;
 
 /// Часть ядра: туннели и настройки.
@@ -89,7 +91,8 @@ pub enum Refused {
     Invalid(String),
     /// Удалить пришлось бы не то, с чем согласился человек; нынешний список.
     Deletes(Vec<Named>),
-    TooLarge,
+    /// Самый большой файл данных, если компоненты есть.
+    TooLarge(Option<Largest>),
 }
 
 pub struct Exported {
@@ -108,10 +111,15 @@ impl Backup {
         detached(async move {
             let _run = run;
             let at = unix_now();
-            let archive = Archive::new(at, a.tunnels.world().store.get().backup());
-            // Ключи карт — строки, отказать сериализации нечем.
-            let bytes = serde_json::to_vec(&archive).expect("архив сериализуется");
-            if bytes.len() > ARCHIVE_MAX { Err(Refused::TooLarge) } else { Ok(Exported { at, bytes }) }
+            let mut archive = Archive::new(at, a.tunnels.world().store.get().backup());
+            let mods = modules::installed(&a.modules);
+            let build = move || {
+                let top = modules::collect(&mut archive, mods).map_err(|l| Refused::TooLarge(Some(l)))?;
+                // Ключи карт — строки, отказать сериализации нечем.
+                let bytes = serde_json::to_vec(&archive).expect("архив сериализуется");
+                if bytes.len() > ARCHIVE_MAX { Err(Refused::TooLarge(top)) } else { Ok(Exported { at, bytes }) }
+            };
+            tokio::task::spawn_blocking(build).await.expect("сборка архива не паникует")
         })
         .await
     }

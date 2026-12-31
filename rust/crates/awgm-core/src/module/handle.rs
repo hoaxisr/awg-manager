@@ -115,6 +115,11 @@ impl Modules {
         Some(sup::run_path(&self.x.env.as_ref()?.paths, name))
     }
 
+    /// Файл данных модуля; `None` — реестр без процессов (тесты).
+    pub fn data_file(&self, name: &ModuleName) -> Option<PathBuf> {
+        Some(data_path(&self.x.env.as_ref()?.paths.data, name))
+    }
+
     pub(super) fn tx(&self, name: &str) -> Option<mpsc::UnboundedSender<Cmd>> {
         lock(&self.x.hands).iter().find(|(n, _)| n.as_str() == name).map(|(_, h)| h.tx.clone())
     }
