@@ -8,6 +8,7 @@ use crate::tunnel::probe::{BoxFuture, FakeProbe, Probe as Prober};
 use crate::tunnel::supervisor::{self, Tunnels};
 use awgm_proto::check::{CheckEdit, CheckState};
 use awgm_proto::events::CoreEvent;
+use awgm_proto::tunnel::AnyTunnelId;
 
 const GRAND: &str = "t-cccccc";
 /// Места в [`Line`].
@@ -105,7 +106,7 @@ impl Line {
     }
 
     /// Чьи события проверки ушли модулям с прошлого раза.
-    fn told(&mut self) -> Vec<TunnelId> {
+    fn told(&mut self) -> Vec<AnyTunnelId> {
         let checks = std::iter::from_fn(|| self.bus.try_recv().ok()).filter_map(|e| match &*e {
             BusEvent::Core(CoreEvent::TunnelCheck { id, .. }) => Some(id.clone()),
             _ => None,
@@ -135,7 +136,7 @@ async fn dead_parent_takes_descendants() {
             assert_eq!(y.x.policy_reads(), series, "{case}");
             y.pass(45 * 6).await;
             assert_eq!((y.x.policy_reads(), y.x.policy_posts("")), (3 * series, series), "{case}: ещё две серии");
-            assert_eq!(y.told(), vec![y.ids[PAR].clone(); 3], "{case}");
+            assert_eq!(y.told(), vec![AnyTunnelId::from(y.ids[PAR].clone()); 3], "{case}");
             // Новый исходный порт — лечение; у родителя оно своё, у nativewg его нет.
             let child = y.x.lines().iter().filter(|l| l.contains(super::threshold::RENEW) && !l.contains("opkgtun4")).count();
             assert_eq!(child, 0, "{case}");

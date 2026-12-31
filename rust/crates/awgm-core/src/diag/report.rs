@@ -57,6 +57,7 @@ pub(super) async fn collect(a: &App, checks: Value, client: Client) -> Bytes {
         },
         "modules": modules::list(&a.modules).await,
         "tunnels": views.iter().map(http::out).collect::<Vec<_>>(),
+        "moduleTunnels": a.guests.views().await,
         "checks": checks,
         "checkLog": a.tunnels.check_log(None, 0, usize::MAX).0,
         "journal": tail(a.journal.read().1),

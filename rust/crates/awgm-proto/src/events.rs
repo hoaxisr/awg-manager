@@ -6,11 +6,11 @@ use std::num::NonZeroU16;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::check::CheckEvent;
+use crate::check::{CheckCause, CheckEvent};
 use crate::name::ModuleName;
 use crate::ports::{PortState, Proto};
 use crate::publications::{Label, PublicationState};
-use crate::tunnel::TunnelId;
+use crate::tunnel::{AnyTunnelId, TunnelId};
 
 /// Имена всех вариантов `CoreEvent` (полноту держит `names_cover_all_variants`).
 pub const NAMES: [&str; 10] =
@@ -32,10 +32,18 @@ pub enum CoreEvent {
     ModuleChanged { name: ModuleName, state: ModuleState },
     #[serde(rename = "viewers")]
     Viewers { present: bool },
-    /// Порог провалов проверки туннеля либо связь вернулась (pingcheck B17). При переподключении не
-    /// повторяется: текущее — `check.state` в `GET /tunnels/{id}`.
+    /// Порог провалов проверки туннеля либо связь вернулась (pingcheck B17). О туннеле модуля — только ему. При
+    /// переподключении не повторяется: текущее — `check.state` в `GET /tunnels/{id}`, у туннеля модуля — `GET
+    /// /tunnels/{id}/check`. `cause` — у `failed`; `at` — время пробы, секунды Unix.
     #[serde(rename = "tunnel.check")]
-    TunnelCheck { id: TunnelId, state: CheckEvent },
+    TunnelCheck {
+        id: AnyTunnelId,
+        state: CheckEvent,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cause: Option<CheckCause>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        at: Option<u64>,
+    },
     /// Роутер сверил часы по NTP: после каждой сверки, а не только первой. Поля — `{}`: тело
     /// события у контракта — объект.
     #[serde(rename = "clock.set")]
@@ -149,7 +157,7 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    // Мутация: снять `rename_all` у `Connected` → красный.
+    // Мутации: снять `rename_all` у `Connected` или у `CheckEvent`; снять `skip_serializing_if` у `cause` → красный.
     #[test]
     fn core_event_sse_roundtrip() {
         let all = [
@@ -166,7 +174,12 @@ mod tests {
                 json!({"name":"firc","state":"running"}),
             ),
             (CoreEvent::Viewers { present: true }, "viewers", json!({"present":true})),
-            (CoreEvent::TunnelCheck { id: "t-abcdef".parse().unwrap(), state: CheckEvent::Recovered }, "tunnel.check", json!({"id":"t-abcdef","state":"recovered"})),
+            (CoreEvent::TunnelCheck { id: "t-abcdef".parse().unwrap(), state: CheckEvent::Recovered, cause: None, at: None }, "tunnel.check", json!({"id":"t-abcdef","state":"recovered"})),
+            (
+                CoreEvent::TunnelCheck { id: "x-foo:de-1".parse().unwrap(), state: CheckEvent::Failed, cause: Some(CheckCause::NoLink), at: Some(1797800000) },
+                "tunnel.check",
+                json!({"id":"x-foo:de-1","state":"failed","cause":"no_link","at":1797800000}),
+            ),
             (CoreEvent::ClockSet {}, "clock.set", json!({})),
             (
                 CoreEvent::PortChanged { proto: Proto::Tcp, port: NonZeroU16::new(2053).unwrap(), state: PortState::Removed },
@@ -224,7 +237,7 @@ mod tests {
             IfaceChanged => CoreEvent::IfaceChanged { id: "W".into(), hook: HookName::IfCreated },
             ModuleChanged => CoreEvent::ModuleChanged { name: "firc".parse().unwrap(), state: ModuleState::Running },
             Viewers => CoreEvent::Viewers { present: true },
-            TunnelCheck => CoreEvent::TunnelCheck { id: "t-abcdef".parse().unwrap(), state: CheckEvent::Failed },
+            TunnelCheck => CoreEvent::TunnelCheck { id: "t-abcdef".parse().unwrap(), state: CheckEvent::Failed, cause: None, at: None },
             ClockSet => CoreEvent::ClockSet {},
             PortChanged => CoreEvent::PortChanged { proto: Proto::Udp, port: NonZeroU16::MIN, state: PortState::Applied },
             PublicationChanged => CoreEvent::PublicationChanged { name: "cloud".parse().unwrap(), state: PublicationState::Removed },
@@ -235,13 +248,6 @@ mod tests {
         let mut want = NAMES.to_vec();
         want.sort();
         assert_eq!(names, want);
-    }
-
-    // pingcheck B17. Мутация: `Failed` с большой буквы (снять `rename_all` у `CheckEvent`) → красный.
-    #[test]
-    fn tunnel_check_event_bytes() {
-        let e = CoreEvent::TunnelCheck { id: "t-abcdef".parse().unwrap(), state: CheckEvent::Failed };
-        assert_eq!((e.name(), e.data().to_string()), ("tunnel.check", r#"{"id":"t-abcdef","state":"failed"}"#.to_owned()));
     }
 
     // Мутация: снять `deny_unknown_fields` у `Publish` → смешанные формы разбираются, красный.

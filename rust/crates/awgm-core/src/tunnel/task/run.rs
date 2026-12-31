@@ -35,13 +35,7 @@ impl Task {
                             None => std::future::pending().await,
                         }
                     };
-                    let next_probe = self.prober.as_ref().filter(|p| p.flying.is_none()).map(|p| p.next);
-                    let probe = async {
-                        match next_probe {
-                            Some(at) => tokio::time::sleep_until(at).await,
-                            None => std::future::pending().await,
-                        }
-                    };
+                    let probe = prober::at(self.prober.as_ref().and_then(Prober::due));
                     tokio::select! {
                         biased;
                         ev = rx.recv() => match ev {
@@ -115,7 +109,7 @@ impl Task {
                 }
             }
             Event::CheckNow => match &self.prober {
-                Some(p) if p.flying.is_none() => self.probe(),
+                Some(p) if p.due().is_some() => self.probe(),
                 None if t.check().enabled => self.note(Some(self.checker.skipped(crate::unix_now()))),
                 _ => {}
             },

@@ -442,7 +442,7 @@ async fn lifecycle(
             CoreEvent::IfaceChanged { id, hook } => {
                 let _ = ev_tx.send(EventJob::IfaceChanged(id, hook));
             }
-            CoreEvent::TunnelCheck { id, state } => st.signal(match state {
+            CoreEvent::TunnelCheck { id, state, .. } => st.signal(match state {
                 CheckEvent::Failed => Signal::Failed(id.to_string()),
                 CheckEvent::Recovered => Signal::Recovered(id.to_string()),
             }),

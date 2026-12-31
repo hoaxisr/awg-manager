@@ -24,7 +24,7 @@ impl Task {
         if self.prober.is_none() {
             let generation = self.checker.reset(std::mem::take(&mut self.server_changed));
             self.checked = Some(t.probe());
-            self.prober = Some(Prober { generation, flying: None, next: Instant::now() });
+            self.prober = Some(Prober::new(generation));
             self.probe();
             self.note(None);
         }
@@ -46,20 +46,14 @@ impl Task {
     pub(super) fn probe(&mut self) {
         let snap = self.w.store.get();
         let (Some(p), Some(t)) = (&mut self.prober, snap.tunnels.get(&self.id)) else { return };
-        p.next = Instant::now() + Duration::from_secs(t.check().interval_sec.into());
-        let Some(spec) = ProbeSpec::of(t, t.check(), &snap.settings.checks.url) else { return };
-        let (probe, tx, generation) = (self.w.probe.clone(), self.probed.0.clone(), p.generation);
-        let run = async move {
-            let o = probe.run(spec).await;
-            // Приёмника нет — нет и задачи туннеля.
-            let _ = tx.send((generation, o)).await;
-        };
-        p.flying = Some(tokio::spawn(run).abort_handle());
+        let every = t.check().interval_sec;
+        let Some(spec) = ProbeSpec::of(t, t.check(), &snap.settings.checks.url) else { return p.after(every) };
+        p.launch(&self.w.probe, spec, every, &self.probed.0, |p| p);
     }
 
     pub(super) async fn probe_done(&mut self, generation: u64, o: Outcome) {
         let Some(p) = self.prober.as_mut().filter(|p| p.generation == generation) else { return };
-        p.flying = None;
+        p.landed();
         // Интерфейс опустился, а хук ещё в пути: провал — его след, а не отказ туннеля (pingcheck B4).
         self.sync_check().await;
         if self.prober.is_none() {
@@ -85,6 +79,7 @@ impl Task {
             return;
         }
         tell(&step.entry, before.state(), self.checker.state());
+        let event = step.event();
         self.note(Some(step.entry));
         if step.action == Some(CheckEvent::Recovered) {
             self.undo_repair_reason();
@@ -92,7 +87,7 @@ impl Task {
         if step.state_changed || step.turned || step.action.is_some() {
             self.load.changed();
         }
-        if let Some(e) = step.action {
+        if let Some(e) = event {
             let _ = self.notify.send(Notice::Check(self.id.clone(), e));
         }
     }
@@ -165,10 +160,6 @@ impl Task {
         let check = shown(t, common, self.checked.as_ref().map(|c| (c, self.checker.view(t.check(), common, crate::unix_now()))));
         self.w.checks.set(&self.id, t.probe(), check.clone());
         let Some(e) = e else { return };
-        let entry = self.w.checks.push(e);
-        if self.w.bus.viewers() {
-            let data = serde_json::json!({ "entry": entry, "check": check });
-            self.w.bus.publish(BusEvent::Stream { name: "pingcheck".to_owned(), data });
-        }
+        self.w.checks.publish(&self.w.bus, e, &check);
     }
 }

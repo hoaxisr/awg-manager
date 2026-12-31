@@ -222,3 +222,25 @@ async fn coresock_tunnel_relay_public_api() {
     let (s, text) = c.api("POST", &format!("{path}/conf"), Value::Null).await;
     assert!(s == 409 && text.contains("conflict") && text.contains("у компонента"), "{s} {text}");
 }
+
+// Мутации: не сверять модуль в id; строки и без `tunnels` в манифесте; ответ не тот, что в списке панели → красный.
+#[tokio::test]
+async fn coresock_check_of_own_guest_tunnel() {
+    let mut m = mods();
+    for (i, _) in &mut m[..2] {
+        Arc::make_mut(&mut i.manifest).tunnels = true;
+    }
+    let guest = json!({"name": "Берлин", "kind": "WDTT", "check": {"intervalSec": 90}});
+    let ids = ["hello:de-1", "other:de-1", "ro:de-1"];
+    let records: serde_json::Map<_, _> = ids.iter().map(|i| ((*i).to_owned(), guest.clone())).collect();
+    let mut seed = serde_json::to_value(CoreData::default()).unwrap();
+    seed["guestTunnels"] = records.into();
+    let c = cx_on(FakeNdms::start(KN1810).await, Some(seed), m).await;
+    let (s, v) = c.call("GET", "/tunnels/hello:de-1/check", "hello", Value::Null).await;
+    let (_, list) = c.panel("GET", "/api/module-tunnels").await;
+    assert_eq!((s, &v["settings"]["intervalSec"], &v), (200, &json!(90), &list[0]["check"]));
+    for (id, by) in [("hello:de-1", "other"), ("hello:nl", "hello"), ("ro:de-1", "ro"), (MINE, "hello"), ("-", "hello")] {
+        let (s, v) = c.call("GET", &format!("/tunnels/{id}/check"), by, Value::Null).await;
+        assert_eq!((s, err(&v)), (404, "not_found"), "{id} {by}: {v}");
+    }
+}

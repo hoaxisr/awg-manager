@@ -260,7 +260,7 @@ async fn tunnels_b37_new_address_moves_route_only() {
     assert!(has(&x.lines(), "route replace 192.0.2.9/32"), "{:?}", x.lines());
     assert_eq!(x.posts(), Vec::<Value>::new());
     let e = tap.recv().await.unwrap();
-    assert!(matches!(&*e, BusEvent::Core(CoreEvent::TunnelChanged { id }) if *id == x.id), "{e:?}");
+    assert!(matches!(&*e, crate::bus::Event::Core(CoreEvent::TunnelChanged { id }) if *id == x.id), "{e:?}");
 }
 
 // Имя с несколькими адресами: порядок в ответах меняется, маршрут — нет. Мутация: прежний адрес не удерживать → красный.

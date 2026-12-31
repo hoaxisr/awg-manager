@@ -1,9 +1,10 @@
-//! Туннели модулей: список и переключатель.
+//! Туннели модулей: список, переключатель и настройки проверки связи.
 
-use awgm_proto::error::Code;
+use awgm_proto::check::CheckEdit;
 use awgm_proto::guest_tunnel::SetEnabled;
 use axum::Json;
 use axum::extract::{FromRef, Path, State};
+use axum::http::StatusCode;
 use axum::response::Response;
 
 use super::{ApiError, App, Raw, body};
@@ -21,7 +22,10 @@ pub(super) async fn list(State(g): State<Guests>) -> Json<Vec<View>> {
 
 pub(super) async fn enabled(State(g): State<Guests>, Path(id): Path<String>, Raw(b): Raw) -> Result<Response, ApiError> {
     let SetEnabled { enabled } = body(&b)?;
-    // Негодный id — такого туннеля нет.
-    let id = id.parse().map_err(|_| ApiError::new(Code::NotFound, format!("туннеля {id} нет")))?;
-    Ok(g.set_enabled(&id, enabled).await)
+    Ok(g.set_enabled(&super::id(&id)?, enabled).await)
+}
+
+pub(super) async fn check(State(g): State<Guests>, Path(id): Path<String>, Raw(b): Raw) -> Result<StatusCode, ApiError> {
+    g.edit_check(&super::id(&id)?, body::<CheckEdit>(&b)?).await?;
+    Ok(StatusCode::NO_CONTENT)
 }

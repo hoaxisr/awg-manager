@@ -1,6 +1,7 @@
 //! Тесты событий модуля.
 
 use super::*;
+use awgm_proto::check::{CheckCause, CheckEvent};
 
 pub(super) async fn next(ev: &mut Events) -> CoreEvent {
     awgm_devkit::within("событие не пришло", ev.next()).await.expect("поток оборвался")
@@ -37,7 +38,7 @@ async fn module_gets_tunnel_check() {
     let req = hyper::Request::builder().uri("/events").header("host", "localhost").header(HEADER_MODULE, "ro");
     let mut body = tx.send_request(req.body(Full::new(Bytes::new())).unwrap()).await.unwrap().into_body();
     let mut text = String::new();
-    let e = Event::Core(CoreEvent::TunnelCheck { id: "t-abcdef".parse().unwrap(), state: awgm_proto::check::CheckEvent::Failed });
+    let e = Event::Core(CoreEvent::TunnelCheck { id: "t-abcdef".parse().unwrap(), state: CheckEvent::Failed, cause: Some(CheckCause::NoLink), at: Some(7) });
     while !text.contains("tunnel.check") {
         let f = within(body.frame()).await.expect("поток оборвался").unwrap();
         text.push_str(std::str::from_utf8(&f.into_data().unwrap()).unwrap());
@@ -45,7 +46,7 @@ async fn module_gets_tunnel_check() {
         c.w.bus.publish(e.clone());
     }
     let at = text.find("event: tunnel.check").unwrap();
-    let want = "event: tunnel.check\ndata: {\"id\":\"t-abcdef\",\"state\":\"failed\"}\n\n";
+    let want = "event: tunnel.check\ndata: {\"at\":7,\"cause\":\"no_link\",\"id\":\"t-abcdef\",\"state\":\"failed\"}\n\n";
     assert!(text[at..].starts_with(want), "{text:?}");
 }
 

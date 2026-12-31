@@ -45,7 +45,7 @@ async fn check_url_applies_to_tunnels_without_own() {
             told.push(resource.as_str().to_owned());
         }
     }
-    assert_eq!(told, ["tunnels", "settings"]);
+    assert_eq!(told, ["tunnels", "module-tunnels", "settings"]);
     assert_eq!(x.check_of().await["target"], URL);
     let last = || p.runs().last().unwrap().1.target.clone();
     // Пробу ведёт своя задача: `sync` её не ждёт.

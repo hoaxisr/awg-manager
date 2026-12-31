@@ -3,6 +3,7 @@
 use super::check_url::check_url;
 use super::*;
 use crate::data::CoreBackup;
+use crate::tunnel::guest;
 use crate::tunnel::record::Merged;
 
 /// Туннель в списке для человека.
@@ -33,6 +34,7 @@ impl Tunnels {
         let mut d = CoreData::clone(&self.x.w.store.get());
         let deletes = record::doom(&mut d, &want.tunnels)?.into_iter().map(|(id, name)| Named { id, name }).collect();
         let m = record::merge(&mut d, &want.tunnels)?;
+        guest::record::restore(&mut d, &want.guest_checks)?;
         let restarts = m.edited.into_iter().filter_map(|(id, old)| {
             let now = d.tunnels.get(&id)?;
             let cut = old.enabled() && now.enabled() && (old.config() != now.config() || old.wan() != now.wan());
@@ -62,11 +64,12 @@ impl Tunnels {
 
     async fn merge(&self, want: CoreBackup) -> Result<(), TunnelError> {
         self.x.open()?;
-        let CoreBackup { schema: _, tunnels, settings, exclusive: _ } = want;
+        let CoreBackup { schema: _, tunnels, settings, exclusive: _, guest_checks } = want;
         let (tx, rx) = oneshot::channel();
         let write = move |d: &mut CoreData| {
             let _ = tx.send(record::merge(d, &tunnels)?);
             d.settings.restore(settings);
+            guest::record::restore(d, &guest_checks)?;
             Ok(())
         };
         self.x.w.store.update(write).await?;

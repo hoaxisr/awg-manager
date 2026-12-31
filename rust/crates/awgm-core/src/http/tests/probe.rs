@@ -1,5 +1,6 @@
 //! Тесты проверок связи туннеля и журнала.
 
+use super::module_tunnels::DE;
 use super::*;
 
 pub(super) const UP: &str = "t-aaaaaa";
@@ -108,9 +109,30 @@ async fn run_is_202_and_counts_as_regular() {
     }
     let c = x.check_of().await;
     assert_eq!((c["state"].as_str(), c["fails"].as_u64(), p.count()), (Some("down"), Some(3), 3), "{c}");
-    let failed = CoreEvent::TunnelCheck { id: UP.parse().unwrap(), state: awgm_proto::check::CheckEvent::Failed };
+    // Причина и время — те же, что у последней пробы.
+    let failed = CoreEvent::TunnelCheck { id: UP.parse().unwrap(), state: awgm_proto::check::CheckEvent::Failed, cause: Some(CheckCause::SkippedPlace), at: c["last"]["at"].as_u64() };
     let seen = async { while *tap.recv().await.unwrap() != Event::Core(failed.clone()) {} };
     awgm_devkit::within("события нет", seen).await;
+}
+
+// B18–B20 у туннелей модулей. Мутации: список, журнал, очистка или внеочередная проба — только о туннелях ядра.
+#[tokio::test]
+async fn module_tunnels_share_check_endpoints() {
+    let mut x = hx().await;
+    x.guests();
+    x.record_guest().await;
+    let own = x.create("tun", json!("auto")).await;
+    let (_, v) = x.call("GET", "/api/pingcheck", None).await;
+    assert_eq!((&v[0]["id"], &v[1]["id"], &v[1]["check"]["state"]), (&json!(own), &json!(DE), &json!("paused")));
+    let ids = |v: Value| v["entries"].as_array().unwrap().iter().map(|e| e["id"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
+    x.run_check(json!({"id": DE})).await;
+    assert_eq!(ids(x.logged(1).await), [DE]);
+    x.run_check(json!({})).await;
+    x.logged(3).await;
+    assert_eq!(ids(x.log(&format!("?id={DE}")).await), [DE, DE]);
+    assert_eq!(x.call("DELETE", &format!("/api/pingcheck/log?id={DE}"), None).await.0, StatusCode::NO_CONTENT);
+    assert_eq!(ids(x.log("").await), [own]);
+    assert_eq!(x.call("POST", "/api/pingcheck/run", Some(json!({"id": "x-foo:nl"}))).await.0, StatusCode::NOT_FOUND);
 }
 
 // Мутация: `check_now` без поиска записи → 202, красный.

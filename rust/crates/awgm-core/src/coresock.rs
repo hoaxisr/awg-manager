@@ -5,6 +5,7 @@ mod describe;
 mod egress;
 mod ifaces;
 mod shared;
+mod tunnels;
 
 use std::collections::{HashSet, VecDeque};
 use std::convert::Infallible;
@@ -37,17 +38,17 @@ use tokio::net::UnixListener;
 
 use crate::bus::{Bus, Event, Key, ModuleKey, Sub, SubKind};
 use crate::data::CoreData;
-use crate::grant::{self, Cap, Granted, NdmsRead, NdmsWrite, TunnelsRead, TunnelsWrite};
-use crate::http::{ApiError, Raw, body, id as tunnel_id, label, out, port_key, stopping, tunnel_body};
+use crate::grant::{self, Cap, Granted, NdmsRead, NdmsWrite};
+use crate::http::{ApiError, Raw, body, label, port_key, stopping};
 use crate::module::exclusive::{Exclusive, Refusal};
 use crate::module::ports::{self, Ports};
 use crate::module::publications::{self, Publications};
 use crate::module::{Modules, ReadyError};
 use crate::ndms::facade::{GuestError, Ndms};
 use crate::store::StoreHandle;
+use crate::tunnel::guest::Guests;
 use crate::tunnel::link;
-use crate::tunnel::record::{RecordError, TunnelCreate, TunnelEdit};
-use crate::tunnel::supervisor::{TunnelError, Tunnels};
+use crate::tunnel::supervisor::Tunnels;
 
 /// Предел тела `POST /events`: событие — ключ и малые данные, оно копируется каждому
 /// подписчику панели.
@@ -56,6 +57,8 @@ const EVENT_BODY_MAX: usize = 16 * 1024;
 pub struct CoreSock {
     /// `None` — туннелей нет (`awgm-core cleanup`): `/tunnels*` — 503.
     pub tunnels: Option<Tunnels>,
+    /// `None` — тогда же.
+    pub guests: Option<Guests>,
     pub ndms: Ndms,
     pub store: StoreHandle<CoreData>,
     pub bus: Bus,
@@ -102,8 +105,9 @@ pub fn router(s: CoreSock) -> Router {
         .route("/publications", get(publications_list))
         .route("/publications/{name}", put(publication_put).delete(publication_delete))
         .route("/events", get(events_get).post(events_post))
-        .route("/tunnels", get(tunnels_list).post(tunnel_create))
-        .route("/tunnels/{id}", get(tunnel_view).put(tunnel_edit))
+        .route("/tunnels", get(tunnels::list).post(tunnels::create))
+        .route("/tunnels/{id}", get(tunnels::view).put(tunnels::edit))
+        .route("/tunnels/{id}/check", get(tunnels::check))
         .route("/ndms/interfaces", get(ifaces::list).post(iface_create))
         .route("/ndms/interfaces/{id}", delete(iface_remove))
         .route("/ndms/interfaces/{id}/acl", put(iface_acl))
@@ -170,16 +174,6 @@ impl<C: Cap> FromRequestParts<St> for Granted<C> {
                 .with_details(serde_json::json!({ "capability": C::CAP.as_str() }))
         })
     }
-}
-
-/// Туннели для модуля; их нет — 503.
-fn tunnels(st: &St) -> Result<&Tunnels, ApiError> {
-    st.s.tunnels.as_ref().ok_or_else(|| ApiError::new(Code::Unavailable, "ядро удаляется, туннели не ведутся"))
-}
-
-/// Чтение туннелей модулем — только с правом.
-fn tunnels_for<'a>(_: &Granted<TunnelsRead>, st: &'a St) -> Result<&'a Tunnels, ApiError> {
-    tunnels(st)
 }
 
 pub(crate) fn guest_error(e: GuestError) -> ApiError {
@@ -359,32 +353,6 @@ async fn port_delete(State(st): State<St>, c: Caller, g: Granted<grant::Ports>, 
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn tunnels_list(State(st): State<St>, g: Granted<TunnelsRead>) -> Result<Response, ApiError> {
-    let views = tunnels_for(&g, &st)?.list().await;
-    Ok(Json(views.iter().map(out).collect::<Vec<_>>()).into_response())
-}
-
-async fn tunnel_view(State(st): State<St>, g: Granted<TunnelsRead>, UrlPath(s): UrlPath<String>) -> Result<Response, ApiError> {
-    let id = tunnel_id(&s)?;
-    let v = tunnels_for(&g, &st)?.view(&id).await.ok_or(ApiError::from(TunnelError::Record(RecordError::NotFound(id))))?;
-    Ok(Json(out(&v)).into_response())
-}
-
-/// Тело и проверки — как у `POST /api/tunnels`; создатель — опознанный модуль. Удаления и
-/// вкл/выкл у модуля нет — это действия пользователя.
-async fn tunnel_create(State(st): State<St>, c: Caller, g: Granted<TunnelsWrite>, Raw(b): Raw) -> Result<Response, ApiError> {
-    let tc: TunnelCreate = tunnel_body(&b, false)?;
-    let id = tunnels(&st)?.create_by(&g, &c.name, tc).await?;
-    Ok((StatusCode::CREATED, Json(serde_json::json!({ "id": id }))).into_response())
-}
-
-async fn tunnel_edit(State(st): State<St>, c: Caller, g: Granted<TunnelsWrite>, UrlPath(s): UrlPath<String>, Raw(b): Raw) -> Result<StatusCode, ApiError> {
-    let id = tunnel_id(&s)?;
-    let e: TunnelEdit = tunnel_body(&b, true)?;
-    tunnels(&st)?.edit_by(&g, &c.name, &id, e).await?;
-    Ok(StatusCode::NO_CONTENT)
-}
-
 async fn rci_read(State(st): State<St>, c: Caller, g: Granted<NdmsRead>, UrlPath(path): UrlPath<String>) -> Result<Json<serde_json::Value>, ApiError> {
     st.s.ndms.read_guest(&g, &c.name, &path).await.map(Json).map_err(guest_error)
 }
@@ -535,7 +503,7 @@ mod tests {
         let app = crate::testutil::app(&w, &d, t.clone(), modules.clone(), crate::testutil::access(&w, &d));
         let app = crate::http::App { exclusive: exclusive.clone(), ..app };
         let ports = app.ports.clone();
-        let cs = CoreSock { tunnels: Some(t.clone()), ndms: w.ndms.clone(), store: w.store.clone(), bus: w.bus.clone(), modules, exclusive: exclusive.clone(), ports: ports.clone(), publications: app.publications.clone() };
+        let cs = CoreSock { tunnels: Some(t.clone()), guests: Some(app.guests.clone()), ndms: w.ndms.clone(), store: w.store.clone(), bus: w.bus.clone(), modules, exclusive: exclusive.clone(), ports: ports.clone(), publications: app.publications.clone() };
         tokio::spawn(serve(l, router(cs), std::future::pending()));
         Cx { f, d, w, t, x: exclusive, ports, app, sock: run.join(CORE_SOCK_FILE), _hooks: hooks }
     }

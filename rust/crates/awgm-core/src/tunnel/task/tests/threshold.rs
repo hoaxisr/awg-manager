@@ -21,7 +21,7 @@ impl Fx {
     /// События модулям, уже отправленные задачей.
     pub(super) fn check_events(&mut self) -> Vec<CheckEvent> {
         let rx = self.notices.as_mut().unwrap();
-        std::iter::from_fn(|| rx.try_recv().ok()).filter_map(|n| if let Notice::Check(_, e) = n { Some(e) } else { None }).collect()
+        std::iter::from_fn(|| rx.try_recv().ok()).filter_map(|n| if let Notice::Check(_, CoreEvent::TunnelCheck { state, .. }) = n { Some(state) } else { None }).collect()
     }
 
     fn renewed(&self) -> usize {
@@ -137,7 +137,7 @@ async fn recovered_clears_repair_reason() {
         let last = std::iter::from_fn(|| x.notices.as_mut().unwrap().try_recv().ok()).collect::<Vec<_>>();
         let at = |f: fn(&Notice) -> bool| last.iter().position(f);
         let changed = at(|n| matches!(n, Notice::Changed(_)));
-        assert!(changed.is_some() && changed < at(|n| matches!(n, Notice::Check(_, CheckEvent::Recovered))), "{series}");
+        assert!(changed.is_some() && changed < at(|n| matches!(n, Notice::Check(_, CoreEvent::TunnelCheck { state: CheckEvent::Recovered, .. }))), "{series}");
     }
 }
 

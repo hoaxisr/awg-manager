@@ -195,11 +195,11 @@ impl Inner {
             Notice::Up(parent) => self.send_children(&parent, || Event::ParentUp(parent.clone())),
             Notice::RouteFreed(by) => self.route_freed(&by),
             Notice::Changed(id) => self.w.bus.publish(BusEvent::Core(CoreEvent::TunnelChanged { id })),
-            Notice::Check(id, state) => {
-                if state == CheckEvent::Failed {
+            Notice::Check(id, event) => {
+                if matches!(event, CoreEvent::TunnelCheck { state: CheckEvent::Failed, .. }) {
                     self.path_dead(&id);
                 }
-                self.w.bus.publish(BusEvent::Core(CoreEvent::TunnelCheck { id, state }));
+                self.w.bus.publish(BusEvent::Core(event));
             }
         }
     }

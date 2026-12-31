@@ -23,7 +23,7 @@ async fn coresock_tunnel_refusal_carries_no_value() {
 async fn coresock_tunnels_unavailable_without_supervisor() {
     let mut x = cx().await;
     let l = bind(&x.d.join("run2")).unwrap();
-    let cs = CoreSock { tunnels: None, ndms: x.w.ndms.clone(), store: x.w.store.clone(), bus: x.w.bus.clone(), modules: Modules::fixed(mods()), exclusive: x.x.clone(), ports: crate::testutil::ports(&x.w, Modules::fixed(mods())), publications: crate::testutil::publications(&x.w, Modules::fixed(mods())) };
+    let cs = CoreSock { tunnels: None, guests: None, ndms: x.w.ndms.clone(), store: x.w.store.clone(), bus: x.w.bus.clone(), modules: Modules::fixed(mods()), exclusive: x.x.clone(), ports: crate::testutil::ports(&x.w, Modules::fixed(mods())), publications: crate::testutil::publications(&x.w, Modules::fixed(mods())) };
     tokio::spawn(serve(l, router(cs), std::future::pending()));
     x.sock = x.d.join("run2").join(CORE_SOCK_FILE);
     let mut edit = create_body("b");
@@ -31,6 +31,7 @@ async fn coresock_tunnels_unavailable_without_supervisor() {
     for (method, path, body) in [
         ("GET", "/tunnels", Value::Null),
         ("GET", "/tunnels/t-aaaaaa", Value::Null),
+        ("GET", "/tunnels/hello:de-1/check", Value::Null),
         ("POST", "/tunnels", create_body("a")),
         ("PUT", "/tunnels/t-aaaaaa", edit),
     ] {

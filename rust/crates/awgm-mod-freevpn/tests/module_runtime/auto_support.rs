@@ -37,7 +37,7 @@ pub(super) fn with_tunnel(h: &H, t: Value) {
 }
 
 pub(super) fn check_event(h: &H, id: &str, state: CheckEvent) {
-    h.fake.emit(CoreEvent::TunnelCheck { id: id.parse().unwrap(), state });
+    h.fake.emit(CoreEvent::TunnelCheck { id: id.parse().unwrap(), state, cause: None, at: None });
 }
 
 /// Туннель лёг: состояние и событие, как у ядра.

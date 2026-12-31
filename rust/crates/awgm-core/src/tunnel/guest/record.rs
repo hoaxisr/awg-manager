@@ -3,12 +3,13 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use awgm_proto::check::CheckSettings;
+use awgm_proto::check::{CheckEdit, CheckSettings};
 use awgm_proto::guest_tunnel::{GuestTunnel, GuestTunnelId};
 use awgm_proto::name::ModuleName;
 use serde::{Deserialize, Serialize};
 
 use crate::data::CoreData;
+use crate::tunnel::record::{RecordError, check_settings, checked};
 
 pub type Records = BTreeMap<GuestTunnelId, GuestRecord>;
 
@@ -30,6 +31,36 @@ pub(super) fn sync(d: &mut CoreData, module: &ModuleName, listed: &[GuestTunnel]
         let r = d.guest_tunnels.entry(id).or_insert_with(|| GuestRecord { name: String::new(), kind: String::new(), check: CheckSettings::default() });
         (r.name, r.kind) = (t.name.clone(), t.kind.clone());
     }
+}
+
+/// Настройки проверки в резервной копии.
+pub type Checks = BTreeMap<GuestTunnelId, CheckSettings>;
+
+/// Годность настроек проверки — как у туннеля ядра, но в политиках доступа ядро такие туннели не ведёт.
+fn validate(s: &CheckSettings) -> Result<(), RecordError> {
+    if s.hold {
+        return Err(RecordError::Invalid("check.hold: «Убирать из политик доступа» — только у туннелей ядра".into()));
+    }
+    check_settings(s)
+}
+
+/// Записи нет — нечего и менять.
+pub(super) fn edit_check(d: &mut CoreData, id: &GuestTunnelId, e: &CheckEdit) -> Result<(), RecordError> {
+    let Some(r) = d.guest_tunnels.get_mut(id) else { return Ok(()) };
+    r.check = checked(r.check.clone(), e);
+    validate(&r.check)
+}
+
+/// Проверка из резервной копии — туннелям, которые есть: набор их ведёт модуль. Негодны настройки и у отсутствующего —
+/// отказ целиком.
+pub(in crate::tunnel) fn restore(d: &mut CoreData, checks: &Checks) -> Result<(), RecordError> {
+    for (id, s) in checks {
+        validate(s).map_err(|e| RecordError::Invalid(format!("туннель {id}: {e}")))?;
+        if let Some(r) = d.guest_tunnels.get_mut(id) {
+            r.check = s.clone();
+        }
+    }
+    Ok(())
 }
 
 /// Модуль удалён вместе с настройками.

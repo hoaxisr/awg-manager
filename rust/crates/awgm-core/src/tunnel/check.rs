@@ -2,18 +2,19 @@
 //! итоги пробы приносит ей `probe`.
 
 use awgm_proto::check::{CheckCause, CheckEvent, CheckProbe, CheckSettings, CheckState, TunnelCheck};
+use awgm_proto::events::CoreEvent;
+use awgm_proto::tunnel::AnyTunnelId;
 use tokio::time::Instant;
 
 use super::checks::{LogEntry, Transition};
 use super::probe::{Outcome, effective_target};
-use super::record::TunnelId;
 
 /// Успехов подряд, чтобы выйти из `down` (B12).
 const RECOVER: u32 = 2;
 
 #[derive(Clone)]
 pub struct Checker {
-    id: TunnelId,
+    id: AnyTunnelId,
     /// Номер поколения: итог пробы, начатой до смены сервера, настроек или паузы, не засчитывается (П2).
     generation: u64,
     state: CheckState,
@@ -43,11 +44,19 @@ pub struct Step {
     pub turned: bool,
 }
 
+impl Step {
+    /// `tunnel.check` модулям; порога и восстановления не было — `None`.
+    pub fn event(&self) -> Option<CoreEvent> {
+        let LogEntry { id, cause, at, .. } = &self.entry;
+        self.action.map(|state| CoreEvent::TunnelCheck { id: id.clone(), state, cause: *cause, at: Some(*at) })
+    }
+}
+
 impl Checker {
     /// До первого `reset` проверка не идёт — это та же пауза, но без записи о ней.
-    pub fn new(id: TunnelId) -> Self {
+    pub fn new(id: impl Into<AnyTunnelId>) -> Self {
         Checker {
-            id,
+            id: id.into(),
             generation: 0,
             state: CheckState::Paused,
             fails: 0,
@@ -153,6 +162,11 @@ impl Checker {
             return None;
         }
         self.state = CheckState::Ok;
+        // Туннелю модуля обещаны две удачи и после перезапуска проверки (MODULES.md §2); свой на новом сервере ожил с
+        // первой (П8).
+        if matches!(self.id, AnyTunnelId::Guest(_)) && self.oks < RECOVER {
+            return None;
+        }
         std::mem::take(&mut self.announced).then_some(CheckEvent::Recovered)
     }
 
@@ -220,6 +234,7 @@ mod tests {
     use super::*;
     use awgm_proto::check::CheckMethod;
     use crate::tunnel::probe::DEFAULT_URL;
+    use crate::tunnel::record::TunnelId;
     use std::time::Duration;
 
     const T: u32 = 3;

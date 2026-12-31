@@ -4,6 +4,7 @@ use std::str::FromStr;
 
 use awgm_proto::check::TunnelCheck;
 use awgm_proto::error::Code;
+use awgm_proto::tunnel::AnyTunnelId;
 use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::{StatusCode, Uri};
@@ -12,17 +13,19 @@ use serde::{Deserialize, Serialize};
 
 use super::{ApiError, Raw, body, id, param};
 use crate::tunnel::checks::LogEntry;
+use crate::tunnel::guest::Guests;
 use crate::tunnel::probe::Outcome;
-use crate::tunnel::record::TunnelId;
 use crate::tunnel::supervisor::Tunnels;
 
-pub(super) async fn checks(State(t): State<Tunnels>) -> Response {
+pub(super) async fn checks(State(t): State<Tunnels>, State(g): State<Guests>) -> Response {
     #[derive(Serialize)]
     struct Out {
-        id: TunnelId,
+        id: AnyTunnelId,
         check: TunnelCheck,
     }
-    Json(t.checks().into_iter().map(|(id, check)| Out { id, check }).collect::<Vec<_>>()).into_response()
+    let own = t.checks().into_iter().map(|(id, check)| Out { id: id.into(), check });
+    let guests = g.checks().into_iter().map(|(id, check)| Out { id: id.into(), check });
+    Json(own.chain(guests).collect::<Vec<_>>()).into_response()
 }
 
 /// `?id=&after=&last=`; `last` — сколько последних у каждого туннеля. Журнал — не о туннеле, а о пробах: неизвестный id — пустой ответ, а не 404.
@@ -37,7 +40,7 @@ pub(super) async fn check_log(State(t): State<Tunnels>, uri: Uri) -> Result<Resp
     }
     let after = number(&uri, "after", 0)?;
     let last = number(&uri, "last", usize::MAX)?;
-    let id = param(&uri, "id").map(str::parse::<TunnelId>).transpose();
+    let id = param(&uri, "id").map(str::parse::<AnyTunnelId>).transpose();
     let (mut entries, next) = t.check_log(id.as_ref().ok().and_then(Option::as_ref), after, last);
     if id.is_err() {
         entries.clear();
@@ -51,13 +54,20 @@ pub(super) async fn check_log_clear(State(t): State<Tunnels>, uri: Uri) -> Resul
     Ok(StatusCode::NO_CONTENT)
 }
 
-pub(super) async fn check_run(State(t): State<Tunnels>, Raw(b): Raw) -> Result<StatusCode, ApiError> {
+pub(super) async fn check_run(State(t): State<Tunnels>, State(g): State<Guests>, Raw(b): Raw) -> Result<StatusCode, ApiError> {
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
     struct Run {
-        id: Option<TunnelId>,
+        id: Option<AnyTunnelId>,
     }
-    t.check_now(body::<Run>(&b)?.id.as_ref())?;
+    match body::<Run>(&b)?.id {
+        Some(AnyTunnelId::Own(id)) => t.check_now(Some(&id))?,
+        Some(AnyTunnelId::Guest(id)) => g.check_now(Some(&id))?,
+        None => {
+            t.check_now(None)?;
+            g.check_now(None)?;
+        }
+    }
     Ok(StatusCode::ACCEPTED)
 }
 
