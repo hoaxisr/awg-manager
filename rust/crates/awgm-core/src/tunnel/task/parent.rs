@@ -29,9 +29,13 @@ impl Task {
         };
         // Не поднят: и падение, и ожидание остаются, повод повторить — следующий хук.
         let Some(dev) = self.parent_dev(&p, &map) else { return false };
-        // Карта вернулась: причина — снова та, что была до молчания.
+        // Карта вернулась: причина — снова та, что была до молчания. Ушедшему от `p` ждать нечего, его новый путь
+        // свободен — повторит шаг: причина прежняя.
         if matches!(reason, Some(Reason::Ndms(_))) {
-            self.set_reason(self.refusal.clone().filter(|_| t.working_peer().is_some()).or(down));
+            let waits = if own { down } else { self.target(t, &map).err() };
+            if let Some(r) = self.refusal.clone().filter(|_| t.working_peer().is_some()).or(waits) {
+                self.set_reason(Some(r));
+            }
         }
         if !own {
             self.rejoin(&p, &dev, t).await;

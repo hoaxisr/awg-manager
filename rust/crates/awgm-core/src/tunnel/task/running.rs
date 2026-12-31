@@ -37,6 +37,7 @@ impl Task {
                 self.reresolve(t, map).await
             }
             Event::Wan(WanChange::Down(id)) if kernel => self.wan_down(id, t, map).await,
+            Event::Wan(WanChange::Down(id)) => self.v6_wan_down(id, t, map).await,
             // Q8, Р6: перерезолв по смене WAN; kernel — только авто-режим или привязка к этому
             // WAN (ре-ревью: маршрут туннеля на другом WAN событие не касается).
             Event::Wan(WanChange::Up(id) | WanChange::Addr(id)) => {
@@ -72,14 +73,32 @@ impl Task {
         }
     }
 
+    /// Q4 у nativewg с сервером IPv6: на другой WAN пира уводит прошивка, но с заглушкой вместо адреса, а своего хука не
+    /// шлёт. Путь повторяется сразу, без сверки с устройством: к этому хуку прошивка могла до пира ещё не дойти. DNS не
+    /// ждём — с упавшим WAN лежит и он. Другого поднятого нет — адрес вернёт подъём (`v6_lost`).
+    async fn v6_wan_down(&mut self, id: &str, t: &Tunnel, map: &BTreeMap<String, Iface>) {
+        if *t.wan() != WanRef::Auto || self.active_wan(t).as_deref() != Some(id) || !self.wan_picked(t) {
+            return;
+        }
+        if let Some(ep) = self.known_endpoint(t).await.filter(SocketAddr::is_ipv6) {
+            self.retarget(t, map, ep).await;
+        }
+    }
+
+    /// Туннелю есть через что идти.
+    fn wan_picked(&self, t: &Tunnel) -> bool {
+        self.wan.lock().unwrap_or_else(PoisonError::into_inner).pick(t.wan()).is_ok()
+    }
+
     /// Q8: адрес endpoint заново; сменился IP — перенацеливание, тот же — команд нет. Отказ
     /// резолва — W без причины: туннель работает на прежнем адресе.
     ///
     /// Кроме того перенацеливание идёт и на том же IP: у kernel — всегда (финальное ревью
     /// C1: устройство WAN пересоздано — строка маршрута ушла вместе с ним, а хуки пачки
-    /// дают `Up`/`Addr` или ничего); в авто-режиме — когда выбор WAN сменился (I4: вернулся
-    /// предпочтительный, failback). Резолв не удался — тогда на известном адресе. Повтор на
-    /// живом связь не рвёт (строка заменяется, а не снимается) и на флеш не пишет.
+    /// дают `Up`/`Addr`); в авто-режиме — когда выбор WAN сменился (I4: вернулся
+    /// предпочтительный, failback); у nativewg — когда ядро потеряло адрес IPv6 (`v6_lost`). Резолв не удался —
+    /// тогда на известном адресе. Повтор на живом связь не рвёт (строка заменяется, а не снимается) и на флеш
+    /// не пишет.
     pub(super) async fn reresolve(&mut self, t: &Tunnel, map: &BTreeMap<String, Iface>) {
         if t.relay_port().is_some() {
             self.reroute(t, map, None).await;
@@ -119,17 +138,23 @@ impl Task {
                 crate::log::warn(format_args!("туннель {}: перерезолв endpoint: {e}", self.id));
                 let known = if kernel { self.working_endpoint(t).await } else { self.mem.borrow().endpoint };
                 match known {
-                    Some(ep) if kernel || failback => ep,
-                    _ => return,
+                    Some(ep) => ep,
+                    None => return,
                 }
             }
         };
         if peer::v6_via_tunnel(t, ep) {
             return crate::log::warn(format_args!("туннель {}: у сервера остался один IPv6, адрес прежний: {}", self.id, record::V6_VIA_TUNNEL));
         }
-        if known != Some(ep.ip()) || kernel || failback {
+        if known != Some(ep.ip()) || kernel || failback || self.v6_lost(t, ep).await {
             self.retarget(t, map, ep).await;
         }
+    }
+
+    /// Перерыв у WAN стёр в ядре адрес IPv6: у пира заглушка (B12) либо его там нет, а своего хука прошивка об этом не
+    /// шлёт (R131). WAN лежит — ставить рано, поставит его подъём.
+    async fn v6_lost(&self, t: &Tunnel, ep: SocketAddr) -> bool {
+        ep.is_ipv6() && self.wan_picked(t) && self.live_endpoint(t).await.is_none()
     }
 
     /// WAN, на котором туннель работает: память шага; пуста (рестарт ядра) — WAN маршрута

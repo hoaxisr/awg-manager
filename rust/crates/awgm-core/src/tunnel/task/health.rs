@@ -102,7 +102,7 @@ impl Task {
     /// Порог без связи (pingcheck B11): адрес сервера — заново, у kernel — новый исходный порт. Интерфейс не
     /// опускается; отказ — в журнал, событие модулям уйдёт и так.
     async fn repair(&mut self, t: &Tunnel) {
-        let Ok(map) = self.w.ndms.ifaces().current().await else { return };
+        let Ok(map) = self.labelled(t, self.w.ndms.ifaces().current().await).await else { return };
         let was = self.mem.borrow().reason.clone();
         let earlier = self.before_repair.take();
         self.reresolve(t, &map).await;

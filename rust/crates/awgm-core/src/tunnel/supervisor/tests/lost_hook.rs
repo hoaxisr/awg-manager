@@ -1,7 +1,7 @@
 //! Подъём родителя, которого ребёнок не увидел по хуку: потерян хук, не готово устройство, не принял маршрут.
 
 use super::*;
-use super::parent::{PARENT, waiting};
+use super::parent::{PARENT, family, waiting};
 
 // `up` родителя принят, а хука `conf running` не было: в конце своего окна задача родителя сверяется со свежим
 // списком и говорит детям. Мутация: в конце окна детям ничего → красный.
@@ -46,4 +46,26 @@ async fn tunnels_b18_child_rises_when_parent_device_is_ready() {
         x.sync().await;
         assert_eq!((x.reason(), x.routed(be)), (None, 1), "{late}");
     }
+}
+
+// Запись родителя снесли, а хук потерян: первый же список, кем бы ни запрошен, показывает, что её нет, — разбор тот же,
+// что по хуку. Мутации: список не смотреть / сказать одному родителю → ребёнок работает мимо него, красный.
+#[tokio::test(start_paused = true)]
+async fn tunnels_r131_lost_destroy_hook_is_found_by_list() {
+    let be = Backend::NativeWg;
+    let mut x = family(be).await;
+    x.both_up(be).await;
+    x.f.drop_iface(&names(be, PARENT).0);
+    let lists = || x.f.requests().iter().filter(|r| r.path == "/rci/show/interface/").count();
+    x.w.ndms.ifaces().confirm_all().await.unwrap();
+    until(|| x.rec_of(B).unwrap().link().is_none()).await;
+    x.sync().await;
+    x.sync().await;
+    assert_eq!((x.ups(), x.reason(), x.rec_of(A).unwrap().enabled()), (vec![false], Some(Reason::ParentGone), true));
+    // Дальше записи нет ни у кого, и новые списки ничего не добавляют.
+    let was = lists();
+    x.w.ndms.ifaces().confirm_all().await.unwrap();
+    x.sync().await;
+    x.sync().await;
+    assert_eq!((lists(), x.ups()), (was + 1, vec![false]));
 }
