@@ -2,6 +2,8 @@
 
 use super::*;
 
+mod scope;
+
 // Q3. Мутации: запуск без аргумента → сценарий `run`; хук через `set(Starting)` →
 // `module.changed` — красный.
 #[tokio::test]

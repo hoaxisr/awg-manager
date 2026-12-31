@@ -46,6 +46,8 @@ pub enum ReasonCode {
     PriorGone,
     NotInRelease,
     CatalogUnread,
+    /// Внешние файлы записаны не все (`Unrestored`).
+    RestoreIncomplete,
 }
 
 impl WireCode for ReasonCode {}

@@ -203,6 +203,7 @@ mod tests {
     mod lifecycle;
     mod right;
     mod reload;
+    mod restored;
     mod firc;
     mod cache;
     mod errors;

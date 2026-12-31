@@ -651,7 +651,9 @@ tunnel interfaces that already exist, and never passes through the module itself
   hooks keep it, and after a removal it can still hold the old entry. The module
   remembers the interface until it removes it or `iface.changed` reports
   `ifdestroyed`; a removal takes the recorded id and the labelled ones, and one
-  that is no longer the module's stays. Then,
+  that is no longer the module's stays, with its routes: a data file restored
+  from a backup of another router names an interface that is somebody else's
+  here (`b50_a_record_of_another_router_is_dropped_without_the_right`). Then,
   as 2.x configures it: `security-level public`, the address `172.18.0.1/30` and
   `fdfe:dcba:9876::1`, permit-all ACLs for IPv4 and IPv6, MTU 1500 with MSS by
   path MTU, up, in three writes: the IPv4 settings, the IPv6 ACL, the rest.

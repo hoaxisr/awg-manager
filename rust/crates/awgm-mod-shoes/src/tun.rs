@@ -7,7 +7,7 @@ use std::collections::BTreeSet;
 
 use awgm_proto::core::{Core, CoreError};
 use awgm_proto::ndms::route::{GONE, configured, destination, route_add, route_no};
-use awgm_proto::ndms::{CreateIface, IfaceClass, WriteReq, owner_of};
+use awgm_proto::ndms::{CreateIface, IfaceClass, IfaceOut, WriteReq, owner_of};
 use serde_json::{Value, json};
 
 use crate::data::Net;
@@ -31,17 +31,27 @@ pub struct Iface {
     pub kernel: String,
 }
 
+/// Whether the interface carries this module's label.
+fn labelled(iface: &IfaceOut) -> bool {
+    owner_of(&iface.description)
+        .is_some_and(|(module, own)| module.to_string() == "shoes" && own.to_string() == OWN_ID)
+}
+
+/// Whether the interface of this id is there and somebody else's: a record that
+/// came from another router in a backup names one. A fresh list: a label that
+/// was just written can be missing from the core's.
+pub async fn foreign(core: &Core, id: &str) -> Result<bool, CoreError> {
+    let all = core.ndms_interfaces(true).await?;
+    Ok(all.iter().any(|iface| iface.id == id && !labelled(iface)))
+}
+
 /// The interfaces that carry this module's label, as the core's list has them.
 pub async fn find(core: &Core) -> Result<Vec<Iface>, CoreError> {
     Ok(core
         .ndms_interfaces(false)
         .await?
         .into_iter()
-        .filter(|iface| {
-            owner_of(&iface.description).is_some_and(|(module, own)| {
-                module.to_string() == "shoes" && own.to_string() == OWN_ID
-            })
-        })
+        .filter(labelled)
         .map(|iface| Iface {
             kernel: iface
                 .kernel

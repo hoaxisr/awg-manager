@@ -13,6 +13,7 @@ const TEXTS: ReasonTexts = {
 	lock_busy: m.backup_reason_lock_busy,
 	not_regular_file: (d) => m.backup_reason_not_regular_file(path(d)),
 	file_too_large: (d) => m.backup_reason_file_too_large(path(d)),
+	too_many_files: (d) => m.backup_reason_too_many_files(path(d)),
 	unlisted_path: (d) => m.backup_reason_unlisted_path(path(d)),
 	stop_failed: m.backup_reason_stop_failed,
 	write_failed: m.backup_reason_write_failed,

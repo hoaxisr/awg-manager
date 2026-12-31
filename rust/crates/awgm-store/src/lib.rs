@@ -4,7 +4,7 @@
 
 use serde::{Serialize, de::DeserializeOwned};
 use std::io::Write;
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tokio::sync::{mpsc, oneshot, watch};
@@ -274,22 +274,8 @@ fn apply<T: Serialize + Clone, E>(
 /// Блокирующее.
 pub fn write_atomic(path: &Path, bytes: &[u8], warn: Warn) -> Result<(), StoreError> {
     let part = part_path(path);
-    match std::fs::remove_file(&part) {
-        Ok(()) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => return Err(io_err(&part)(e)),
-    }
-    let r = (|| {
-        let mut f = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&part)
-            .map_err(io_err(&part))?;
-        f.write_all(bytes).map_err(io_err(&part))?;
-        f.sync_all().map_err(io_err(&part))?;
-        std::fs::rename(&part, path).map_err(io_err(path))
-    })();
+    write_part(&part, bytes, 0o600)?;
+    let r = std::fs::rename(&part, path).map_err(io_err(path));
     match &r {
         Ok(()) => sync_dir(path, warn),
         Err(_) => drop(std::fs::remove_file(&part)),
@@ -297,8 +283,22 @@ pub fn write_atomic(path: &Path, bytes: &[u8], warn: Warn) -> Result<(), StoreEr
     r
 }
 
-/// Сбой fsync каталога после rename не отменяет правку (Р4): файл уже виден и состояние заменено.
-fn sync_dir(path: &Path, warn: Warn) {
+/// Новый файл с правами `mode` и fsync; что лежало на его месте, стирается, симлинк — тоже. `Err` — файла нет.
+/// Встаёт на место своим `rename` вызвавшего, за ним — `sync_dir`. Блокирующее.
+pub fn write_part(part: &Path, bytes: &[u8], mode: u32) -> Result<(), StoreError> {
+    match std::fs::remove_file(part) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(io_err(part)(e)),
+    }
+    let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(part).map_err(io_err(part))?;
+    // `mode` у `open` режется umask.
+    let r = f.set_permissions(std::fs::Permissions::from_mode(mode)).and_then(|()| f.write_all(bytes)).and_then(|()| f.sync_all());
+    r.inspect_err(|_| drop(std::fs::remove_file(part))).map_err(io_err(part))
+}
+
+/// fsync каталога, где лежит `path`. Сбой после rename не отменяет правку (Р4): файл уже виден и состояние заменено.
+pub fn sync_dir(path: &Path, warn: Warn) {
     let dir = path.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
     if let Err(e) = std::fs::File::open(dir).and_then(|d| d.sync_all()) {
         warn(&format_args!("store: fsync каталога {}: {e}", dir.display()));

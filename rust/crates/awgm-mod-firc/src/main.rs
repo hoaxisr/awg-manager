@@ -22,6 +22,7 @@ use std::sync::Arc;
 
 use awgm_mod_firc::proxy::{Proxy, SOCKET_PATH};
 use awgm_mod_firc::{Data, ExitInfo, FIRC_SCHEMA, Manager, OpLock, PackageOps, Watch};
+use awgm_proto::backup::SCOPE_ARG;
 use awgm_proto::core::Core;
 use awgm_proto::env::Env;
 use awgm_proto::events::CoreEvent;
@@ -38,7 +39,9 @@ const PACKAGE_ROOT: &str = "/";
 const CRASH: u8 = 1;
 
 fn main() {
-    start::main(awgm_mod_firc::uninstall(|k| std::env::var(k).ok()), run);
+    start::main(awgm_mod_firc::uninstall(|k| std::env::var(k).ok()), async |get, stop| {
+        if std::env::args().nth(1).as_deref() == Some(SCOPE_ARG) { awgm_mod_firc::scope(get).await } else { run(get, stop).await }
+    });
 }
 
 /// Модуль от чтения окружения до выхода; результат — код выхода (MODULES.md §4).

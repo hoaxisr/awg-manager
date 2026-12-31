@@ -35,6 +35,7 @@ fn expected() -> Manifest {
         diagnostics: false,
         tunnels: false,
         release: false,
+        backup: None,
         schema: 1,
     }
 }
@@ -422,7 +423,7 @@ fn manifest_compatible_by_version_or_contract() {
 #[test]
 fn manifest_rules_reject() {
     type Case = (&'static str, fn(&mut Value));
-    let cases: [Case; 19] = [
+    let cases: [Case; 21] = [
         ("other.list", |v| v["resources"][1] = json!("other.list")),
         ("other.s", |v| v["streams"][0] = json!("other.s")),
         (r"ingress.a\nb", |v| v["resources"][1] = json!("ingress.a\nb")),
@@ -435,6 +436,11 @@ fn manifest_rules_reject() {
         ("servers/wg", |v| v["menu"][0]["href"] = json!("servers/wg")),
         ("srv", |v| v["ui"]["routes"][0] = json!("srv")),
         ("ingress", |v| v["requires"]["modules"] = json!(["firc", "ingress"])),
+        ("backup.files[0]", |v| v["backup"] = json!({"files": ["/etc/passwd"]})),
+        ("exclusive.locks", |v| {
+            v["exclusive"] = json!({"group": "routing", "locks": [{"path": "/tmp/x.lock", "title": "X"}]});
+            v["backup"] = json!({"files": ["/opt/x"], "lock": "/tmp/x.lock"});
+        }),
         ("exclusive.group", |v| v["exclusive"] = json!({"group": ""})),
         ("Routing", |v| v["exclusive"] = json!({"group": "Routing"})),
         ("tmp/x.lock", |v| v["exclusive"] = json!({"group": "routing", "locks": [{"path": "tmp/x.lock", "title": "X"}]})),
