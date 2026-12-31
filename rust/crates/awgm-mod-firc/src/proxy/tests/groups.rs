@@ -4,13 +4,13 @@ use super::*;
 
 /// Ответ `Proxy::groups`, когда `fircd` отвечает `status` и `body`: статус, текст тела и запросы `fircd`.
 async fn read(status: u16, body: String) -> (u16, String, Vec<Hit>) {
-    let x = fx("groups", move |_| Response::builder().status(status).header(header::SET_COOKIE, "s=1").body(Body::from(body.clone())).unwrap()).await;
+    let x = fx("groups", move |_| Response::builder().status(status).header(header::SET_COOKIE, "s=1").header("x-list", "SECRET-header").body(Body::from(body.clone())).unwrap()).await;
     let resp = match Proxy::new(x.sock.clone()).groups().await {
         Ok(g) => axum::response::Json(g).into_response(),
         Err(r) => r,
     };
     let (status, headers, bytes) = read_all(resp).await;
-    assert!(!headers.contains_key(header::SET_COOKIE), "{headers:?}");
+    assert_eq!(headers.keys().map(|k| k.as_str()).collect::<Vec<_>>(), ["content-type"], "заголовки fircd не уходят");
     let hits = x.hits.lock().unwrap().clone();
     (status.as_u16(), String::from_utf8(bytes.to_vec()).unwrap(), hits)
 }
@@ -49,11 +49,11 @@ async fn groups_give_only_named_fields() {
     assert_eq!((hit.method.as_str(), hit.path.as_str(), hit.query.as_deref()), ("GET", "/api/v1/groups", None));
 }
 
-// Мутации: тело отказа как есть; предел снят; не та форма — не 502.
+// Мутации: отказ `fircd` — его словами (`reshape`); предел снят; не та форма — не 502.
 #[tokio::test]
 async fn groups_refusals() {
-    let (status, text, _) = read(500, json!({"error": "oom", "url": "https://SECRET"}).to_string()).await;
-    assert_eq!((status, serde_json::from_str::<Value>(&text).unwrap()), (500, json!({"code": "firc.daemon", "message": "oom"})));
+    let (status, text, _) = read(500, json!({"error": "list https://SECRET", "name": "SECRET-name"}).to_string()).await;
+    assert_eq!((status, serde_json::from_str::<Value>(&text).unwrap()), (500, json!({"code": "firc.daemon", "message": "демон FIRC отказал"})));
     let huge = json!({"groups": [], "pad": "x".repeat(1 << 20)}).to_string();
     let wrong = json!({"groups": [{"id": "SECRET-id"}]}).to_string();
     for body in ["<html>SECRET".to_owned(), wrong, huge] {
