@@ -168,6 +168,9 @@ func (h *SubscriptionHandler) respondServiceError(w http.ResponseWriter, action 
 // subscriptionErrorStatus — HTTP-статус и код ответа на ошибку службы
 // подписок; 500 без кода — внутренний сбой.
 func subscriptionErrorStatus(err error) (int, string) {
+	if code := detourErrorCode(err); code != "" {
+		return http.StatusBadRequest, code
+	}
 	var filterErr *subscription.FilterError
 	switch {
 	case errors.As(err, &filterErr):
@@ -270,6 +273,7 @@ func (h *SubscriptionHandler) Create(w http.ResponseWriter, r *http.Request) {
 		FilterInclude: req.FilterInclude,
 		FilterExclude: req.FilterExclude,
 		BindInterface: req.BindInterface,
+		Detour:        req.Detour,
 		MLKEMOff:      req.MLKEMOff,
 	}
 	sub, err := h.svc.Create(r.Context(), in)
@@ -352,6 +356,7 @@ func (h *SubscriptionHandler) Update(w http.ResponseWriter, r *http.Request) {
 		FilterInclude: req.FilterInclude,
 		FilterExclude: req.FilterExclude,
 		BindInterface: req.BindInterface,
+		Detour:        req.Detour,
 		MLKEMOff:      req.MLKEMOff,
 	}
 	if req.Headers != nil {

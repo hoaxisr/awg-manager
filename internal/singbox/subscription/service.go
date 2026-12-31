@@ -117,6 +117,8 @@ type Service struct {
 	txMu sync.Mutex
 	// bindValidator — optional catalog check for BindInterface (#709).
 	bindValidator BindInterfaceValidator
+	// cascade — проверка цели каскада (cascade.go).
+	cascade CascadeTargets
 	// happKeys — RSA-ключи расшифровки happ://crypt… ссылок. Живут рядом с
 	// файлом подписок, состояние принадлежит сервису, не пакету.
 	happKeys *happKeys
@@ -440,6 +442,10 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (*Subscription, er
 	in.BindInterface = strings.TrimSpace(in.BindInterface)
 	if err := validateBindInterfaceOptional(ctx, s.bindValidator, in.BindInterface); err != nil {
 		return nil, fmt.Errorf("subscription: %w", err)
+	}
+	in.Detour = strings.TrimSpace(in.Detour)
+	if err := s.checkDial(in.Detour, in.BindInterface, true); err != nil {
+		return nil, err
 	}
 	// Serialize the whole Create: allocation scans-without-reserve, so two
 	// concurrent Creates must not interleave between allocate and commit
@@ -963,6 +969,11 @@ func (s *Service) applyDiff(ctx context.Context, sub *Subscription, diff DiffRes
 		return ErrAllMembersFiltered
 	}
 
+	dial, err := s.memberDial(sub, "")
+	if err != nil {
+		return err
+	}
+
 	inSlot := make(map[string]bool)
 	for _, t := range s.mutator.DeclaredOutboundTags() {
 		inSlot[t] = true
@@ -973,7 +984,7 @@ func (s *Service) applyDiff(ctx context.Context, sub *Subscription, diff DiffRes
 		}
 		// Пропускаемый, но лежащий в слоте (исключён, на него ссылается другой
 		// слот, F761) — обновляем тело; снимет его, если нужно, чистка сирот.
-		jsonWithTag := materializeMemberOutbound(n.Out.Outbound, n.Tag, sub.BindInterface, sub.MLKEMOff)
+		jsonWithTag := materializeMemberOutbound(n.Out.Outbound, n.Tag, dial)
 		if err := s.mutator.AddOutbound(n.Tag, jsonWithTag); err != nil {
 			return err
 		}
@@ -985,7 +996,7 @@ func (s *Service) applyDiff(ctx context.Context, sub *Subscription, diff DiffRes
 			// (F761). Тело на следующих обновлениях освежает ветка New выше.
 			continue
 		}
-		jsonWithTag := materializeMemberOutbound(e.Out.Outbound, e.Tag, sub.BindInterface, sub.MLKEMOff)
+		jsonWithTag := materializeMemberOutbound(e.Out.Outbound, e.Tag, dial)
 		if err := s.mutator.UpdateOutbound(e.Tag, jsonWithTag); err != nil {
 			return err
 		}
@@ -1012,9 +1023,17 @@ func (s *Service) applyDiff(ctx context.Context, sub *Subscription, diff DiffRes
 	// Сироты — по слоту, как у ручной очистки: все поколения, а не только
 	// выпавшие в этом обновлении. Без отчёта мутатора (пустой declared) —
 	// не трогаем ничего.
-	removed, kept, rerr := s.removeUnreferencedOrphans(slotOrphans(sub, s.mutator.DeclaredOutboundTags(), memberTags, nil))
+	orphans := slotOrphans(sub, s.mutator.DeclaredOutboundTags(), memberTags, nil)
+	removed, kept, rerr := s.removeUnreferencedOrphans(orphans)
 	if rerr != nil {
 		s.logWarn("subscription-refresh", sub.ID, "orphans kept, other slots unreadable: "+rerr.Error())
+	}
+	// Оставшаяся сирота из источника уже не придёт, а трафик соседнего слота
+	// через неё идёт: каскад ей ставится по телу из слота.
+	if sub.Detour != "" && removed < len(orphans) {
+		if err := s.stageMemberRematerialize(sub, false, false, false, sub.Detour); err != nil {
+			return err
+		}
 	}
 
 	// Mixed inbound — add only if not present (first time).
@@ -1279,6 +1298,21 @@ func (s *Service) update(ctx context.Context, id string, patch UpdatePatch) (*Su
 		}
 	}
 
+	newDetour, newBind := current.Detour, current.BindInterface
+	if patch.Detour != nil {
+		newDetour = strings.TrimSpace(*patch.Detour)
+		patch.Detour = &newDetour
+	}
+	if patch.BindInterface != nil {
+		newBind = *patch.BindInterface
+	}
+	detourChanged := newDetour != current.Detour
+	if detourChanged || bindChanged {
+		if err := s.checkDial(newDetour, newBind, detourChanged); err != nil {
+			return nil, err
+		}
+	}
+
 	mlkemChanged := patch.MLKEMOff != nil && *patch.MLKEMOff != current.MLKEMOff
 	mlkemRestore := mlkemChanged && !*patch.MLKEMOff
 
@@ -1293,6 +1327,7 @@ func (s *Service) update(ctx context.Context, id string, patch UpdatePatch) (*Su
 		FilterInclude: &current.FilterInclude,
 		FilterExclude: &current.FilterExclude,
 		BindInterface: &current.BindInterface,
+		Detour:        &current.Detour,
 		MLKEMOff:      &current.MLKEMOff,
 		Mode:          &current.Mode,
 		URLTest:       current.URLTest,
@@ -1334,7 +1369,7 @@ func (s *Service) update(ctx context.Context, id string, patch UpdatePatch) (*Su
 		if err != nil {
 			return nil, err
 		}
-	} else if bindChanged || mlkemChanged {
+	} else if bindChanged || detourChanged || mlkemChanged {
 		// Ре-материализация из уже сохранённых членов БЕЗ fetch и re-parse: так
 		// можно переключить uplink, когда текущий интернет лежит (#709), а у
 		// inline не теряются добавленные вручную серверы (F769). Смена mode в
@@ -1355,7 +1390,7 @@ func (s *Service) update(ctx context.Context, id string, patch UpdatePatch) (*Su
 			}
 		}
 		if !refreshed {
-			if err := s.rematerializeMembersBind(ctx, sub, modeChanged, mlkemRestore, false); err != nil {
+			if err := s.rematerializeMembersBind(ctx, sub, modeChanged, mlkemRestore, false, current.Detour); err != nil {
 				return rollback(err, "rematerialize")
 			}
 		}
@@ -1412,9 +1447,9 @@ func (s *Service) update(ctx context.Context, id string, patch UpdatePatch) (*Su
 	return sub, nil
 }
 
-func (s *Service) rematerializeMembersBind(ctx context.Context, sub *Subscription, rebuildGroup, clearMLKEM, stripWAN bool) error {
+func (s *Service) rematerializeMembersBind(ctx context.Context, sub *Subscription, rebuildGroup, clearMLKEM, stripWAN bool, prevDetour string) error {
 	return s.withTx(func() error {
-		if err := s.stageMemberRematerialize(sub, rebuildGroup, clearMLKEM, stripWAN); err != nil {
+		if err := s.stageMemberRematerialize(sub, rebuildGroup, clearMLKEM, stripWAN, prevDetour); err != nil {
 			// Откат настроек в Update трогает только store: батч с частично
 			// обновлёнными телами иначе закоммитил бы следующий Reload.
 			s.mutator.Rollback()
@@ -1427,7 +1462,12 @@ func (s *Service) rematerializeMembersBind(ctx context.Context, sub *Subscriptio
 // stageMemberRematerialize переписывает тела из уже сохранённых. Кроме состава
 // обходит и сирот, оставленных в слоте ссылкой другого слота (F761): без
 // fetch их тела обновить больше некому, а у inline refresh не приходит вовсе.
-func (s *Service) stageMemberRematerialize(sub *Subscription, rebuildGroup, clearMLKEM, stripWAN bool) error {
+// prevDetour — каскад, который стоит в этих телах сейчас.
+func (s *Service) stageMemberRematerialize(sub *Subscription, rebuildGroup, clearMLKEM, stripWAN bool, prevDetour string) error {
+	dial, err := s.memberDial(sub, prevDetour)
+	if err != nil {
+		return err
+	}
 	tagSet := make(map[string]bool, len(sub.MemberTags))
 	for _, tag := range sub.MemberTags {
 		tagSet[tag] = true
@@ -1450,7 +1490,7 @@ func (s *Service) stageMemberRematerialize(sub *Subscription, rebuildGroup, clea
 		if clearMLKEM {
 			raw = clearRealityMLKEM(raw)
 		}
-		jsonWithTag := materializeMemberOutbound(raw, tag, sub.BindInterface, sub.MLKEMOff)
+		jsonWithTag := materializeMemberOutbound(raw, tag, dial)
 		if err := s.mutator.UpdateOutbound(tag, jsonWithTag); err != nil {
 			return err
 		}
@@ -1734,6 +1774,10 @@ func (s *Service) AddManualMember(ctx context.Context, id, shareLink string) (*S
 	// sing-box stay aligned.
 	newTags := append([]string{}, sub.MemberTags...)
 	newTags = append(newTags, tag)
+	dial, err := s.memberDial(sub, "")
+	if err != nil {
+		return nil, err
+	}
 	subForBuild := *sub
 	subForBuild.MemberTags = newTags
 	groupBody := BuildGroupOutbound(subForBuild, newTags, sub.ActiveMember)
@@ -1742,7 +1786,7 @@ func (s *Service) AddManualMember(ctx context.Context, id, shareLink string) (*S
 	// адаптера не должен коммититься/откатываться параллельной операцией
 	// между нашим staging и нашим Reload.
 	if err := s.withTx(func() error {
-		if err := s.mutator.AddOutbound(tag, materializeMemberOutbound(out.Outbound, tag, sub.BindInterface, sub.MLKEMOff)); err != nil {
+		if err := s.mutator.AddOutbound(tag, materializeMemberOutbound(out.Outbound, tag, dial)); err != nil {
 			s.logWarn("subscription-member-add", id, "failed to add outbound: "+err.Error())
 			return fmt.Errorf("add outbound: %w", err)
 		}
@@ -2489,9 +2533,11 @@ func (s *Service) GetMemberOutbound(id, memberTag string) (vlink.ParsedOutbound,
 		return vlink.ParsedOutbound{}, fmt.Errorf("%w: outbound %q is missing in slot", ErrMemberNotFound, memberTag)
 	}
 
-	// detour указывает на тег из слота подписки: отдельный туннель с такой
-	// ссылкой сломал бы общий конфиг при удалении подписки.
-	if detour := stringOf(obMap["detour"]); detour != "" {
+	// Каскад подписки туннель наследует: сервер, который ходил через другой
+	// выход, не должен молча пойти напрямую. Чужой detour указывает на тег из
+	// слота подписки: отдельный туннель с такой ссылкой сломал бы общий конфиг
+	// при её удалении.
+	if detour := stringOf(obMap["detour"]); detour != "" && detour != sub.Detour {
 		return vlink.ParsedOutbound{}, fmt.Errorf("%w: member %q dials through %q and cannot become a standalone tunnel", ErrInvalidInput, memberTag, detour)
 	}
 	// bind_interface в слоте — настройка подписки, а не сервера

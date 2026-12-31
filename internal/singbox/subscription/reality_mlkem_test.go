@@ -118,7 +118,7 @@ func TestMaterializeMember_MLKEMOff(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			var ob map[string]any
-			if err := json.Unmarshal(materializeMemberOutbound([]byte(tc.raw), "t", "", tc.on), &ob); err != nil {
+			if err := json.Unmarshal(materializeMemberOutbound([]byte(tc.raw), "t", memberDial{mlkemOff: tc.on}), &ob); err != nil {
 				t.Fatal(err)
 			}
 			tls, _ := ob["tls"].(map[string]any)
@@ -363,7 +363,7 @@ func TestService_RealityMLKEM_OptOutRollsBackOnReloadFailure(t *testing.T) {
 func TestRealityMLKEM_XHTTPDownload(t *testing.T) {
 	raw := []byte(`{"tls":{"reality":{"enabled":true}},"transport":{"type":"xhttp","download":{"tls":{"reality":{"enabled":true}}}}}`)
 	var ob map[string]any
-	if err := json.Unmarshal(materializeMemberOutbound(raw, "t", "", true), &ob); err != nil {
+	if err := json.Unmarshal(materializeMemberOutbound(raw, "t", memberDial{mlkemOff: true}), &ob); err != nil {
 		t.Fatal(err)
 	}
 	download := ob["transport"].(map[string]any)["download"].(map[string]any)
@@ -373,7 +373,7 @@ func TestRealityMLKEM_XHTTPDownload(t *testing.T) {
 			t.Errorf("%s: flag=%v", name, reality["support_x25519mlkem768"])
 		}
 	}
-	if got := string(clearRealityMLKEM(materializeMemberOutbound(raw, "t", "", true))); strings.Contains(got, "support_x25519mlkem768") {
+	if got := string(clearRealityMLKEM(materializeMemberOutbound(raw, "t", memberDial{mlkemOff: true}))); strings.Contains(got, "support_x25519mlkem768") {
 		t.Fatalf("flag kept: %s", got)
 	}
 }

@@ -83,3 +83,44 @@ func TestSingboxHandler_UpdateTunnel_Detour(t *testing.T) {
 		t.Fatalf("tunnels = %+v", resp.Data)
 	}
 }
+
+// Каскад подписки: коды отказов и поле во всех ответах, включая поток, которым
+// экран перечитывает карточку.
+func TestSubscriptionHandler_Detour(t *testing.T) {
+	tunnels, _, _ := newCascadeHandler(t)
+	svc, id := seedSubscription(t, 1)
+	svc.SetCascadeTargets(tunnels.op)
+	h := NewSubscriptionHandler(svc, &fakePresenceProbe{installed: true})
+	send := func(fn http.HandlerFunc, method, body string) *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		fn(w, httptest.NewRequest(method, "/?id="+id, strings.NewReader(body)))
+		return w
+	}
+	const link = `"inline":"vless://aaaaaaaa-bbbb-cccc-dddd-000000000009@z.example:443?security=tls#z"`
+	for _, tc := range []struct {
+		name string
+		w    *httptest.ResponseRecorder
+		code string
+	}{
+		{"create", send(h.Create, http.MethodPost, `{`+link+`,"detour":"sub-1"}`), "DETOUR_TARGET_INVALID"},
+		{"create with bind", send(h.Create, http.MethodPost, `{`+link+`,"detour":"awg-nl","bindInterface":"eth3"}`), "DETOUR_WITH_BIND"},
+		{"update", send(h.Update, http.MethodPut, `{"detour":"nope"}`), "DETOUR_TARGET_INVALID"},
+	} {
+		if tc.w.Code != http.StatusBadRequest || !strings.Contains(tc.w.Body.String(), `"code":"`+tc.code+`"`) {
+			t.Errorf("%s: %d %s, want 400 %s", tc.name, tc.w.Code, tc.w.Body, tc.code)
+		}
+	}
+	for _, tc := range []struct {
+		name string
+		w    *httptest.ResponseRecorder
+	}{
+		{"create", send(h.Create, http.MethodPost, `{`+link+`,"detour":"awg-nl"}`)},
+		{"update", send(h.Update, http.MethodPut, `{"detour":"awg-nl"}`)},
+		{"get", send(h.Get, http.MethodGet, "")},
+		{"stream", send(h.GetStream, http.MethodGet, "")},
+	} {
+		if tc.w.Code != http.StatusOK || !strings.Contains(tc.w.Body.String(), `"detour":"awg-nl"`) {
+			t.Errorf("%s: %d %s", tc.name, tc.w.Code, tc.w.Body)
+		}
+	}
+}

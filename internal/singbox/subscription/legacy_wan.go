@@ -18,7 +18,7 @@ func (s *Service) ReleaseLegacyWAN(ctx context.Context, id string) error {
 	if err != nil {
 		return err
 	}
-	return s.rematerializeMembersBind(ctx, sub, true, false, true)
+	return s.rematerializeMembersBind(ctx, sub, true, false, true, sub.Detour)
 }
 
 // stripLegacyWANDialFields снимает с члена адреса источника и резолвер, которые

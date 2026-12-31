@@ -4,6 +4,7 @@ import (
 	"errors"
 
 	"github.com/hoaxisr/awg-manager/internal/singbox"
+	"github.com/hoaxisr/awg-manager/internal/singbox/subscription"
 )
 
 // detourErrorCode — код отказа (400) на цель каскада туннеля или подписки;
@@ -14,6 +15,8 @@ func detourErrorCode(err error) string {
 		return "DETOUR_TARGET_INVALID"
 	case errors.Is(err, singbox.ErrDetourCycle):
 		return "DETOUR_CYCLE"
+	case errors.Is(err, subscription.ErrDetourWithBind):
+		return "DETOUR_WITH_BIND"
 	default:
 		return ""
 	}

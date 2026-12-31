@@ -15,7 +15,7 @@ func TestHealMemberDial(t *testing.T) {
 		t.Fatal(err)
 	}
 	tag := sub.MemberTags[0]
-	if err := mut.UpdateOutbound(tag, materializeMemberOutbound(mut.bodies[tag], tag, "", false)); err != nil {
+	if err := mut.UpdateOutbound(tag, materializeMemberOutbound(mut.bodies[tag], tag, memberDial{})); err != nil {
 		t.Fatal(err)
 	}
 	if got := memberBinds(mut, sub)[tag]; got != nil {

@@ -18,11 +18,11 @@ func TestMaterializeMemberOutbound(t *testing.T) {
 
 	// Интерфейса в ядре нет — привязка остаётся: без неё сервер молча пошёл бы
 	// через основное подключение (F1088).
-	got := materializeMemberOutbound(raw, "sub-abc-def", "eth-missing", false)
+	got := materializeMemberOutbound(raw, "sub-abc-def", memberDial{bind: "eth-missing"})
 	if ob := body(got); ob["tag"] != "sub-abc-def" || ob["bind_interface"] != "eth-missing" {
 		t.Fatalf("got %v", ob)
 	}
-	if ob := body(materializeMemberOutbound(got, "sub-abc-def", "", false)); ob["bind_interface"] != nil {
+	if ob := body(materializeMemberOutbound(got, "sub-abc-def", memberDial{})); ob["bind_interface"] != nil {
 		t.Fatalf("expected bind_interface removed, got %v", ob["bind_interface"])
 	}
 }

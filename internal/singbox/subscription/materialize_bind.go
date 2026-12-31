@@ -2,27 +2,29 @@ package subscription
 
 import (
 	"encoding/json"
-	"strings"
+
+	"github.com/hoaxisr/awg-manager/internal/singbox"
 )
 
-// materializeMemberOutbound patches tag and optional bind_interface onto a
+// materializeMemberOutbound patches tag, bind_interface and detour onto a
 // parsed member outbound before it is committed to 13-subscriptions.json.
 // Интерфейс может отсутствовать в ядре (модем не поднялся): привязка всё равно
 // пишется — sing-box с ней стартует и подключается, когда интерфейс появится, а
 // без неё серверы пошли бы через основное подключение (F1088).
-func materializeMemberOutbound(raw []byte, tag, bindInterface string, mlkemOff bool) []byte {
+func materializeMemberOutbound(raw []byte, tag string, d memberDial) []byte {
 	var ob map[string]any
 	if json.Unmarshal(raw, &ob) != nil {
 		return replaceTag(raw, tag)
 	}
 	ob["tag"] = tag
-	if bind := strings.TrimSpace(bindInterface); bind != "" {
-		ob["bind_interface"] = bind
+	if d.bind != "" {
+		ob["bind_interface"] = d.bind
 	} else {
 		delete(ob, "bind_interface")
 	}
+	singbox.SetDetour(ob, d.prevDetour, d.detour, d.detourDNS)
 	// Снятая опция флаг не трогает: явный отказ мог прислать сам провайдер.
-	if mlkemOff {
+	if d.mlkemOff {
 		disableRealityMLKEM(ob)
 	}
 	out, err := json.Marshal(ob)
