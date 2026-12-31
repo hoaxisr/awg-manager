@@ -20,7 +20,7 @@ use run::*;
 pub(super) use prior::{broken, run_path};
 pub(super) use crate::sys::{lines::text, process::{ended, kill}};
 use prior::*;
-use hooks::*;
+pub(super) use hooks::*;
 
 use std::os::fd::OwnedFd;
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
@@ -50,7 +50,7 @@ use crate::tunnel::supervisor::Tunnels;
 
 /// Срок от запуска до `POST /ready`.
 pub const READY_BOUND: Duration = Duration::from_secs(60);
-/// Срок хука удаления (`bin uninstall`) и `bin release` от запуска до SIGTERM.
+/// Срок вызова с аргументом (`Verb`) от запуска до SIGTERM.
 pub const HOOK_BOUND: Duration = Duration::from_secs(60);
 /// Срок от SIGTERM до SIGKILL группе и процессу.
 pub const STOP_BOUND: Duration = Duration::from_secs(5);
@@ -66,8 +66,8 @@ pub(crate) enum Cmd {
     Stop(oneshot::Sender<Result<(), ActionError>>),
     /// Процесса нет и не будет: `Shared::claimed` уже стоит (`Modules::claim`).
     Claim(oneshot::Sender<Result<(), ActionError>>),
-    /// Хук удаления; шлёт только живой `Claim`.
-    Hook(oneshot::Sender<Result<(), HookError>>, Option<ModuleName>),
+    /// `bin uninstall` или `bin backup-scope`; шлёт только живой `Claim`.
+    Hook(oneshot::Sender<Said>, Verb),
     Shutdown,
     #[cfg(test)]
     Sync(oneshot::Sender<()>),

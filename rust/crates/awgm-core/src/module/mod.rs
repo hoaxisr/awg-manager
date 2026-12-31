@@ -38,7 +38,7 @@ use crate::bus::{Bus, Event, Resource};
 use crate::log;
 use crate::sys::sync::lock;
 use crate::tunnel::supervisor::Tunnels;
-use sup::Cmd;
+use sup::{Cmd, Said, Verb};
 pub use types::{Source, Installed, Broken, Found};
 pub use reason::{Reason, ReasonCode};
 pub use registry::{Registry, Paths, data_path, sock_path, ModuleInfo};
