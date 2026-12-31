@@ -8552,7 +8552,7 @@
 	"singbox_via_label": "Connect through",
 	"singbox_via_direct": "Directly",
 	"singbox_via_manual": "{tag} (set by hand)",
-	"singbox_via_hint": "With an exit, connections go only through it, even while it is down. The outbound interface is then unused.",
+	"singbox_via_hint": "Connections go only through the selected exit; while it is down they do not go directly. The outbound interface is not used then.",
 	"singbox_via_badge": "via {name}",
 	"singbox_via_badge_title": "Connects through another exit",
 	"singbox_via_badge_down": "Exit “{name}” is down: connections wait for it and do not go directly.",
