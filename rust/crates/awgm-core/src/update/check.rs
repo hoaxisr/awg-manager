@@ -1,0 +1,257 @@
+//! Проверка новой версии (B28): только по поводу — старт ядра, подъём WAN, первый зритель панели, просьба, смена
+//! канала. На повод — одна попытка; пришедшие во время проверки дают одну следующую. Таймера нет.
+
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+
+use awgm_proto::error::{Code, ErrorBody, WireCode};
+use awgm_proto::events::CoreEvent;
+use awgm_proto::fetch::client::{FetchClient, FetchRequest};
+use awgm_proto::opkg::compare_versions;
+use serde::Serialize;
+use tokio::sync::{mpsc, watch};
+use tokio::task::{JoinHandle, spawn_blocking};
+
+use super::feed::{self, Channel, Feed};
+use super::index::{self, Entry};
+use crate::auth::access::detached;
+use crate::bus::{Bus, Event, Resource};
+use crate::http::ApiError;
+use crate::log;
+use crate::sys::sync::lock;
+
+#[derive(Clone)]
+pub struct Updates(Arc<Inner>);
+
+struct Inner {
+    /// Корень системы.
+    root: PathBuf,
+    bus: Bus,
+    now: fn() -> u64,
+    state: Mutex<State>,
+    /// Просьба проверить.
+    want: watch::Sender<()>,
+    stop: watch::Sender<bool>,
+    /// `awgm.conf` меняет один за раз.
+    writing: tokio::sync::Mutex<()>,
+    task: Mutex<Option<JoinHandle<()>>>,
+}
+
+#[derive(Default)]
+struct State {
+    checking: bool,
+    last: Option<Checked>,
+}
+
+struct Checked {
+    at: u64,
+    /// Чей это итог: адрес в `awgm.conf` сменили — он ни о чём. `None` — адрес не прочитан.
+    feed: Option<Feed>,
+    outcome: Outcome,
+}
+
+#[derive(Clone)]
+enum Outcome {
+    Newer(Entry),
+    UpToDate,
+    /// Пакета `awgm` в индексе нет.
+    Absent,
+    Failed(ErrorBody),
+}
+
+#[derive(Clone, Copy, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum CheckCode {
+    DownloadFailed,
+    /// Индекса по адресу нет или он негоден; негоден сам адрес.
+    BadIndex,
+}
+
+impl WireCode for CheckCode {}
+
+/// `GET /api/update`.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct View {
+    current: &'static str,
+    /// `null` — в `awgm.conf` свой адрес.
+    channel: Option<Channel>,
+    checking: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    checked_at: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    latest: Option<Latest>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    absent: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    check_error: Option<ErrorBody>,
+}
+
+#[derive(Serialize)]
+struct Latest {
+    version: String,
+    size: u64,
+}
+
+fn changed(reason: &str) -> Event {
+    Event::Invalidated { resource: Resource::Update.into(), reason: reason.to_owned() }
+}
+
+/// Старт ядра — первый повод. `fetch` — `awgm-fetch`, `wan_ups` — `Tunnels::wan_ups`.
+pub fn spawn(root: PathBuf, fetch: PathBuf, bus: Bus, wan_ups: watch::Receiver<u64>, now: fn() -> u64) -> Updates {
+    let u = Updates::new(root, bus, now);
+    let client = FetchClient::new(Some(fetch), Some(u.0.stop.subscribe()));
+    let (want, tap) = (u.0.want.subscribe(), u.0.bus.tap());
+    let task = tokio::spawn(run(u.0.clone(), client, want, wan_ups, tap));
+    *lock(&u.0.task) = Some(task);
+    u
+}
+
+async fn run(x: Arc<Inner>, client: FetchClient, mut want: watch::Receiver<()>, mut wan_ups: watch::Receiver<u64>, mut tap: mpsc::UnboundedReceiver<Arc<Event>>) {
+    loop {
+        // Эта проверка — на все поводы до неё; пришедшие позже дадут следующую.
+        want.mark_unchanged();
+        wan_ups.mark_unchanged();
+        while tap.try_recv().is_ok() {}
+        x.check(&client).await;
+        loop {
+            tokio::select! {
+                biased;
+                () = client.stopped() => return,
+                Ok(()) = want.changed() => break,
+                Ok(()) = wan_ups.changed() => break,
+                Some(e) = tap.recv() => if matches!(*e, Event::Core(CoreEvent::Viewers { present: true })) { break },
+            }
+        }
+    }
+}
+
+impl Inner {
+    async fn check(&self, client: &FetchClient) {
+        lock(&self.state).checking = true;
+        self.bus.publish(changed("checking"));
+        let (feed, outcome) = match self.feed().await {
+            Ok(feed) => {
+                let outcome = ask(client, &feed).await;
+                (Some(feed), outcome)
+            }
+            Err(e) => (None, failed(CheckCode::BadIndex, e)),
+        };
+        // Прервана остановкой ядра: итога нет.
+        if client.is_stopped() {
+            return;
+        }
+        if let Outcome::Failed(e) = &outcome {
+            log::warn(format_args!("проверка обновления: {}", e.message));
+        }
+        *lock(&self.state) = State { checking: false, last: Some(Checked { at: (self.now)(), feed, outcome }) };
+        self.bus.publish(changed("checked"));
+    }
+
+    /// Адрес — из файла каждый раз: его меняют и мимо панели.
+    async fn feed(&self) -> Result<Feed, String> {
+        let root = self.root.clone();
+        spawn_blocking(move || feed::read(&root)).await.unwrap_or_else(|e| Err(e.into())).map_err(|e| e.to_string())
+    }
+}
+
+fn failed(code: CheckCode, message: impl Into<String>) -> Outcome {
+    Outcome::Failed(ErrorBody::new(code, message))
+}
+
+async fn ask(client: &FetchClient, feed: &Feed) -> Outcome {
+    let url = feed.index_url();
+    let r = client.request(FetchRequest { method: "GET", url: &url, headers: &[], body: "", route: None, timeout_sec: None, max_bytes: None }).await;
+    let text = match r {
+        Ok((200, _, text)) => text,
+        Ok((status, ..)) => return failed(CheckCode::BadIndex, format!("вместо списка пакетов сервер ответил кодом {status}")),
+        Err(e) => return failed(CheckCode::DownloadFailed, e.message()),
+    };
+    match index::newest(text.as_bytes()) {
+        Ok(Some(e)) if compare_versions(&e.version, crate::VERSION).is_gt() => Outcome::Newer(e),
+        Ok(Some(_)) => Outcome::UpToDate,
+        Ok(None) => Outcome::Absent,
+        Err(why) => failed(CheckCode::BadIndex, why),
+    }
+}
+
+impl Updates {
+    fn new(root: PathBuf, bus: Bus, now: fn() -> u64) -> Updates {
+        let (want, stop) = (watch::channel(()).0, watch::channel(false).0);
+        Updates(Arc::new(Inner { root, bus, now, state: Mutex::default(), want, stop, writing: Default::default(), task: Mutex::default() }))
+    }
+
+    pub async fn view(&self) -> View {
+        let feed = self.0.feed().await.ok();
+        let s = lock(&self.0.state);
+        let last = s.last.as_ref().filter(|c| c.feed == feed);
+        let mut v = View {
+            current: crate::VERSION,
+            channel: feed.as_ref().and_then(Feed::channel),
+            checking: s.checking,
+            checked_at: last.map(|c| c.at),
+            latest: None,
+            absent: false,
+            check_error: None,
+        };
+        match last.map(|c| c.outcome.clone()) {
+            Some(Outcome::Newer(e)) => v.latest = Some(Latest { version: e.version, size: e.size }),
+            Some(Outcome::Absent) => v.absent = true,
+            Some(Outcome::Failed(e)) => v.check_error = Some(e),
+            Some(Outcome::UpToDate) | None => {}
+        }
+        v
+    }
+
+    /// `None` — в `awgm.conf` свой адрес либо файл не прочитан.
+    pub async fn channel(&self) -> Option<Channel> {
+        self.0.feed().await.ok()?.channel()
+    }
+
+    /// Просьба: проверку не ждёт.
+    pub fn check(&self) {
+        self.0.want.send_replace(());
+    }
+
+    /// Обрыв клиента смену не прерывает. Канал уже этот — ни записи, ни проверки.
+    pub async fn set_channel(&self, channel: Channel) -> Result<(), ApiError> {
+        let me = self.clone();
+        detached(async move {
+            let _one = me.0.writing.lock().await;
+            let root = me.0.root.clone();
+            match spawn_blocking(move || feed::write(&root, channel)).await.unwrap_or_else(|e| Err(e.into())) {
+                Ok(false) => {}
+                Ok(true) => {
+                    me.0.bus.publish(Event::Invalidated { resource: Resource::Settings.into(), reason: "changed".to_owned() });
+                    me.0.bus.publish(changed("settings"));
+                    me.check();
+                }
+                Err(e) => {
+                    log::error(format_args!("канал обновлений не записан: {e}"));
+                    return Err(ApiError::new(Code::Internal, format!("канал обновлений не записан: {e}")));
+                }
+            }
+            Ok(())
+        })
+        .await
+    }
+
+    /// Идущая проверка прерывается.
+    pub async fn shutdown(&self) {
+        self.0.stop.send_replace(true);
+        let task = lock(&self.0.task).take();
+        if let Some(t) = task {
+            let _ = t.await;
+        }
+    }
+
+    /// Без проверок: ни событий, ни запусков.
+    #[cfg(test)]
+    pub(crate) fn idle(root: PathBuf, bus: Bus) -> Updates {
+        Updates::new(root, bus, || 1)
+    }
+}
+
+#[cfg(test)]
+#[path = "check_tests.rs"]
+pub(crate) mod tests;

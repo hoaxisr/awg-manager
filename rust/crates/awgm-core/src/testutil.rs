@@ -212,6 +212,7 @@ pub(crate) fn app(w: &World, dir: &Path, tunnels: Tunnels, modules: Modules, acc
         access,
         listen: crate::listen::Listen::idle(),
         restart: Default::default(),
+        updates: crate::update::Updates::idle(dir.join("root"), w.bus.clone()),
         run: dir.join("run").into(),
     }
 }

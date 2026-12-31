@@ -62,6 +62,7 @@ mod router_tunnels;
 mod settings;
 mod speed;
 mod system;
+mod update;
 
 use modules::modules_list;
 pub use system::System;
@@ -127,6 +128,7 @@ pub struct App {
     pub access: Access,
     pub listen: crate::listen::Listen,
     pub restart: Restart,
+    pub updates: crate::update::Updates,
     /// `RUN_DIR`.
     pub run: Arc<std::path::Path>,
 }
@@ -181,6 +183,7 @@ pub fn router(app: App) -> Router {
         .route("/api/diagnostics/run", post(diagnostics::run))
         .route("/api/diagnostics/report", get(diagnostics::report))
         .merge(backup::routes())
+        .merge(update::routes())
         .route("/api/traffic", get(traffic::get_view))
         .route("/api/logs", get(logs::read).delete(logs::clear))
         .route("/api/wan", get(|State(t): State<Tunnels>| async move { Json(t.wan_list().await) }))
@@ -253,6 +256,7 @@ mod tests {
     mod router_save;
     mod router_tunnels;
     mod speed;
+    mod update;
 
     use super::*;
     use crate::tunnel::record::TunnelId;

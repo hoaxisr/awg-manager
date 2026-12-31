@@ -12,7 +12,7 @@ use crate::tunnel::supervisor::Tunnels;
 
 /// Все разделы без секретов.
 pub(super) async fn all(State(a): State<App>) -> Json<Value> {
-    Json(json!({ "auth": a.access.settings(), "checks": a.tunnels.check_settings() }))
+    Json(json!({ "auth": a.access.settings(), "checks": a.tunnels.check_settings(), "updates": super::update::section(&a.updates).await }))
 }
 
 pub(super) async fn auth(State(x): State<Access>, Raw(b): Raw) -> Result<Json<AuthView>, ApiError> {

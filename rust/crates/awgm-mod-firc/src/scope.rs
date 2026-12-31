@@ -5,10 +5,11 @@ use std::cmp::Ordering;
 use std::path::Path;
 
 use awgm_proto::env::{BACKUP_VERSION, Env};
+use awgm_proto::opkg::compare_versions;
 use awgm_proto::{exit, log};
 
 use crate::data::{Data, FIRC_SCHEMA, Owner};
-use crate::package::{MINIMUM_VERSION, PackageInfo, UnsupportedReason, compare_versions, detect};
+use crate::package::{MINIMUM_VERSION, PackageInfo, UnsupportedReason, detect};
 use crate::pkgops::PackageOps;
 
 const REFUSED: u8 = 1;

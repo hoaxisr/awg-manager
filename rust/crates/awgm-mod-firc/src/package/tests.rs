@@ -244,35 +244,3 @@ fn b4_supported_table_matches_go_semantics() {
         );
     }
 }
-
-// B4: числовые группы сравниваются без переполнения.
-#[test]
-fn b4_compare_versions_numeric_groups_and_leading_zeroes() {
-    assert_eq!(compare_versions("1.001", "1.1"), Ordering::Equal);
-    assert_eq!(compare_versions("1.0002", "1.2"), Ordering::Equal);
-    assert_eq!(compare_versions("1.10", "1.9"), Ordering::Greater);
-    assert_eq!(
-        compare_versions("1.9999999999999999999999999999", "1.2"),
-        Ordering::Greater
-    );
-    assert_eq!(compare_versions("000", ""), Ordering::Equal);
-}
-
-// B4: ревизия сравнивается только после последнего дефиса.
-#[test]
-fn b4_compare_versions_revision_semantics() {
-    assert_eq!(compare_versions("1.0-2", "1.0-10"), Ordering::Less);
-    assert_eq!(compare_versions("1.0", "1.0-0"), Ordering::Equal);
-    assert_eq!(compare_versions("1.0-1", "1.0-1"), Ordering::Equal);
-    assert_eq!(compare_versions("1.0-1", "1.0"), Ordering::Greater);
-}
-
-// B4: тильда младше конца строки, буквы младше прочих знаков.
-#[test]
-fn b4_compare_versions_tilde_letters_and_punctuation() {
-    assert_eq!(compare_versions("1.0~rc1", "1.0"), Ordering::Less);
-    assert_eq!(compare_versions("1.0~~", "1.0~"), Ordering::Less);
-    assert_eq!(compare_versions("1.0a", "1.0+"), Ordering::Less);
-    assert_eq!(compare_versions("1.0a", "1.0A"), Ordering::Greater);
-    assert_eq!(compare_versions("1.0", "1.0~rc1"), Ordering::Greater);
-}
