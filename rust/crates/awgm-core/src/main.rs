@@ -1,6 +1,7 @@
 mod apiclient;
 mod args;
 mod auth;
+mod backup;
 mod bus;
 mod cleanup;
 mod cli;
