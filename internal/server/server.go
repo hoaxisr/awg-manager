@@ -840,6 +840,14 @@ func spaHandler(staticFS fs.FS) http.Handler {
 		// twin exists. Build-time gzip (frontend postbuild) drops the raw
 		// original for compressed assets, so the .gz is often the only copy.
 		if !resolves(staticFS, name) {
+			// Под /_app/ страниц панели нет — это кусок другой сборки. Отдать
+			// вместо него index.html значило бы закэшировать HTML под именем
+			// скрипта на год (F1030).
+			if strings.HasPrefix(name, "_app/") {
+				w.Header().Set("Cache-Control", "no-store")
+				http.NotFound(w, r)
+				return
+			}
 			name = "index.html"
 		}
 
