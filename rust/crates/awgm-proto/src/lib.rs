@@ -2,6 +2,7 @@
 //! типы провода между ядром и модулями.
 
 pub mod asc;
+pub mod backup;
 #[cfg(feature = "start")]
 pub mod body;
 pub mod card;

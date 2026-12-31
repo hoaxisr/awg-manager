@@ -11,6 +11,8 @@ pub const CORE_VERSION: &str = "AWGM_CORE_VERSION";
 pub const FETCH: &str = "AWGM_FETCH";
 /// Только у `bin uninstall`: имя модуля, который ставится вместо этого (§3); без замены её нет.
 pub const REPLACED_BY: &str = "AWGM_REPLACED_BY";
+/// Только у `bin backup-scope` перед восстановлением: «версия файлов» из копии (§4); в копии её нет — нет и переменной.
+pub const BACKUP_VERSION: &str = "AWGM_BACKUP_VERSION";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Env {
