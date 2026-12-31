@@ -859,3 +859,22 @@ async fn freevpn_core_failure_skips_retire_and_keeps_records() {
     assert_eq!(disk.pending_retire.len(), 1);
     assert_eq!(disk.pending_retire[0].id, "first");
 }
+
+// B62: файл данных из резервной копии, туннелей которой на роутере нет. Регистрация рабочего слота не снимается, хотя
+// на неё ссылаются пропавший туннель и незаконченное создание; ядру модуль ничего не пишет.
+// Мутации: `push_pending_retire` без сверки с рабочим слотом; не смотреть `temp_created` → красный.
+#[tokio::test]
+async fn freevpn_b62_restored_data_of_missing_tunnels_keeps_the_primary_account() {
+    let h = H::new("fv-restored").await;
+    let primary = sample_acct("primary-keep", "tok-keep", [31u8; 32]);
+    h.seed(&ModuleData {
+        pending_create: Some(PendingCreate { account: primary.clone(), temp_created: false }),
+        ..dead_and_dedicated(primary.clone(), sample_acct("ded", "tok-ded", [32u8; 32]))
+    });
+    let m = h.started().await;
+    assert_eq!(h.requests()[..3], ["GET /events", "GET /tunnels", "POST /ready"]);
+    let data: ModuleData = h.disk();
+    assert_eq!((data.account, data.pending_create, data.owned, data.tunnel_accounts), (Some(primary), None, vec![], vec![]));
+    assert_eq!(data.pending_retire.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(), ["ded"]);
+    assert_eq!(m.stop().await, exit::OK);
+}
