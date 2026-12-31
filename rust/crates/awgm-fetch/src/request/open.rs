@@ -36,7 +36,7 @@ pub(super) fn resolve_redirect(base: &hyper::Uri, loc: &str) -> Result<hyper::Ur
     Ok(next)
 }
 
-pub(crate) fn classify_tls_error(err: std::io::Error) -> RequestError {
+fn classify_tls_error(err: std::io::Error) -> RequestError {
     if let Some(rustls_err) = err.get_ref().and_then(|e| e.downcast_ref::<rustls::Error>()) {
         match rustls_err {
             rustls::Error::InvalidCertificate(cert_err) => {
@@ -90,9 +90,17 @@ async fn connect_tls(
             .await
             .map_err(map_net_err)?
     } else if let Some(b) = bound {
-        let addrs = awgm_net::resolve_via_dns(host_bare, port, Some(&b.interface), &b.dns, deadline)
-            .await
-            .map_err(map_net_err)?;
+        let addrs = if b.dns.is_empty() {
+            timeout_at(deadline, tokio::net::lookup_host((host_bare, port)))
+                .await
+                .map_err(|_| RequestError::Network("таймаут".into()))?
+                .map_err(|e| RequestError::Network(format!("dns: {}", e.kind())))?
+                .collect()
+        } else {
+            awgm_net::resolve_via_dns(host_bare, port, Some(&b.interface), &b.dns, deadline)
+                .await
+                .map_err(map_net_err)?
+        };
         awgm_net::connect_tcp_addrs(&addrs, Some(&b.interface), deadline)
             .await
             .map_err(map_net_err)?

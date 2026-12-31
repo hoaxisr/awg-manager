@@ -10,8 +10,8 @@ async fn module_end_to_end_unpacks_and_removes_archive() {
     let d = Tmp::new("m-ok-dir");
     let mut out = Vec::new();
     let r = with_dir(req(url(port), &a, Some(hex(&b)), Some(len)), &d);
-    run(r, &Opts::new(p.roots), &mut out).await.unwrap();
-    assert!(!a.0.exists() && !part_path(&a.0).exists(), "архив остался");
+    run(r, &RunConfig::new(p.roots), &mut out).await.unwrap();
+    assert!(!a.0.exists() && a.parts().next().is_none(), "архив остался");
     assert_eq!(std::fs::read(d.0.join("manifest.json")).unwrap(), rnd(300, 5));
     let l = lines(&out);
     let n = l.len();
@@ -29,7 +29,7 @@ async fn module_unpack_failure_removes_archive_and_dir() {
     let (port, _) = serve_once(p.server, ok(&b)).await;
     let a = Tmp::new("m-badtar");
     let d = Tmp::new("m-badtar-dir");
-    let e = run(with_dir(req(url(port), &a, Some(hex(&b)), None), &d), &Opts::new(p.roots), &mut Vec::new()).await.unwrap_err();
+    let e = run(with_dir(req(url(port), &a, Some(hex(&b)), None), &d), &RunConfig::new(p.roots), &mut Vec::new()).await.unwrap_err();
     assert_eq!(e.code(), 12, "{e:?}");
     assert!(!a.0.exists() && !d.0.exists());
 }
@@ -44,12 +44,12 @@ async fn module_hash_mismatch_code_11() {
     let (port, _) = serve_once(p.server, ok(&b)).await;
     let a = Tmp::new("m-hash");
     let mut out = Vec::new();
-    let e = run(req(url(port), &a, Some(bad.clone()), None), &Opts::new(p.roots), &mut out).await.unwrap_err();
+    let e = run(req(url(port), &a, Some(bad.clone()), None), &RunConfig::new(p.roots), &mut out).await.unwrap_err();
     assert!(matches!(e, Fail::Hash(_)), "{e:?}");
     assert_eq!(e.code(), 11);
     let t = e.to_string();
     assert!(t.contains(&good) && t.contains(&bad), "{t}");
-    assert!(!a.0.exists() && !part_path(&a.0).exists());
+    assert!(!a.0.exists() && a.parts().next().is_none());
 }
 
 #[tokio::test]
@@ -61,12 +61,12 @@ async fn module_size_mismatch_code_11() {
         let (port, _) = serve_once(p.server, ok(&b)).await;
         let a = Tmp::new("m-size");
         let mut out = Vec::new();
-        let e = run(req(url(port), &a, Some(hex(&b)), Some(size)), &Opts::new(p.roots), &mut out).await.unwrap_err();
+        let e = run(req(url(port), &a, Some(hex(&b)), Some(size)), &RunConfig::new(p.roots), &mut out).await.unwrap_err();
         assert!(matches!(e, Fail::Hash(_)), "{n}/{size}: {e:?}");
         assert_eq!(e.code(), 11);
-        assert!(!a.0.exists() && !part_path(&a.0).exists(), "{n}/{size}");
+        assert!(!a.0.exists() && a.parts().next().is_none(), "{n}/{size}");
         // Здесь длина известна: отказ по Content-Length до файла; поток без длины — в `module_stream_limit_without_length`.
-        assert_eq!(n > size as usize, e.to_string().contains("больше заявленного"), "{n}/{size}: {e}");
+        assert!(e.to_string().contains(&format!("размер {n} вместо {size}")), "{n}/{size}: {e}");
     }
 }
 
@@ -78,7 +78,7 @@ async fn module_unknown_hash_is_reported() {
     let a = Tmp::new("m-unk");
     let d = Tmp::new("m-unk-dir");
     let mut out = Vec::new();
-    run(with_dir(req(url(port), &a, None, None), &d), &Opts::new(p.roots), &mut out).await.unwrap();
+    run(with_dir(req(url(port), &a, None, None), &d), &RunConfig::new(p.roots), &mut out).await.unwrap();
     let l = lines(&out);
     assert_eq!(l.last(), Some(&Progress::Done { sha256: hex(&b), archive: b.len() as u64, unpacked: 10 }));
 }

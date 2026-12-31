@@ -35,3 +35,16 @@ async fn dedicated_dns_resolves_custom_host_and_fails_closed_on_dns_error() {
     cfg2.test_dns_override = Some((None, vec![dead_dns]));
     assert_no_download(&line2, &cfg2).await;
 }
+
+#[tokio::test]
+async fn interface_without_dns_uses_system_names_and_keeps_binding() {
+    let p = pki(Validity::Ok);
+    let (port, mut rx) = serve_once(p.server, ok("bound")).await;
+    let line = |iface: &str| format!(r#"{{"method":"GET","url":"https://localhost:{port}/x","interface":"{iface}"}}"#);
+    let cfg = RunConfig::new(p.roots);
+    // Мимо интерфейса соединение не идёт.
+    assert_no_download(&line("awgmnone0"), &cfg).await;
+    assert!(rx.try_recv().is_err());
+    let (head, body) = answer(&line("lo"), &cfg).await;
+    assert_eq!((head.status, body.as_slice()), (200, &b"bound"[..]));
+}

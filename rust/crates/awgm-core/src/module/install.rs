@@ -273,6 +273,7 @@ mod tests {
     mod probe_file;
     mod confirm;
     mod replace;
+    mod resume;
     use uninstall_failures::*;
     use install::*;
     use reinstall::*;

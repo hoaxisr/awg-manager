@@ -36,7 +36,7 @@ use crate::log;
 pub use catalog::{empty_catalog, load_catalog};
 pub use sweep::{sweep, remove_modules, remove_hook_files, try_remove};
 pub(crate) use layout::{at, create_upload};
-pub use space::{need, packed, freed, occupied, free_space};
+pub use space::{need, packed, freed, occupied, resumable, free_space};
 pub use accept::accept;
 pub use find::find;
 

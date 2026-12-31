@@ -10,7 +10,7 @@ async fn module_progress_is_sparse() {
     let a = Tmp::new("m-sparse");
     let dir = Tmp::new("m-sparse-dir");
     let mut out = Vec::new();
-    run(with_dir(req(url(port), &a, Some(hex(&b)), Some(len)), &dir), &Opts::new(p.roots), &mut out).await.unwrap();
+    run(with_dir(req(url(port), &a, Some(hex(&b)), Some(len)), &dir), &RunConfig::new(p.roots), &mut out).await.unwrap();
     let d: Vec<_> = lines(&out).into_iter().filter(|l| matches!(l, Progress::Download { .. })).collect();
     assert!(d.len() <= 21 && d.len() >= 2, "{}", d.len());
     assert_eq!(d.last(), Some(&Progress::Download { done: len, total: len }));
@@ -34,7 +34,7 @@ async fn module_file_source() {
     let d = Tmp::new("m-file-dir");
     let mut out = Vec::new();
     let r = with_dir(req(Source::File(src.0.clone()), &a, Some(hex(&b)), Some(len)), &d);
-    run(r, &Opts::new(rustls::RootCertStore::empty()), &mut out).await.unwrap();
+    run(r, &RunConfig::new(rustls::RootCertStore::empty()), &mut out).await.unwrap();
     let l = lines(&out);
     assert_eq!(
         l,
@@ -50,7 +50,7 @@ async fn module_file_source() {
     assert!(!a.0.exists());
     // Несовпадение: исходный файл остаётся.
     let r = req(Source::File(src.0.clone()), &a, Some(HELLO_SHA.into()), None);
-    let e = run(r, &Opts::new(rustls::RootCertStore::empty()), &mut Vec::new()).await.unwrap_err();
+    let e = run(r, &RunConfig::new(rustls::RootCertStore::empty()), &mut Vec::new()).await.unwrap_err();
     assert_eq!(e.code(), 11);
     assert_eq!(std::fs::read(&src.0).unwrap(), b);
 }
@@ -61,7 +61,7 @@ async fn module_missing_archive_dir_is_code_1() {
     let (port, _) = serve_once(p.server, ok("hello")).await;
     let mut a = Tmp::new("m-nodir");
     a.0 = std::env::temp_dir().join(format!("awgm-fetch-nodir-{}/a", std::process::id()));
-    let e = run(req(url(port), &a, None, None), &Opts::new(p.roots), &mut Vec::new()).await.unwrap_err();
+    let e = run(req(url(port), &a, None, None), &RunConfig::new(p.roots), &mut Vec::new()).await.unwrap_err();
     assert!(matches!(e, Fail::Other(_)), "{e:?}");
     assert_eq!(e.code(), 1);
 }
@@ -75,7 +75,7 @@ async fn module_total_falls_back_to_declared_size() {
     let a = Tmp::new("m-nolen");
     let dir = Tmp::new("m-nolen-dir");
     let mut out = Vec::new();
-    run(with_dir(req(url(port), &a, Some(hex(&b)), Some(b.len() as u64)), &dir), &Opts::new(p.roots), &mut out).await.unwrap();
+    run(with_dir(req(url(port), &a, Some(hex(&b)), Some(b.len() as u64)), &dir), &RunConfig::new(p.roots), &mut out).await.unwrap();
     let d: Vec<_> = lines(&out).into_iter().filter(|l| matches!(l, Progress::Download { .. })).collect();
     assert!(d.len() > 2 && d.len() <= 21, "{}", d.len());
 }
@@ -93,7 +93,7 @@ async fn module_unpack_lines_need_declared_size() {
         let mut r = with_dir(req(Source::File(src.0.clone()), &a, None, size), &d);
         r.max_unpacked = n as u64;
         let mut out = Vec::new();
-        run(r, &Opts::new(rustls::RootCertStore::empty()), &mut out).await.unwrap();
+        run(r, &RunConfig::new(rustls::RootCertStore::empty()), &mut out).await.unwrap();
         let u: Vec<_> = lines(&out).into_iter().filter(|l| matches!(l, Progress::Unpack { .. })).collect();
         assert_eq!(u.last(), Some(&Progress::Unpack { done: n as u64, total: n as u64 }));
         assert_eq!(u.len() > 1, want_many, "{size:?}: {}", u.len());

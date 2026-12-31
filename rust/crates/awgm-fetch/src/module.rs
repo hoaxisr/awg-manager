@@ -3,14 +3,17 @@
 //! Причина отказа — одна строка в stderr: в ней имя узла, но не адрес (путь и строка запроса
 //! ссылки могут нести ключ).
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::io::Write;
 use std::path::Path;
 
-use awgm_proto::fetch::{Progress, Request, Source, exit};
+use awgm_proto::fetch::{FileRequest, Progress, Request, Source, exit};
 use tokio::io::AsyncReadExt;
 
-use crate::fetch::{self, FetchError, Got, Opts, Sum};
+use crate::fetch::{Got, Sum};
+use crate::file::{self, Job};
+use crate::request::RunConfig;
 use crate::unpack;
 
 #[derive(Debug)]
@@ -96,23 +99,6 @@ pub(crate) fn emit(out: &mut dyn Write, p: &Progress) -> Result<(), Fail> {
     emit_io(out, p).map_err(|e| io_fail("stdout", e))
 }
 
-fn host_of(url: &str) -> String {
-    url.parse::<hyper::Uri>().ok().and_then(|u| u.host().map(str::to_owned)).unwrap_or_else(|| "?".into())
-}
-
-/// `host` — узел, давший отказ (после перенаправлений); пуст, если до соединения не дошло.
-fn download_fail(url: &str, host: &str, e: FetchError, size_limited: bool) -> Fail {
-    let host = if host.is_empty() { host_of(url) } else { host.to_owned() };
-    match e {
-        FetchError::Fs(e) => io_fail("файл архива", e),
-        FetchError::Sink(e) => io_fail("stdout", e),
-        FetchError::TooLarge if size_limited => Fail::Hash(format!("{host}: тело больше заявленного размера")),
-        FetchError::TooLarge => Fail::Archive(format!("{host}: тело больше предела размера архива")),
-        FetchError::Cert(_) => Fail::Cert(format!("{host}: {e}")),
-        e => Fail::Download(format!("{host}: {e}")),
-    }
-}
-
 async fn read_file(path: &Path, max: u64) -> Result<Got, Fail> {
     let mut f = tokio::fs::File::open(path).await.map_err(|e| io_fail("чтение файла", e))?;
     let sum = sum_file(&mut f, max).await.map_err(|e| io_fail("чтение файла", e))?;
@@ -135,7 +121,29 @@ pub(crate) async fn sum_file(f: &mut tokio::fs::File, max: u64) -> std::io::Resu
     Ok(sum)
 }
 
-pub(crate) async fn run(req: Request, opts: &Opts, out: &mut dyn Write) -> Result<(), Fail> {
+/// Архив по ссылке — тем же путём, что `file`: с `sha256` обрыв оставляет недокачанное.
+async fn download(req: &Request, url: &str, cfg: &RunConfig, out: &mut dyn Write) -> Result<Got, Fail> {
+    let job = Job::new(FileRequest {
+        // Фрагмент серверу не шлют; ссылку на сторонний архив с ним принимает ядро.
+        url: url.split('#').next().unwrap_or_default().to_owned(),
+        out: req.archive.clone(),
+        max: req.max_archive,
+        sha256: req.sha256.clone(),
+        size: req.size,
+        headers: BTreeMap::new(),
+        interface: req.interface.clone(),
+        dns: req.dns.clone(),
+    });
+    // Негодная ссылка — отказ загрузки, а не ошибка ядра.
+    let mut job = job.map_err(|e| match e {
+        Fail::Usage(m) => Fail::Download(m),
+        e => e,
+    })?;
+    job.over = Fail::Archive;
+    file::obtain(&job, cfg, out, std::future::pending()).await
+}
+
+pub(crate) async fn run(req: Request, cfg: &RunConfig, out: &mut dyn Write) -> Result<(), Fail> {
     if let Some(size) = req.size
         && size > req.max_archive
     {
@@ -144,35 +152,22 @@ pub(crate) async fn run(req: Request, opts: &Opts, out: &mut dyn Write) -> Resul
         }
         return Err(Fail::Archive(format!("заявленный размер {size} больше предела {}", req.max_archive)));
     }
-    let max = req.size.unwrap_or(req.max_archive);
-    let mut pace = Pace::new();
     let (got, downloaded) = match &req.source {
-        Source::Url(url) => {
-            let mut host = String::new();
-            let r = fetch::download_from(
-                url,
-                &req.archive,
-                opts,
-                max,
-                &mut |done, total| {
-                    // Без Content-Length долю считаем от заявленного размера.
-                    let total = if total == 0 { req.size.unwrap_or(0) } else { total };
-                    pace.step(done, total).map_or(Ok(()), |(done, total)| emit_io(out, &Progress::Download { done, total }))
-                },
-                &mut host,
-            )
-            .await;
-            match r {
-                Ok(got) => (got, true),
-                Err(e) => {
-                    let _ = tokio::fs::remove_file(&req.archive).await;
-                    return Err(download_fail(url, &host, e, req.size.is_some()));
-                }
+        Source::Url(url) => match download(&req, url, cfg, out).await {
+            Ok(got) => (got, true),
+            Err(e) => {
+                // Прежний целый архив, если он был, больше не нужен.
+                let _ = tokio::fs::remove_file(&req.archive).await;
+                return Err(e);
             }
+        },
+        Source::File(path) => {
+            let got = read_file(path, req.max_archive).await?;
+            verify(req.sha256.as_deref(), req.size, &got, &Pace::new(), out)?;
+            (got, false)
         }
-        Source::File(path) => (read_file(path, req.max_archive).await?, false),
     };
-    let r = verify(req.sha256.as_deref(), req.size, &got, &pace, out).and_then(|()| {
+    let r = (|| {
         let src = match &req.source {
             Source::File(p) => p,
             Source::Url(_) => &req.archive,
@@ -201,7 +196,7 @@ pub(crate) async fn run(req: Request, opts: &Opts, out: &mut dyn Write) -> Resul
             let _ = std::fs::remove_dir_all(&req.dir);
         }
         tail
-    });
+    })();
     if r.is_err() && downloaded {
         let _ = tokio::fs::remove_file(&req.archive).await;
     }

@@ -44,7 +44,6 @@ fn parse_request_line_enforces_single_line_and_bounds() {
         b"{\"method\":\"GET\",\"url\":\"https://example.test/\",\"redirects\":6}",
         b"{\"method\":\"POST\",\"url\":\"https://example.test/\",\"redirects\":1}",
         b"{\"method\":\"PUT\",\"url\":\"https://example.test/\",\"redirects\":1}",
-        b"{\"method\":\"GET\",\"url\":\"https://example.test/\",\"interface\":\"eth0\"}",
         b"{\"method\":\"GET\",\"url\":\"https://example.test/\",\"dns\":[\"10.2.0.1\"]}",
         b"{\"method\":\"GET\",\"url\":\"https://example.test/\",\"interface\":\"eth0\",\"dns\":[]}",
         b"{\"method\":\"GET\",\"url\":\"https://example.test/\",\"interface\":\"bad/if\",\"dns\":[\"10.2.0.1\"]}",
@@ -63,6 +62,10 @@ fn parse_request_line_enforces_single_line_and_bounds() {
         let err = parse_request_line(case).unwrap_err();
         assert_eq!(err.code(), exit::USAGE, "{}: {err}", String::from_utf8_lossy(case));
     }
+
+    // Интерфейс без dns: имя разрешит система, привязка остаётся.
+    let bound = parse_request_line(br#"{"method":"GET","url":"https://example.test/","interface":"eth0"}"#).unwrap().bound.unwrap();
+    assert_eq!((bound.interface.as_str(), bound.dns.len()), ("eth0", 0));
 
     // Граничные допустимые значения.
     let edge = r#"{"method":"HEAD","url":"https://example.test/","max":16777216,"timeoutSec":300,"redirects":5,"interface":"opkgtun0","dns":["10.2.0.1","2606:4700::1"]}"#;

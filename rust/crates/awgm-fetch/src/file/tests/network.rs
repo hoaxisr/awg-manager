@@ -61,7 +61,9 @@ async fn file_reasons_name_host_only() {
 async fn file_missing_interface_never_goes_direct() {
     let (p, d) = (pki(Validity::Ok), Dir::new("iface"));
     let (port, mut rx) = serve_once(p.server.clone(), ok(b"x")).await;
-    let (code, why) = refused(&d.job(port, json!({"interface": "awgm_missing0", "dns": ["10.2.0.1"]})), &p).await;
-    assert!(code == 10 && why.contains("интерфейс"), "{code} {why}");
+    for more in [json!({"interface": "awgm_missing0", "dns": ["10.2.0.1"]}), json!({"interface": "awgm_missing0"})] {
+        let (code, why) = refused(&d.job(port, more), &p).await;
+        assert!(code == 10 && why.contains("интерфейс"), "{code} {why}");
+    }
     assert!(rx.try_recv().is_err() && d.untouched());
 }

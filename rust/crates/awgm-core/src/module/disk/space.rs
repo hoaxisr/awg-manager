@@ -18,6 +18,12 @@ pub fn freed(old: &Path, ubifs: bool) -> u64 {
     packed(entries(old).filter(|p| *p != old.join("manifest.json")).map(|p| size(&p)).sum(), ubifs)
 }
 
+/// Что занято недокачанным (`.part`) в `<имя>/`: следующая загрузка продолжит его или удалит, так что
+/// требовать под него место второй раз нельзя. Блокирующее.
+pub fn resumable(home: &Path) -> u64 {
+    leftovers(home).filter(|p| is_part(p)).map(|p| size(&p)).sum()
+}
+
 /// Сколько занимает каталог версии целиком — по правилу `packed`. Блокирующее.
 pub fn occupied(dir: &Path, ubifs: bool) -> u64 {
     packed(size(dir), ubifs)
