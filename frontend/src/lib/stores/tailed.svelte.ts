@@ -5,6 +5,8 @@ import { Loaded } from '$lib/utils/loaded.svelte';
 export class Tailed<T, E> extends Loaded<T> {
 	/** Незаконченные чтения: события за их время — в ответе их может не быть. */
 	#reading: Set<E[]>;
+	#watchers = 0;
+	#off = () => {};
 
 	constructor(
 		private readonly stream: string,
@@ -25,8 +27,18 @@ export class Tailed<T, E> extends Loaded<T> {
 		this.#reading = reading;
 	}
 
-	/** Читать, пока данные на экране. Возвращает отписку. */
+	/** Читать, пока данные на экране. Возвращает отписку; подписка одна на всех, кто смотрит. */
 	watch(): () => void {
+		if (this.#watchers++ === 0) this.#off = this.#follow();
+		let done = false;
+		return () => {
+			if (done) return;
+			done = true;
+			if (--this.#watchers === 0) this.#off();
+		};
+	}
+
+	#follow(): () => void {
 		const offs = [
 			onStream(this.stream, (data) => {
 				const event = data as E;

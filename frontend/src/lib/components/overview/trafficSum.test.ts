@@ -1,0 +1,33 @@
+import { describe, expect, it } from 'vitest';
+import { trafficSum } from './trafficSum';
+
+const home = { id: 't', name: 'Дом' };
+const proxy = (id: string, name: string, through?: string) => ({ id, name, href: '/p', through });
+
+// Мутации: складывать и тех, что внутри; не складывать внутри выключенного туннеля; не тот текст.
+describe('trafficSum', () => {
+	it('прокси внутри туннеля из суммы выпадает и назван', () => {
+		expect(trafficSum([home], [proxy('a', 'США'), proxy('b', 'Кино', 't')])).toEqual({
+			ids: ['t', 'a'],
+			note: 'Прокси «Кино» идёт через туннель «Дом» — в общей сумме он учтён один раз.',
+		});
+	});
+
+	it('хозяин — прокси', () => {
+		expect(trafficSum([], [proxy('a', 'США'), proxy('b', 'Кино', 'a')])).toEqual({
+			ids: ['a'],
+			note: 'Прокси «Кино» идёт через прокси «США» — в общей сумме он учтён один раз.',
+		});
+	});
+
+	it('несколько — одной фразой', () => {
+		expect(trafficSum([home], [proxy('a', 'США', 't'), proxy('b', 'Кино', 't')])).toEqual({
+			ids: ['t'],
+			note: 'Прокси «США», «Кино» идут через туннели — в общей сумме они учтены один раз.',
+		});
+	});
+
+	it('хозяин выключен — прокси считается сам, примечания нет', () => {
+		expect(trafficSum([], [proxy('b', 'Кино', 't')])).toEqual({ ids: ['b'], note: '' });
+	});
+});
