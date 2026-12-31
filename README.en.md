@@ -17,7 +17,7 @@ There are two versions now:
 
 It is a different package: `awgm`, not `awg-manager`. The two cannot be installed together, and no settings are carried over from 2.x: you set everything up again.
 
-> **Do you run your own WireGuard/AmneziaWG server on the router, created in AWG Manager? Do not switch yet.** The first beta has no server; it comes in beta 2. Removing 2.x erases the server and the client keys: your clients lose their connection, and later every one of them needs a new file.
+> **Do you run your own WireGuard/AmneziaWG server on the router, created in AWG Manager 2.x?** Removing 2.x erases it together with the client keys: your clients lose their connection. 3.0 has a server, but you have to create it again, and every client needs a new file.
 
 Removing `awg-manager` erases what it created: tunnels, the WireGuard/AmneziaWG server with its clients, DNS routes, device routes, access policies, sing-box proxies.
 
@@ -26,7 +26,7 @@ Removing `awg-manager` erases what it created: tunnels, the WireGuard/AmneziaWG 
 - AmneziaWG and WireGuard tunnels: import of `.conf` files and `vpn://` links, connection check, traffic graph, speed test.
 - Tunnels created in Keenetic itself.
 - “Overview”, “Traffic monitor”, “Internet access”, “Log”, “Diagnostics”.
-- Optional components: “Routing (FIRC)” or “Routing (shoes)” with proxies from subscriptions and links, “Free VPN” (Cloudflare WARP), “Terminal”.
+- Optional components: “Routing (FIRC)” or “Routing (shoes)” with proxies from subscriptions and links, “Free VPN” (Cloudflare WARP and ProtonVPN), “AmneziaWG server”, “PhobosWG”, “Terminal”.
 
 What is still missing and what does not work yet is listed in [CHANGELOG.md](CHANGELOG.md) (in Russian).
 
