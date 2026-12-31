@@ -29,6 +29,7 @@ mod sys;
 mod testutil;
 mod tunnel;
 mod ui;
+mod update;
 
 use args::*;
 use auth::access::Access;
@@ -403,6 +404,7 @@ pub(crate) async fn serve_with(
         }
         Ok(cl) => {
             let icfg = install::Cfg { modules: env.modules_dir, ndm, data: env.paths.data.clone(), catalog: Arc::new(env.catalog), fetch: env.paths.fetch.clone(), space: disk::free_space };
+            let updates = update::spawn(env.root.clone(), env.paths.fetch.clone(), bus.clone(), tunnels.wan_ups(), unix_now);
             let run = env.paths.run.clone();
             let modules = module::spawn(env.modules, env.paths, bus.clone(), Some(tunnels.clone()), Boot::Run);
             let ports = Ports::new(store.clone(), bus.clone(), ndms.clone(), modules.clone(), proc.clone(), tunnels.wans());
@@ -428,7 +430,7 @@ pub(crate) async fn serve_with(
                     let _ = rx.await;
                 })
             });
-            let app = App { system, stats: stats.clone(), traffic: traffic.clone(), journal: journal::journal(), saver, diag: Default::default(), backup: Default::default(), tunnels: tunnels.clone(), guests, modules: modules.clone(), exclusive, ports, publications, bus: bus.clone(), installer: installer.clone(), access: access.clone(), listen: listen.clone(), restart: env.restart, run: run.into() };
+            let app = App { system, stats: stats.clone(), traffic: traffic.clone(), journal: journal::journal(), saver, diag: Default::default(), backup: Default::default(), tunnels: tunnels.clone(), guests, modules: modules.clone(), exclusive, ports, publications, bus: bus.clone(), installer: installer.clone(), access: access.clone(), listen: listen.clone(), restart: env.restart, updates: updates.clone(), run: run.into() };
             // Раньше ответа панели: кому она ответила, тот вправе считать ядро готовым и не ждать в `status`.
             drop(env.starting);
             notify::send(Notice::Ready);
@@ -443,7 +445,7 @@ pub(crate) async fn serve_with(
                 }
             }
             let settled = access.settle();
-            let served = halt(&bus, (http, &what), installer, modules, cs, &cs_path).await;
+            let (served, ()) = tokio::join!(halt(&bus, (http, &what), installer, modules, cs, &cs_path), updates.shutdown());
             ports_task.abort();
             publications_task.abort();
             guests_task.abort();

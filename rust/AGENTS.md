@@ -24,6 +24,7 @@ rust/
     src/testutil.rs      core-only test helpers (hook captures, source guards)
     src/ndms/            the single channel to the router (RCI), save coordination, hooks
     src/tunnel/          tunnel lifecycle
+    src/update/          core updates: feed address in awgm.conf, repository index, checks on events
     tests/               integration tests against the built binary
   crates/awgm-fetch/     HTTPS download, module archive unpacking, HTTPS requests for modules and the
                          install package of a Phobos panel, a separate binary so TLS, zstd and tar stay
@@ -32,7 +33,8 @@ rust/
                          (core, shoes); WireGuard peers over netlink; `guard`: is an address outside and
                          not the router's own
   crates/awgm-proto/     the module contract as types: wire formats, manifest, release catalog,
-                         environment, exit codes, the `Core` client, module log; feature
+                         environment, exit codes, the `Core` client, module log; `opkg`: package
+                         versions, lists and feeds; feature
                          `start` = the frame of a module: open, run, stop, refusals, request
                          body, core version check; feature `child` = a process a module keeps
                          running; feature `testkit` = fake core.sock
