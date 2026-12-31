@@ -819,6 +819,18 @@ func TestBuildNatRestoreInput_XfrmReturnsBeforeRedirect(t *testing.T) {
 	}
 }
 
+// При мёртвом движке TCP клиентов IKE идёт напрямую, как и при живом.
+func TestBuildBlackholeRestoreInput_XfrmTCPBeforeDrop(t *testing.T) {
+	input := buildBlackholeRestoreInput(RestoreInputSpec{MatchAll: true})
+	drop := strings.Index(input, "-j DROP")
+	for _, iface := range []string{"xfrms1", "xfrms2"} {
+		i := strings.Index(input, "-A "+BlackholeChain+" -i "+iface+" -p tcp -j RETURN\n")
+		if i < 0 || drop < 0 || i > drop {
+			t.Errorf("%s RETURN (%d) должен стоять до DROP (%d):\n%s", iface, i, drop, input)
+		}
+	}
+}
+
 func TestBuildRestoreInput_WANIPsRendered(t *testing.T) {
 	// Synthetic RFC 5737 TEST-NET-3 + RFC 1918 — mirrors a real multi-WAN
 	// router with public WAN + tunnel addresses.

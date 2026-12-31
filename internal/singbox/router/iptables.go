@@ -685,6 +685,9 @@ func buildBlackholeRestoreInput(spec RestoreInputSpec) string {
 			fmt.Fprintf(&b, "-A %s -m dscp --dscp %d -j RETURN\n", BlackholeChain, q.DSCP)
 		}
 	}
+	// TCP клиентов IKE — тоже: см. buildNatRestoreInput (F953).
+	fmt.Fprintf(&b, "-A %s -i xfrms1 -p tcp -j RETURN\n", BlackholeChain)
+	fmt.Fprintf(&b, "-A %s -i xfrms2 -p tcp -j RETURN\n", BlackholeChain)
 	// Everything else that belongs to the policy: drop it (fail-closed).
 	fmt.Fprintf(&b, "-A %s -j DROP\n", BlackholeChain)
 	// Same PREROUTING selector as the real interception jump (connmark policy
