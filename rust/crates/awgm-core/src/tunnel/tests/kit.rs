@@ -15,7 +15,7 @@ use crate::sys::exec::{Recorder, Reply as Run};
 use awgm_net::wgnl::FakeWg;
 use crate::testutil::{FakeNdms, Reply, TmpDir};
 use crate::tunnel::link::Link;
-use crate::tunnel::record::{self, InterfaceEdit, RecordError, Tunnel, TunnelCreate, TunnelEdit, TunnelId};
+use crate::tunnel::record::{self, Backend, InterfaceEdit, RecordError, Tunnel, TunnelCreate, TunnelEdit, TunnelId};
 use crate::tunnel::route::FakeResolve;
 use crate::tunnel::world::{World, test_world};
 
@@ -105,6 +105,14 @@ pub(in crate::tunnel) fn fake_dns(w: &mut World, answers: &[(&str, Result<Vec<Ip
     let r = Arc::new(FakeResolve { answers, calls: AtomicUsize::new(0) });
     w.dns = r.clone();
     r
+}
+
+/// Имена записи NDMS номер `n` и её устройства.
+pub(in crate::tunnel) fn names(be: Backend, n: u8) -> (String, String) {
+    match be {
+        Backend::Kernel => (format!("OpkgTun{n}"), format!("opkgtun{n}")),
+        Backend::NativeWg => (format!("Wireguard{n}"), format!("nwg{n}")),
+    }
 }
 
 /// Новая включённая запись с `link`.

@@ -63,13 +63,6 @@ pub(super) fn layer(id: &str, sys: &str, layer: &str, level: &str) -> Hook {
     }
 }
 
-pub(super) fn names(be: Backend, n: u8) -> (String, String) {
-    match be {
-        Backend::Kernel => (format!("OpkgTun{n}"), format!("opkgtun{n}")),
-        Backend::NativeWg => (format!("Wireguard{n}"), format!("nwg{n}")),
-    }
-}
-
 impl Sx {
     /// Запись `id` с `link` на свою запись NDMS (`n` — номер, `conf`; `dev` — вид
     /// устройства kernel), включённая.

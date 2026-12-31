@@ -55,6 +55,23 @@ impl Task {
         }
     }
 
+    /// Туннель `by`, через который идёт этот, прошёл порог. На нездоровом пути свои провалы не считаются (B4), и до
+    /// своего порога этот не дойдёт: убирается вслед, если и сам без связи. О прежней удаче или без пробы — проба сейчас:
+    /// её итог застанет следующая серия `by`, каким бы ни был свой период.
+    pub(super) async fn path_dead(&mut self, by: &TunnelId) {
+        // Отвечает, но не так (`not_warp`), или уже ожил: путь здоров, и свой счёт идёт.
+        if self.w.checks.healthy(by) {
+            return;
+        }
+        let Some(t) = self.still_checked().filter(|t| t.check().hold) else { return };
+        if self.checker.no_link() {
+            self.hold(&t).await;
+        } else if t.holds().is_empty() && self.prober.as_ref().is_some_and(|p| p.flying.is_none()) {
+            // Удержанного не торопим: вторая удача сразу за первой вернула бы его раньше срока.
+            self.probe();
+        }
+    }
+
     /// Вернуть разрешения. Политики нет, разрешение уже стоит или запись чужая — строка стирается без команды.
     pub(super) async fn unhold(&self) {
         let held = || self.w.store.get().tunnels.get(&self.id).filter(|t| !t.holds().is_empty()).cloned();

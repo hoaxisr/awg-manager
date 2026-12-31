@@ -90,6 +90,8 @@ pub(in crate::tunnel) enum Event {
     Settle(u64),
     /// Внеочередная проба туннеля (pingcheck B20).
     CheckNow,
+    /// Порог проверки прошёл туннель, через который идёт этот, — сам или через других (pingcheck B11).
+    PathDead(TunnelId),
     /// Другой туннель снял свой маршрут до сервера: адрес, может быть, свободен.
     RouteFreed,
     /// Стоп и старт включённого; намерение прежнее.
@@ -155,7 +157,7 @@ fn counted(ev: &Event) -> bool {
     if matches!(ev, Event::Probe(_)) {
         return false;
     }
-    !matches!(ev, Event::CheckNow)
+    !matches!(ev, Event::CheckNow | Event::PathDead(_))
 }
 
 pub(in crate::tunnel) struct TaskHandle {
@@ -372,6 +374,7 @@ mod tests {
     mod hold;
     mod hold_order;
     mod hold_life;
+    mod hold_parent;
     mod relay;
     mod v6_wan;
 

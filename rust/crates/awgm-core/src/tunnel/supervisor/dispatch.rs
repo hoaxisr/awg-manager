@@ -147,6 +147,21 @@ impl Inner {
         snap.tunnels.iter().filter(|(_, t)| record::goes_via(t, parent)).for_each(|(id, t)| f(id, t));
     }
 
+    /// Порог проверки `root` — всем включённым, кто идёт через него, и через детей тоже (pingcheck B11).
+    fn path_dead(&self, root: &TunnelId) {
+        let snap = self.w.store.get();
+        // Круг из родителей возможен только в правленном руками файле.
+        let (mut seen, mut next) = (BTreeSet::from([root.clone()]), vec![root.clone()]);
+        while let Some(p) = next.pop() {
+            for (id, _) in snap.tunnels.iter().filter(|(_, t)| t.enabled() && record::goes_via(t, &p)) {
+                if seen.insert(id.clone()) {
+                    let _ = self.send(id, Event::PathDead(root.clone()));
+                    next.push(id.clone());
+                }
+            }
+        }
+    }
+
     /// Хук `conf` туннеля или его снос — детям (B18): в порядке хуков, чтобы короткое падение не потерялось. Детей
     /// nativewg ведёт прошивка: у них сменилось одно состояние, а задаче дело только до сноса.
     pub(super) fn parent_hook(&self, id: &TunnelId, h: &Hook) {
@@ -180,7 +195,12 @@ impl Inner {
             Notice::Up(parent) => self.send_children(&parent, || Event::ParentUp(parent.clone())),
             Notice::RouteFreed(by) => self.route_freed(&by),
             Notice::Changed(id) => self.w.bus.publish(BusEvent::Core(CoreEvent::TunnelChanged { id })),
-            Notice::Check(id, state) => self.w.bus.publish(BusEvent::Core(CoreEvent::TunnelCheck { id, state })),
+            Notice::Check(id, state) => {
+                if state == CheckEvent::Failed {
+                    self.path_dead(&id);
+                }
+                self.w.bus.publish(BusEvent::Core(CoreEvent::TunnelCheck { id, state }));
+            }
         }
     }
 }

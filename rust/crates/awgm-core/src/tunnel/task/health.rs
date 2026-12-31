@@ -99,7 +99,7 @@ impl Task {
 
     /// Запись туннеля, если счёт — о ней. Правка ложится в хранилище раньше, чем её событие — в очередь: до
     /// него итог пробы ещё может прийти, но он о прежнем сервере. Новую проверку начнёт само событие.
-    fn still_checked(&self) -> Option<Tunnel> {
+    pub(super) fn still_checked(&self) -> Option<Tunnel> {
         let snap = self.w.store.get();
         let t = snap.tunnels.get(&self.id)?;
         (t.enabled() && self.checked.as_ref().is_some_and(|c| *c == t.probe())).then(|| t.clone())

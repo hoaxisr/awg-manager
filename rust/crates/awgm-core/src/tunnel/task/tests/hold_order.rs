@@ -111,8 +111,8 @@ async fn return_fits_shortened_list() {
     assert_eq!((x.permits(P0), x.holds()), (vec![WAN.to_owned(), FIRST.to_owned()], vec![]));
 }
 
-// Родитель удержан и лежит: провалы ребёнка не считаются, его не снимают (B4). Родитель ожил, а ребёнок нет — снимается
-// и возвращается сам. Мутация: `path_ok = true` → красный.
+// Родитель удержан и лежит: провалы ребёнка не считаются (B4), сам он до порога не доходит. Родитель ожил, а
+// ребёнок нет — снимается и возвращается сам. Мутация: `path_ok = true` → красный.
 #[tokio::test(start_paused = true)]
 async fn child_of_held_parent() {
     let parent: TunnelId = PARENT.parse().unwrap();
