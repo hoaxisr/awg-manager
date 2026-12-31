@@ -4,12 +4,18 @@
 use std::path::{Path, PathBuf};
 
 use awgm_proto::error::ErrorBody as Reason;
+use awgm_proto::events::ModuleState;
 use awgm_proto::manifest::Manifest;
 use awgm_proto::name::ModuleName;
+use serde_json::json;
 
 use super::archive::{ARCHIVE_MAX, Archive, Data, ModulePart, Skipped, place};
 use super::reason::ReasonCode;
-use crate::module::{ModuleInfo, Modules, Source};
+use super::{PartState, stopping};
+use crate::http::{App, action_error};
+use crate::log;
+use crate::module::{ActionError, ModuleInfo, Modules, Source};
+use crate::ndms::write::escape;
 
 /// Самый большой файл данных: из-за него копия больше предела.
 pub struct Largest {
@@ -56,6 +62,60 @@ pub(super) fn collect(to: &mut Archive, mods: Vec<(ModuleInfo, PathBuf)>) -> Res
         }
     }
     Ok(top)
+}
+
+/// Что мешает восстановить часть: один ответ и на проверку, и на работу.
+pub(super) fn verdict<'a>(now: &'a [(ModuleInfo, PathBuf)], name: &ModuleName, part: &ModulePart) -> Result<&'a (ModuleInfo, PathBuf), Reason> {
+    let at = now.iter().find(|(m, _)| m.name == *name).ok_or_else(|| Reason::new(ReasonCode::NotInstalled, "компонент не установлен"))?;
+    let have = fit(&at.0)?;
+    if !have.compatible(crate::VERSION) {
+        return Err(Reason::new(ReasonCode::NotReady, at.0.reason.as_ref().map_or("эта версия компонента не для этого ядра", |r| &r.message)));
+    }
+    let inner = part.data.as_ref().and_then(|d| d.get("schema")?.as_u64()).unwrap_or(0);
+    let need = inner.max(part.schema.into());
+    if need > have.schema.into() {
+        let e = Reason::new(ReasonCode::NewerSchema, "настройки в копии — от более новой версии компонента");
+        return Err(e.with_details(json!({"have": have.schema, "need": need})));
+    }
+    Ok(at)
+}
+
+/// Заменить файл данных, пока компонент стоит; работавший запускается снова и после отказа: прежний файл цел.
+pub(super) async fn restore(a: &App, name: &ModuleName, part: ModulePart) -> (PartState, Option<Reason>) {
+    let now = installed(&a.modules);
+    let (m, file) = match verdict(&now, name, &part) {
+        Ok(at) => at,
+        Err(why) => return (PartState::Skipped, Some(why)),
+    };
+    let on = matches!(m.state, ModuleState::Starting | ModuleState::Running | ModuleState::Waiting);
+    let said = |e| action_error(name.as_str(), e).message().to_owned();
+    let claim = match a.modules.claim(name.as_str()).await {
+        Ok(c) => c,
+        Err(ActionError::Closed) => return (PartState::Skipped, Some(stopping())),
+        Err(e) => return (PartState::Failed, Some(Reason::new(ReasonCode::StopFailed, said(e)))),
+    };
+    let done = match part.data {
+        Some(data) => write(file.clone(), data).await,
+        None => Ok(()),
+    };
+    drop(claim);
+    if on && let Err(e) = a.modules.start(name.as_str()).await {
+        log::warn(format_args!("модуль {name}: не запущен после восстановления: {}", escape(&said(e))));
+    }
+    match done {
+        Ok(()) => (PartState::Restored, None),
+        Err(why) => (PartState::Failed, Some(why)),
+    }
+}
+
+async fn write(file: PathBuf, data: Data) -> Result<(), Reason> {
+    let put = move || {
+        // Компонент мог ещё ни разу не запускаться.
+        file.parent().map_or(Ok(()), crate::create_data_dir)?;
+        let bytes = serde_json::to_vec_pretty(&data).map_err(|e| e.to_string())?;
+        crate::store::write_atomic(&file, &bytes, |m| log::warn(m)).map_err(|e| e.to_string())
+    };
+    tokio::task::spawn_blocking(put).await.unwrap_or_else(|e| Err(e.to_string())).map_err(|e| Reason::new(ReasonCode::WriteFailed, e))
 }
 
 /// Файла нет — `None`. Слов разборщика в отказе нет: они повторяют значения (B7).

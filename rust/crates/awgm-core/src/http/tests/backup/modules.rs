@@ -57,6 +57,25 @@ impl Mx {
         std::fs::read_to_string(self.b.x.d.join(format!("{n}.log"))).unwrap().lines().map(|l| l.trim().to_owned()).collect()
     }
 
+    async fn ready(&self, n: &str) {
+        self.b.a.modules.ready(&n.parse().unwrap(), crate::VERSION, awgm_proto::CONTRACT).await.unwrap();
+        assert_eq!(self.b.a.modules.state(n), Some(ModuleState::Running));
+    }
+
+    /// Восстановить `v` до конца; возврат — части компонентов и события.
+    async fn restored(&mut self, v: &Value) -> (Vec<Value>, Vec<(String, String)>) {
+        self.b.drain();
+        assert_eq!(self.b.restore(v, "").await, (StatusCode::ACCEPTED, Value::Null));
+        let seen = self.b.finished().await;
+        let mut parts = self.b.view().await["last"]["parts"].as_array().unwrap().clone();
+        assert_eq!(parts.remove(0), json!({"id": "core", "state": "restored"}));
+        (parts, seen)
+    }
+
+    fn data(&self, n: &str) -> Value {
+        serde_json::from_slice(&std::fs::read(self.file(n)).unwrap()).unwrap()
+    }
+
     async fn fin(self) {
         self.b.a.modules.clone().shutdown().await;
     }
@@ -125,5 +144,147 @@ async fn export_over_limit_names_the_module() {
     refused("bb", (3 << 20) + 8, "3,0").await;
     m.put("aa", &format!("{{}}{}", " ".repeat(5 << 20)));
     refused("aa", (5 << 20) + 2, "5,0").await;
+    m.fin().await;
+}
+
+fn part(schema: u32, data: Value) -> Value {
+    json!({"version": "9", "schema": schema, "title": {"ru": "М", "en": "М"}, "data": data})
+}
+
+fn done(id: &str, state: &str) -> Value {
+    json!({"id": id, "title": {"ru": "М", "en": "М"}, "state": state})
+}
+
+fn why(id: &str, state: &str, code: &str, message: &str) -> Value {
+    let mut v = done(id, state);
+    v["reason"] = json!({"code": code, "message": message});
+    v
+}
+
+fn mode(p: &std::path::Path) -> u32 {
+    std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(p).unwrap().permissions()) & 0o777
+}
+
+// B16: файл меняется, пока процесса нет. Мутации: писать без `claim` или до него → `TERM` с новым файлом или без него;
+// не запускать обратно → `started` ждёт; запускать остановленный → лишний `UP`; без `create_data_dir` → `failed`, красный.
+#[tokio::test]
+async fn restore_replaces_data_of_a_stopped_module() {
+    let mut m = mx(&["aa", "bb", "cc", "dd"], |_| {}, Vec::new()).await;
+    m.ready("aa").await;
+    m.b.a.modules.stop("bb").await.unwrap();
+    for n in ["aa", "bb", "cc", "dd"] {
+        m.put(n, "{\"v\":1}");
+    }
+    let (old, left) = (m.pid("aa").unwrap(), m.pid("dd"));
+    // `cc` — в копии без файла, `dd` в копии нет.
+    let v = m.b.archive(|v| {
+        let mut bare = part(1, Value::Null);
+        bare.as_object_mut().unwrap().remove("data");
+        v["modules"] = json!({"aa": part(1, json!({"v": 2})), "bb": part(1, json!({"v": 2})), "cc": bare});
+    })
+    .await;
+    let (parts, _) = m.restored(&v).await;
+    assert_eq!(parts, [done("aa", "restored"), done("bb", "restored"), done("cc", "restored")]);
+    let new = m.started("aa").await;
+    m.started("cc").await;
+    m.ready("aa").await;
+    assert!(new != old && !crate::module::alive(old));
+    assert_eq!(m.log("aa"), ["UP", "TERM {\"v\":1}", "UP {\"v\":2}"]);
+    assert_eq!((m.log("bb").len(), m.b.a.modules.state("bb")), (2, Some(ModuleState::Stopped)));
+    assert_eq!((m.log("cc")[2].as_str(), m.log("dd").len(), m.pid("dd")), ("UP {\"v\":1}", 1, left));
+    assert_eq!((m.data("aa"), m.data("bb"), m.data("cc"), mode(&m.file("aa"))), (json!({"v": 2}), json!({"v": 2}), json!({"v": 1}), 0o600));
+
+    // Каталога данных ещё нет.
+    let dir = m.b.x.d.join("data");
+    std::fs::remove_dir_all(&dir).unwrap();
+    let v = m.b.archive(|v| v["modules"] = json!({"bb": part(1, json!({"v": 3}))})).await;
+    assert_eq!(m.restored(&v).await.0, [done("bb", "restored")]);
+    assert_eq!((m.data("bb"), mode(&dir)), (json!({"v": 3}), 0o700));
+    m.fin().await;
+}
+
+// Q2, B12, B18. `check` и работа отвечают одно. Мутации: писать файл неустановленного; `>=` вместо `>` в схемах;
+// не смотреть `data.schema` или `schema` части; без `compatible`; без исключения `firc` → красный.
+#[tokio::test]
+async fn restore_skips_what_does_not_fit() {
+    let old = |d: &std::path::Path| {
+        let mut i = test_module(&d.join("stale"), "oo", "exit 0");
+        Arc::make_mut(&mut i.manifest).version = "0.0.1".into();
+        Found::Ok(i)
+    };
+    let tmp = TmpDir::new("stale");
+    let broken = Found::Broken(Broken { name: "dd".parse().unwrap(), version: None, reason: "файлы компонента повреждены: x".into() });
+    let mut m = mx(&["aa", "bb", "cc", "firc"], |m| m.schema = 3, vec![broken, old(&tmp)]).await;
+    let v = m.b.archive(|v| {
+        let ok = part(3, json!({"schema": 3}));
+        v["modules"] = json!({
+            "aa": part(4, json!({})), "bb": part(3, json!({"schema": 4})), "cc": ok, "dd": ok,
+            "ff": ok, "firc": ok, "oo": ok,
+        });
+    })
+    .await;
+    let newer = |id| {
+        let mut v = why(id, "skipped", "newer_schema", "настройки в копии — от более новой версии компонента");
+        v["reason"]["details"] = json!({"have": 3, "need": 4});
+        v
+    };
+    let want = [
+        newer("aa"),
+        newer("bb"),
+        done("cc", "restored"),
+        why("dd", "skipped", "not_ready", "файлы компонента повреждены: x"),
+        why("ff", "skipped", "not_installed", "компонент не установлен"),
+        why("firc", "skipped", "out_of_scope", "настройки FIRC в резервную копию пока не входят"),
+        why("oo", "skipped", "not_ready", "эта версия компонента не для этого ядра"),
+    ];
+    let (s, seen) = m.b.x.call("POST", "/api/backup/check", Some(v.clone())).await;
+    assert_eq!(s, StatusCode::OK);
+    let shown = want.iter().map(|p| {
+        let mut v = json!({"name": p["id"], "title": p["title"], "verdict": if p["state"] == "restored" { "restore" } else { "skip" }});
+        if let Some(r) = p.get("reason") {
+            v["reason"] = r.clone();
+        }
+        v
+    });
+    assert_eq!(seen["modules"], shown.collect::<Value>());
+    assert_eq!(m.restored(&v).await.0, want);
+    m.started("cc").await;
+    let files: Vec<_> = std::fs::read_dir(m.b.x.d.join("data")).unwrap().map(|e| e.unwrap().file_name()).collect();
+    assert_eq!(files, ["cc.json"]);
+    assert_eq!((m.log("aa").len(), m.log("firc").len()), (1, 1));
+    m.fin().await;
+}
+
+// B18: отказ одного остальных не держит; прежний файл цел, работавший снова работает. Мутации: выход на первом отказе;
+// отказ записи — без запуска; `data` в тексте отказа → красный.
+#[tokio::test]
+async fn restore_failure_leaves_the_module_as_it_was() {
+    let mut m = mx(&["aa", "bb", "cc"], |_| {}, Vec::new()).await;
+    for n in ["aa", "bb", "cc"] {
+        m.put(n, "{\"v\":1}");
+    }
+    let v = m.b.archive(|v| {
+        let p = part(1, json!({"v": MARK}));
+        v["modules"] = json!({"aa": p, "bb": p, "cc": p});
+    })
+    .await;
+    // `aa` занят — не остановить; временный файл `bb` не создать.
+    let held = m.b.a.modules.claim("aa").await.unwrap();
+    let part = m.b.x.d.join("data/bb.json.part");
+    std::fs::create_dir(&part).unwrap();
+    crate::log::take_lines();
+    let (parts, seen) = m.restored(&v).await;
+    let text = parts[1]["reason"]["message"].as_str().unwrap().to_owned();
+    assert!(text.starts_with(part.to_str().unwrap()), "{text}");
+    let want = [why("aa", "failed", "stop_failed", "компонент aa: действие не применимо в этом состоянии"), why("bb", "failed", "write_failed", &text), done("cc", "restored")];
+    assert_eq!(parts, want);
+    for n in ["bb", "cc"] {
+        m.started(n).await;
+    }
+    assert_eq!((m.data("aa"), m.data("bb"), m.data("cc")), (json!({"v": 1}), json!({"v": 1}), json!({"v": MARK})));
+    let log = crate::log::take_lines();
+    assert_eq!(log.iter().filter(|l| l.starts_with("E ")).count(), 2, "{log:?}");
+    assert!(!format!("{log:?}{parts:?}{seen:?}").contains(MARK));
+    drop(held);
     m.fin().await;
 }

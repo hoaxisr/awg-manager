@@ -42,8 +42,11 @@ async fn stuck() -> Bx {
 }
 
 fn told(e: &Event) -> Option<(String, String)> {
-    let Event::Invalidated { resource, reason } = e else { return None };
-    Some((resource.as_str().to_owned(), reason.clone()))
+    match e {
+        Event::Invalidated { resource, reason } => Some((resource.as_str().to_owned(), reason.clone())),
+        Event::Core(CoreEvent::ModuleChanged { name, state }) => Some((name.to_string(), format!("{state:?}"))),
+        _ => None,
+    }
 }
 
 impl Bx {
@@ -83,6 +86,11 @@ impl Bx {
     fn drain(&mut self) {
         while self.tap.try_recv().is_ok() {}
     }
+}
+
+/// Компонент, которого на роутере нет.
+fn absent() -> Value {
+    json!({"ff": {"version": "9", "schema": 1, "title": {"ru": "Ф", "en": "F"}}})
 }
 
 fn refused(r: (StatusCode, Value), status: StatusCode, code: &str) -> String {
@@ -226,6 +234,7 @@ async fn refused_delete_is_reported_without_keys() {
         (t["interface"]["privateKey"], t["peer"]["presharedKey"]) = (json!(marked()), json!(marked()));
         v["core"]["tunnels"] = json!({"t-zzzzzz": t});
         v["core"]["settings"]["auth"]["sessionTtlHours"] = json!(48);
+        v["modules"] = absent();
     })
     .await;
     crate::log::take_lines();
@@ -237,6 +246,9 @@ async fn refused_delete_is_reported_without_keys() {
     let part = &text["last"]["parts"][0];
     assert_eq!((&part["state"], &part["reason"]["code"]), (&json!("failed"), &json!("tunnels_failed")), "{text}");
     assert!(part["reason"]["message"].as_str().unwrap().starts_with("туннель «tun» не удалён: "), "{text}");
+    // Без туннелей копии компоненты не начаты. Мутация: продолжать → `not_installed`, красный.
+    let part = &text["last"]["parts"][1];
+    assert_eq!((&part["id"], &part["state"], &part["reason"]["code"]), (&json!("ff"), &json!("skipped"), &json!("tunnels_failed")), "{text}");
     assert!(b.x.w.store.get().backup() == before && !b.slot().0);
     let log = crate::log::take_lines();
     assert!(log.iter().any(|l| l.starts_with("E ") && l.contains("«tun» не удалён")), "{log:?}");
@@ -276,13 +288,15 @@ async fn last_restore_stays_until_next() {
     b.drain();
     v["exportedAt"] = json!(6);
     v["core"]["settings"]["auth"]["sessionTtlHours"] = json!(48);
+    v["modules"] = absent();
     assert!(b.a.backup.restore(b.a.clone(), v.to_string().as_bytes(), Default::default()).is_ok());
     // Остановка запрошена раньше, чем задача дошла до части.
     let stop = b.a.installer.clone().shutdown();
     b.finished().await;
     soon(stop).await;
     let last = &b.view().await["last"];
-    let part = json!([{"id": "core", "state": "skipped", "reason": {"code": "stopping", "message": "ядро останавливается"}}]);
-    assert_eq!((&last["exportedAt"], &last["parts"]), (&json!(6), &part));
+    let why = json!({"code": "stopping", "message": "ядро останавливается"});
+    let parts = json!([{"id": "core", "state": "skipped", "reason": why}, {"id": "ff", "title": {"ru": "Ф", "en": "F"}, "state": "skipped", "reason": why}]);
+    assert_eq!((&last["exportedAt"], &last["parts"]), (&json!(6), &parts));
     assert_eq!(b.x.w.store.get().settings.auth.session_ttl_hours, 24);
 }
