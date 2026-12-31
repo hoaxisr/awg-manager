@@ -62,7 +62,7 @@ Go-источника нет: модуль-образец написан с ну
   «Карточка на „Обзоре“».
 - **B14** — `GET /tunnels` (голый путь, читает ядро) → один туннель: `id` `demo`, «Образец», вид `DEMO`.
   Выключен — `stopped`, `interface: null`. Включён — `running` и id NDMS его интерфейса. Источник:
-  `MODULES.md` §9 «Туннели модуля».
+  `MODULES.md` §6 «Туннели модуля».
 - **B15** — `POST /tunnels/demo/enabled` `{"enabled":…}` → 204. Включение: `POST /ndms/interfaces` класса
   `Wireguard`, `ownId` `demo`; интерфейс уже есть (409 с `details.id`) — берётся он. Выключение:
   `DELETE /ndms/interfaces/{id}`. Затем запись в файл, затем `POST /events`
