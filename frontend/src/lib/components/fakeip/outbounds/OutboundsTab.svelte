@@ -114,14 +114,15 @@
 
 	async function confirmDelete(): Promise<void> {
 		if (!pendingDelete) return;
+		const { tag } = pendingDelete;
 		deleteBusy = true;
 		try {
-			await api.singboxFakeIPDeleteOutbound(pendingDelete.tag);
+			await api.singboxFakeIPDeleteOutbound(tag);
 			await fakeipConfig.loadAll();
 			notifications.success(m.sb_router_expert_outbound_deleted());
 			pendingDelete = null;
 		} catch (e) {
-			if (showOutboundReferencedError(e, pendingDelete.tag, m.tunnels_entity_outbound())) {
+			if (showOutboundReferencedError(e, tag, m.tunnels_entity_outbound())) {
 				pendingDelete = null;
 			} else {
 				notifications.error(

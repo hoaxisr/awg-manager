@@ -16,7 +16,7 @@ beforeEach(() => {
 	vi.spyOn(api, 'singboxGetTunnel').mockResolvedValue({
 		tag: 'nl',
 		outbound: { type: 'socks', tag: 'nl', server: 'a.example', server_port: 1, detour: 'мой-тег' },
-	} as never);
+	});
 	vi.spyOn(api, 'singboxRouterListBindableInterfaces').mockResolvedValue([]);
 });
 afterEach(() => {
@@ -27,7 +27,7 @@ afterEach(() => {
 const save = async () => {
 	await fireEvent.click(screen.getAllByRole('button', { name: m.common_save() })[0]);
 };
-const field = async (label: string) => (await screen.findByLabelText(label)) as HTMLInputElement;
+const field = async (label: string) => await screen.findByLabelText(label);
 
 it('пересохранение не теряет выход, которого в форме не трогали', async () => {
 	const update = vi.spyOn(api, 'singboxUpdateTunnel').mockResolvedValue([]);
