@@ -3,6 +3,7 @@ package main
 import (
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	singboxorch "github.com/hoaxisr/awg-manager/internal/singbox/orchestrator"
@@ -47,6 +48,15 @@ func TestCascadeRefs_DisabledSubscriptionHoldsTarget(t *testing.T) {
 	got, err := awgCRUDReferences(orch, storage.NewSettingsStore(t.TempDir()), nil, refs)([]string{"nl", "us"})
 	if err != nil || !got["nl"] || got["us"] {
 		t.Fatalf("CRUD: %v %v", got, err)
+	}
+}
+
+// subscriptions.json не прочитан: кто держит цель, неизвестно — отказ, а не
+// «никто» и не падение.
+func TestCascadeRefs_SubscriptionsUnread(t *testing.T) {
+	a := &app{sbOrch: newMigrateOrch(t, t.TempDir()), subSvc: subscription.NewService(nil, nil)}
+	if _, _, err := a.cascade().CascadeUsers([]string{"nl"}); err == nil || !strings.Contains(err.Error(), "subscriptions.json") {
+		t.Fatalf("err = %v", err)
 	}
 }
 
