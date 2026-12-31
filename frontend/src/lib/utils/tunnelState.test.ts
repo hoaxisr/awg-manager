@@ -31,7 +31,6 @@ describe('tunnelStatus', () => {
 	it.each<[string[], string]>([
 		[['Гости'], 'Исключён из политики «Гости» до восстановления связи'],
 		[['Гости', 'Дети'], 'Исключён из политик «Гости», «Дети» до восстановления связи'],
-		[[''], 'Исключён из политики «без названия» до восстановления связи'],
 	])('holds %j', (holds, text) => {
 		const s = tunnelStatus(held(holds));
 		expect([s.text(), s.note?.()]).toEqual([m.tunnel_state_up(), text]);

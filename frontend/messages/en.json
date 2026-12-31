@@ -1944,7 +1944,6 @@
 	"tunnel_state_not_applied": "Changes not applied",
 	"tunnel_hold_one": "Removed from the policy {names} until the connection returns",
 	"tunnel_hold_many": "Removed from the policies {names} until the connection returns",
-	"tunnel_hold_unnamed": "unnamed",
 	"tunnel_check_silent": "no response",
 	"tunnel_traffic_total": "Total {volume}",
 	"tunnels_check_ok": "“{name}” is reachable: {ms} ms",

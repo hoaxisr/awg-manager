@@ -33,7 +33,7 @@ export const badgeState = (tone: StatusDotVariant) => BADGE[tone] ?? 'off';
 export function holdNote(t: Tunnel): string | undefined {
 	const holds = t.check?.holds;
 	if (!holds?.length) return undefined;
-	const names = holds.map((name) => `«${name || m.tunnel_hold_unnamed()}»`).join(', ');
+	const names = holds.map((name) => `«${name}»`).join(', ');
 	return holds.length === 1 ? m.tunnel_hold_one({ names }) : m.tunnel_hold_many({ names });
 }
 

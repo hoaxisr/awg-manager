@@ -1994,7 +1994,6 @@
 	"tunnel_state_not_applied": "Изменения не применены",
 	"tunnel_hold_one": "Исключён из политики {names} до восстановления связи",
 	"tunnel_hold_many": "Исключён из политик {names} до восстановления связи",
-	"tunnel_hold_unnamed": "без названия",
 	"tunnel_check_silent": "нет ответа",
 	"tunnel_traffic_total": "Всего {volume}",
 	"tunnels_check_ok": "Связь «{name}» есть: {ms} мс",
