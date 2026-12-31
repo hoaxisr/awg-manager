@@ -1,4 +1,4 @@
-<!-- «Монитор трафика»: что и за какое время показать, график по туннелям и сводка. -->
+<!-- «Монитор трафика»: что и за какое время показать, график по туннелям и прокси и сводка. -->
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import { LoadError, LoadingSpinner } from '$lib/components/layout';
@@ -25,10 +25,12 @@
 	]);
 
 	// Туннели компонентов — после туннелей ядра; не прочитались — монитор без них и говорит об этом.
+	// Прокси называет сама история.
 	const list = $derived(
 		$tunnels.data && [
 			...$tunnels.data.map((t) => ({ id: t.id, name: t.name, href: `/tunnels/${t.id}` })),
 			...($moduleTunnels.data ?? []).map((t) => ({ id: t.id, name: t.name, href: moduleTunnelHref(t.id) })),
+			...(history.data?.out.proxies ?? []).map((p) => ({ ...p, proxy: true })),
 		],
 	);
 	const shown = $derived(list && history.data ? view(history.data.out, list, BAR[history.data.period]) : null);
@@ -43,8 +45,9 @@
 	{:else}
 		<LoadingSpinner />
 	{/if}
-{:else if list.length === 0}
-	<NoTunnels />
+{:else if list.length === 0 && !history.error}
+	<!-- Пока история не прочитана, есть ли прокси — неизвестно. -->
+	{#if history.data}<NoTunnels />{:else}<LoadingSpinner />{/if}
 {:else}
 	<div class="controls">
 		<SegmentedControl value={mode} options={modes} ariaLabel={m.traffic_mode()} onchange={(v) => (mode = v)} />

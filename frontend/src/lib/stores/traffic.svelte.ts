@@ -1,4 +1,4 @@
-// История трафика туннелей за час: ручка при показе и после переподключения, поток `traffic`
+// История трафика туннелей и прокси за час: ручка при показе и после переподключения, поток `traffic`
 // дописывает завершившиеся интервалы по их времени.
 import { getTraffic, type TrafficOut, type TrafficSeries } from '$lib/api/system';
 import { Tailed } from './tailed.svelte';
@@ -27,7 +27,7 @@ export function merge(old: TrafficOut, add: TrafficOut): TrafficOut {
 			});
 		tunnels[id] = { ...series, rx: row('rx'), tx: row('tx') };
 	}
-	return { step, start, tunnels };
+	return { step, start, tunnels, proxies: add.proxies };
 }
 
 export const traffic = new Tailed<TrafficOut, TrafficOut>('traffic', () => getTraffic('1h'), merge);
@@ -63,4 +63,18 @@ export function current(data: TrafficOut | null, ids: string[]): { rx: number; t
 export function counters(data: TrafficOut | null, ids: string[]): { rx: number; tx: number } {
 	const list = series(data, ids);
 	return { rx: sum(list.map((s) => s.rxTotal)), tx: sum(list.map((s) => s.txTotal)) };
+}
+
+/** `folded` — вышедшие через другую строку: их байты уже в ней; `host` — последняя в цепочке. `lines` — остальные. */
+export function split<T extends { id: string; through?: string }>(rows: T[]): { lines: T[]; folded: { row: T; host: T }[] } {
+	const byId = new Map(rows.map((r) => [r.id, r]));
+	const up = (r: T) => (r.through === undefined ? undefined : byId.get(r.through));
+	const folded = rows.flatMap((row) => {
+		let host = up(row);
+		if (!host) return [];
+		// `seen` — чтобы круг, которого быть не должно, не повесил страницу.
+		for (const seen = new Set<T>(); up(host) && !seen.has(host); host = up(host)!) seen.add(host);
+		return [{ row, host }];
+	});
+	return { lines: rows.filter((r) => !up(r)), folded };
 }

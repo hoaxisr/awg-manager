@@ -16,6 +16,7 @@
 	import { Button } from '$lib/components/ui';
 	import type { OverviewProxies } from '$lib/components/routing/proxy/overview';
 	import { modules } from '$lib/stores/modules';
+	import { traffic } from '$lib/stores/traffic.svelte';
 	import { locale, m } from '$lib/i18n';
 
 	const cards = $derived(($modules.data ?? []).filter((r) => r.card));
@@ -44,9 +45,9 @@
 	{#if id === 'tunnels'}
 		<OverviewCard {id} title={m.overview_title_tunnels()} href="/tunnels"><TunnelsCard /></OverviewCard>
 	{:else if id === 'traffic'}
-		<OverviewCard {id} title={m.overview_title_traffic()}><TrafficCard /></OverviewCard>
+		<OverviewCard {id} title={traffic.data?.proxies?.length ? m.overview_title_traffic_proxies() : m.overview_title_traffic()}><TrafficCard /></OverviewCard>
 	{:else if id === 'proxies' && proxies}
-		<OverviewCard {id} title={m.overview_title_proxies()} href={proxies.href}><ProxiesCard view={proxies} /></OverviewCard>
+		<OverviewCard {id} title={m.overview_title_proxies()} href={proxies.href}><ProxiesCard view={proxies} engine={engine!} /></OverviewCard>
 	{:else if id === 'system'}
 		<OverviewCard {id} title={m.overview_title_system()}><SystemCard /></OverviewCard>
 	{:else}
