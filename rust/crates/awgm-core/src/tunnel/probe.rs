@@ -33,6 +33,10 @@ const WARP_DNS: [IpAddr; 2] = [IpAddr::V4(Ipv4Addr::new(1, 1, 1, 1)), IpAddr::V4
 const BODY_MAX: usize = 4 << 10;
 const HEAD_MAX: usize = 16 << 10;
 
+/// Без `User-Agent` узел общего адреса отвечает через WARP 403 на живой связи (KN-1810, 31.12). Имя панели
+/// чужим узлам не называется.
+const AGENT: &str = "Mozilla/5.0";
+
 const UNRECOGNIZED: &str = "ответ проверки не распознан";
 
 pub type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + Send>>;
@@ -160,7 +164,7 @@ async fn exchange(spec: &ProbeSpec, servers: &[SocketAddr], dns: &dyn Resolve, d
 
     let path = uri.path_and_query().map_or("/", |p| p.as_str());
     let host = uri.authority().map_or("", |a| a.as_str());
-    let req = Request::get(path).header(header::HOST, host).header(header::CONNECTION, "close").body(Empty::<Bytes>::new());
+    let req = Request::get(path).header(header::HOST, host).header(header::USER_AGENT, AGENT).header(header::CONNECTION, "close").body(Empty::<Bytes>::new());
     let req = req.map_err(|_| "негодный адрес проверки")?;
     let broken = |_| "соединение оборвалось до ответа".to_owned();
     let (mut tx, conn) = http1::Builder::new().max_buf_size(HEAD_MAX).handshake(TokioIo::new(s)).await.map_err(broken)?;
