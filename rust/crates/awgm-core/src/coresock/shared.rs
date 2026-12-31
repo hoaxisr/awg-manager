@@ -45,12 +45,10 @@ mod tests {
     use axum::http::{HeaderMap, StatusCode};
     use axum::routing::get;
     use serde_json::{Value, json};
-    use tokio::net::UnixListener;
 
     use super::*;
-    use crate::bus::Bus;
-    use crate::module::{Boot, Paths, Registry, test_module};
-    use crate::testutil::TmpDir;
+    use crate::module::test_module;
+    use crate::testutil::{TmpDir, modules_up, serve_module};
 
     async fn answer(r: Response) -> (StatusCode, Value) {
         let s = r.status();
@@ -67,8 +65,7 @@ mod tests {
             Arc::make_mut(&mut m.manifest).shares = vec![format!("{n}.x")];
             m
         });
-        let paths = Paths { run: d.join("run"), data: d.join("data"), fetch: d.join("awgm-fetch") };
-        let m = crate::module::spawn(Registry::of(mods.into()), paths, Bus::new("t".into()), None, Boot::Run);
+        let m = modules_up(&d, mods.into());
         for n in ["mute", "other"] {
             m.ready(&n.parse().unwrap(), crate::VERSION, awgm_proto::CONTRACT).await.unwrap();
         }
@@ -82,10 +79,7 @@ mod tests {
                 }
                 (StatusCode::ACCEPTED, r#"{"v":1}"#)
             };
-            // После запуска: он снимает прежний файл сокета.
-            let l = UnixListener::bind(m.sock(n).unwrap()).unwrap();
-            let app = Router::new().route("/shared/{key}", get(ans));
-            tokio::spawn(async move { axum::serve(l, app).await });
+            serve_module(&m, n, Router::new().route("/shared/{key}", get(ans)));
         }
         let mut reader = crate::grant::manifest(&[]);
         reader.reads = ["other.x", "other.hidden", "absent.x", "starts.x", "mute.x"].map(str::to_owned).into();
