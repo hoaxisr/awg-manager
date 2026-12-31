@@ -114,7 +114,7 @@ pub fn edited(t: &Tunnel, e: &TunnelEdit) -> Result<Tunnel, RecordError> {
 /// Настройки проверки с правкой: нет поля — прежнее значение.
 fn checked(s: CheckSettings, e: Option<&CheckEdit>) -> CheckSettings {
     let Some(e) = e else { return s };
-    let CheckSettings { enabled, method, target, interval_sec, fail_threshold, exclude_colos } = s;
+    let CheckSettings { enabled, method, target, interval_sec, fail_threshold, exclude_colos, hold } = s;
     let CheckEdit {
         enabled: e_enabled,
         method: e_method,
@@ -122,6 +122,7 @@ fn checked(s: CheckSettings, e: Option<&CheckEdit>) -> CheckSettings {
         interval_sec: e_interval_sec,
         fail_threshold: e_fail_threshold,
         exclude_colos: e_exclude_colos,
+        hold: e_hold,
     } = e;
     CheckSettings {
         enabled: e_enabled.unwrap_or(enabled),
@@ -130,6 +131,7 @@ fn checked(s: CheckSettings, e: Option<&CheckEdit>) -> CheckSettings {
         interval_sec: e_interval_sec.unwrap_or(interval_sec),
         fail_threshold: e_fail_threshold.unwrap_or(fail_threshold),
         exclude_colos: e_exclude_colos.clone().unwrap_or(exclude_colos),
+        hold: e_hold.unwrap_or(hold),
     }
 }
 
@@ -202,11 +204,15 @@ pub fn remove(d: &mut CoreData, id: &TunnelId) -> Result<(), RecordError> {
 }
 
 /// Ссылка на систему появилась — создание закончено, `creating` больше не нужен. Записи nativewg нет — и
-/// прежнего сервера нет: новую соберёт импорт, целиком.
+/// прежнего сервера нет: новую соберёт импорт, целиком. Интерфейс пропал или сменил имя — удержания стираются:
+/// разрешение в политиках умерло вместе с ним.
 pub(in crate::tunnel) fn set_link(d: &mut CoreData, id: &TunnelId, l: Option<Link>) -> Result<(), RecordError> {
     let t = record_mut(d, id)?;
     let gone = l.is_none() && t.backend == Backend::NativeWg;
     let o = &mut t.owned;
+    if o.link.as_ref().is_some_and(|old| l.as_ref().is_none_or(|new| new.ndms() != old.ndms())) {
+        o.holds.clear();
+    }
     if gone {
         o.working = None;
     }
@@ -240,6 +246,13 @@ pub(in crate::tunnel) fn set_endpoint_route(
         }
     }
     record_mut(d, id)?.owned.endpoint_route = r;
+    Ok(())
+}
+
+/// Зовёт его пока только тест: пишущий удержания появится вместе со снятием разрешений.
+#[cfg(test)]
+pub(in crate::tunnel) fn set_holds(d: &mut CoreData, id: &TunnelId, holds: Vec<PolicyHold>) -> Result<(), RecordError> {
+    record_mut(d, id)?.owned.holds = holds;
     Ok(())
 }
 

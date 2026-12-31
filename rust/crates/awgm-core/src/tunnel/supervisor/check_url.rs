@@ -8,7 +8,7 @@ use crate::bus::{Event, Resource};
 use crate::data::ChecksSettings;
 use crate::http::ApiError;
 use crate::settings;
-use crate::tunnel::probe::{DEFAULT_URL, effective_url};
+use crate::tunnel::probe::{DEFAULT_URL, effective_target};
 use crate::tunnel::record::{CHECK_TARGET_MAX, is_check_url};
 
 impl Tunnels {
@@ -18,7 +18,7 @@ impl Tunnels {
 
     /// Новый адрес берёт следующая проба каждого туннеля без своего. Пустой возвращает исходный.
     pub async fn set_check_url(&self, url: String) -> Result<(), ApiError> {
-        let url = effective_url(&CheckSettings { target: url, ..CheckSettings::default() }, DEFAULT_URL);
+        let url = effective_target(&CheckSettings { target: url, ..CheckSettings::default() }, DEFAULT_URL);
         if url.len() > CHECK_TARGET_MAX || !is_check_url(&url) {
             return Err(ApiError::new(Code::InvalidBody, "settings.checks.url: адрес http://узел[:порт][/путь] до 2048 байт, только IPv4 или имя; https не проверяется"));
         }

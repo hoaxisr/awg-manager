@@ -47,7 +47,7 @@ async fn check_url_applies_to_tunnels_without_own() {
     }
     assert_eq!(told, ["tunnels", "settings"]);
     assert_eq!(x.check_of().await["target"], URL);
-    let last = || p.runs().last().unwrap().1.url.clone();
+    let last = || p.runs().last().unwrap().1.target.clone();
     // Пробу ведёт своя задача: `sync` её не ждёт.
     x.run_check(json!({"id": UP})).await;
     until(|| (last() == URL).then_some(())).await;

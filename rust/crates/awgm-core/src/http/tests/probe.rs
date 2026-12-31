@@ -178,7 +178,7 @@ async fn connectivity_leaves_counters() {
     let path = format!("/api/tunnels/{UP}/test/connectivity");
     p.answer(Duration::ZERO, None);
     assert_eq!(x.call("POST", &path, None).await, (StatusCode::OK, json!({"ok": true, "latencyMs": 40})));
-    assert_eq!(p.runs().iter().map(|(_, s)| s.url.clone()).collect::<Vec<_>>(), ["http://a.example", DEFAULT_URL]);
+    assert_eq!(p.runs().iter().map(|(_, s)| s.target.clone()).collect::<Vec<_>>(), ["http://a.example", DEFAULT_URL]);
     p.answer(Duration::ZERO, Some(CheckCause::NoLink));
     assert_eq!(x.call("POST", &path, None).await, (StatusCode::OK, json!({"ok": false, "reason": "NoLink"})));
     x.t.sync().await;

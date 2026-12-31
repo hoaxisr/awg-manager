@@ -15,7 +15,7 @@ pub(super) async fn named() -> String {
 }
 
 /// DNS на loopback: каждый ответ — через `pause`, `rcode` 0 — с адресом 127.0.0.1.
-async fn dns(pause: Duration, rcode: u16) -> u16 {
+pub(super) async fn dns(pause: Duration, rcode: u16) -> u16 {
     dns_at("127.0.0.1:0".parse().unwrap(), pause, rcode, None, LOOPBACK).await
 }
 
@@ -109,7 +109,7 @@ async fn warp_asks_its_own_dns() {
 
 // F749.
 #[test]
-fn effective_url_table() {
+fn effective_target_table() {
     const COMMON: &str = "http://common/";
     for (target, want) in [
         ("", COMMON),
@@ -121,7 +121,12 @@ fn effective_url_table() {
         ("http://a/b", "http://a/b"),
     ] {
         let s = CheckSettings { target: target.into(), ..CheckSettings::default() };
-        assert_eq!(effective_url(&s, COMMON), want, "{target:?}");
-        assert_eq!(effective_url(&CheckSettings { method: CheckMethod::Warp, ..s }, COMMON), TRACE_URL);
+        assert_eq!(effective_target(&s, COMMON), want, "{target:?}");
+        assert_eq!(effective_target(&CheckSettings { method: CheckMethod::Warp, ..s }, COMMON), TRACE_URL);
+    }
+    // B8: у ping голый IP — сама цель, пустая — узел общего адреса.
+    for (target, want) in [("", "common"), (" ", "common"), ("8.8.8.8", "8.8.8.8"), ("example.com", "example.com")] {
+        let s = CheckSettings { method: CheckMethod::Icmp, target: target.into(), ..CheckSettings::default() };
+        assert_eq!(effective_target(&s, COMMON), want, "{target:?}");
     }
 }

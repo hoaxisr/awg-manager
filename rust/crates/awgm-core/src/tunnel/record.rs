@@ -13,7 +13,7 @@ pub use awgm_proto::tunnel::{AwgParams, Backend, TunnelId, WanRef};
 use serde::{Deserialize, Serialize};
 
 use super::link::Link;
-use super::probe::{DEFAULT_URL, effective_url};
+use super::probe::{DEFAULT_URL, effective_target};
 use crate::data::CoreData;
 
 mod edit;
@@ -22,6 +22,8 @@ mod validate;
 
 pub use edit::{EnabledProof, create, disable_external, edit, enable_external, enabled_proof, remove, set_enabled};
 pub(in crate::tunnel) use edit::{goes_via, release, set_creating, set_dns, set_endpoint_route, set_link, set_stale, set_working};
+#[cfg(test)]
+pub(in crate::tunnel) use edit::set_holds;
 pub use validate::public_key;
 pub(in crate::tunnel) use validate::{V6_VIA_TUNNEL, is_check_url, is_endpoint, is_keepalive, is_prefix, is_server};
 
@@ -114,6 +116,19 @@ struct Owned {
     /// прежнего сервера остаётся в NDMS, и убрать его можно только по этой записи.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     working: Option<Box<Working>>,
+    /// Политики доступа, из которых туннель убран, пока нет связи. Переживают перезапуск ядра: иначе
+    /// вернуть разрешение некому. Пропадают вместе с интерфейсом (`set_link`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    holds: Vec<PolicyHold>,
+}
+
+/// Снятое разрешение: политика (`Policy<N>`), её описание на миг снятия — для показа — и место туннеля в ней.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(in crate::tunnel) struct PolicyHold {
+    pub policy: String,
+    pub name: String,
+    pub order: u32,
 }
 
 /// Часть записи, которую kernel применяет только холодным стартом (Р14), а nativewg — целиком или никак.
@@ -207,6 +222,9 @@ impl Tunnel {
     }
     pub fn check(&self) -> &CheckSettings {
         &self.check
+    }
+    pub(in crate::tunnel) fn holds(&self) -> &[PolicyHold] {
+        &self.owned.holds
     }
     /// Всё, от чего зависит проба этой записи.
     pub fn probe(&self) -> Probe {
@@ -394,6 +412,7 @@ mod tests {
     mod parents;
     mod relay;
     mod check_edit;
+    mod hold;
 
     use harness::*;
     use crate::data::CORE_SCHEMA;
