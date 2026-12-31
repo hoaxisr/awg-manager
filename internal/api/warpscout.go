@@ -422,7 +422,9 @@ func (o *WarpTunnelOps) ListKeys(ctx context.Context) ([]warpscout.TunnelKeyRef,
 		}
 	}
 	if o.System != nil {
-		sys, err := o.System.List(ctx)
+		// Мимо кэша состава: иначе ключ только что удалённого Native-туннеля
+		// до двух минут числился бы за «системным» (F973).
+		sys, err := o.System.ListFresh(ctx)
 		if err != nil {
 			return nil, fmt.Errorf("список системных туннелей: %w", err)
 		}
