@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::num::NonZeroU16;
 use std::ops::RangeInclusive;
@@ -45,11 +45,14 @@ pub struct CoreData {
     /// Публикации KeenDNS: заявки модулей и свои записи (`module/publications.rs`).
     #[serde(default, skip_serializing_if = "Published::is_empty")]
     pub publications: Published,
+    /// Модули, у которых восстановление внешних файлов оборвалось посреди (`module/unrestored.rs`).
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub restoring: BTreeSet<ModuleName>,
 }
 
 impl Default for CoreData {
     fn default() -> Self {
-        Self { schema: CORE_SCHEMA, settings: Settings::default(), listen: Listen::default(), tunnels: Records::default(), guest_tunnels: BTreeMap::new(), exclusive: BTreeMap::new(), ports: BTreeMap::new(), publications: Published::default() }
+        Self { schema: CORE_SCHEMA, settings: Settings::default(), listen: Listen::default(), tunnels: Records::default(), guest_tunnels: BTreeMap::new(), exclusive: BTreeMap::new(), ports: BTreeMap::new(), publications: Published::default(), restoring: BTreeSet::new() }
     }
 }
 

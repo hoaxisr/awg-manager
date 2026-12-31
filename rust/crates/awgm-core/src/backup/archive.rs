@@ -2,11 +2,13 @@
 
 use std::collections::BTreeMap;
 
+use awgm_proto::backup::version_ok;
 use awgm_proto::error::ErrorBody as Reason;
 use awgm_proto::manifest::L10n;
 use awgm_proto::name::ModuleName;
-use serde::de::DeserializeOwned;
-use serde::{Deserialize, Serialize};
+use base64ct::{Base64, Encoding};
+use serde::de::{DeserializeOwned, Error};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
 
 use crate::data::{CORE_SCHEMA, CoreBackup};
@@ -53,6 +55,9 @@ pub struct ModulePart {
     /// Внешние файлы; нет — у модуля их нет или они не вошли (`files_skipped`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub files: Option<Vec<FileEntry>>,
+    /// Версия файлов, как её назвал `backup-scope`.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "files_version")]
+    pub files_version: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub files_skipped: Option<Reason>,
 }
@@ -60,8 +65,8 @@ pub struct ModulePart {
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(try_from = "FileRaw", into = "FileRaw")]
 pub enum FileEntry {
-    /// `data` — base64.
-    Data { path: String, mode: u32, data: String },
+    /// В архиве `data` — base64, `mode` — только права.
+    Data { path: String, mode: u32, data: Vec<u8> },
     /// Файла не было: восстановление его удаляет.
     Absent { path: String },
 }
@@ -78,14 +83,22 @@ struct FileRaw {
     absent: bool,
 }
 
+fn files_version<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    let v = Option::<String>::deserialize(d)?;
+    if v.as_deref().is_none_or(version_ok) { Ok(v) } else { Err(D::Error::custom("версия файлов — до 64 печатных ASCII")) }
+}
+
 impl TryFrom<FileRaw> for FileEntry {
     type Error = &'static str;
 
     fn try_from(f: FileRaw) -> Result<FileEntry, &'static str> {
         match f {
-            FileRaw { path, mode: Some(mode), data: Some(data), absent: false } => Ok(FileEntry::Data { path, mode, data }),
+            FileRaw { path, mode: Some(mode), data: Some(data), absent: false } if mode <= 0o777 => {
+                let data = Base64::decode_vec(&data).map_err(|_| "запись файла: data — не base64")?;
+                Ok(FileEntry::Data { path, mode, data })
+            }
             FileRaw { path, mode: None, data: None, absent: true } => Ok(FileEntry::Absent { path }),
-            _ => Err("запись файла: либо mode и data, либо absent"),
+            _ => Err("запись файла: либо mode (права) и data, либо absent"),
         }
     }
 }
@@ -93,7 +106,7 @@ impl TryFrom<FileRaw> for FileEntry {
 impl From<FileEntry> for FileRaw {
     fn from(f: FileEntry) -> FileRaw {
         match f {
-            FileEntry::Data { path, mode, data } => FileRaw { path, mode: Some(mode), data: Some(data), absent: false },
+            FileEntry::Data { path, mode, data } => FileRaw { path, mode: Some(mode), data: Some(Base64::encode_string(&data)), absent: false },
             FileEntry::Absent { path } => FileRaw { path, mode: None, data: None, absent: true },
         }
     }
@@ -199,7 +212,7 @@ mod tests {
                 "settings": {"auth": {"sessionTtlHours": 24}, "checks": {"url": "http://a/"}},
             },
             "modules": {
-                "shoes": {"version": "3.0.0", "schema": 3, "title": title, "data": {"schema": 3, "своё": 1}, "files": files},
+                "shoes": {"version": "3.0.0", "schema": 3, "title": title, "data": {"schema": 3, "своё": 1}, "files": files, "filesVersion": "1.0.0-2"},
                 "firc": {"version": "3.0.0", "schema": 1, "title": title, "filesSkipped": {"code": "lock_busy", "message": "занят"}},
             },
             "skipped": [{"module": "x-telegram", "reason": {"code": "not_ready", "message": "причина"}}],
@@ -274,6 +287,10 @@ mod tests {
             ("/core/exclusive/routing", json!("S3CRET MARK")),
             ("/modules/shoes/files/0/mode", json!(MARK)),
             ("/modules/shoes/files/0", json!({"path": MARK})),
+            // Мутации: `data` не разбирать здесь; снять предел прав; не смотреть версию → принят, красный.
+            ("/modules/shoes/files/0/data", json!(MARK)),
+            ("/modules/shoes/files/0/mode", json!(0o1000)),
+            ("/modules/shoes/filesVersion", json!("S3CRET\n")),
             // Мутация: `data` — `Value` → принят, красный.
             ("/modules/shoes/data", json!(MARK)),
         ] {

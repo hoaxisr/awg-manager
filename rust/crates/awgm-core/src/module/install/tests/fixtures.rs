@@ -183,7 +183,7 @@ pub(super) async fn ix_of(catalog: Catalog, start: fn(Ctx, watch::Receiver<u64>)
     let access = crate::testutil::access(&w, &d);
     let app = crate::testutil::app(&w, &d, t, m.clone(), access.clone());
     let wan = watch::channel(0).0;
-    let inst = start(Ctx { cfg, modules: m.clone(), exclusive: ex.clone(), ports: app.ports.clone(), publications: app.publications.clone(), guests: app.guests.clone(), ndms: w.ndms.clone(), bus: w.bus.clone() }, wan.subscribe());
+    let inst = start(Ctx { cfg, modules: m.clone(), exclusive: ex.clone(), ports: app.ports.clone(), publications: app.publications.clone(), guests: app.guests.clone(), unrestored: app.backup.unrestored().clone(), ndms: w.ndms.clone(), bus: w.bus.clone() }, wan.subscribe());
     let app = http::router(App { exclusive: ex.clone(), installer: inst.clone(), ..app });
     crate::log::take_lines();
     Ix { f, d, w, m, ex, inst, access, app, tap, wan, _fifos: fifos, _hooks: hooks }

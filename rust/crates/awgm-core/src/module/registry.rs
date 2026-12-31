@@ -12,6 +12,8 @@ pub(super) struct Reg {
     pub(super) slots: BTreeMap<ModuleName, Arc<Slot>>,
     /// `Modules::shutdown` вызван: новых записей нет.
     pub(super) closed: bool,
+    /// Внешние файлы — смесь (`Unrestored`): не запускать.
+    pub(super) unrestored: BTreeSet<ModuleName>,
 }
 
 impl Registry {
@@ -24,12 +26,17 @@ impl Registry {
                 return Err(format!("модуль {} задан дважды", old.name()));
             }
         }
-        Ok(Registry(Arc::new(Mutex::new(Reg { slots, closed: false }))))
+        Ok(Registry(Arc::new(Mutex::new(Reg { slots, closed: false, unrestored: BTreeSet::new() }))))
     }
 
     /// Манифест модуля с годными файлами.
     pub fn manifest(&self, name: &str) -> Option<Arc<Manifest>> {
         Some(self.slot(name)?.found.installed()?.manifest.clone())
+    }
+
+    /// Манифесты всех модулей с годными файлами.
+    pub fn manifests(&self) -> Vec<Arc<Manifest>> {
+        self.slots().iter().filter_map(|s| Some(s.found.installed()?.manifest.clone())).collect()
     }
 
     pub(super) fn slot(&self, name: &str) -> Option<Arc<Slot>> {

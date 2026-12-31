@@ -2,23 +2,28 @@
 //! ядро — в слоте установщика; итог последнего восстановления живёт в памяти до следующего или перезапуска.
 
 mod archive;
+mod files;
 mod modules;
 mod reason;
 
 use std::collections::BTreeSet;
-use std::sync::{Arc, Mutex};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use awgm_proto::error::ErrorBody as Reason;
 use awgm_proto::manifest::L10n;
 use awgm_proto::name::ModuleName;
+use awgm_store::StoreHandle;
 use serde::Serialize;
 
 use crate::auth::access::detached;
 use crate::bus::{Event, Resource};
-use crate::data::CoreBackup;
+use crate::data::{CoreBackup, CoreData};
 use crate::http::App;
 use crate::log;
+use crate::module::Registry;
 use crate::module::install::{Refused as Slot, Reserved};
+use crate::module::unrestored::Unrestored;
 use crate::ndms::write::escape;
 use crate::sys::clock::unix_now;
 use crate::sys::sync::lock;
@@ -32,8 +37,15 @@ use reason::ReasonCode;
 /// Часть ядра: туннели и настройки.
 const CORE: &str = "core";
 
-#[derive(Clone, Default)]
-pub struct Backup(Arc<Mutex<View>>);
+#[derive(Clone)]
+pub struct Backup(Arc<Inner>);
+
+struct Inner {
+    view: Mutex<View>,
+    /// Корень путей из манифестов (`--sys-root`).
+    root: PathBuf,
+    unrestored: Unrestored,
+}
 
 /// `GET /api/backup`.
 #[derive(Clone, Default, Serialize)]
@@ -108,6 +120,14 @@ pub enum Refused {
     Deletes(Vec<Named>),
     /// Самый большой файл данных, если компоненты есть.
     TooLarge(Option<Largest>),
+    /// Компонент с внешними файлами не остановился; почему.
+    Module(ModuleName, String),
+}
+
+impl Refused {
+    fn closed() -> Refused {
+        Refused::Slot(Slot::Closed)
+    }
 }
 
 pub struct Exported {
@@ -116,8 +136,34 @@ pub struct Exported {
 }
 
 impl Backup {
+    /// Под замком spool и до запуска модулей: убрать временные файлы прерванной записи и прочитать отметки о
+    /// ней. `read` — каталог модулей прочитан.
+    pub async fn start(store: StoreHandle<CoreData>, reg: Registry, root: PathBuf, read: bool) -> Backup {
+        let (all, at) = (reg.manifests(), root.clone());
+        if let Err(e) = tokio::task::spawn_blocking(move || all.iter().filter_map(|m| m.backup.as_ref()).for_each(|d| files::sweep(&at, d))).await {
+            log::error(format_args!("уборка после восстановления: {e}"));
+        }
+        Backup::new(root, Unrestored::load(store, reg, read).await)
+    }
+
+    pub fn new(root: PathBuf, unrestored: Unrestored) -> Backup {
+        Backup(Arc::new(Inner { view: Mutex::default(), root, unrestored }))
+    }
+
+    pub fn unrestored(&self) -> &Unrestored {
+        &self.0.unrestored
+    }
+
+    fn root(&self) -> &Path {
+        &self.0.root
+    }
+
     pub fn view(&self) -> View {
-        lock(&self.0).clone()
+        self.lock().clone()
+    }
+
+    fn lock(&self) -> MutexGuard<'_, View> {
+        lock(&self.0.view)
     }
 
     /// Тело — в своей задаче: обрыв клиента сборку не бросает на полпути.
@@ -128,13 +174,10 @@ impl Backup {
             let at = unix_now();
             let mut archive = Archive::new(at, a.tunnels.world().store.get().backup());
             let mods = modules::installed(&a.modules);
-            let build = move || {
-                let top = modules::collect(&mut archive, mods).map_err(|l| Refused::TooLarge(Some(l)))?;
-                // Ключи карт — строки, отказать сериализации нечем.
-                let bytes = serde_json::to_vec(&archive).expect("архив сериализуется");
-                if bytes.len() > ARCHIVE_MAX { Err(Refused::TooLarge(top)) } else { Ok(Exported { at, bytes }) }
-            };
-            tokio::task::spawn_blocking(build).await.expect("сборка архива не паникует")
+            let top = modules::collect(&a, &mut archive, mods).await?;
+            // Ключи карт — строки, отказать сериализации нечем.
+            let bytes = tokio::task::spawn_blocking(move || serde_json::to_vec(&archive)).await.expect("сборка архива не паникует").expect("архив сериализуется");
+            if bytes.len() > ARCHIVE_MAX { Err(Refused::TooLarge(top)) } else { Ok(Exported { at, bytes }) }
         })
         .await
     }
@@ -234,14 +277,14 @@ impl Run {
     /// `kind` — вид операции в `view`, `slot` — в каталоге компонентов.
     fn begin(a: &App, kind: &'static str, slot: &'static str, parts: Vec<Part>) -> Result<Run, Refused> {
         let slot = a.installer.reserve(slot).map_err(Refused::Slot)?;
-        lock(&a.backup.0).operation = Some(Operation { kind, parts });
+        a.backup.lock().operation = Some(Operation { kind, parts });
         let run = Run { a: a.clone(), slot: Some(slot) };
         run.told("started");
         Ok(run)
     }
 
     fn part(&self, id: &str, state: PartState, reason: Option<Reason>) {
-        if let Some(p) = lock(&self.a.backup.0).operation.as_mut().and_then(|o| o.parts.iter_mut().find(|p| p.id == id)) {
+        if let Some(p) = self.a.backup.lock().operation.as_mut().and_then(|o| o.parts.iter_mut().find(|p| p.id == id)) {
             (p.state, p.reason) = (state, reason);
         }
         self.told("step");
@@ -258,7 +301,7 @@ impl Run {
 
     /// Итог — раньше конца операции: панель не увидит промежутка без обоих.
     fn finish(self, exported_at: u64) {
-        let mut v = lock(&self.a.backup.0);
+        let mut v = self.a.backup.lock();
         let parts = v.operation.take().map(|o| o.parts).unwrap_or_default();
         let named = |p: &Part| format!("{} — {}", p.id, p.reason.as_ref().map_or("восстановлено", |r| &r.code));
         log::info(format_args!("восстановление из копии закончено: {}", parts.iter().map(named).collect::<Vec<_>>().join(", ")));
@@ -272,7 +315,7 @@ impl Run {
 
 impl Drop for Run {
     fn drop(&mut self) {
-        lock(&self.a.backup.0).operation = None;
+        self.a.backup.lock().operation = None;
         // Слот — раньше события: кто его увидел, может начать своё.
         self.slot = None;
         self.told("finished");

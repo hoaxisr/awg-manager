@@ -18,13 +18,24 @@ impl Claim {
     /// не запустить; повторный вызов ждёт его же, `claim` и `retire` — снимают. Запустить
     /// нечем (`ModuleInfo::hookless`) — `Ok` и строка `W`. `by` — кто ставится вместо этого модуля.
     pub async fn hook(&self, by: Option<&ModuleName>) -> Result<(), HookError> {
+        self.call(Verb::Uninstall(by.cloned())).await.map(drop)
+    }
+
+    /// `bin backup-scope` (MODULES.md §4) по правилам `hook`: `Ok` — файлы из `backup` манифеста сейчас
+    /// модуля, их можно читать и писать; внутри — «версия файлов». `Failed` — нельзя, слова модуля;
+    /// запустить нечем — тоже. `version` — версия файлов из копии, которую восстанавливают.
+    pub async fn scope(&self, version: Option<String>) -> Said {
+        self.call(Verb::Scope(version)).await
+    }
+
+    async fn call(&self, verb: Verb) -> Said {
         if self.m.x.reg.lock().closed {
             return Err(HookError::Closed);
         }
         // Владельца нет или он кончился, не ответив, — ядро останавливается.
         let owner = self.m.tx(self.slot.name().as_str()).ok_or(HookError::Closed)?;
         let (tx, rx) = oneshot::channel();
-        let _ = owner.send(Cmd::Hook(tx, by.cloned()));
+        let _ = owner.send(Cmd::Hook(tx, verb));
         rx.await.unwrap_or(Err(HookError::Closed))
     }
 

@@ -102,14 +102,14 @@ async fn cleanup_without_modules_dir_is_ok() {
 }
 
 // Процесс модуля не снять (замок OFD: номер держателя -1, сигнала нет): модуль не занять, но его
-// следы, право и файлы уходят. Мутации: без `unmark_all`; без `forget_all` после удаления каталога;
+// следы, право и файлы уходят. Мутации: без `unmark_all`; без `forget_all` или `clear_all` после удаления каталога;
 // отказ не печатается; без `claim` после отказа (`cc` отказан раньше занятия: `current` — каталог) →
 // о живом процессе `cc` ни слова; каталог с замками снесён — красный.
 #[tokio::test]
 async fn cleanup_stuck_process_still_clears_module() {
     let x = Cx::new("stuck").await;
     x.put("aa", awgm_proto::VERSION, NONE, |_| {});
-    x.core_json(json!({"schema": 1, "exclusive": {"routing": "aa"}}));
+    x.core_json(json!({"schema": 1, "exclusive": {"routing": "aa"}, "restoring": ["aa"]}));
     let file = x.traces("aa", "Wireguard8");
     write(x.mods().join("cc/current/file"), "x");
     let held = ["aa", "cc"].map(|n| hold(x.t.join(format!("root/var/run/awgm-core/mod-{n}.lock"))));
@@ -121,6 +121,7 @@ async fn cleanup_stuck_process_still_clears_module() {
     let told = |n: &str| log.lines().filter(|l| l.starts_with(&format!("E модуль {n}: удаление: ")) && l.contains("pid -1")).count();
     assert_eq!((told("aa"), told("cc")), (1, 1), "{log}");
     assert_eq!((x.mods().exists(), x.has(&file), x.removals("Wireguard8"), x.rights()), (false, false, 1, Value::Null), "{log}");
+    assert!(!x.text("data/core.json").contains("restoring"));
 }
 
 /// Файл, замок на котором держит другой процесс.

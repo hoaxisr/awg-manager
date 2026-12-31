@@ -2,12 +2,15 @@
 
 use super::*;
 
-/// Процесс модуля этого запуска, хук его удаления или снятие за ним (`release`).
+/// Процесс модуля этого запуска или вызов его бинаря с аргументом (`Verb`).
 pub(super) struct Run {
     pub(super) child: Child,
     pub(super) pid: i32,
     pub(super) chld: Signal,
     pub(super) err: Lines,
+    /// stdout `backup-scope`; у прочих он никуда не идёт.
+    // ponytail: читается после выхода — больше, чем вмещает труба (64 КиБ), модуль не напечатает и упрётся в срок.
+    pub(super) out: Option<Lines>,
     pub(super) ready: bool,
     pub(super) deadline: Option<Instant>,
     pub(super) stop: Option<Stop>,
@@ -20,8 +23,8 @@ pub(super) struct Run {
 /// `/blocked` и код 69 до ожидания не доходят (`on_exit`).
 pub(super) enum Kind {
     Module,
-    /// `bin uninstall` и кто ждёт его итога.
-    Hook(Vec<oneshot::Sender<Result<(), HookError>>>),
+    /// `bin uninstall` или `bin backup-scope` и кто ждёт его итога.
+    Hook(Verb, Vec<oneshot::Sender<Said>>),
     /// `bin release` (`Owner::release`).
     Release,
 }

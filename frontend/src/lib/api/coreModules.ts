@@ -33,6 +33,8 @@ export interface ModuleRow {
 	stderrTail?: string[];
 	/** Убрать за собой не сможет: хук удаления запустить нечем, и ядро его пропустит. */
 	hookless?: boolean;
+	/** На время сохранения резервной копии ядро его останавливает. */
+	backupStops?: boolean;
 	/** Пусто, пока над ним идёт операция. */
 	actions: string[];
 	menu: MenuItem[];

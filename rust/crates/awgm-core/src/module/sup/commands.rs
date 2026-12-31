@@ -23,7 +23,7 @@ impl Owner {
             }
             Cmd::Stop(reply) => self.halt(reply),
             Cmd::Claim(reply) => self.vacate(reply),
-            Cmd::Hook(reply, by) => self.hook(reply, by.as_ref()),
+            Cmd::Hook(reply, verb) => self.hook(reply, verb),
             Cmd::Shutdown => {
                 self.closing = true;
                 self.stop(Why::Shutdown);
@@ -59,7 +59,7 @@ impl Owner {
         };
         self.spent.clear();
         if blocked { self.launch() } else { self.begin() }
-        Ok(())
+        if self.reg.unrestored(self.name()) { Err(ActionError::Conflict(self.state())) } else { Ok(()) }
     }
 
     /// Только без процесса; файла нет — успех. Чужие файлы каталога (`amneziawg.ko`, В11) не

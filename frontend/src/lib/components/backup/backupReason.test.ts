@@ -7,16 +7,9 @@ import { backupReason } from './backupReason';
 afterEach(() => locale.set('ru'));
 
 const codes = rustReasonCodes('awgm-core/src/backup/reason.rs', 'ReasonCode');
-/** Коды по плану: часть из них в ядро ещё не добавлена. */
-const planned = (
-	'not_installed not_ready newer_schema:have,need out_of_scope lock_busy not_regular_file:path file_too_large:path ' +
-	'unlisted_path:path stop_failed write_failed interrupted tunnels_failed engine_not_enabled stopping'
-)
-	.split(' ')
-	.map((x) => ({ code: x.split(':')[0], params: x.split(':')[1]?.split(',') ?? [] }));
 
 describe('backupReason', () => {
-	it.each([...codes, ...planned])('$code is worded in both languages', (c) => {
+	it.each(codes)('$code is worded in both languages', (c) => {
 		expectWorded(backupReason, c);
 	});
 

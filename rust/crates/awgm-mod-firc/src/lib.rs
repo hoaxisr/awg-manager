@@ -15,6 +15,7 @@ mod package;
 mod pkgops;
 mod process;
 pub mod proxy;
+mod scope;
 mod system;
 #[cfg(test)]
 mod test_ipk;
@@ -47,5 +48,6 @@ pub use system::{
     ReleaseOutcome, StartOutcome, StopOutcome, disabled_present, remove_disabled, restart_standalone,
     run_release, set_disabled, start_standalone, stop_standalone,
 };
+pub use scope::scope;
 pub use uninstall::{uninstall, uninstall_at};
 pub use watch::Watch;
