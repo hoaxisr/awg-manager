@@ -635,6 +635,7 @@ fn warp_delete_accounts_retires_primary_and_scan_slot() {
         is_warp: true,
         is_proton: false,
         owned: false,
+        adopted: false,
         running: true,
         state: TunnelState::Running,
         reason: None,

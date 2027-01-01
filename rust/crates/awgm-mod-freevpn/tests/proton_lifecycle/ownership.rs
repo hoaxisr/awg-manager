@@ -448,6 +448,7 @@ async fn proton_swap_refuses_target_that_is_not_ours() {
         is_warp: false,
         is_proton: true,
         owned: true,
+        adopted: false,
         running: true,
         state: TunnelState::Stopped,
         reason: None,

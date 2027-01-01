@@ -164,7 +164,7 @@ pub(crate) async fn warp_create_unified(
                     match st.snapshot(&data_now).await {
                         Ok(fresh) => {
                             if let Some(found) = fresh
-                                .find_created_tunnel(&known_ids, &plan.tunnel_account().peer_public_key)
+                                .find_created_tunnel(&known_ids, &plan.tunnel_account().public_key)
                             {
                                 found
                             } else {

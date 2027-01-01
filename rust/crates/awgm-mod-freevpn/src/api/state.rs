@@ -59,6 +59,9 @@ pub(super) struct StateOut {
 #[serde(rename_all = "camelCase")]
 pub(super) struct AutoswapOut {
     tunnel_id: String,
+    /// Туннель пользователя, принятый модулем (B92).
+    #[serde(skip_serializing_if = "is_false")]
+    adopted: bool,
     enabled: bool,
     phase: &'static str,
     /// Через сколько серий провалов следующий поиск; нет — туннель не лежит, поиск уже идёт либо искать
@@ -81,15 +84,16 @@ pub(super) struct AutoswapOut {
 
 /// `None` — у туннеля автоподмены нет: он чужой либо не WARP и не ProtonVPN.
 pub(super) fn autoswap_out(data: &ModuleData, auto: &Auto, id: &str) -> Option<AutoswapOut> {
-    let server = auto.own.get(id)?;
+    let led = auto.own.get(id)?;
     let log = data.swaps.get(id);
     Some(AutoswapOut {
         tunnel_id: id.to_owned(),
+        adopted: led.adopted,
         enabled: !data.autoswap_off.contains(id),
         phase: auto.book.phase(id),
         next_in: auto.book.next_in(id),
         exhausted: auto.book.is_exhausted(id),
-        since: data.server_since(id, server),
+        since: data.server_since(id, &led.server),
         total: log.map_or(0, |l| l.total),
         // `unsure` — внутреннее: следующее чтение туннеля решит, есть ли запись.
         swaps: log

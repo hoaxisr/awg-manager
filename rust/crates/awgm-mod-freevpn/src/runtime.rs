@@ -35,11 +35,13 @@ use crate::warp::{
 };
 
 mod snapshot;
+mod whose;
 mod write_body;
 mod stream;
 pub use snapshot::{IfaceIpv4, SnapshotDir, created_tunnel_ref, iface_ipv4, snapshot, snapshot_with_routes, tunnel_id};
 pub use write_body::{CoreWriteError, EditSwapBody, TunnelCreateSpec, build_create_body, build_proton_edit_body, build_return_body, build_swap_body, build_tunnel_create_body, read_error, write_error};
 pub(crate) use write_body::written_awg;
+pub(crate) use whose::{is_adopted, is_created};
 pub use stream::{MAX_EVENT_BODY_BYTES, bounded_find_junk_stream_event, bounded_get_warp_stream_event, bounded_scan_stream_event, publish_find_junk_stream, publish_get_warp_stream, publish_scan_stream};
 
 fn mode_of(backend: Backend) -> TargetMode {

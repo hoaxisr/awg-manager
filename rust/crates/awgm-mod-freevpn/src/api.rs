@@ -21,6 +21,7 @@ use crate::fetch::{self, FetchRoute};
 use crate::scanner_exec::unix_now;
 
 mod account;
+mod adopt;
 mod apply;
 mod config;
 mod create;
@@ -41,6 +42,7 @@ use ops::spawn_op;
 pub(crate) use guards::ensure_not_getting_warp;
 use state::{state_get, targets_get};
 use account::{account_register, account_import, account_license, account_address, account_delete};
+use adopt::adopt_post;
 use config::{config_post, autoswap_post, export_post};
 pub(crate) use config::sync_exclusions;
 use apply::apply_post;
@@ -83,6 +85,7 @@ pub fn router(st: St) -> Router {
         .route("/api/m/freevpn/proton/ping", post(proton_ping))
         .route("/api/m/freevpn/proton/delete", post(proton_delete))
         .route("/api/m/freevpn/autoswap", post(autoswap_post))
+        .route("/api/m/freevpn/adopt", post(adopt_post))
         .route("/api/m/freevpn/scan/start", post(scan_start))
         .route("/api/m/freevpn/scan/stop", post(scan_stop))
         .route("/api/m/freevpn/find-junk/start", post(find_junk_start))
@@ -101,6 +104,7 @@ impl From<FreeVpnError> for Fail {
             FreeVpnError::AddressInUse { tunnels, .. } if !tunnels.is_empty() => {
                 fail.with_details(json!({"tunnels": tunnels}))
             }
+            FreeVpnError::Held { holder, .. } => fail.with_details(json!({"holder": holder})),
             FreeVpnError::BadConf { conf, .. } => fail.with_details(json!({"conf": conf})),
             _ => fail,
         }

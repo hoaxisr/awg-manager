@@ -253,13 +253,18 @@ impl ModuleData {
         self.drop_tunnels(|id| id == tunnel_id);
     }
 
-    fn drop_tunnels(&mut self, gone: impl Fn(&str) -> bool) -> bool {
+    /// Забывает, что вёл эти туннели (B92). Учётные записи живых остаются: их ключи могут быть в деле.
+    pub fn release_tunnels(&mut self, gone: impl Fn(&str) -> bool) {
         self.owned.retain(|id| !gone(id));
         self.places.retain(|id, _| !gone(id));
         self.masks.retain(|id, _| !gone(id));
         self.swaps.retain(|id, _| !gone(id));
         self.autoswap_off.retain(|id| !gone(id));
         self.renewed_keys.retain(|id| !gone(id));
+    }
+
+    fn drop_tunnels(&mut self, gone: impl Fn(&str) -> bool) -> bool {
+        self.release_tunnels(&gone);
         let (removed, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut self.tunnel_accounts)
             .into_iter()
             .partition(|ta| gone(&ta.tunnel_id));

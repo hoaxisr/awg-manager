@@ -202,6 +202,7 @@ pub(super) fn sample_tunnel(
         is_warp: true,
         is_proton: false,
         owned: !protected,
+        adopted: false,
         running,
         state: if running {
             TunnelState::Running

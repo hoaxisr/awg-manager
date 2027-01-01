@@ -12,7 +12,7 @@ use tokio::time::Instant;
 use crate::api::St;
 use crate::data::{ModuleData, Verdict};
 use crate::error::FreeVpnError;
-use crate::runtime::SnapshotDir;
+use crate::runtime::{self, SnapshotDir};
 use crate::scanner_exec::unix_now;
 
 mod book;
@@ -57,13 +57,27 @@ pub(crate) struct LastAttempt {
     pub error_code: String,
 }
 
+/// Туннель, который ведёт автоподмена.
+pub(crate) struct Led {
+    /// Адрес его сервера.
+    pub server: String,
+    /// Туннель пользователя, принятый модулем (B92).
+    pub adopted: bool,
+}
+
+impl Led {
+    pub fn of(t: &Tunnel) -> Self {
+        Self { server: t.peer.endpoint.clone(), adopted: runtime::is_adopted(t) }
+    }
+}
+
 /// Автоподмена в памяти: счёт обрывов и вход исполнителя.
 #[derive(Default)]
 pub(crate) struct Auto {
     pub book: Book,
     pub last: BTreeMap<String, LastAttempt>,
-    /// Свои туннели WARP и ProtonVPN и адреса их серверов — по последнему сведению с ядром.
-    pub own: BTreeMap<String, String>,
+    /// Свои туннели WARP и ProtonVPN — по последнему сведению с ядром.
+    pub own: BTreeMap<String, Led>,
     /// Списки городов, которые ядро не приняло; `true` — отвергло, а не промолчало: повторять незачем.
     pub refused: BTreeMap<String, (Vec<String>, bool)>,
     /// Когда туннелю последний раз искали сервер быстрее.
