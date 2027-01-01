@@ -83,6 +83,9 @@ impl Task {
             let flow = self.handle(ev, &t).await;
             if counted && flow.is_continue() {
                 self.keep_parent(risen).await;
+                if risen && t.backend() == Backend::NativeWg {
+                    native::put_extra(&self.w, &self.id).await;
+                }
             }
             self.route_freed(&t);
             let drained = counted && self.load.leave();

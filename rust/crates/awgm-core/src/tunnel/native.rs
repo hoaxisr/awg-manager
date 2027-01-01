@@ -22,11 +22,14 @@ use crate::ndms::ifaces::Iface;
 use crate::ndms::write::{WriteError, tolerate_none};
 use awgm_net::wgnl::Family;
 
+mod addresses;
 mod edit;
 mod relay;
 
+pub use addresses::put_extra;
 pub use edit::{bind, reapply};
 pub use relay::{reroute, server_ip};
+use addresses::{addresses, sync_extra};
 use edit::Pass;
 use edit::edit_steps;
 use edit::retarget_steps;
@@ -362,14 +365,6 @@ async fn start_steps(op: &mut Op<'_>, via: Option<&str>, wan: Option<WanDev<'_>>
     Ok(Started::Up(Some(ep)))
 }
 
-/// Первый IPv4 и первый IPv6 записи.
-fn addresses(own: &OwnedIface, t: &Tunnel) -> Vec<Value> {
-    let a = &t.interface().addresses;
-    let v4 = a.iter().find_map(|a| kernel::v4(a)).map(|(a, m)| own.address(a, m));
-    let v6 = a.iter().find_map(|a| a.split_once('/')?.0.parse().ok()).map(|a| own.ipv6_address(a));
-    v4.into_iter().chain(v6).collect()
-}
-
 async fn stop_steps(op: &mut Op<'_>, listed: Option<&BTreeMap<String, Iface>>) -> Result<(), Reason> {
     let snap = op.w.store.get();
     // Записи нет — серверы имён ушли вместе с ней; набор — забыть.
@@ -434,6 +429,7 @@ mod tests {
     mod start;
     mod stop;
     mod edit;
+    mod addresses;
     mod adopt;
     mod endpoint;
 

@@ -31,7 +31,7 @@ mod bring_up;
 mod path;
 mod teardown;
 
-pub(super) use bring_up::drop_dns;
+pub(super) use bring_up::{drop_dns, replace_addresses};
 pub use teardown::forget_link;
 pub(super) use teardown::{drop_iface, has_v6, leave, remove_labelled, remove_stray, v4};
 pub(super) use path::{free as path_free, release_route, through_wan};
@@ -167,7 +167,7 @@ impl<'a> Op<'a> {
         r.map(drop).map_err(Reason::from)
     }
 
-    async fn ip(&self, args: &[&str]) -> Result<Output, Reason> {
+    pub(super) async fn ip(&self, args: &[&str]) -> Result<Output, Reason> {
         let cmd = Cmd { program: IP, args: args.iter().map(|a| (*a).to_owned()).collect(), stdin: None };
         self.run(&cmd).await.map_err(kernel)
     }

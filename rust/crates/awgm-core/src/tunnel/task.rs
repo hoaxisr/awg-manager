@@ -357,6 +357,7 @@ mod tests {
     mod hold_parent;
     mod relay;
     mod v6_wan;
+    mod addresses;
 
     use harness::*;
     use super::*;

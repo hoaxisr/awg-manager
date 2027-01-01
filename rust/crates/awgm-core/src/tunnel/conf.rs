@@ -36,13 +36,19 @@ pub fn import(t: &Tunnel, endpoint: SocketAddr) -> String {
     let mut b = format!("[Interface]\nPrivateKey = {}\n", i.private_key);
     // Без `DNS`: импорт поставил бы серверы имён мимо `dns_set` — их ставит старт и снимает
     // стоп (ревью N10), у выключенной записи их быть не должно.
-    b += &format!("Address = {}\nMTU = {}\n", i.addresses.join(", "), i.mtu);
+    b += &format!("Address = {}\nMTU = {}\n", split_addresses(t).0.join(", "), i.mtu);
     write_awg(&mut b, &i.awg, split_tags);
     // Диапазон строгий парсер NDMS отвергает вместе с файлом; нижняя граница ≥ 1 (record).
     // Без ключа NDMS ставит 15 (стенд 5.02.C.2) — выключенный пишем явным 0.
     let keepalive = t.peer().persistent_keepalive.as_deref().map_or("0", |k| k.split_once('-').map_or(k, |(lo, _)| lo));
     write_peer(&mut b, t, Some(endpoint), keepalive);
     b
+}
+
+/// Адреса, которые держит запись прошивки — первый IPv4 и первый IPv6, — и остальные (R149).
+pub fn split_addresses(t: &Tunnel) -> (Vec<&str>, Vec<&str>) {
+    let mut seen = [false; 2];
+    t.interface().addresses.iter().map(String::as_str).partition(|a| !std::mem::replace(&mut seen[usize::from(a.contains(':'))], true))
 }
 
 /// `.conf` для пользователя: запись дословно, как её дали. Внутри закрытые ключи — отдаётся только

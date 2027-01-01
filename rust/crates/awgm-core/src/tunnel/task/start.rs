@@ -51,6 +51,9 @@ impl Task {
         };
         if matches!(report.result, Ok(Started::Up(_))) {
             self.bound = via;
+            if t.backend() == Backend::NativeWg {
+                native::put_extra(&self.w, &self.id).await;
+            }
         }
         self.started(t, report, tg.wan_id).await;
     }

@@ -111,6 +111,9 @@ pub(super) async fn edit_steps(
     };
     saved?;
     r?;
+    if running && i.addresses != oi.addresses {
+        sync_extra(op, old, t, l.kernel()).await;
+    }
     v6?;
     put?;
     Ok(ep)
