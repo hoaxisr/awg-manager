@@ -23,7 +23,7 @@
 </div>
 
 {#if backup.view.error}
-	<div class="refused"><LoadError title={m.backup_load_failed()} error={backup.view.error} onretry={() => backup.view.reload()} /></div>
+	<div class="refused"><LoadError title={m.m_backup_load_failed()} error={backup.view.error} onretry={() => backup.view.reload()} /></div>
 {/if}
 {#if backup.view.data}
 	<LastRestore view={backup.view.data} />

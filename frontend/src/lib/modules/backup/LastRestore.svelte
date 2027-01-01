@@ -1,6 +1,6 @@
 <!-- Ход идущего восстановления или итог последнего: по строке на часть копии. -->
 <script lang="ts">
-	import type { BackupPart, BackupView } from '$lib/api/backup';
+	import type { BackupPart, BackupView } from './api';
 	import { Badge, KvRow } from '$lib/components/ui';
 	import { locale, m } from '$lib/i18n';
 	import { moduleTitle, modules } from '$lib/stores/modules';
@@ -10,27 +10,27 @@
 	let { view }: { view: BackupView } = $props();
 
 	const BADGE = {
-		pending: ['off', m.backup_state_pending],
-		running: ['off', m.backup_state_running],
-		restored: ['ok', m.backup_state_restored],
-		skipped: ['warn', m.backup_state_skipped],
-		failed: ['err', m.backup_state_failed],
+		pending: ['off', m.m_backup_state_pending],
+		running: ['off', m.m_backup_state_running],
+		restored: ['ok', m.m_backup_state_restored],
+		skipped: ['warn', m.m_backup_state_skipped],
+		failed: ['err', m.m_backup_state_failed],
 	} as const;
 
 	const running = $derived(view.operation?.kind === 'restore' ? view.operation : null);
 	const parts = $derived((running ?? view.last)?.parts);
 
 	const title = (p: BackupPart) =>
-		p.id === 'core' ? m.backup_part_core() : (p.title?.[locale.current] ?? moduleTitle($modules.data, p.id, locale.current));
+		p.id === 'core' ? m.m_backup_part_core() : (p.title?.[locale.current] ?? moduleTitle($modules.data, p.id, locale.current));
 </script>
 
 {#if parts}
 	<section class="kv-section last">
-		<h2 class="kv-title">{running ? m.backup_running_title() : m.backup_last_title()}</h2>
+		<h2 class="kv-title">{running ? m.m_backup_running_title() : m.m_backup_last_title()}</h2>
 		{#if running}
-			<p class="kv-desc">{m.backup_running_desc()}</p>
+			<p class="kv-desc">{m.m_backup_running_desc()}</p>
 		{:else if view.last}
-			<p class="kv-desc">{m.backup_last_dates({ when: formatDayTime(view.last.finishedAt), from: formatDay(view.last.exportedAt) })}</p>
+			<p class="kv-desc">{m.m_backup_last_dates({ when: formatDayTime(view.last.finishedAt), from: formatDay(view.last.exportedAt) })}</p>
 		{/if}
 		{#each parts as part (part.id)}
 			{@const [tone, label] = BADGE[part.state]}

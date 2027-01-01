@@ -13,19 +13,19 @@
 	const choose = (file: File) => void backup.choose(file);
 </script>
 
-<h2 class="kv-title">{m.backup_restore_title()}</h2>
-<p class="kv-desc">{m.backup_restore_desc()}</p>
+<h2 class="kv-title">{m.m_backup_restore_title()}</h2>
+<p class="kv-desc">{m.m_backup_restore_desc()}</p>
 <div class="pick">
-	<DropZone label={m.backup_restore_title()} enabled={!off} guard title={m.backup_drop_title()} ondropfile={choose}>
+	<DropZone label={m.m_backup_restore_title()} enabled={!off} guard title={m.m_backup_drop_title()} ondropfile={choose}>
 		<div class="area">
-			<span>{m.backup_drop_text()}</span>
-			<FileLink label={m.backup_drop_pick()} accept=".json,application/json" disabled={off} testId="backup-file" onpick={choose} />
+			<span>{m.m_backup_drop_text()}</span>
+			<FileLink label={m.m_backup_drop_pick()} accept=".json,application/json" disabled={off} testId="backup-file" onpick={choose} />
 		</div>
 	</DropZone>
 </div>
 {#if refused}
 	<Plate tone="error" role="alert">
-		{m.backup_check_failed()}: {refused.reason}
+		{m.m_backup_check_failed()}: {refused.reason}
 		{#if refused.details}<details><summary>{m.failure_details()}</summary>{refused.details}</details>{/if}
 	</Plate>
 {/if}

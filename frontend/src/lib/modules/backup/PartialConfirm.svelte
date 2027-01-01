@@ -9,12 +9,12 @@
 	let { left, onsave, onclose }: { left: LeftOut[]; onsave: () => void; onclose: () => void } = $props();
 </script>
 
-<Modal open title={m.backup_partial_title()} width="448px" {onclose}>
+<Modal open title={m.m_backup_partial_title()} width="448px" {onclose}>
 	<div class="rows">
 		{#each left as item (item.name)}
 			{@const view = backupReason(item.reason)}
 			<KvRow label={item.title?.[locale.current] ?? moduleTitle($modules.data, item.name, locale.current)}>
-				<span>{item.filesOnly ? m.backup_partial_files({ reason: view.text }) : view.text}</span>
+				<span>{item.filesOnly ? m.m_backup_partial_files({ reason: view.text }) : view.text}</span>
 				{#if view.raw}<span class="kv-muted">{view.raw}</span>{/if}
 			</KvRow>
 		{/each}

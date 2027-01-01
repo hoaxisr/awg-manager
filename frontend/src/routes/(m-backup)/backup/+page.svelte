@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import { Backup, BackupState } from '$lib/components/backup';
+	import { Backup, BackupState } from '$lib/modules/backup';
 	import { PageContainer, PageHeader } from '$lib/components/layout';
 	import { m } from '$lib/i18n';
 
@@ -10,6 +10,6 @@
 </script>
 
 <PageContainer width="full">
-	<PageHeader description={m.backup_desc()} />
+	<PageHeader description={m.m_backup_desc()} />
 	<Backup state={backup} />
 </PageContainer>

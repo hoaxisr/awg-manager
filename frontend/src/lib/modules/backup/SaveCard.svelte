@@ -17,13 +17,13 @@
 	);
 </script>
 
-<h2 class="kv-title">{m.backup_save_title()}</h2>
-<p class="kv-desc">{m.backup_save_desc()}{stops ? ` ${m.backup_save_stops({ names: stops })}` : ''}</p>
+<h2 class="kv-title">{m.m_backup_save_title()}</h2>
+<p class="kv-desc">{m.m_backup_save_desc()}{stops ? ` ${m.m_backup_save_stops({ names: stops })}` : ''}</p>
 <Plate tone="warn">
-	<b>{m.backup_keys_title()}</b>
-	<div>{m.backup_keys_text()}</div>
+	<b>{m.m_backup_keys_title()}</b>
+	<div>{m.m_backup_keys_text()}</div>
 </Plate>
 <div class="kv-actions">
-	<Button variant="primary" size="md" loading={backup.saving.busy} disabled={busy} onclick={() => void backup.export()}>{m.backup_save_button()}</Button>
+	<Button variant="primary" size="md" loading={backup.saving.busy} disabled={busy} onclick={() => void backup.export()}>{m.m_backup_save_button()}</Button>
 </div>
-<SaveError title={m.backup_save_failed()} error={backup.saving.error} />
+<SaveError title={m.m_backup_save_failed()} error={backup.saving.error} />

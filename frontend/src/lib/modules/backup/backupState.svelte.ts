@@ -1,6 +1,6 @@
-// Состояние страницы «Резервное копирование»: ход и итог от ядра, выбранный файл и что в копию не вошло.
+// Состояние страницы «Резервное копирование»: ход и итог от компонента, выбранный файл и что в копию не вошло.
 import { ApiError } from '$lib/api/core';
-import { ARCHIVE_MAX_BYTES, checkBackup, exportBackup, getBackup, restoreBackup, type BackupPreview, type Named } from '$lib/api/backup';
+import { ARCHIVE_MAX_BYTES, checkBackup, exportBackup, getBackup, restoreBackup, type BackupPreview, type Named } from './api';
 import type { L10n, OpError } from '$lib/api/coreModules';
 import { m } from '$lib/i18n';
 import { onResourceInvalidated } from '$lib/stores/storeRegistry';
@@ -52,7 +52,7 @@ export class BackupState {
 	/** Загрузка и подписки; возвращает остановку. */
 	start(): () => void {
 		const reload = () => void this.view.reload();
-		const off = [onResourceInvalidated('backup', reload), onTabVisible(reload)];
+		const off = [onResourceInvalidated('backup.state', reload), onTabVisible(reload)];
 		reload();
 		return () => {
 			for (const fn of off) fn();
@@ -79,7 +79,7 @@ export class BackupState {
 		this.changed = false;
 		this.restoring.error = null;
 		if (file.size > ARCHIVE_MAX_BYTES) {
-			this.checking.error = new ApiError('body_too_large', m.backup_too_large(), 413);
+			this.checking.error = new ApiError('body_too_large', m.m_backup_too_large(), 413);
 			return;
 		}
 		await this.checking.run(async () => {
