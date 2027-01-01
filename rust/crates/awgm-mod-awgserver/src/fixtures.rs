@@ -60,3 +60,8 @@ pub fn record(value: Value) -> Server {
 /// Снимки KN-1810, см. `fixtures/README.md`.
 pub const SHOW_IP_ROUTE: &str = include_str!("fixtures/show_ip_route.json");
 pub const SHOW_IP_POLICY: &str = include_str!("fixtures/show_ip_policy.json");
+
+/// Запись WireGuard роутера с портом.
+pub fn record_on(id: &str, description: &str, port: u16) -> awgm_proto::ndms::WireguardOut {
+    awgm_proto::ndms::WireguardOut { id: id.into(), description: description.into(), port: Some(port), peers: 0, awg: false, server: true, own: false }
+}

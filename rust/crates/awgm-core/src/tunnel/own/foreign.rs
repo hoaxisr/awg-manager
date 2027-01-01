@@ -31,6 +31,11 @@ fn of_fircd(i: &Iface) -> bool {
     i.kind == IfaceClass::OpkgTun.as_str() && id.is_some_and(|id| !id.is_empty() && id.bytes().all(known))
 }
 
+/// [`owned`] для записи настроек: описание в карте отстаёт (хука на него нет), в настройках — нынешнее.
+pub fn owned_conf(ndms: &Ndms, records: &Records, i: Option<&Iface>, conf: &WgConf) -> bool {
+    labelled(&conf.description) || i.is_some_and(|i| owned(ndms, records, i))
+}
+
 fn labelled(description: &str) -> bool {
     link::owner(description).is_some() || owner_of(description).is_some()
 }
@@ -38,8 +43,7 @@ fn labelled(description: &str) -> bool {
 impl RouterIface {
     /// `None` — запись наша или она сервер: адреса сервера нет ни у одного её пира.
     pub fn prove(ndms: &Ndms, records: &Records, i: &Iface, conf: &WgConf) -> Option<RouterIface> {
-        // Описание в карте отстаёт (хука на него нет), в настройках — нынешнее.
-        let client = conf.endpoint.is_some() && !labelled(&conf.description) && foreign(ndms, records, i);
+        let client = !conf.server() && i.kind == IfaceClass::Wireguard.as_str() && !owned_conf(ndms, records, Some(i), conf);
         client.then(|| RouterIface { id: i.id.clone() })
     }
 

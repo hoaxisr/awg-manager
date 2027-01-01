@@ -143,6 +143,29 @@ pub struct IfaceOut {
     pub own: bool,
 }
 
+/// Элемент `GET /ndms/wireguard` — запись Wireguard настроек роутера, чья бы она ни была. Ключей, PSK и адресов
+/// пиров в ответе нет.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WireguardOut {
+    pub id: String,
+    pub description: String,
+    /// `listen-port`; не записан — нет.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub port: Option<u16>,
+    pub peers: usize,
+    /// Стоит маскировка AmneziaWG.
+    pub awg: bool,
+    /// Принимает подключения: адреса сервера нет ни у одного пира.
+    pub server: bool,
+    /// Заведена панелью, как [`IfaceOut::own`].
+    pub own: bool,
+}
+
+/// Число в настройках роутера: прошивка отдаёт его и числом, и строкой.
+pub fn number(v: &Value) -> Option<u16> {
+    v.as_u64().or_else(|| v.as_str()?.parse().ok()).and_then(|n| u16::try_from(n).ok())
+}
+
 /// Ключи, значения которых маскируются в журнале ядра (MODULES.md §8).
 pub const SECRET_KEYS: [&str; 5] = ["private-key", "preshared-key", "key", "password", "secret"];
 

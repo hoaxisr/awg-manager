@@ -6,6 +6,7 @@ mod egress;
 mod ifaces;
 mod shared;
 mod tunnels;
+mod wireguard;
 
 use std::collections::{HashSet, VecDeque};
 use std::convert::Infallible;
@@ -113,6 +114,7 @@ pub fn router(s: CoreSock) -> Router {
         .route("/ndms/interfaces/{id}/acl", put(iface_acl))
         .route("/ndms/interfaces/{id}/description", put(describe::put))
         .route("/ndms/interfaces/{id}/egress", get(egress::get))
+        .route("/ndms/wireguard", get(wireguard::list))
         .route("/ndms/rci/{*path}", get(rci_read))
         .route("/ndms/write", post(ndms_write))
         .route("/shared/{key}", get(shared::get))
@@ -414,6 +416,7 @@ mod tests {
     mod ports;
     mod events;
     mod ndms;
+    mod wireguard;
     mod acl;
     mod tunnels;
     use events::*;

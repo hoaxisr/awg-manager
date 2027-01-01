@@ -49,6 +49,7 @@ struct Segment {
 pub async fn get(State(st): State<St>) -> Result<Json<Options>, Fail> {
     let (core, data) = (&st.core, st.store.get());
     let list = core.ndms_interfaces(true).await?;
+    let wireguard = core.ndms_wireguard().await?;
     let routes = core.ndms_rci("show/ip/route").await?;
     let (policies, policies_reason) = match core.ndms_rci("show/ip/policy").await {
         Ok(answer) => (policy::all(&answer), None),
@@ -60,7 +61,7 @@ pub async fn get(State(st): State<St>) -> Result<Json<Options>, Fail> {
     let busy = occupied(Ok(routes), core.ndms_rci("ip/route").await, &list, &data, Editing::Create)?;
     Ok(Json(Options {
         subnet: free_subnet(&busy).map(|n| n.to_string()),
-        port: free_port(&data.servers),
+        port: free_port(&data.servers, &wireguard),
         segments: list.iter().filter_map(segment).collect(),
         policies,
         policies_reason,

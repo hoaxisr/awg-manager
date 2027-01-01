@@ -110,6 +110,9 @@ async fn tell(st: &St, data: &Data, old: &Server, new: &Server, trail: &mut Trai
     }
     let list = core.ndms_interfaces(true).await?;
     let own = proved(&list, data, id)?;
+    if new.port != old.port {
+        check::port(new, &data.servers, &core.ndms_wireguard().await?, Some(own.id()))?;
+    }
     let net = server_net(new.address, new.prefix);
     if net != server_net(old.address, old.prefix) {
         free_of(net, &occupied::read(core, &list, data, Editing::Server(id)).await?).map_err(|e| e.at_field("address"))?;

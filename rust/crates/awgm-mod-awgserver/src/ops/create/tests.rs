@@ -2,10 +2,11 @@
 
 use awgm_proto::exit;
 use awgm_proto::log::take_lines;
+use awgm_proto::ndms::WireguardOut;
 use serde_json::{Value, json};
 
 use crate::api::SERVERS_PATH;
-use crate::fixtures::{iface, ours, owned, server};
+use crate::fixtures::{iface, ours, owned, record_on, server};
 use crate::testrig::Keenetic;
 
 fn body(mode: &str) -> Value {
@@ -52,6 +53,7 @@ async fn create_b8_order_and_record() {
             "GET /ndms/interfaces",
             "GET /ndms/rci/show/ip/route",
             "GET /ndms/rci/ip/route",
+            "GET /ndms/wireguard",
             "POST /ndms/interfaces",
             "POST /ndms/write",
             "POST /ndms/write",
@@ -290,5 +292,29 @@ async fn create_b9_keeps_canonical_addresses() {
     assert_eq!(post(&h, &body).await.0, 201);
     let record = &h.file()["servers"][0];
     assert_eq!(json!([record["endpointHost"], record["dns"], record["mtu"]]), json!(["2001:db8::7", ["2001:db8::1"], 1420]));
+    assert_eq!(m.stop().await, exit::OK);
+}
+
+// R150: порт записи роутера — выключенной или клиентской, с описанием или без — занят, отказ называет запись без метки;
+// список не прочитался — не «свободно». Ни одной команды. Мутации: `check::port` в `create` снят; отказ чтения —
+// пустой список; метка не срезана: красный.
+#[tokio::test]
+async fn create_r150_port_of_a_router_record() {
+    let h = Keenetic::new("port", vec![]).await;
+    let off = record_on("Wireguard0", "Wireguard VPN Server [awgm:x-other/s1]", 51821);
+    let client = WireguardOut { server: false, ..record_on("Wireguard5", "", 42104) };
+    h.stand().wireguard = vec![off, client];
+    let m = h.started().await;
+    let cases = [(51821, "порт 51821 занят на роутере: «Wireguard VPN Server» (Wireguard0)"), (42104, "порт 42104 занят на роутере: Wireguard5")];
+    for (port, message) in cases {
+        let mut body = body("2.0");
+        body["port"] = json!(port);
+        let (got, answer) = post(&h, &body).await;
+        assert_eq!(json!([got, answer["code"], answer["details"]["field"], answer["message"]]), json!([409, "conflict", "port", message]));
+    }
+    h.stand().refuse = vec![("GET /ndms/wireguard", 503)];
+    assert_eq!(post(&h, &body("2.0")).await.0, 503);
+    assert_eq!(h.writes(), Vec::<String>::new());
+    assert_eq!(h.file(), Value::Null);
     assert_eq!(m.stop().await, exit::OK);
 }

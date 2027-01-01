@@ -6,10 +6,11 @@ use std::net::IpAddr;
 use awgm_proto::asc::check_awg;
 use awgm_proto::error::Code;
 use awgm_proto::fail::Fail;
-use awgm_proto::ndms::described;
+use awgm_proto::ndms::{WireguardOut, described};
 
 use crate::data::Server;
 use crate::module::NAME;
+use crate::occupied::bare;
 use crate::subnet::{Occupied, free_of, is_host, server_net};
 
 fn bad(field: &str, message: impl Into<String>) -> Fail {
@@ -67,9 +68,7 @@ pub fn server(s: &Server, servers: &[Server], occupied: &[Occupied]) -> Result<(
     if s.port == 0 {
         return Err(bad("port", "порт: 1…65535"));
     }
-    if let Some(other) = servers.iter().find(|o| o.id != s.id && o.port == s.port) {
-        return Err(Fail::common(Code::Conflict, format!("порт {} занят сервером «{}»", s.port, other.name)).at_field("port"));
-    }
+    port(s, servers, &[], None)?;
     if !(1280..=1500).contains(&s.mtu) {
         return Err(bad("mtu", format!("MTU {}: нужно 1280…1500", s.mtu)));
     }
@@ -78,6 +77,22 @@ pub fn server(s: &Server, servers: &[Server], occupied: &[Occupied]) -> Result<(
     }
     ips(&s.dns)?;
     check_awg(&s.asc).map_err(|e| bad("asc", e))
+}
+
+/// Порт не занят ни своим сервером, ни записью роутера, кроме `own` — интерфейса самого сервера. Роутер отвергает
+/// порт любой записи WireGuard, и выключенной, и клиентской.
+pub fn port(s: &Server, servers: &[Server], router: &[WireguardOut], own: Option<&str>) -> Result<(), Fail> {
+    let refuse = |by: String| Err(Fail::common(Code::Conflict, format!("порт {} занят {by}", s.port)).at_field("port"));
+    if let Some(other) = servers.iter().find(|o| o.id != s.id && o.port == s.port) {
+        return refuse(format!("сервером «{}»", other.name));
+    }
+    match router.iter().find(|w| w.port == Some(s.port) && Some(w.id.as_str()) != own) {
+        None => Ok(()),
+        Some(w) => match bare(&w.description) {
+            "" => refuse(format!("на роутере: {}", w.id)),
+            name => refuse(format!("на роутере: «{name}» ({})", w.id)),
+        },
+    }
 }
 
 #[cfg(test)]

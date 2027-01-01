@@ -5,7 +5,7 @@ use awgm_proto::exit;
 use awgm_proto::log::take_lines;
 use serde_json::{Value, json};
 
-use crate::fixtures::{ours, owned, server};
+use crate::fixtures::{ours, owned, record_on, server};
 use crate::testrig::{Keenetic, SERVER, settings};
 
 async fn put(h: &Keenetic, body: &Value) -> (u16, Value) {
@@ -233,5 +233,24 @@ async fn edit_b2_needs_the_interface() {
     assert_eq!((status, answer["code"].as_str()), (409, Some("awgserver.not_on_router")));
     assert_eq!(h.writes(), [""; 0]);
     assert_eq!(put(&h, &with(json!({"dns": ["1.1.1.1"]}))).await.0, 204);
+    assert_eq!(m.stop().await, exit::OK);
+}
+
+// R150: смена порта сверяется с записями роутера, своя запись не мешает; другой правке список не нужен. Мутации:
+// `check::port` в `edit` снят; своя запись не исключается; список читается при любой правке: красный.
+#[tokio::test]
+async fn edit_r150_port_of_a_router_record() {
+    let h = Keenetic::with_peers("port").await;
+    h.stand().wireguard = vec![record_on("Wireguard2", "Дом", 51900), record_on("Wireguard9", "VPN", 51901)];
+    let m = h.started().await;
+    let (status, answer) = put(&h, &with(json!({"port": 51901, "reissue": true}))).await;
+    assert_eq!(json!([status, answer["details"]["field"], answer["message"]]), json!([409, "port", "порт 51901 занят на роутере: «VPN» (Wireguard9)"]));
+    assert_eq!(h.writes(), Vec::<String>::new());
+    assert_eq!(put(&h, &with(json!({"port": 51900, "reissue": true}))).await.0, 204);
+    h.stand().refuse = vec![("GET /ndms/wireguard", 503)];
+    assert_eq!(put(&h, &with(json!({"port": 51900, "mtu": 1400}))).await.0, 204);
+    let sent = h.writes().len();
+    assert_eq!(put(&h, &with(json!({"port": 51902, "reissue": true}))).await.0, 503);
+    assert_eq!(h.writes().len(), sent);
     assert_eq!(m.stop().await, exit::OK);
 }

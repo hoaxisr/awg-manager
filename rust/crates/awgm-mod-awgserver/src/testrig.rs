@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use awgm_devkit::rig::{Rig, Running, Stop, Vars};
 use awgm_devkit::within;
 use awgm_net::wgnl::FakeWg;
-use awgm_proto::ndms::IfaceOut;
+use awgm_proto::ndms::{IfaceOut, WireguardOut};
 use awgm_proto::testkit::Recorded;
 use serde_json::{Value, json};
 
@@ -52,6 +52,8 @@ pub struct Keenetic {
 
 pub struct Stand {
     pub ifaces: Vec<IfaceOut>,
+    /// Ответ `GET /ndms/wireguard`.
+    pub wireguard: Vec<WireguardOut>,
     /// Маскировка по интерфейсу.
     pub asc: BTreeMap<String, Value>,
     /// Пиры интерфейсов: ключ, `allow-ips`, имя, PSK; его настройки не отдают.
@@ -83,6 +85,7 @@ impl Keenetic {
         let rci = BTreeMap::from([("show/ip/route", json!([])), ("ip/route", json!([])), ("show/ip/policy", json!({}))]);
         let stand = Arc::new(Mutex::new(Stand {
             ifaces,
+            wireguard: Vec::new(),
             asc: BTreeMap::new(),
             peers: BTreeMap::new(),
             deaf_to_asc: false,
@@ -229,6 +232,7 @@ impl Stand {
         let path = r.path.strip_prefix("/ndms/").unwrap();
         match r.method.as_str() {
             "GET" if path == "interfaces" => (200, json!(self.stale.as_ref().unwrap_or(&self.ifaces))),
+            "GET" if path == "wireguard" => (200, json!(self.wireguard)),
             "GET" if path.ends_with("/egress") => self.bound(path.trim_start_matches("interfaces/").trim_end_matches("/egress")),
             "GET" => match path.strip_prefix("rci/show/rc/interface/") {
                 Some(id) => (200, self.settings(id)),

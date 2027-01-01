@@ -136,6 +136,7 @@ async fn coresock_capabilities() {
     let create = json!({"class": "Wireguard", "ownId": "srv-1", "description": "d"});
     for (m, p, b, cap) in [
         ("GET", "/ndms/interfaces", Value::Null, "ndms.read"),
+        ("GET", "/ndms/wireguard", Value::Null, "ndms.read"),
         ("GET", "/ndms/rci/show/version", Value::Null, "ndms.read"),
         ("POST", "/ndms/write", write, "ndms.write"),
         ("POST", "/ndms/interfaces", create, "ndms.write"),

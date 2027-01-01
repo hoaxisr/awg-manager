@@ -91,6 +91,7 @@ pub async fn create(st: St, new: NewServer) -> Result<OwnId, Fail> {
     let mut random = File::open("/dev/urandom").map_err(no_random)?;
     let server = new.record(&data, &mut random)?;
     check::server(&server, &data.servers, &busy)?;
+    check::port(&server, &data.servers, &core.ndms_wireguard().await?, None)?;
 
     let (id, name) = (server.id.clone(), server.name.clone());
     let made = CreateIface { class: IfaceClass::Wireguard, own_id: id.clone(), description: server.name.clone() };

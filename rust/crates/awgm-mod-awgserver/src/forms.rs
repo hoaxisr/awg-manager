@@ -3,7 +3,7 @@
 use std::net::Ipv4Addr;
 
 use awgm_proto::asc::{self, read};
-use awgm_proto::ndms::{Egress, iface, peer};
+use awgm_proto::ndms::{Egress, iface, number, peer};
 use awgm_proto::net::{Net, mask4};
 use awgm_proto::tunnel::AwgParams;
 use serde_json::{Value, json};
@@ -30,7 +30,6 @@ pub struct Stands {
 impl Stands {
     /// По `show/rc/interface/<имя>`. Ключа там нет, поэтому он — всегда «не стоит»; непонятое — тоже.
     pub fn read(settings: &Value) -> Stands {
-        let number = |v: &Value| v.as_u64().or_else(|| v.as_str()?.parse().ok()).and_then(|n| u16::try_from(n).ok());
         let address = |field: &str| settings["ip"]["address"][field].as_str()?.parse().ok();
         Stands {
             private: settings["security-level"]["private"] == true,

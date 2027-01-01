@@ -4,6 +4,7 @@ use std::net::{IpAddr, Ipv4Addr};
 
 use awgm_proto::fail::Fail;
 use awgm_proto::name::OwnId;
+use awgm_proto::ndms::WireguardOut;
 use awgm_proto::net::{Net, masked};
 use serde_json::json;
 
@@ -66,9 +67,9 @@ pub fn free_subnet(occupied: &[Occupied]) -> Option<Net> {
     candidates.find(|net| occupied.iter().all(|o| !o.net.overlaps(net)))
 }
 
-/// Свободный порт среди своих серверов.
-pub fn free_port(servers: &[Server]) -> Option<u16> {
-    (PORT..=u16::MAX).find(|p| servers.iter().all(|s| s.port != *p))
+/// Свободный порт: не занят ни своим сервером (и тем, чей интерфейс пропал), ни записью роутера.
+pub fn free_port(servers: &[Server], router: &[WireguardOut]) -> Option<u16> {
+    (PORT..=u16::MAX).find(|p| servers.iter().all(|s| s.port != *p) && router.iter().all(|w| w.port != Some(*p)))
 }
 
 /// Первый свободный адрес клиента (B17): перебор со второго хоста, первый (обычно сервер) — последним.
@@ -89,7 +90,7 @@ pub fn free_address(server: &Server) -> Option<Ipv4Addr> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fixtures::{record, server};
+    use crate::fixtures::{record, record_on, server};
 
     fn net(s: &str) -> Net {
         Net::parse(s).expect("сеть")
@@ -108,8 +109,10 @@ mod tests {
         first.address = Ipv4Addr::new(10, 10, 0, 1);
         let servers = [first];
         assert_eq!(free_subnet(&own_servers(&servers, None)), Some(net("10.20.0.0/24")));
-        assert_eq!(free_port(&servers), Some(51821));
-        assert_eq!(free_port(&[]), Some(51820));
+        assert_eq!(free_port(&servers, &[]), Some(51821));
+        assert_eq!(free_port(&[], &[]), Some(51820));
+        // Чужой порт перешагивается, и рядом со своим.
+        assert_eq!(free_port(&servers, &[record_on("Wireguard0", "", 51821)]), Some(51822));
         // 10/8 занята целиком — дальше 172.16, затем 192.168.
         let taken = [occupied(true, "10.0.0.0/8", "a")];
         assert_eq!(free_subnet(&taken), Some(net("172.16.0.0/24")));
