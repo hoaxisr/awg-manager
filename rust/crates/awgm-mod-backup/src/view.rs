@@ -61,6 +61,18 @@ pub enum PartState {
     Failed,
 }
 
+impl PartState {
+    /// Для журнала.
+    pub fn said(self) -> &'static str {
+        match self {
+            PartState::Pending | PartState::Running => "не закончено",
+            PartState::Restored => "восстановлено",
+            PartState::Skipped => "пропущено",
+            PartState::Failed => "отказ",
+        }
+    }
+}
+
 /// `POST /check`: что сделает восстановление.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -96,6 +108,8 @@ pub enum Will {
 pub enum ReasonCode {
     /// Туннели и настройки не восстановлены; чем — в тексте. У компонента — поэтому не начат.
     TunnelsFailed,
+    /// Туннели, которые пришлось бы удалить, сменились, пока восстановление начиналось: ничего не изменено.
+    DeletesChanged,
     /// Ядро останавливается, часть не начата.
     Stopping,
 }
