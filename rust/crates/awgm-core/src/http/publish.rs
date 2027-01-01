@@ -30,7 +30,7 @@ pub(super) async fn port_close(State(a): State<App>, Path(p): Path<(String, Stri
 }
 
 /// Подпись модуля; манифеста нет — имя.
-fn title_of(modules: &Modules, module: &ModuleName) -> L10n {
+pub(crate) fn title_of(modules: &Modules, module: &ModuleName) -> L10n {
     modules.manifest(module.as_str()).map_or_else(|| L10n { ru: module.to_string(), en: module.to_string() }, |m| m.title.clone())
 }
 

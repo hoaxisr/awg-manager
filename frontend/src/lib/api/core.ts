@@ -125,7 +125,7 @@ export function apiFor(module: string) {
 			coreFetch<T>(base + p, { method: 'POST', body, keepalive: o?.keepalive }),
 		put: <T>(p: string, body?: unknown) => coreFetch<T>(base + p, { method: 'PUT', body }),
 		patch: <T>(p: string, body?: unknown) => coreFetch<T>(base + p, { method: 'PATCH', body }),
-		del: <T>(p: string) => coreFetch<T>(base + p, { method: 'DELETE' }),
+		del: <T>(p: string, body?: unknown) => coreFetch<T>(base + p, { method: 'DELETE', body }),
 		text: (p: string) => coreFetch<string>(base + p, { text: true }),
 		/**
 		 * Поток событий. Сам не переподключается (браузер делал бы это без срока): на обрыве закрывает

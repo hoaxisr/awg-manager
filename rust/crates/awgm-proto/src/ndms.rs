@@ -228,6 +228,12 @@ fn unforged(description: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Описание без метки владельца — туннеля или модуля.
+pub fn unlabeled(description: &str) -> &str {
+    let label = description.strip_suffix(']').and_then(|d| d.rsplit_once(LABEL_OPEN));
+    label.map_or(description, |(before, _)| before.trim_end())
+}
+
 /// Владелец интерфейса модуля по описанию. Метка — только в самом конце и только в форме
 /// `labeled`; метка туннеля ядра (`[awgm:t-…]`, без `/`) — не модульная.
 pub fn owner_of(description: &str) -> Option<(ModuleName, OwnId)> {
@@ -300,6 +306,14 @@ mod tests {
         let d = labeled("d", &m("x-foo"), &own("s-1-a")).unwrap();
         assert_eq!(owner_of(&d), Some((m("x-foo"), own("s-1-a"))));
         assert_eq!(owner_of("d [awgm:x-foo-bar/s1]"), None);
+    }
+
+    // Мутация: резать по первой `[` или оставить пробел → красный.
+    #[test]
+    fn unlabeled_keeps_the_text() {
+        for (d, want) in [("Дом [1] [awgm:hello/srv-1]", "Дом [1]"), ("t [awgm:t-aaaaaa]", "t"), ("[awgm:hello/x]", ""), ("ISP [2]", "ISP [2]"), ("", "")] {
+            assert_eq!(unlabeled(d), want);
+        }
     }
 
     #[test]

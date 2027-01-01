@@ -6,6 +6,7 @@ use awgm_proto::ndms::Egress;
 use serde_json::Value;
 
 use super::facade::{GuestError, Ndms, guest_rci};
+use super::hotspot::{rows, text};
 use crate::grant::{Granted, NdmsRead};
 
 impl Ndms {
@@ -15,28 +16,18 @@ impl Ndms {
         self.own_id(module, id).await?;
         let nat = self.rci.get("show/rc/ip/nat").await.map_err(guest_rci)?;
         let stat = self.rci.get("show/rc/ip/static").await.map_err(guest_rci)?;
-        let hotspot = self.rci.get("show/rc/ip/hotspot").await.map_err(guest_rci)?;
+        let bound = self.policy_bindings().await.map_err(guest_rci)?;
         Ok(Egress {
             nat: of(&nat, "ip nat", id)?.next().is_some(),
             // Без `to-interface` — проброс порта на этом интерфейсе, не выход.
             r#static: of(&stat, "ip static", id)?.filter_map(|r| text(r, "to-interface")).collect(),
-            policy: of(&hotspot["policy"], "ip hotspot policy", id)?.find_map(|r| text(r, "policy")),
+            policy: bound.segments.into_iter().find(|(i, _)| i == id).map(|(_, policy)| policy),
         })
     }
 }
 
-fn text(row: &Value, key: &str) -> Option<String> {
-    row.get(key).and_then(Value::as_str).map(str::to_owned)
-}
-
-/// Строки интерфейса `id` в списке ветви. Пустая ветвь — `null` или `{}`; иная форма — отказ, а
-/// не «строк нет».
+/// Строки интерфейса `id` в списке ветви.
 fn of<'a>(v: &'a Value, what: &str, id: &'a str) -> Result<impl Iterator<Item = &'a Value>, GuestError> {
-    let rows: &[Value] = match v {
-        Value::Array(rows) => rows,
-        Value::Null => &[],
-        Value::Object(o) if o.is_empty() => &[],
-        _ => return Err(GuestError::Internal(format!("{what}: не список"))),
-    };
+    let rows = rows(v, what).map_err(GuestError::Internal)?;
     Ok(rows.iter().filter(move |r| r.get("interface").and_then(Value::as_str) == Some(id)))
 }

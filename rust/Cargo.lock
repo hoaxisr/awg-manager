@@ -278,6 +278,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "awgm-mod-policies"
+version = "3.0.0"
+dependencies = [
+ "awgm-devkit",
+ "awgm-proto",
+ "axum",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "awgm-mod-shoes"
 version = "3.0.0"
 dependencies = [

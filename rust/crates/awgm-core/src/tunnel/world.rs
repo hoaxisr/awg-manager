@@ -173,3 +173,20 @@ pub(crate) async fn test_record(w: &World, id: &'static str, c: super::record::T
         .await
         .unwrap();
 }
+
+/// Туннель с интерфейсом `ndms`, удержанный в политиках: политика и место.
+#[cfg(test)]
+pub(crate) async fn test_held(w: &World, id: &'static str, ndms: &'static str, holds: &[(&'static str, u32)]) {
+    use super::link::Link;
+    use super::record::{self, Backend, PolicyHold, TunnelCreate};
+    let link = Link::from_system(Backend::NativeWg, ndms.into(), ndms.to_lowercase());
+    test_record(w, id, TunnelCreate { backend: Backend::NativeWg, ..record::sample("Германия") }, Some(link)).await;
+    let holds = holds.iter().map(|(p, order)| PolicyHold { policy: (*p).into(), name: (*p).into(), order: *order }).collect();
+    w.store.update(move |d| record::set_holds(d, &id.parse().unwrap(), holds)).await.unwrap();
+}
+
+/// Удержания туннеля: политика и место.
+#[cfg(test)]
+pub(crate) fn test_holds(w: &World, id: &str) -> Vec<(String, u32)> {
+    w.store.get().tunnels.get(&id.parse().unwrap()).unwrap().holds().iter().map(|h| (h.policy.clone(), h.order)).collect()
+}

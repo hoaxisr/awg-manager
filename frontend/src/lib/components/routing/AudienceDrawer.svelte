@@ -1,7 +1,7 @@
 <!-- «Для кого»: все, только отмеченные или все, кроме отмеченных. -->
 <script lang="ts">
 	import { tick, untrack } from 'svelte';
-	import { Button, Checkbox, FieldRow, Input, SegmentedControl, StatusDot } from '$lib/components/ui';
+	import { Button, FieldRow, Input, SegmentedControl } from '$lib/components/ui';
 	import { m } from '$lib/i18n';
 	import {
 		deviceName,
@@ -16,6 +16,7 @@
 		type AudienceDevice,
 		type AudiencePolicy,
 	} from '$lib/utils/audience';
+	import DeviceChecklist from './DeviceChecklist.svelte';
 	import EditDrawer from './EditDrawer.svelte';
 
 	interface Props {
@@ -55,6 +56,15 @@
 
 	const hasPolicy = (p: AudiencePolicy) => entries.some((e) => policyOf(e, policies) === p);
 	const policiesShown = $derived(byPolicy || policies.some(hasPolicy));
+
+	const deviceRows = $derived([
+		...shown.map((d) => {
+			const key = entryOfDevice(d);
+			return { key, title: deviceName(d), note: d.online ? d.address : m.audience_offline(), checked: entries.includes(key), online: d.online };
+		}),
+		...others.map((key) => ({ key, title: entryName(key, devices, policies), checked: entries.includes(key) })),
+	]);
+	const policyRows = $derived(policies.map((p) => ({ key: p.name, title: p.title, note: m.audience_devices({ count: p.count }), checked: hasPolicy(p) })));
 
 	function mark(entry: string, on: boolean) {
 		entries = on ? [...entries, entry] : entries.filter((e) => e !== entry);
@@ -105,15 +115,6 @@
 	const save = () => onsave(mode === 'all' || result.length === 0 ? { mode: 'all', entries: [] } : { mode, entries: result });
 </script>
 
-{#snippet row(title: string, note: string, checked: boolean, onchange: (on: boolean) => void, online?: boolean)}
-	<li class="row">
-		{#snippet about()}{note}{/snippet}
-		<Checkbox label={title} hideLabel note={note ? about : undefined} {checked} {onchange} />
-		{#if online !== undefined}<StatusDot variant={online ? 'success' : 'muted'} />{/if}
-		<span class="text" aria-hidden="true">{title}{#if note}<small>{note}</small>{/if}</span>
-	</li>
-{/snippet}
-
 {#if open}
 	<EditDrawer title={m.audience_title()} {ready} {touched} ondone={save} {onclose}>
 		<SegmentedControl
@@ -128,30 +129,14 @@
 			fullWidth
 		/>
 		{#if mode !== 'all'}
-			<Input type="search" ariaLabel={m.audience_search()} placeholder={m.audience_search()} value={search} oninput={(v) => (search = v)} fullWidth />
-			{#if shown.length > 0 || others.length > 0}
-				<ul>
-					{#each shown as d (d.key)}
-						{@const entry = entryOfDevice(d)}
-						{@render row(deviceName(d), d.online ? d.address : m.audience_offline(), entries.includes(entry), (on) => mark(entry, on), d.online)}
-					{/each}
-					{#each others as entry (entry)}
-						{@render row(entryName(entry, devices, policies), '', entries.includes(entry), (on) => mark(entry, on))}
-					{/each}
-				</ul>
-			{/if}
-			{#if shown.length === 0 && search.trim()}<p role="status">{m.common_nothing_found()}</p>{/if}
+			<DeviceChecklist rows={deviceRows} onmark={mark} {search} onsearch={(v) => (search = v)} nothing={shown.length === 0 && !!search.trim()} />
 		{/if}
 		<p>{mode === 'only' ? (result.length > 0 ? m.audience_new_out() : m.audience_none()) : m.audience_new_in()}</p>
 		{#if mode !== 'all'}
 			{#if policiesShown}
 				<div bind:this={policyList} role="group" aria-label={m.audience_policies()}>
 					<h3>{m.audience_policies()}</h3>
-					<ul>
-						{#each policies as p (p.name)}
-							{@render row(p.title, m.audience_devices({ count: p.count }), hasPolicy(p), (on) => markPolicy(p, on))}
-						{/each}
-					</ul>
+					<DeviceChecklist rows={policyRows} onmark={(name, on) => markPolicy(policies.find((p) => p.name === name)!, on)} />
 				</div>
 			{/if}
 			{#if byAddress}
@@ -180,41 +165,6 @@
 {/if}
 
 <style>
-	ul {
-		margin: 0;
-		padding: 0;
-		list-style: none;
-	}
-
-	.row {
-		position: relative;
-		display: flex;
-		align-items: center;
-		gap: 12px;
-		padding: 9px 0 9px 30px;
-		border-top: 1px solid var(--color-border);
-		font-size: 14px;
-	}
-
-	/* Нажимается вся строка. */
-	.row > :global(label) {
-		position: absolute;
-		inset: 0;
-		align-items: center;
-	}
-
-	.text {
-		min-width: 0;
-		overflow-wrap: anywhere;
-	}
-
-	small {
-		display: block;
-		margin-top: 1px;
-		font-size: 13px;
-		color: var(--color-text-muted);
-	}
-
 	p {
 		margin: 0;
 		font-size: 13px;
@@ -226,5 +176,4 @@
 		font-size: 15px;
 		font-weight: 500;
 	}
-
 </style>

@@ -37,6 +37,7 @@ pub mod ndns;
 pub mod net;
 pub mod opkg;
 pub mod package;
+pub mod policies;
 pub mod ports;
 pub mod proxy_traffic;
 pub mod publications;

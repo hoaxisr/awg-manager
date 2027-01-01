@@ -120,7 +120,7 @@ jobs:
       - name: build binaries for e2e
         # Сквозной тест devkit берёт готовые бинари: обычный `cargo test` их в нужном виде не обещает.
         run: |
-          what=(--locked --manifest-path rust/Cargo.toml -p awgm-core -p awgm-fetch -p awgm-mod-hello -p awgm-mod-firc -p awgm-mod-freevpn -p awgm-mod-terminal -p awgm-mod-mcp -p awgm-mod-awgserver -p awgm-mod-connections -p awgm-mod-phobos -p awgm-devkit --features awgm-core/dev)
+          what=(--locked --manifest-path rust/Cargo.toml -p awgm-core -p awgm-fetch -p awgm-mod-hello -p awgm-mod-firc -p awgm-mod-freevpn -p awgm-mod-terminal -p awgm-mod-mcp -p awgm-mod-awgserver -p awgm-mod-connections -p awgm-mod-phobos -p awgm-mod-policies -p awgm-devkit --features awgm-core/dev)
           # Features одного вызова общие: харнесс тестов не должен попасть в бинари модулей.
           tree=$(cargo +1.96.0 tree "${what[@]}" -e features,no-dev -i awgm-proto)
           if grep testkit <<<"$tree"; then echo "::error::awgm-proto/testkit в обычной сборке"; exit 1; fi

@@ -85,10 +85,11 @@ fn ports_capability_parses() {
 
 // Мутация: снять `rename` у `Publications` → красный.
 #[test]
-fn publications_capability_parses() {
-    let m = Manifest::parse(&with(|v| v["capabilities"] = json!(["publications"]))).unwrap();
-    assert_eq!(m.capabilities, [Capability::Publications]);
-    assert_eq!(serde_json::to_value(Capability::Publications).unwrap(), Capability::Publications.as_str());
+fn publications_and_policies_capabilities_parse() {
+    for (name, cap) in [("publications", Capability::Publications), ("policies", Capability::Policies)] {
+        let m = Manifest::parse(&with(|v| v["capabilities"] = json!([name]))).unwrap();
+        assert_eq!((m.capabilities, cap.as_str()), (vec![cap], name));
+    }
 }
 
 // П14: разделы оболочки — закрытый список. Мутации: убрать `Rules`; добавить `Manage` → красный.

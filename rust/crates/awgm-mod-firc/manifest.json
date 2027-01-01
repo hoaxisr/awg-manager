@@ -14,7 +14,7 @@
   "resources": ["firc.status", "firc.data"],
   "streams": [],
   "public": [],
-  "shares": ["firc.groups"],
+  "shares": ["firc.groups", "firc.policies"],
   "menu": [
     {"section": "rules", "id": "engine", "href": "/engine/firc",
      "label": {"ru": "Маршрутизация", "en": "Routing"}, "order": 10},

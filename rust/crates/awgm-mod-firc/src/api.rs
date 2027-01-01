@@ -51,6 +51,7 @@ pub fn router(st: St) -> Router {
         .route("/api/m/firc/upgrade", post(api_package::upgrade))
         .route("/api/m/firc/v1/{*path}", any(v1))
         .route(&format!("{SHARED_PATH}/firc.groups"), get(groups))
+        .route(&format!("{SHARED_PATH}/firc.policies"), get(policies))
         .route(TRAFFIC_PATH, get(traffic));
     same_version(refusals(app)).with_state(st)
 }
@@ -97,6 +98,11 @@ async fn v1(State(st): State<St>, req: Request) -> Result<Response, Fail> {
 async fn groups(State(st): State<St>) -> Result<Response, Fail> {
     gate::admit(&package(&st)?, st.manager.owner(), &Method::GET).map_err(to_fail)?;
     Ok(st.proxy.groups().await.map(Json).into_response())
+}
+
+async fn policies(State(st): State<St>) -> Result<Response, Fail> {
+    gate::admit(&package(&st)?, st.manager.owner(), &Method::GET).map_err(to_fail)?;
+    Ok(st.proxy.policies().await.map(Json).into_response())
 }
 
 /// B44: зовёт только ядро, раз в 10 с или в минуту. Чужой FIRC не считается: пакет готов, но `fircd` не наш.

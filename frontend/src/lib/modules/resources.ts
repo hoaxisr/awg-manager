@@ -5,8 +5,9 @@ import { FIRC_RESOURCES } from './firc/resources';
 import { FREEVPN_RESOURCES } from './freevpn/resources';
 import { HELLO_RESOURCES } from './hello/resources';
 import { PHOBOS_RESOURCES } from './phobos/resources';
+import { POLICIES_RESOURCES } from './policies/resources';
 import { SHOES_RESOURCES } from './shoes/resources';
 
 /** Реестр принимает только известные ключи: незнакомый он молча пропускает. */
-export const MODULE_RESOURCE_KEYS = [...HELLO_RESOURCES, ...FREEVPN_RESOURCES, ...SHOES_RESOURCES, ...FIRC_RESOURCES, ...AWGSERVER_RESOURCES, ...PHOBOS_RESOURCES] as const;
+export const MODULE_RESOURCE_KEYS = [...HELLO_RESOURCES, ...FREEVPN_RESOURCES, ...SHOES_RESOURCES, ...FIRC_RESOURCES, ...AWGSERVER_RESOURCES, ...PHOBOS_RESOURCES, ...POLICIES_RESOURCES] as const;
 export type ModuleResourceKey = (typeof MODULE_RESOURCE_KEYS)[number];

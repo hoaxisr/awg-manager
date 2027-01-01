@@ -21,7 +21,7 @@
 		<Checkbox label={m.m_shoes_policy_use()} checked={enabled} {onchange} />
 	</div>
 	{#if enabled}
-		<p class="kv-desc">{m.m_shoes_policy_next()}</p>
+		<p class="kv-desc">{m.m_shoes_policy_next()} <a href="/policies">{m.m_shoes_policy_open()}</a></p>
 		<Notice tone="warn">{m.m_shoes_policy_slow()}</Notice>
 	{:else if saved}
 		<Notice tone="warn">{m.m_shoes_policy_removing()}</Notice>

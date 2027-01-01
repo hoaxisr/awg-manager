@@ -66,7 +66,7 @@ async fn guest_write_refusals_send_nothing() {
         // Интерфейс назван значением — косвенная команда, не обращение к нему.
         json!({"ip":{"route":{"host":"1.2.3.4","interface":"Wireguard2"}}}),
         json!({"ip":{"name-server":[{"address":"1.1.1.1","interface":"Wireguard2"}]}}),
-        json!({"ip":{"policy":{"P":{"permit":[{"interface":"ISP","global":true}]}}}}),
+        json!({"ip":{"hotspot":{"policy":{"interface":"Wireguard2","policy":"Policy0"}}}}),
         json!({"interface":{"Wireguard2":{"ip":{"access-group":[{"acl":"x","in":true}]}}}}),
     ];
     // Снятие отсутствующего пира роутер отверг бы.

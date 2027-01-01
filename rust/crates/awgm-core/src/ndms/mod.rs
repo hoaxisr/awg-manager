@@ -14,6 +14,7 @@ pub mod firmware;
 pub mod forms;
 pub mod guest;
 pub mod hooks;
+pub mod hotspot;
 pub mod httpproxy;
 pub mod ifaces;
 pub mod policy;

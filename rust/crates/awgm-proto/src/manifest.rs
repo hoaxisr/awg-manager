@@ -123,6 +123,8 @@ pub enum Capability {
     Ports,
     #[serde(rename = "publications")]
     Publications,
+    #[serde(rename = "policies")]
+    Policies,
 }
 
 impl Capability {
@@ -134,6 +136,7 @@ impl Capability {
             Capability::NdmsWrite => "ndms.write",
             Capability::Ports => "ports",
             Capability::Publications => "publications",
+            Capability::Policies => "policies",
         }
     }
 }

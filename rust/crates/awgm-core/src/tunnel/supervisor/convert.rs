@@ -63,7 +63,7 @@ impl Tunnels {
         let silent = |e: crate::ndms::transport::RciError| TunnelError::Failed(Reason::Ndms(e.to_string()));
         let held = |p: &str| t.holds().iter().any(|h| h.policy == p);
         let policies = self.x.w.ndms.policies().await.map_err(silent)?;
-        let here = policies.iter().filter(|p| p.permits.iter().any(|i| i == l.ndms()) || held(&p.name));
+        let here = policies.iter().filter(|p| p.allows(l.ndms()) || held(&p.name));
         plan.policies = here.map(|p| p.title().to_owned()).collect();
         plan.manual = self.x.w.ndms.bound(l.ndms()).await.map_err(silent)?;
         // Поставленное самим туннелем он поставит и на новый интерфейс, а маршрут по умолчанию ему там не нужен.

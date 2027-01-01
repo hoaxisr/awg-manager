@@ -60,6 +60,8 @@ rust/
   crates/awgm-mod-connections/  open connections of the router: one conntrack snapshot in memory, names, kill;
                          page `/connections`
   crates/awgm-mod-phobos/  PhobosWG tunnels: downloads the wg-obfuscator engine, import and processes; no page
+  crates/awgm-mod-policies/  router access policies: exits, devices; all writes go through the core;
+                         page `/policies`
 frontend/src/routes/(m-<name>)/, frontend/src/lib/modules/<name>/   module pages (MODULES.md §6)
 scripts/build-rust.sh    cross build (repository root)
 scripts/pack-modules.sh  release module archives (MODULES.md §7); test: scripts/pack-modules.test.sh
@@ -99,7 +101,7 @@ also GNU tar and `jq`.
 ```
 cargo +1.96.0 test   --locked --manifest-path rust/Cargo.toml --features awgm-core/dev
 cargo +1.96.0 clippy --locked --manifest-path rust/Cargo.toml --all-targets --features awgm-core/dev -- -D warnings
-cargo +1.96.0 build  --locked --manifest-path rust/Cargo.toml -p awgm-core -p awgm-fetch -p awgm-mod-hello -p awgm-mod-firc -p awgm-mod-freevpn -p awgm-mod-terminal -p awgm-mod-mcp -p awgm-mod-awgserver -p awgm-mod-connections -p awgm-mod-phobos -p awgm-devkit --features awgm-core/dev
+cargo +1.96.0 build  --locked --manifest-path rust/Cargo.toml -p awgm-core -p awgm-fetch -p awgm-mod-hello -p awgm-mod-firc -p awgm-mod-freevpn -p awgm-mod-terminal -p awgm-mod-mcp -p awgm-mod-awgserver -p awgm-mod-connections -p awgm-mod-phobos -p awgm-mod-policies -p awgm-devkit --features awgm-core/dev
 bash scripts/pack-modules.test.sh
 bash scripts/fetch-shoes.test.sh
 cargo +1.96.0 test   --locked --manifest-path rust/Cargo.toml --features awgm-core/dev,awgm-devkit/e2e

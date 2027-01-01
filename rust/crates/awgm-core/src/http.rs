@@ -76,7 +76,7 @@ pub(crate) use gate::stopping;
 pub(crate) use reply::{ApiError, Raw, body, param, id};
 pub(crate) use tunnels::{out, tunnel_body};
 pub(crate) use catalog::{dependents, no_space, action_error, refused};
-pub(crate) use publish::{port_key, label};
+pub(crate) use publish::{label, port_key, title_of};
 
 #[cfg(test)]
 use system::OFFSET_TIMEOUT;

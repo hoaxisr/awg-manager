@@ -5,12 +5,9 @@
 
 use super::*;
 use super::record::PolicyHold;
+use crate::tunnel::policies::held;
 use crate::ndms::policy::Policy;
 use crate::ndms::write::escape;
-
-pub(super) fn permitted(p: &Policy, ndms: &str) -> bool {
-    p.permits.iter().any(|i| i == ndms)
-}
 
 impl Task {
     /// Порог: убрать туннель из стандартных политик, где он разрешён сейчас. Снятие не сохраняется.
@@ -18,7 +15,7 @@ impl Task {
         let Some(l) = t.link().filter(|_| t.check().hold) else { return };
         let _turn = self.w.policy_lock.lock().await;
         let Some(list) = self.policies().await else { return };
-        let allowed: Vec<&Policy> = list.iter().filter(|p| p.standard() && permitted(p, l.ndms())).collect();
+        let allowed: Vec<&Policy> = list.iter().filter(|p| p.standard() && p.allows(l.ndms())).collect();
         if allowed.is_empty() {
             return;
         }
@@ -77,7 +74,7 @@ impl Task {
         let Some(t) = held() else { return };
         let (Some(l), Some(list)) = (t.link(), self.policies().await) else { return };
         let live = t.holds().iter().filter_map(|h| Some((h, list.iter().find(|p| p.name == h.policy)?)));
-        let (standing, absent): (Vec<_>, Vec<_>) = live.partition(|(_, p)| permitted(p, l.ndms()));
+        let (standing, absent): (Vec<_>, Vec<_>) = live.partition(|(_, p)| p.allows(l.ndms()));
         // Стоит и то, что вернули мы, не дождавшись ответа, а снятие тем временем мог сохранить кто-то другой.
         let mut save = !standing.is_empty();
         let mut left = Vec::new();
@@ -129,13 +126,8 @@ impl Task {
         r.inspect_err(|e| crate::log::warn(format_args!("туннель {}: политики доступа не прочитаны: {e}", self.id))).ok()
     }
 
-    /// Места других туннелей, удержанных в политике, по возрастанию. Разрешённый сейчас не удержан, что бы ни говорила
-    /// его запись: снятие не прошло или роутер перезагрузили.
+    /// Места других туннелей, удержанных в политике, по возрастанию.
     fn others(&self, p: &Policy) -> Vec<u32> {
-        let snap = self.w.store.get();
-        let held = snap.tunnels.iter().filter(|(id, t)| **id != self.id && t.link().is_some_and(|l| !permitted(p, l.ndms())));
-        let mut at: Vec<u32> = held.flat_map(|(_, t)| t.holds()).filter(|h| h.policy == p.name).map(|h| h.order).collect();
-        at.sort_unstable();
-        at
+        held(&self.w.store.get().tunnels, p).into_iter().filter(|(id, ..)| **id != self.id).map(|(.., at)| at).collect()
     }
 }

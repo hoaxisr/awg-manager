@@ -2,7 +2,6 @@
 //! в политиках доступа, прежний гаснет, запись меняется, прежний сносится. До записи в `core.json` любой отказ
 //! возвращает всё как было; после — остаток прежнего доберёт старт ядра (`Event::Boot`).
 
-use super::hold::permitted;
 use super::*;
 
 impl Task {
@@ -88,7 +87,7 @@ impl Task {
     async fn permit_like(&self, old: &str, new: &own::OwnedIface) -> Result<(), Reason> {
         let list = self.w.ndms.policies().await.map_err(|e| Reason::Ndms(e.to_string()))?;
         let op = kernel::Op::new(&self.w, &self.id);
-        for p in list.iter().filter(|p| permitted(p, old)) {
+        for p in list.iter().filter(|p| p.allows(old)) {
             let order = p.permits.iter().take_while(|i| *i != old).count();
             op.write(&new.policy_permit(&p.name, order), tolerate_none).await?;
         }

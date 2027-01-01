@@ -21,14 +21,16 @@ pub fn foreign(ndms: &Ndms, records: &Records, i: &Iface) -> bool {
 
 /// Интерфейс заведён панелью: он туннеля ядра (и создаваемого сейчас), модуля (и принятый им) или FIRC.
 pub fn owned(ndms: &Ndms, records: &Records, i: &Iface) -> bool {
-    labelled(&i.description) || ndms.owner(i).is_some() || of_fircd(i) || link::taken_by_tunnels(records, &i.id) || ndms.imported(&i.id)
+    labelled(&i.description) || ndms.owner(i).is_some() || of_fircd(i).is_some() || link::taken_by_tunnels(records, &i.id) || ndms.imported(&i.id)
 }
 
-/// Интерфейсы FIRC заводит сам fircd, без метки ядра: описание `firc:<id>`, дальше конец или пробел.
-fn of_fircd(i: &Iface) -> bool {
-    let id = i.description.strip_prefix("firc:").and_then(|rest| rest.split(' ').next());
+/// Интерфейсы FIRC заводит сам fircd, без метки ядра: описание `firc:<id>`, дальше конец или пробел и текст — он и
+/// ответ.
+pub(in crate::tunnel) fn of_fircd(i: &Iface) -> Option<&str> {
+    let rest = i.description.strip_prefix("firc:")?;
+    let (id, text) = rest.split_once(' ').unwrap_or((rest, ""));
     let known = |b: u8| b.is_ascii_alphanumeric() || b == b'-' || b == b'_';
-    i.kind == IfaceClass::OpkgTun.as_str() && id.is_some_and(|id| !id.is_empty() && id.bytes().all(known))
+    (i.kind == IfaceClass::OpkgTun.as_str() && !id.is_empty() && id.bytes().all(known)).then_some(text)
 }
 
 /// [`owned`] для записи настроек: описание в карте отстаёт (хука на него нет), в настройках — нынешнее.
