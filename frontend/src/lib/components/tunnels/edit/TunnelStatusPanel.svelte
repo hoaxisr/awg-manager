@@ -1,7 +1,10 @@
 <!-- Верх карточки туннеля: состояние словами, связь, трафик и действия над туннелем. -->
 <script lang="ts">
 	import { Button, Badge, ConfirmModal, KvRow, Toggle } from '$lib/components/ui';
-	import type { Tunnel } from '$lib/api/tunnels';
+	import Plate from '$lib/components/ui/Plate.svelte';
+	import type { SystemInfo, Tunnel } from '$lib/api/tunnels';
+	import { backendUnavailable } from '$lib/utils/backendAvailability';
+	import ConvertBackend from './ConvertBackend.svelte';
 	import { canCheck } from '$lib/components/tunnels/sections/awgRows';
 	import { phobosTroubles } from '$lib/components/tunnels/phobos/state.svelte';
 	import TunnelDiagModal from '$lib/components/tunnels/TunnelDiagModal.svelte';
@@ -17,10 +20,12 @@
 
 	interface Props {
 		tunnel: Tunnel;
+		/** Сведения о системе; `null` — ещё не пришли. */
+		info?: SystemInfo | null;
 		ondeleted: () => void;
 	}
 
-	let { tunnel: t, ondeleted }: Props = $props();
+	let { tunnel: t, info = null, ondeleted }: Props = $props();
 
 	/** Дольше WireGuard сеансом без нового рукопожатия не пользуется (REJECT_AFTER_TIME). */
 	const HANDSHAKE_ALIVE_S = 180;
@@ -30,6 +35,12 @@
 	let askDelete = $state(false);
 	let diagnosing = $state(false);
 	let measuring = $state(false);
+	let converting = $state(false);
+
+	const convertible = $derived(t.backend === 'kernel');
+	const convertOff = $derived(backendUnavailable('nativewg', info));
+	/** Модуль ядра роутеру не подходит, а прошивка поднимет туннель сама: предложить у причины. */
+	const offerConvert = $derived(convertible && !!info && !info.backends.kernel.available && !convertOff);
 
 	const trouble = phobosTroubles();
 	const st = $derived(trouble(t) ?? tunnelStatus(t));
@@ -73,6 +84,12 @@
 		{#if t.reason}<span class="reason">{t.reason}</span>{/if}
 	</div>
 
+	{#if offerConvert}
+		<Plate class="convert-offer">
+			{m.tunnel_convert_offer()}
+			<Button variant="link" onclick={() => (converting = true)}>{m.tunnel_convert_action()}</Button>
+		</Plate>
+	{/if}
 	{#if held}<p class="hint">{held}</p>{/if}
 	{#if noInternet}<p class="hint">{m.tunnel_card_hint_check_down()}</p>{/if}
 
@@ -97,9 +114,17 @@
 		{#if t.enabled}
 			<Button variant="link" disabled={acting} onclick={() => void run(restartTunnel)}>{m.tunnels_menu_restart()}</Button>
 		{/if}
+		{#if convertible}
+			<Button variant="link" disabled={!!convertOff} title={convertOff || undefined} onclick={() => (converting = true)}>{m.tunnel_convert_action()}</Button>
+		{/if}
 		<Button variant="link-danger" disabled={acting} onclick={() => (askDelete = true)}>{m.common_delete()}</Button>
 	</div>
+	{#if convertible && convertOff}<p class="kv-desc">{m.tunnel_convert_action()}: {convertOff}</p>{/if}
 </section>
+
+{#if converting}
+	<ConvertBackend tunnel={t} onclose={() => (converting = false)} />
+{/if}
 
 {#if diagnosing}
 	<TunnelDiagModal tunnel={t} onclose={() => (diagnosing = false)} />
@@ -131,6 +156,13 @@
 		font-size: 14px;
 		color: var(--color-text-secondary);
 		overflow-wrap: anywhere;
+	}
+
+	/* Предложение перевода — голубое и над строками раздела: свой отступ снизу. */
+	.status-main + :global(.convert-offer) {
+		margin: 0 0 8px;
+		border-color: transparent;
+		background: var(--color-accent-tint);
 	}
 
 	.hint {

@@ -179,6 +179,24 @@ export interface KmodStatus {
 	restartNeeded: boolean;
 }
 
+/** Заведённое на прежнем интерфейсе руками: перевод его не перенесёт (`ndms/bound.rs`). */
+export interface ConvertBound {
+	kind: 'route' | 'dnsRoute' | 'nameServer';
+	value: string;
+}
+
+/** Что сделает перевод на средства Keenetic (`supervisor/convert.rs`); нельзя — `refusal` и пустые списки. */
+export interface ConvertPlan {
+	possible: boolean;
+	refusal?: string;
+	interface?: { ndms: string; kernel: string };
+	policies: string[];
+	hiddenFromExits: boolean;
+	children: { id: string; name: string }[];
+	keepalive?: { was: string; becomes: string };
+	manual: ConvertBound[];
+}
+
 export interface WanEntry {
 	id: string;
 	label: string;
@@ -214,6 +232,9 @@ export const remove = (id: string) => coreFetch<void>(one(id), { method: 'DELETE
 export const start = (id: string) => coreFetch<void>(one(id, '/start'), { method: 'POST' });
 export const stop = (id: string) => coreFetch<void>(one(id, '/stop'), { method: 'POST' });
 export const restart = (id: string) => coreFetch<void>(one(id, '/restart'), { method: 'POST' });
+export const convertPlan = (id: string) => coreFetch<ConvertPlan>(one(id, '/convert'));
+/** Идёт до десятков секунд; новый интерфейс после ответа ещё поднимается. */
+export const convert = (id: string) => coreFetch<void>(one(id, '/convert'), { method: 'POST' });
 /** Файл `.conf` — с закрытыми ключами. */
 export const exportConf = (id: string) => coreFetch<{ conf: string }>(one(id, '/conf'), { method: 'POST' });
 export const testConnectivity = (id: string, owner?: TunnelOwner) =>
