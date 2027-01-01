@@ -38,7 +38,6 @@ describe('VpnDetail', () => {
 			'Получено / отправлено',
 			'Автоматическая смена',
 			'Смены сервера',
-			'Тариф',
 		]);
 	});
 
@@ -221,18 +220,6 @@ describe('VpnDetail', () => {
 	it('shows received before sent', () => {
 		show();
 		expect(value('Получено / отправлено')).toBe('1,57 ГБ / 65,04 МБ');
-	});
-
-	it('plan follows the account of the connection', async () => {
-		const free = row().account!;
-		const { rerender, container } = show();
-		expect(value('Тариф')).toBe('Бесплатный');
-		await rerender({ row: row({ account: { ...free, warpPlus: true } }) });
-		expect(value('Тариф')).toBe('WARP+');
-		await rerender({ row: row({ account: { ...free, licenseUnverified: true } }) });
-		expect(value('Тариф')).toContain('Не подтверждён');
-		await rerender({ row: row({ account: null }) });
-		expect(container.textContent).not.toContain('Тариф');
 	});
 
 	it('advanced settings are folded until asked for', async () => {

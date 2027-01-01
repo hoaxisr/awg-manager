@@ -53,6 +53,8 @@ describe('WarpAdvanced', () => {
 		expect(value('Тариф')).toBe('Бесплатный');
 		await rerender({ row: { ...mine, account: { ...mine.account!, warpPlus: true } } });
 		expect(value('Тариф')).toBe('WARP+');
+		await rerender({ row: { ...mine, account: { ...mine.account!, licenseUnverified: true } } });
+		expect(value('Тариф')).toContain('Не подтверждён');
 		await rerender({ row: { ...mine, masking: undefined } });
 		expect(screen.queryByText('Маскировка')).toBeNull();
 	});
