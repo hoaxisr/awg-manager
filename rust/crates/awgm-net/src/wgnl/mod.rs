@@ -19,6 +19,10 @@ use keys::parse_keys;
 use parse::*;
 use sock::*;
 
+use crate::nl::NlError;
+#[cfg(test)]
+use crate::nl::NLMSG_HDRLEN;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Family {
     Wireguard,
@@ -58,6 +62,15 @@ pub enum WgError {
     Io(#[from] io::Error),
     #[error("netlink: разбор ответа: {0}")]
     Malformed(&'static str),
+}
+
+impl From<NlError> for WgError {
+    fn from(e: NlError) -> WgError {
+        match e {
+            NlError::Io(e) => WgError::Io(e),
+            NlError::Malformed(what) => WgError::Malformed(what),
+        }
+    }
 }
 
 /// Рукопожатие моложе — пир на связи: WireGuard обновляет его не реже раза в ~2 минуты трафика.

@@ -4,14 +4,13 @@ use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6};
 
 use super::{PeerStat, WgError};
+use crate::nl::{self, head, next_msg};
+pub(super) use crate::nl::{HOST, NLM_F_REQUEST, NLMSG_ERROR, Order};
 
-pub(super) const NLMSG_HDRLEN: usize = 16;
 pub(super) const GENL_HDRLEN: usize = 4;
 pub(super) const NLMSG_NOOP: u16 = 1;
-pub(super) const NLMSG_ERROR: u16 = 2;
 pub(super) const NLMSG_DONE: u16 = 3;
 pub(super) const NLMSG_MIN_TYPE: u16 = 0x10;
-pub(super) const NLM_F_REQUEST: u16 = 1;
 pub(super) const NLM_F_DUMP_INTR: u16 = 0x10;
 pub(super) const NLM_F_DUMP: u16 = 0x300;
 /// Флаги NLA_F_NESTED и NLA_F_NET_BYTEORDER в старших битах типа атрибута.
@@ -43,56 +42,16 @@ pub(super) fn parse_dump(msgs: &[u8]) -> Result<Vec<PeerStat>, WgError> {
     parse_dump_in(msgs, HOST)
 }
 
-/// Порядок байт чисел netlink: в проде — хоста, в тестах — оба.
-#[derive(Debug, Clone, Copy)]
-pub(super) struct Order {
-    pub(super) big: bool,
-}
-
-pub(super) const HOST: Order = Order { big: cfg!(target_endian = "big") };
-
-impl Order {
-    fn u16(self, b: [u8; 2]) -> u16 {
-        if self.big { u16::from_be_bytes(b) } else { u16::from_le_bytes(b) }
-    }
-    fn u32(self, b: [u8; 4]) -> u32 {
-        if self.big { u32::from_be_bytes(b) } else { u32::from_le_bytes(b) }
-    }
-    fn u64(self, b: [u8; 8]) -> u64 {
-        if self.big { u64::from_be_bytes(b) } else { u64::from_le_bytes(b) }
-    }
-}
-
-/// Первые `N` байт; меньше — `Malformed(what)`.
-fn head<const N: usize>(b: &[u8], what: &'static str) -> Result<[u8; N], WgError> {
-    b.get(..N).and_then(|h| h.try_into().ok()).ok_or(WgError::Malformed(what))
-}
-
-/// Ошибка ядра (отрицательный errno в NLMSG_ERROR/NLMSG_DONE); 0 — не ошибка,
-/// положительный код ядро не шлёт.
+/// Ошибка ядра в NLMSG_ERROR/NLMSG_DONE.
 fn errno(body: &[u8], o: Order) -> Result<(), WgError> {
-    match o.u32(head(body, "код ошибки")?) as i32 {
+    match nl::errno(body, o)? {
         0 => Ok(()),
-        e if e > 0 => Err(WgError::Malformed("положительный код ошибки")),
-        e if e.wrapping_neg() == libc::ENOENT => Err(WgError::NoFamily),
+        libc::ENOENT => Err(WgError::NoFamily),
         // EOPNOTSUPP: устройство есть, но другого семейства (wireguard ↔ amneziawg) —
         // для вызывающего это «устройства этого семейства нет».
-        e if e.wrapping_neg() == libc::ENODEV || e.wrapping_neg() == libc::EOPNOTSUPP => Err(WgError::NoDevice),
-        e => Err(WgError::Io(io::Error::from_raw_os_error(e.wrapping_neg()))),
+        libc::ENODEV | libc::EOPNOTSUPP => Err(WgError::NoDevice),
+        e => Err(WgError::Io(io::Error::from_raw_os_error(e))),
     }
-}
-
-/// Следующее сообщение из `buf`: (тип, флаги, тело).
-fn next_msg<'a>(buf: &mut &'a [u8], o: Order) -> Result<(u16, u16, &'a [u8]), WgError> {
-    let len = o.u32(head(buf, "заголовок сообщения")?) as usize;
-    if len < NLMSG_HDRLEN || len > buf.len() {
-        return Err(WgError::Malformed("длина сообщения"));
-    }
-    let ty = o.u16([buf[4], buf[5]]);
-    let flags = o.u16([buf[6], buf[7]]);
-    let body = &buf[NLMSG_HDRLEN..len];
-    *buf = &buf[len.next_multiple_of(4).min(buf.len())..];
-    Ok((ty, flags, body))
 }
 
 /// Следующий атрибут из `buf`: (тип без флагов, значение).
