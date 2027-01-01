@@ -1,9 +1,9 @@
 {
   "name": "firc",
-  "title": {"ru": "Маршрутизация (FIRC)", "en": "Routing (FIRC)"},
+  "title": {"ru": "Маршрутизация и прокси (FIRC)", "en": "Routing and proxies (FIRC)"},
   "description": {
-    "ru": "Управление существующим пакетом FIRC и его демоном fircd",
-    "en": "Manage the installed FIRC package and its fircd daemon"
+    "ru": "Сайты и адреса через выбранный туннель или прокси. Прокси по ссылкам и подпискам: VLESS, Hysteria2, TrustTunnel. Обход блокировок без VPN",
+    "en": "Sites and addresses through a chosen tunnel or proxy. Proxies from links and subscriptions: VLESS, Hysteria2, TrustTunnel. Bypass blocking without a VPN"
   },
   "bin": "awgm-mod-firc",
   "executors": [],

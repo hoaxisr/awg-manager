@@ -5,6 +5,7 @@ edition.workspace = true
 
 # Соединения и DNS через заданный интерфейс: общие у `awgm-fetch` и проверки туннелей ядра.
 # `wgnl` — чтение пиров WireGuard по netlink: общее у ядра и модуля сервера.
+# `ctnl` — удаление записи conntrack по netlink: модуль соединений.
 [dependencies]
 awgm-proto = { path = "../awgm-proto" }
 libc = "0.2"

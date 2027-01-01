@@ -12,7 +12,7 @@ TARGET_DIR="$ROOT/rust/target"
 OUT="$ROOT/build/rust"
 BINS=(awgm-core awgm-fetch)
 # Список модулей выпуска: пакет берёт собранные отсюда, его же читает package-release.test.sh.
-MODS=(awgm-mod-awgserver awgm-mod-firc awgm-mod-freevpn awgm-mod-phobos awgm-mod-shoes awgm-mod-terminal)
+MODS=(awgm-mod-awgserver awgm-mod-connections awgm-mod-firc awgm-mod-freevpn awgm-mod-phobos awgm-mod-shoes awgm-mod-terminal)
 # Пакеты, а не `--bin`: с одними `--bin` выбраны все члены workspace, и features их
 # зависимостей (axum и др. у модулей и devkit) объединяются с ядром. Имя пакета = имя бинаря.
 # `--features` не передаётся: dev-сборка отсюда не выходит.

@@ -5,8 +5,10 @@
 //! Слушающие сокеты, общие у ядра и модулей, — [`accept`] и [`bind_udp_ahead`].
 
 pub mod accept;
+pub mod ctnl;
 mod dns;
 mod guard;
+mod nl;
 mod ping;
 #[cfg(any(test, feature = "testkit"))]
 mod replies;
@@ -15,7 +17,7 @@ pub mod sockopt;
 pub mod wgnl;
 
 pub use dns::{QTYPE_A, QTYPE_AAAA, Record, read_message, record, resolve_v4_via_dns, resolve_via_dns, skip_name, write_message};
-pub use guard::{is_outside, own_addrs};
+pub use guard::{device_addrs, is_outside, own_addrs};
 pub use ping::ping_v4;
 #[cfg(any(test, feature = "testkit"))]
 pub use replies::{build_dns_reply, serve_dns};

@@ -1,5 +1,6 @@
 //! Страж внутренних адресов: адрес, который ввёл человек, не должен вести в домашнюю сеть и на сам роутер.
 
+use std::ffi::CStr;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
@@ -12,6 +13,11 @@ pub fn is_outside(ip: IpAddr, own: &[IpAddr]) -> bool {
 
 /// Адреса всех интерфейсов роутера, и опущенных тоже: адрес у них остаётся.
 pub fn own_addrs() -> io::Result<Vec<IpAddr>> {
+    Ok(device_addrs()?.into_iter().map(|(_, ip)| ip).collect())
+}
+
+/// [`own_addrs`] с именем устройства, на котором стоит адрес.
+pub fn device_addrs() -> io::Result<Vec<(String, IpAddr)>> {
     let mut list = std::ptr::null_mut();
     // SAFETY: `list` — место под указатель; при успехе там список, который ниже освобождается.
     if unsafe { libc::getifaddrs(&mut list) } != 0 {
@@ -23,8 +29,11 @@ pub fn own_addrs() -> io::Result<Vec<IpAddr>> {
         // SAFETY: `cur` — элемент ещё не освобождённого списка.
         let ifa = unsafe { &*cur };
         if !ifa.ifa_addr.is_null() {
-            // SAFETY: непустой `ifa_addr` — sockaddr своего семейства.
-            out.extend(unsafe { ip_of(ifa.ifa_addr) });
+            // SAFETY: непустой `ifa_addr` — sockaddr своего семейства, `ifa_name` — строка с нулём в конце.
+            if let (Some(ip), label) = unsafe { (ip_of(ifa.ifa_addr), CStr::from_ptr(ifa.ifa_name)) } {
+                // У добавочного IPv4-адреса здесь метка `br0:1`: в имени устройства двоеточия не бывает.
+                out.push((label.to_string_lossy().split(':').next().unwrap_or_default().to_owned(), ip));
+            }
         }
         cur = ifa.ifa_next;
     }
@@ -86,6 +95,7 @@ mod tests {
     // поэтому его разбор — на готовом sockaddr.
     #[test]
     fn own_addrs_reads_this_machine() {
+        assert!(device_addrs().unwrap().contains(&("lo".to_owned(), ip("127.0.0.1"))));
         let own = own_addrs().unwrap();
         assert!(own.contains(&ip("127.0.0.1")), "{own:?}");
         // SAFETY: нули — годное значение sockaddr_in6.

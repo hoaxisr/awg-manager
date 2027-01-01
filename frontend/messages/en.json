@@ -231,7 +231,7 @@
 	"components_swap_tight": "There is not enough space for two engines: “{name}” will be removed before the new one is downloaded.",
 	"components_swap_confirm": "Replace",
 	"components_firc_off_title": "The FIRC component has been removed",
-	"components_firc_off_text": "If FIRC was running through AWG Manager, it is now off. Its package and rules are still on the router. To go back to it, choose “Routing (FIRC)” in the component set.",
+	"components_firc_off_text": "If FIRC was running through AWG Manager, it is now off. Its package and rules are still on the router. To go back to it, choose “Routing and proxies (FIRC)” in the component set.",
 	"components_firc_off_alone": "To run FIRC on its own, without AWG Manager, turn the new engine off and run on the router:",
 	"components_settings_deleted": "The settings of the removed components will be erased.",
 	"components_set_messy": "Cannot clean up after themselves: {names}. Their rules may stay in the router until it restarts.",
@@ -3116,7 +3116,7 @@
 	"m_firc_why_bw_tls": "File server",
 	"m_proxy_sources": "Node sources",
 	"m_proxy_source_add": "New source",
-	"m_proxy_refresh": "Refresh",
+	"common_refresh": "Refresh",
 	"m_proxy_edit": "Edit",
 	"m_proxy_no_sources": "No sources",
 	"m_proxy_source_delete_title": "Delete source: {name}?",
@@ -4022,5 +4022,107 @@
 	"update_incomplete": "Installation was interrupted",
 	"update_incomplete_retry": "The new version is only partly installed. Installing it again will fix that.",
 	"update_incomplete_command": "The new version is only partly installed. Run this in the router console:",
-	"update_incomplete_warning": "Components will have to be installed again; settings are kept."
+	"update_incomplete_warning": "Components will have to be installed again; settings are kept.",
+	"m_connections_desc": "What is open through the router right now: who, where to and which way.",
+	"m_connections_taken": "Taken at {time}",
+	"m_connections_load_failed": "The connection list was not read",
+	"m_connections_missing": "Not everything was received: {what}.",
+	"m_connections_missing_routes": "some routes are not named",
+	"m_connections_missing_clients": "no device names",
+	"m_connections_missing_rules": "no router groups",
+	"m_connections_missing_groups": "no FIRC groups",
+	"m_connections_missing_peers": "no server clients",
+	"m_connections_truncated": "Showing the first {limit} connections; the router has more.",
+	"m_connections_none": "No connections",
+	"m_connections_none_hint": "Nothing is open through the router right now.",
+	"m_connections_not_found": "Nothing found",
+	"m_connections_not_found_hint": [
+		{
+			"declarations": [
+				"input count",
+				"local countPlural = count: plural"
+			],
+			"selectors": [
+				"countPlural"
+			],
+			"match": {
+				"countPlural=one": "The filter leaves out all {n} connection.",
+				"countPlural=*": "The filter leaves out all {n} connections."
+			}
+		}
+	],
+	"m_connections_reset_filter": "Reset filter",
+	"m_connections_reset": "Reset",
+	"m_connections_count_word": [
+		{
+			"declarations": [
+				"input count",
+				"local countPlural = count: plural"
+			],
+			"selectors": [
+				"countPlural"
+			],
+			"match": {
+				"countPlural=one": "connection",
+				"countPlural=*": "connections"
+			}
+		}
+	],
+	"m_connections_routes": "Connections by route",
+	"m_connections_direct": "Direct",
+	"m_connections_router": "Router",
+	"m_connections_kind_tunnel": "tunnel",
+	"m_connections_kind_local": "the router itself",
+	"m_connections_search": "Search",
+	"m_connections_search_hint": "Address, port or device name",
+	"m_connections_chip_search": "“{text}”",
+	"m_connections_chip_remove": "Remove filter: {filter}",
+	"m_connections_all": "All",
+	"m_connections_route": "Route",
+	"m_connections_proto": "Protocol",
+	"m_connections_state": "State",
+	"m_connections_view": "List view",
+	"m_connections_view_list": "List",
+	"m_connections_view_client": "By device",
+	"m_connections_view_dst": "By host",
+	"m_connections_shown": "Showing {shown} of {total}",
+	"m_connections_devices": "Devices: {total}",
+	"m_connections_hosts": "Hosts: {total}",
+	"m_connections_more": "Show {next} more of {left}",
+	"m_connections_list": "Connections",
+	"m_connections_source": "Source",
+	"m_connections_destination": "Destination",
+	"m_connections_traffic": "Traffic",
+	"m_connections_kill": "Drop",
+	"m_connections_kill_one": "Drop {conn}",
+	"m_connections_killed": "Connection {from} → {to} dropped. The program may open it again.",
+	"m_connections_kill_refused": "Could not drop the connection: the router refused (error {errno}). It is still in the list.",
+	"m_connections_kill_failed": "Could not drop the connection: {reason}",
+	"m_connections_one": "Connection",
+	"m_connections_device": "Device",
+	"m_connections_host": "Host name",
+	"m_connections_rule": "DNS rule",
+	"m_connections_group": "Group",
+	"m_connections_packets": [
+		{
+			"declarations": [
+				"input count",
+				"local countPlural = count: plural"
+			],
+			"selectors": [
+				"countPlural"
+			],
+			"match": {
+				"countPlural=one": "{n} packet",
+				"countPlural=*": "{n} packets"
+			}
+		}
+	],
+	"m_connections_expires": "Expires in",
+	"m_connections_ttl": "{min} min {sec} s",
+	"m_connections_ttl_idle": "without traffic",
+	"m_connections_only_device": "Only this device",
+	"ui_pager_label": "List pages",
+	"ui_pager_page": "Page {page} of {pages}",
+	"ui_pager_next": "Next"
 }

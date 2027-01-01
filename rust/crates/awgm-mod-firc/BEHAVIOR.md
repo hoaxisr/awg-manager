@@ -834,7 +834,8 @@ Go-источник: `internal/fircpkg`, `internal/api/fircpkg_handler.go`,
   своего сокета (зовёт только ядро по `reads` читающего, панели путь недостижим)
   модуль читает `GET /api/v1/groups` без `with_rules` и отдаёт по группе только
   `id`, `name`, `enable`, `live`, `liveReason`, `interface`, `active`,
-  `interfaces[]` (`name`, `state`, `since`, `check`); остальное из ответа `fircd`
+  `interfaces[]` (`name`, `state`, `since`, `check`), `mark` (метка соединений
+  группы, 0 — своей нет: по ней компонент «Соединения» узнаёт группу); остальное из ответа `fircd`
   не уходит: правила, списки и их адреса, устройства, DNS, адрес проверки,
   текст причины `interfaces[].error`. Значения `liveReason`, `state`, `check` —
   строки, как их назвал `fircd`. Владелец любой: это чтение. Отказы: пакета нет
