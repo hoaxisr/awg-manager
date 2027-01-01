@@ -40,6 +40,7 @@
 			onchange={(on) => type({ standalone: on })}
 			disabled={writes.request.busy}
 			controlled
+			spinner="none"
 		/>
 		<div class="save">
 			<Button type="submit" size="md" variant="primary" disabled={!dirty || !title.trim() || writes.request.busy}>{m.common_save()}</Button>

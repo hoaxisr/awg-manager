@@ -21,6 +21,7 @@
 	ul {
 		margin: 4px 0 0;
 		padding-left: 18px;
+		list-style: disc;
 		overflow-wrap: anywhere;
 	}
 </style>
