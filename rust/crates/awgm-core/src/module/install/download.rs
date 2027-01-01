@@ -118,45 +118,79 @@ pub(super) async fn route(ctx: &Ctx, source: &fetch::Source) -> Result<Option<St
 }
 
 /// Скачать, проверить и поставить модуль каталога (B6, В7). `claim` — занятый модуль: процесса нет
-/// с этой минуты, и при отказе. До неё модуль работает на прежних файлах. Места мало —
-/// неподтверждённое стороннее удаляется раньше, чем срезается работающая версия (В2).
+/// с этой минуты, и при отказе. До неё модуль работает на прежних файлах. Движок у стоящей версии тот же —
+/// качается облегчённый архив; не сошлось хоть что-то — полный. Места мало — неподтверждённое стороннее
+/// удаляется раньше, чем срезается работающая версия (В2).
 pub(super) async fn lay(ctx: &Ctx, view: &Mutex<View>, name: &ModuleName, stop: &mut watch::Receiver<()>, claim: &mut Option<Claim>) -> Result<(), OpError> {
     let cfg = &ctx.cfg;
-    let a = archive(&cfg.catalog, name).ok_or_else(|| action_error(name.as_str(), ActionError::NotFound))?;
+    let mut a = archive(&cfg.catalog, name).ok_or_else(|| action_error(name.as_str(), ActionError::NotFound))?.clone();
     let interface = route(ctx, &source(&a.url)).await?;
     let home = cfg.modules.join(name.as_str());
-    let (space, modules, n, ar, h) = (cfg.space, cfg.modules.clone(), name.clone(), a.clone(), home.clone());
-    let fits = files(move || {
-        // Раньше среза и остановки: `rename` ссылки на настоящий каталог откажет слишком поздно.
-        disk::check_layout(&h)?;
-        // Остаток, который `sweep` не удалил: помощник на него наткнётся.
-        disk::discard(&h);
-        let (staging, mut fits) = (modules.join(disk::STAGING), fit(space, &modules, &n, &ar));
-        let short = fits != Ok(false) && std::fs::symlink_metadata(&staging).is_ok();
-        if short {
-            disk::remove(&staging);
-            fits = fit(space, &modules, &n, &ar);
+    loop {
+        let (space, modules, n, ar, h) = (cfg.space, cfg.modules.clone(), name.clone(), a.clone(), home.clone());
+        let fits = files(move || {
+            // Раньше среза и остановки: `rename` ссылки на настоящий каталог откажет слишком поздно.
+            disk::check_layout(&h)?;
+            // Остаток, который `sweep` не удалил: помощник на него наткнётся.
+            disk::discard(&h);
+            let (staging, mut fits) = (modules.join(disk::STAGING), fit(space, &modules, &n, &ar));
+            let short = !matches!(fits, Ok(Way::Light | Way::Full)) && std::fs::symlink_metadata(&staging).is_ok();
+            if short {
+                disk::remove(&staging);
+                fits = fit(space, &modules, &n, &ar);
+            }
+            Ok((fits, short))
+        });
+        let (fits, dropped) = fits.await?;
+        if dropped {
+            lock(view).pending = None;
         }
-        Ok((fits, short))
-    });
-    let (fits, dropped) = fits.await?;
-    if dropped {
-        lock(view).pending = None;
+        match fits.map_err(|(need, have)| no_space(need, have))? {
+            Way::Light => match fetch_light(ctx, name, &a, interface.clone(), stop).await? {
+                Some((m, new)) => return settle(ctx, &m, new, claim).await,
+                None => {
+                    a.light = None;
+                    continue;
+                }
+            },
+            Way::Full => {}
+            Way::Strip => {
+                *claim = hold(ctx, name).await?;
+                let h = home.clone();
+                files(move || disk::current_dir(&h).map_or(Ok(()), |d| disk::strip(&d))).await?;
+            }
+        }
+        let (m, new) = fetch_new(ctx, name, &a, None, interface, stop).await?;
+        return settle(ctx, &m, new, claim).await;
     }
-    if fits.map_err(|(need, have)| no_space(need, have))? {
-        *claim = hold(ctx, name).await?;
-        let h = home.clone();
-        files(move || disk::current_dir(&h).map_or(Ok(()), |d| disk::strip(&d))).await?;
-    }
-    let (m, new) = fetch_new(ctx, name, a, interface, stop).await?;
-    settle(ctx, &m, new, claim).await
 }
 
 /// Проверенный модуль каталога и его каталог `.new`.
 pub(super) type Fetched = (Manifest, PathBuf);
 
-/// Скачать и проверить; установленного не касается. `interface` — из `route`.
-pub(super) async fn fetch_new(ctx: &Ctx, name: &ModuleName, a: &Archive, interface: Option<String>, stop: &mut watch::Receiver<()>) -> Result<Fetched, OpError> {
+/// Новая версия из облегчённого архива и файлов стоящей. `None` — не вышло, но полный архив может помочь; обрыв
+/// загрузки, нехватка места и остановка ядра — отказ: полный упёрся бы в то же.
+async fn fetch_light(ctx: &Ctx, name: &ModuleName, a: &Archive, interface: Option<String>, stop: &mut watch::Receiver<()>) -> Result<Option<Fetched>, OpError> {
+    let Some(l) = a.light.clone() else { return Ok(None) };
+    let (home, light) = (ctx.cfg.modules.join(name.as_str()), l.archive());
+    let got = match files(move || disk::gather(&home, &l)).await {
+        Ok(reuse) => fetch_new(ctx, name, &light, Some(reuse), interface, stop).await,
+        // Места нет и на ссылки — не отказ: полному архиву его найдёт `fit`.
+        Err(e) => Err(OpError { code: Code::BadArchive, ..e }),
+    };
+    match got {
+        Ok(f) => Ok(Some(f)),
+        Err(e) if matches!(e.code, Code::DownloadFailed | Code::NoSpace | Code::Unavailable) => Err(e),
+        Err(e) => {
+            log::info(format_args!("модуль {name}: нужен полный архив: {}", escape(&e.message)));
+            Ok(None)
+        }
+    }
+}
+
+/// Скачать и проверить; установленного не касается. `reuse` — чего в архиве нет (`disk::gather`);
+/// `interface` — из `route`.
+pub(super) async fn fetch_new(ctx: &Ctx, name: &ModuleName, a: &Archive, reuse: Option<PathBuf>, interface: Option<String>, stop: &mut watch::Receiver<()>) -> Result<Fetched, OpError> {
     let home = ctx.cfg.modules.join(name.as_str());
     let (modules, h) = (ctx.cfg.modules.clone(), home.clone());
     files(move || disk::make_home(&modules, &h)).await?;
@@ -173,7 +207,11 @@ pub(super) async fn fetch_new(ctx: &Ctx, name: &ModuleName, a: &Archive, interfa
     };
     download(ctx, Some(name), &req, stop).await?;
     let (n, dir) = (name.clone(), req.dir.clone());
-    let m = files(move || Ok(disk::accept(&dir, Some(&n), disk::ARCH))).await?.map_err(|u| OpError::new(u.code, u.why))?;
+    let checked = files(move || {
+        reuse.map_or(Ok(()), |r| disk::merge(&r, &dir))?;
+        Ok(disk::accept(&dir, Some(&n), disk::ARCH))
+    });
+    let m = checked.await?.map_err(|u| OpError::new(u.code, u.why))?;
     if m.version != crate::VERSION {
         return Err(OpError::new(Code::BadArchive, format!("манифест: версия {}, ядро {}", m.version, crate::VERSION)));
     }

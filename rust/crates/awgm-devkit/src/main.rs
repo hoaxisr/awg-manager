@@ -18,7 +18,7 @@ use std::process::ExitCode;
 
 use awgm_devkit::auth::{AuthSeed, FakeAuth, Scheme, random_bytes};
 use awgm_devkit::{FakeNdms, KN1810, SPOOL_FILE, push_hook_line};
-use awgm_proto::catalog::{Archive, Catalog, Entry, External, FILE_URL_DEV_ONLY};
+use awgm_proto::catalog::{Archive, Catalog, Entry, External, FILE_URL_DEV_ONLY, Light};
 use awgm_proto::manifest::{self, Manifest};
 use awgm_proto::name::ModuleName;
 use awgm_proto::package::{CATALOG_FILE, UI_DIR};

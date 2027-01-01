@@ -296,13 +296,18 @@ impl Installer {
     pub async fn usage(&self) -> Usage {
         let x = &self.0;
         let mods: Vec<_> = x.modules.list().into_iter().filter(|m| m.source == Source::Disk).collect();
-        let (space, root) = (x.space, x.root.clone());
+        let (space, root, c) = (x.space, x.root.clone(), x.catalog.clone());
         let read = move || {
             let free = space(&root);
             let ubifs = free.is_some_and(|(_, u)| u);
             let bytes = |n: &ModuleName| disk::current_dir(&root.join(n.as_str())).map_or((0, 0), |d| (disk::occupied(&d, ubifs), disk::freed(&d, ubifs)));
             let unlinked = mods.iter().filter(|m| m.name.is_third_party() && link(&root, m).is_none()).map(|m| m.name.clone()).collect();
-            Usage { free: free.map(|(n, _)| n), ubifs, unlinked, installed: mods.into_iter().map(|m| (m.name.clone(), bytes(&m.name))).collect() }
+            let light = c.modules.iter().filter_map(|e| {
+                let a = e.archives.get(disk::ARCH)?;
+                let n = download_size(space, &root, &e.name, a);
+                (n != a.size).then(|| (e.name.clone(), n))
+            });
+            Usage { free: free.map(|(n, _)| n), ubifs, unlinked, light: light.collect(), installed: mods.into_iter().map(|m| (m.name.clone(), bytes(&m.name))).collect() }
         };
         spawn_blocking(read).await.unwrap_or_default()
     }

@@ -282,6 +282,7 @@ mod tests {
     mod replace;
     mod resume;
     mod via;
+    mod light;
     use uninstall_failures::*;
     use install::*;
     use reinstall::*;

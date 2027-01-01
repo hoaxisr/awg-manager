@@ -28,6 +28,10 @@ for a in mipsel mips aarch64; do
     b="$T/rust/$a"
     mkdir -p "$b/bin"
     for f in awgm-core awgm-fetch bin/awgm-warpscout bin/shoes "${MODS[@]/#/awgm-mod-}"; do fake_elf "$a" "$b/$f"; done
+    # Тяжёлый движок: у shoes будет и облегчённый архив.
+    head -c 1100000 /dev/zero >>"$b/bin/shoes"
+    mkdir -p "$b/licenses/shoes"
+    echo MIT >"$b/licenses/shoes/LICENSE"
     fake_elf "$a" "$R/prebuilt/kmod/amneziawg-$a.ko"
     printf "$([[ $a == mips ]] && echo '\0\x01' || echo '\x01\0')" |
         dd of="$R/prebuilt/kmod/amneziawg-$a.ko" bs=1 seek=16 conv=notrunc status=none
@@ -56,6 +60,7 @@ package "$D" || { cat "$LOG" >&2; fail "сборка вложений"; exit 1; 
 eq "вложения" "$(ls "$D" | tr '\n' ' ')" "$(printf '%s\n' CHANGELOG.md SHA256SUMS VERSION \
     awgm_3.0.0-beta1_{mipsel-3.4,mips-3.4,aarch64-3.10}-kn.ipk \
     catalog-{mipsel,mips,aarch64}.json \
+    shoes.light-{mipsel,mips,aarch64}.tar.zst \
     "${MODS[@]/%/-mipsel.tar.zst}" "${MODS[@]/%/-mips.tar.zst}" "${MODS[@]/%/-aarch64.tar.zst}" | sort | tr '\n' ' ')"
 eq "адрес архива" "$(jq -r '.modules[0].archives.mips.url' "$D/catalog-mips.json")" \
     "https://repo.hoaxisr.ru/modules/3.0.0~beta1/mips/${MODS[0]}-mips.tar.zst"
@@ -97,6 +102,32 @@ refused "не в SHA256SUMS" 'does not name every file' sed -i '/CHANGELOG/d' SH
 edit() { jq "$1" catalog-mips.json >"$T/c" && cp "$T/c" catalog-mips.json; resum; }
 refused "версия каталога" 'catalog-mips.json: version 3.0.0' edit '.version = "3.0.0"'
 refused "адрес другой версии" "catalog-mips.json: ${MODS[0]}" edit '.modules[0].archives.mips.url |= sub("beta1"; "beta2")'
+
+# Облегчённый архив и его `reuse` — ровно полный. Мутации: снять по очереди сверку лишнего, недостающего, размеров и
+# прав → красный.
+refused "байт облегчённого" 'shoes.light-mips.tar.zst: sha256 differs' flip shoes.light-mips.tar.zst
+refused "нет облегчённого" 'no file shoes.light-aarch64.tar.zst' bash -c 'rm shoes.light-aarch64.tar.zst'
+L='(.modules[] | select(.name == "shoes").archives.mips.light)'
+refused "адрес облегчённого" 'catalog-mips.json: shoes' edit "$L.url |= sub(\"light\"; \"lite\")"
+refused "сумма движка" 'its reuse is not shoes-mips.tar.zst' edit "$L.reuse[\"bin/shoes\"] |= (.[1:] + .[:1])"
+refused "не всё пропущенное названо" 'its reuse is not shoes-mips.tar.zst' edit "del($L.reuse[\"licenses/LICENSE\"])"
+refused "названо лишнее" 'its reuse is not shoes-mips.tar.zst' edit "$L.reuse[\"licenses/x\"] = $L.sha256"
+refused "размер распакованного" 'unpackedSize differs' edit "$L.unpackedSize += 1"
+# Архив $1 (mips) после правки его дерева командой $3…; каталог — под новый архив. $2 — его место в каталоге.
+repack() {
+    local file="$1" at="$2"
+    shift 2
+    rm -rf "$T/tree"
+    mkdir "$T/tree"
+    tar --zstd -xpf "$file" -C "$T/tree"
+    (cd "$T/tree" && "$@")
+    tar -C "$T/tree" -cf - . | zstd -q >"$T/new.zst"
+    cp "$T/new.zst" "$file"
+    edit "(.modules[] | select(.name == \"shoes\").archives.mips$at) |= (.size = $(stat -c %s "$file") | .sha256 = \"$(sha256sum <"$file" | cut -d' ' -f1)\")"
+}
+refused "другой файл в облегчённом" 'files differ from shoes-mips.tar.zst' repack shoes.light-mips.tar.zst .light sed -i s/page/pace/ ui/a.js
+refused "права в облегчённом" 'files differ from shoes-mips.tar.zst' repack shoes.light-mips.tar.zst .light chmod 644 awgm-mod-shoes
+refused "права движка" 'shoes-mips.tar.zst: executables' repack shoes-mips.tar.zst '' chmod 644 bin/shoes
 if bash "$R/scripts/verify-release.sh" "$D" 3.0.0 >"$LOG" 2>&1; then fail "чужая версия принята"; fi
 
 # Существующий каталог не дополняется.

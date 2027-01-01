@@ -127,6 +127,34 @@ eq "каталог: модули" "$(jq -c '[.version, (.modules[].name)]' <<<"$
 eq "каталог: архив foo" "$(jq -r '.modules[1].archives.mipsel | "\(.size) \(.unpackedSize) \(.sha256) \(.url)"' <<<"$cat_json")" \
     "$(cat "$T/out1/foo-mipsel.meta") https://h/r/foo-mipsel.tar.zst"
 
+# R152: bin/ и licenses/ больше 1 МиБ — рядом облегчённый архив без них, в каталоге — он и суммы пропущенного. У foo
+# они малы — облегчённого нет (состав каталога выше). Мутации: порог 0 → у foo он есть; суммы не от тех файлов; bin/
+# остаётся в облегчённом; .light-….meta без сумм → красный.
+manifest big '[{"name": "engine", "path": "bin/engine"}]' '[]'
+elf mipsel "$BINS/awgm-mod-big" 5000
+elf mipsel "$BINS/bin/engine" 1100000
+mkdir -p "$BINS/licenses/big"
+echo GPL >"$BINS/licenses/big/COPYING"
+mkdir "$T/big"
+echo old >"$T/big/big.light-mipsel.tar.zst"
+pack --out "$T/big" big || fail "тяжёлый модуль"
+eq "big: состав" "$(LC_ALL=C ls -A "$T/big" | tr '\n' ' ')" \
+    "big-mipsel.meta big-mipsel.tar.zst big.light-mipsel.meta big.light-mipsel.tar.zst big.manifest.json "
+eq "big: облегчённый" "$(tar --zstd -tf "$T/big/big.light-mipsel.tar.zst" | tr '\n' ' ')" "./ ./awgm-mod-big ./manifest.json "
+eq "big: полный" "$(tar --zstd -tf "$T/big/big-mipsel.tar.zst" | tr '\n' ' ')" \
+    "./ ./awgm-mod-big ./bin/ ./bin/engine ./licenses/ ./licenses/COPYING ./manifest.json "
+big_json="$("$DEVKIT" catalog --version 9.8.7 --base-url https://h/r "$T/big" 2>"$LOG")" || fail "каталог big"
+eq "каталог: модули big" "$(jq -c '[.modules[].name]' <<<"$big_json")" '["big"]'
+sum() { sha256sum <"$1" | cut -d' ' -f1; }
+small=$(($(stat -c %s "$BINS/awgm-mod-big") + $(stat -c %s "$T/big/big.manifest.json")))
+eq "каталог: облегчённый big" "$(jq -cS '.modules[0].archives.mipsel.light' <<<"$big_json")" "$(jq -ncS \
+    --arg engine "$(sum "$BINS/bin/engine")" --arg gpl "$(sum "$BINS/licenses/big/COPYING")" \
+    --arg sha "$(sum "$T/big/big.light-mipsel.tar.zst")" --argjson size "$(stat -c %s "$T/big/big.light-mipsel.tar.zst")" --argjson small "$small" \
+    '{url: "https://h/r/big.light-mipsel.tar.zst", size: $size, unpackedSize: $small, sha256: $sha, reuse: {"bin/engine": $engine, "licenses/COPYING": $gpl}}')"
+echo 'не сумма' >>"$T/big/big.light-mipsel.meta"
+if "$DEVKIT" catalog --version 9.8.7 --base-url https://h/r "$T/big" >"$LOG" 2>&1; then fail "негодная .light-….meta принята"; fi
+grep -q 'big.light-mipsel.meta: нужны строки' "$LOG" || fail "отказ не о .light-….meta"
+
 # Готовый архив не перезаписывается, и отказ — раньше любой записи: baz не собран.
 manifest baz '[]' '["/baz"]'
 elf mipsel "$BINS/awgm-mod-baz" 100

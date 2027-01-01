@@ -52,6 +52,7 @@ export interface CatalogEntry {
 	/** Группа движков: в ней установлен один компонент. */
 	exclusive?: string;
 	group: string;
+	/** Сколько скачает установка или обновление сейчас: тот же движок второй раз не качается. */
 	size: number;
 	unpackedSize: number;
 	/** Сколько займёт на этом накопителе. */

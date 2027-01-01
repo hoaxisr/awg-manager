@@ -2,7 +2,7 @@
 
 use super::*;
 
-fn ensure_dir(d: &Path, up: Option<&Path>) -> io::Result<()> {
+pub(super) fn ensure_dir(d: &Path, up: Option<&Path>) -> io::Result<()> {
     match std::fs::create_dir(d) {
         Err(e) if e.kind() == ErrorKind::AlreadyExists => Ok(()),
         Err(e) => Err(at(d, e)),

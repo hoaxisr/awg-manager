@@ -59,6 +59,16 @@ fn catalog_file_url_refused_in_release() {
     assert!(lines[0].ends_with(FILE_URL_DEV_ONLY), "{lines:?}");
     assert!(!lines[0].contains("secret"), "{lines:?}");
 
+    // То же у облегчённого архива (R152). Мутация: `light` не смотреть → красный.
+    let mut c: serde_json::Value = serde_json::from_str(&catalog_json(crate::VERSION, "https://h/a.tar.zst")).unwrap();
+    let h = "0".repeat(64);
+    let a = &mut c["modules"][0]["archives"]["mipsel"];
+    a["unpackedSize"] = 2.into();
+    a["light"] = serde_json::json!({"url": "file:///opt/l", "size": 1, "unpackedSize": 1, "sha256": h, "reuse": {"bin/e": h}});
+    let (n, lines) = load(&t, &c.to_string());
+    assert_eq!(n, 0);
+    assert!(lines.len() == 1 && lines[0].ends_with(FILE_URL_DEV_ONLY), "{lines:?}");
+
     // То же у стороннего из списка (B29). Мутация: `external` не смотреть → красный.
     let mut c: serde_json::Value = serde_json::from_str(&catalog_json(crate::VERSION, "https://h/a.tar.zst")).unwrap();
     c["external"] = serde_json::json!([{"name": "x-bb", "title": {"ru": "т", "en": "t"}, "description": {"ru": "", "en": ""},

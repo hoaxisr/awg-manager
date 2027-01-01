@@ -276,7 +276,7 @@ fn catalog_from_archives() {
     put_archive(&d, "aa", "mips", &[]);
     put_archive(&d, "aa", "x86_64", &[]);
     let c = catalog(VERSION, "https://h/r/", &d, None).unwrap();
-    let ar = |f: &str| Archive { url: format!("https://h/r/{f}.tar.zst"), size: 2, unpacked_size: 70, sha256: "ab".repeat(32) };
+    let ar = |f: &str| Archive { url: format!("https://h/r/{f}.tar.zst"), size: 2, unpacked_size: 70, sha256: "ab".repeat(32), light: None };
     let l = |ru: &str, en: &str| manifest::L10n { ru: ru.into(), en: en.into() };
     let entry = |name: &str, group: ShellSection, requires: Vec<ModuleName>, archs: &[&str]| Entry {
         name: name.parse().unwrap(),

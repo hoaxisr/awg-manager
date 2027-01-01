@@ -2,7 +2,7 @@
 # Всё, что уходит во вложения выпуска, из готовых частей (package.md B37, B39):
 #   package-release.sh --rust <build/rust> --out <новый каталог> [--devkit <бинарь>]
 # Интерфейс — frontend/build и frontend/build-modules (build-frontend.sh). Версия — version.sh.
-# Результат в --out: <модуль>-<арх>.tar.zst, catalog-<арх>.json, три IPK, VERSION, CHANGELOG.md,
+# Результат в --out: <модуль>-<арх>.tar.zst, у тяжёлых ещё <модуль>.light-<арх>.tar.zst, catalog-<арх>.json, три IPK, VERSION, CHANGELOG.md,
 # SHA256SUMS. Плоский набор: по именам GitHub ничего не переименовывает и не затирает.
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"

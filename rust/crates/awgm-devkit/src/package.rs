@@ -14,8 +14,34 @@ pub(super) fn to_json(c: &Catalog) -> String {
     serde_json::to_string_pretty(c).expect("каталог — обычный JSON")
 }
 
-/// Каталог выпуска из вывода `scripts/pack-modules.sh` (`<имя>-<arch>.tar.zst` и `.meta`,
-/// `<имя>.manifest.json`): адрес архива — `<base>/<файл>`. Модули — по имени. `external` — файл со
+/// Облегчённый архив рядом с полным `<имя>-<arch>.tar.zst` — `<имя>.light-<arch>.tar.zst`.
+const LIGHT: &str = ".light";
+
+/// Архив и его `.meta`: первая строка — `size unpackedSize sha256`, дальше у облегчённого — чего в нём нет,
+/// строками `sha256sum`. `url` — без имени файла.
+fn archive(p: &Path, url: &str) -> Result<(Archive, BTreeMap<String, String>), String> {
+    let at = |p: &Path, e: &dyn std::fmt::Display| format!("{}: {e}", p.display());
+    let file = p.file_name().and_then(|n| n.to_str()).unwrap_or_default();
+    let mp = p.with_file_name(file.replace(".tar.zst", ".meta"));
+    let meta = std::fs::read_to_string(&mp).map_err(|e| at(&mp, &e))?;
+    let (head, rest) = meta.split_once('\n').unwrap_or((&meta, ""));
+    let parsed = match head.split_whitespace().collect::<Vec<_>>()[..] {
+        [size, unpacked, sha256] => size.parse::<u64>().ok().zip(unpacked.parse().ok()).map(|(s, u)| (s, u, sha256.to_owned())),
+        _ => None,
+    };
+    let (size, unpacked_size, sha256) = parsed.ok_or_else(|| at(&mp, &"нужно `size unpackedSize sha256`"))?;
+    // Недописанный архив (копирование оборвалось) у пользователя не поставится.
+    let real = std::fs::metadata(p).map_err(|e| at(p, &e))?.len();
+    if real != size {
+        return Err(at(p, &format_args!("{real} байт, а в .meta — {size}")));
+    }
+    let files = rest.lines().map(|l| l.split_once("  ").map(|(sum, path)| (path.to_owned(), sum.to_owned())));
+    let files = files.collect::<Option<_>>().ok_or_else(|| at(&mp, &"нужны строки `sha256  путь`"))?;
+    Ok((Archive { url: format!("{url}/{file}"), size, unpacked_size, sha256, light: None }, files))
+}
+
+/// Каталог выпуска из вывода `scripts/pack-modules.sh` (`<имя>-<arch>.tar.zst` и `.meta`, у кого есть —
+/// `<имя>.light-<arch>` такие же, `<имя>.manifest.json`): адрес архива — `<base>/<файл>`. Модули — по имени. `external` — файл со
 /// сторонними (`rust/external.json`), без него их нет.
 pub(super) fn catalog(version: &str, base: &str, dir: &Path, external: Option<&Path>) -> Result<Catalog, String> {
     let io = |p: &Path, e: std::io::Error| format!("{}: {e}", p.display());
@@ -29,6 +55,9 @@ pub(super) fn catalog(version: &str, base: &str, dir: &Path, external: Option<&P
         let Some(file) = p.file_name().and_then(|n| n.to_str()) else { continue };
         let Some(stem) = file.strip_suffix(".tar.zst") else { continue };
         let (name, arch) = stem.rsplit_once('-').ok_or_else(|| format!("{}: нужно <имя>-<arch>.tar.zst", p.display()))?;
+        if name.ends_with(LIGHT) {
+            continue;
+        }
         if !mods.contains_key(name) {
             let mf = dir.join(format!("{name}.manifest.json"));
             let m = Manifest::parse(&std::fs::read(&mf).map_err(|e| io(&mf, e))?).map_err(|e| format!("{}: {e}", mf.display()))?;
@@ -40,19 +69,12 @@ pub(super) fn catalog(version: &str, base: &str, dir: &Path, external: Option<&P
             let e = Entry { name: m.name, title: m.title, description: m.description, group, requires: m.requires.modules, exclusive, archives: BTreeMap::new() };
             mods.insert(name.to_owned(), e);
         }
-        let mp = dir.join(format!("{stem}.meta"));
-        let meta = std::fs::read_to_string(&mp).map_err(|e| io(&mp, e))?;
-        let parsed = match meta.split_whitespace().collect::<Vec<_>>()[..] {
-            [size, unpacked, sha256] => size.parse::<u64>().ok().zip(unpacked.parse().ok()).map(|(s, u)| (s, u, sha256.to_owned())),
-            _ => None,
-        };
-        let (size, unpacked_size, sha256) = parsed.ok_or_else(|| format!("{}: нужно `size unpackedSize sha256`", mp.display()))?;
-        // Недописанный архив (копирование оборвалось) у пользователя не поставится.
-        let real = std::fs::metadata(&p).map_err(|e| io(&p, e))?.len();
-        if real != size {
-            return Err(format!("{}: {real} байт, а в .meta — {size}", p.display()));
+        let (mut a, _) = archive(&p, base.trim_end_matches('/'))?;
+        let light = dir.join(format!("{name}{LIGHT}-{arch}.tar.zst"));
+        if light.exists() {
+            let (l, reuse) = archive(&light, base.trim_end_matches('/'))?;
+            a.light = Some(Light { url: l.url, size: l.size, unpacked_size: l.unpacked_size, sha256: l.sha256, reuse });
         }
-        let a = Archive { url: format!("{}/{file}", base.trim_end_matches('/')), size, unpacked_size, sha256 };
         mods.get_mut(name).expect("вставлен выше").archives.insert(arch.to_owned(), a);
     }
     if mods.is_empty() {
