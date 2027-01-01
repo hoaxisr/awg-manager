@@ -15,12 +15,12 @@
 	import { create, homeSegment, hostOf, type Access } from './create';
 	import { elsewhere, errorAt } from './fields';
 	import ServerField from './ServerField.svelte';
-	import type { ServerMode, ServerOptions } from './types';
+	import type { AwgMode, ServerOptions } from './types';
 
 	let { onclose }: { onclose: () => void } = $props();
 
 	let name = $state('');
-	let mode = $state<ServerMode>('3.1');
+	let mode = $state<AwgMode>('3.1');
 	let net = $state('');
 	let port = $state('');
 	let access = $state<Access>('both');

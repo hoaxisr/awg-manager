@@ -7,7 +7,9 @@ export interface Reason {
 	message: string;
 	details?: Record<string, unknown>;
 }
-export type ServerMode = '2.0' | '3.1';
+export type AwgMode = '2.0' | '3.1';
+/** `wireguard` — только у принятого из Keenetic: в форме создания его нет. */
+export type ServerMode = AwgMode | 'wireguard';
 export type ServerNat = 'full' | 'internet-only' | 'none';
 
 export interface PeerView {
@@ -52,7 +54,24 @@ export interface ServerView {
 	foreignAcl?: string[];
 	/** Только когда восстановить нечем: ключа сервера в записи нет. */
 	restorable?: false;
+	/** Принят из Keenetic: его можно вернуть. */
+	adopted?: true;
+	/** Чем принятый в Keenetic разошёлся с записью, словами; пусто — совпадает, нет — не принят или не прочитан. */
+	drift?: string[];
 	peers: PeerView[];
+}
+
+/** Строка `GET /foreign`: сервер WireGuard, заведённый в самом Keenetic. */
+export interface ForeignServer {
+	ndms: string;
+	name: string;
+	/** «10.20.0.1/24»; нет — адрес не задан. */
+	subnet?: string;
+	port?: number;
+	peers: number;
+	awg: boolean;
+	state: 'running' | 'stopped';
+	builtin: boolean;
 }
 
 /** Строка списка `GET /servers`. `online` нет — прочитать не удалось. */
@@ -127,7 +146,7 @@ export interface ServerOptions {
 /** `POST /servers` (B8). Доступа здесь нет: модуль создаёт с «интернет и без сегментов», прочее — `PUT`. */
 export interface NewServer {
 	name: string;
-	mode: ServerMode;
+	mode: AwgMode;
 	address: string;
 	prefix: number;
 	port: number;

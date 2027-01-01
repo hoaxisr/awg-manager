@@ -17,11 +17,13 @@
 		server: string;
 		/** Нет — новый клиент. */
 		peer?: PeerView;
+		/** Обычный WireGuard: сигнатуры у клиента нет. */
+		wireguard?: boolean;
 		onclose: () => void;
 		onsaved: () => void;
 	}
 
-	let { server, peer, onclose, onsaved }: Props = $props();
+	let { server, peer, wireguard = false, onclose, onsaved }: Props = $props();
 
 	const lines = (list: string[]) => list.join('\n');
 	const entries = (text: string) => text.split(/[\s,;]+/).filter(Boolean);
@@ -134,7 +136,7 @@
 			const next = { ...fields };
 			if (isPreset(routes)) next.allowedIps = presetList(routes, await getPeerOptions(server, next.dns));
 			if (peer) await editPeer(server, peer.id, patch(next));
-			else await addPeer(server, { ...next, signature: await signature() });
+			else await addPeer(server, { ...next, signature: wireguard ? undefined : await signature() });
 		});
 		if (!done) return;
 		onsaved();

@@ -8,8 +8,8 @@
 	import { getOptions } from './api';
 	import { segmentsOf } from './changes';
 	import type { ServerDraft } from './draft.svelte';
-	import DeleteServerModal from './DeleteServerModal.svelte';
 	import { errorAt } from './fields';
+	import LeaveServerModal from './LeaveServerModal.svelte';
 	import RoutingRow from './RoutingRow.svelte';
 	import ServerField from './ServerField.svelte';
 	import { serverReason } from './serverState';
@@ -19,7 +19,8 @@
 
 	let options = $state.raw<ServerOptions>();
 	let refused = $state('');
-	let deleting = $state(false);
+	/** Окно «удалить» или «вернуть»; нет — закрыто. */
+	let leaving = $state<'delete' | 'release'>();
 
 	onMount(async () => {
 		try {
@@ -168,11 +169,23 @@
 	</section>
 </div>
 {#if refused}<Plate tone="warn">{m.m_awgserver_options_failed({ reason: refused })}</Plate>{/if}
-<Button variant="danger" size="md" onclick={() => (deleting = true)}>{m.m_awgserver_delete_server()}</Button>
+<div class="leave">
+	<Button variant="danger" size="md" onclick={() => (leaving = 'delete')}>{m.m_awgserver_delete_server()}</Button>
+	<!-- Нет на роутере — возвращать Keenetic нечего. -->
+	{#if server.adopted && !missing}
+		<Button size="md" onclick={() => (leaving = 'release')}>{m.m_awgserver_release()}</Button>
+	{/if}
+</div>
 
-<DeleteServerModal open={deleting} {server} {draft} onclose={() => (deleting = false)} />
+<LeaveServerModal open={!!leaving} release={leaving === 'release'} {server} {draft} onclose={() => (leaving = undefined)} />
 
 <style>
+	.leave {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 12px;
+	}
+
 	section {
 		margin-bottom: 24px;
 	}

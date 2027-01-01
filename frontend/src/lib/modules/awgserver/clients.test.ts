@@ -127,8 +127,8 @@ describe('окно клиента', () => {
 
 describe('конфигурация', () => {
 	const conf = { '/servers/s-1/peers/p2/conf': CONF };
-	const withConf = async (text = CONF) => {
-		await open(view(), conf);
+	const withConf = async (text = CONF, server = view()) => {
+		await open(server, conf);
 		vi.mocked(fetch).mockResolvedValueOnce(new Response(text));
 		await fireEvent.click(within(line('Телефон')).getByRole('button', { name: 'Конфигурация клиента' }));
 		await vi.waitFor(() => expect(button('Копировать').disabled).toBe(false));
@@ -147,6 +147,11 @@ describe('конфигурация', () => {
 		expect(vi.mocked(fetch).mock.calls.at(-1)![0]).toBe('/api/m/awgserver/servers/s-1/peers/p2/conf');
 	});
 
+	it.each([['3.1', 'AmneziaWG'], ['wireguard', 'WireGuard']] as const)('подпись под кодом: %s — приложение %s', async (mode, app) => {
+		await withConf(CONF, view({ mode }));
+		expect(await screen.findByText(`Отсканируйте в приложении ${app}`)).toBeTruthy();
+	});
+
 	it('не помещается в код: «скачайте файл», картинки нет', async () => {
 		draw.mockRejectedValueOnce(new Error('The amount of data is too big to be stored in a QR Code'));
 		await withConf();
@@ -155,12 +160,15 @@ describe('конфигурация', () => {
 		expect(button('Скачать .conf').disabled).toBe(false);
 	});
 
-	it('без секрета кнопка и пункт меню недоступны с причиной (B28)', async () => {
-		await open(view({ peers: [peer('p2', 'Телефон', { hasSecret: false })] }));
-		const quick = within(line('Телефон')).getByRole<HTMLButtonElement>('button', { name: /Конфигурация клиента/ });
-		expect([quick.disabled, quick.title]).toEqual([true, expect.stringContaining('остался у клиента')]);
+	it('без ключа клиента — «файл только у клиента», ни кнопки, ни пункта меню (B28)', async () => {
+		await open(view({ peers: [peer('p2', 'Телефон', { hasSecret: false }), peer('p3', 'Ноутбук')] }));
+		expect(line('Телефон').textContent!.replace(/\s+/g, ' ')).toContain('10.8.0.2 · файл только у клиента');
+		expect(line('Ноутбук').textContent).not.toContain('только у клиента');
+		expect(within(line('Телефон')).queryByRole('button', { name: /Конфигурация клиента/ })).toBeNull();
+		expect(within(line('Ноутбук')).getByRole('button', { name: /Конфигурация клиента/ })).toBeTruthy();
 		await fireEvent.click(within(line('Телефон')).getByRole('button', { name: 'Действия' }));
-		expect(screen.getByRole<HTMLButtonElement>('menuitem', { name: 'Конфигурация клиента' }).disabled).toBe(true);
+		expect(screen.getByRole('menuitem', { name: 'Изменить' })).toBeTruthy();
+		expect(screen.queryByRole('menuitem', { name: 'Конфигурация клиента' })).toBeNull();
 	});
 });
 

@@ -1,7 +1,7 @@
 // Состояние сервера (B25) словами и цветом — для строки списка и шапки страницы.
 import { m } from '$lib/i18n';
 import { reasonText } from '$lib/utils/failure';
-import type { Reason, ServerState } from './types';
+import type { Reason, ServerMode, ServerState } from './types';
 
 const VIEW = {
 	running: { badge: 'ok', tone: 'success', text: () => m.m_awgserver_state_running() },
@@ -10,6 +10,8 @@ const VIEW = {
 	mismatch: { badge: 'warn', tone: 'warning', text: () => m.m_awgserver_state_mismatch() },
 	unknown: { badge: 'warn', tone: 'warning', text: () => m.m_awgserver_state_unknown() },
 } as const;
+
+export const modeName = (mode: ServerMode): string => (mode === 'wireguard' ? 'WireGuard' : `AmneziaWG ${mode}`);
 
 export const serverState = (state: ServerState) => VIEW[state];
 

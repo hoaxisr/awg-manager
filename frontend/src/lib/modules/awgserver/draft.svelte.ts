@@ -4,7 +4,7 @@ import { m } from '$lib/i18n';
 import { notifications } from '$lib/stores/notifications';
 import { isDirty, mergeForm } from '$lib/utils/formDraft';
 import { Request } from '$lib/utils/request.svelte';
-import { deleteServer, editServer, generateAsc } from './api';
+import { deleteServer, editServer, generateAsc, releaseServer } from './api';
 import { breaking, formOf, settingsOf, type ServerForm } from './changes';
 import type { ServerSettings, ServerView } from './types';
 
@@ -81,8 +81,9 @@ export class ServerDraft {
 		});
 	}
 
-	async remove(): Promise<boolean> {
-		const done = await this.removing.run(() => deleteServer(this.id));
+	/** Сервер уходит из панели: `release` — на роутере он остаётся. */
+	async remove(release = false): Promise<boolean> {
+		const done = await this.removing.run(() => (release ? releaseServer : deleteServer)(this.id));
 		// Правки удалённого сервера не нужны: уход без вопроса.
 		if (done) this.cancel();
 		return done;

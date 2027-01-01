@@ -8,9 +8,9 @@ import type { PeerView, ServerState } from './types';
 /** «10.8.0.4 · сеть 192.168.5.0/24»; сетей несколько — первая и «ещё N». */
 function address(p: PeerView): string {
 	const [net, ...rest] = p.remoteSubnets;
-	if (!net) return p.address;
-	const nets = rest.length ? m.m_awgserver_nets({ net, more: rest.length }) : m.m_awgserver_net({ net });
-	return `${p.address} · ${nets}`;
+	const nets = net && (rest.length ? m.m_awgserver_nets({ net, more: rest.length }) : m.m_awgserver_net({ net }));
+	// Без ключа клиента файла и QR-кода не сделать.
+	return [p.address, nets, !p.hasSecret && m.m_awgserver_only_client()].filter(Boolean).join(' · ');
 }
 
 function link(p: PeerView, server: ServerState): TunnelRowView['state'] {
@@ -41,7 +41,7 @@ export function clientRows(
 			key: p.id,
 			name: p.name,
 			onopen: () => open(p),
-			quick: { label: m.m_awgserver_conf(), icon: QrCode, disabled: p.hasSecret ? undefined : m.m_awgserver_no_secret(), onclick: () => conf(p) },
+			quick: p.hasSecret ? { label: m.m_awgserver_conf(), icon: QrCode, onclick: () => conf(p) } : undefined,
 			sub: address(p),
 			toggle: { checked: p.enabled, busy: busy[p.id], disabled: server === 'missing', onchange: () => toggle(p, !p.enabled) },
 			state: link(p, server),
