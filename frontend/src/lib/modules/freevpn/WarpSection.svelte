@@ -2,7 +2,7 @@
      перезапуск компонента стёр бы несохранённую правку. -->
 <script lang="ts">
 	import { locale, m } from '$lib/i18n';
-	import { ConfirmModal } from '$lib/components/ui';
+	import { Button, ConfirmModal } from '$lib/components/ui';
 	import { notifications } from '$lib/stores/notifications';
 	import { createPersistedStore } from '$lib/stores/persisted';
 	import { autoBackend } from '$lib/utils/backendAvailability';
@@ -12,7 +12,9 @@
 	import type { WarpRow } from './rows';
 	import { scanViaLabel } from './scanVia';
 	import SearchSettings from './SearchSettings.svelte';
+	import { keptRow, NO_FASTER, slowness } from './slow';
 	import type { FreeVpnState } from './state.svelte';
+	import StateNotice from './StateNotice.svelte';
 	import {
 		blockedReason,
 		connectedSince,
@@ -64,7 +66,9 @@
 	const told = createPersistedStore('awgm.freevpn.warned', lastRun);
 	const ended = $derived(gw ? failure(gw, $dismissed, st.system) : null);
 	const gone = $derived(ended !== null && targetGone(ended, rows, st.tunnelsLoaded));
-	const fail = $derived(ended === null || gone || connectedSince(ended, rows) ? null : ended);
+	/** Не отказ: быстрее нынешнего сервера не нашлось, подключение работает на нём. */
+	const kept = $derived(gw && ended ? keptRow(ended, gw.startedAtUnix, rows) : undefined);
+	const fail = $derived(ended === null || ended.code === NO_FASTER || gone || connectedSince(ended, rows) ? null : ended);
 
 	// Запрос запуска в пути; дальше занятость держит `running`.
 	let starting = $state(false);
@@ -163,6 +167,14 @@
 				onfallback={() => launch(fallbackStart(fail))}
 				ondismiss={() => dismissed.set(fail.run)}
 			/>
+		{:else if kept && ended}
+			{@const slow = slowness(kept)}
+			<StateNotice tone="warn" alert text={slow ? ended.text : detail ? '' : m.m_freevpn_fail_swap_kept({ name: kept.name })}>
+				{slow ? slow.title : ended.text}
+				{#snippet action()}
+					<Button variant="link" onclick={() => dismissed.set(ended.run)}>{m.common_close()}</Button>
+				{/snippet}
+			</StateNotice>
 		{/if}
 		{#if detail}
 			<VpnDetail
@@ -171,6 +183,7 @@
 				locale={locale.current}
 				{busy}
 				switching={running && gw.targetId === detail.id}
+				explained={!running && kept?.id === detail.id}
 				{...controls.for(detail.id)}
 				onswitch={() => launch({ targetId: detail.id })}
 			>

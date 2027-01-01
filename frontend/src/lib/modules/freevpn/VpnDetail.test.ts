@@ -36,7 +36,7 @@ describe('VpnDetail', () => {
 			'Задержка',
 			'Последняя связь',
 			'Получено / отправлено',
-			'Если связь пропала',
+			'Автоматическая смена',
 			'Смены сервера',
 			'Тариф',
 		]);
@@ -44,7 +44,7 @@ describe('VpnDetail', () => {
 
 	it('what the core or the module has not told is not invented', () => {
 		const { container } = show({ row: row({ check: null, auto: null }), checks: [] });
-		expect(container.textContent).not.toMatch(/Последние проверки|Задержка|Если связь пропала|Смены сервера/);
+		expect(container.textContent).not.toMatch(/Последние проверки|Задержка|Автоматическая смена|Смены сервера/);
 	});
 
 	it('no link: the reason and one way out', async () => {
@@ -105,22 +105,37 @@ describe('VpnDetail', () => {
 	it('promises no swap while the check is off', () => {
 		const off = check({ state: 'off', last: undefined, settings: { enabled: false } });
 		show({ row: row({ check: off }) });
-		expect(value('Если связь пропала')).toBe('Не сменится: проверка выключена Изменить');
+		expect(value('Автоматическая смена')).toBe('Не сменится: проверка выключена Изменить');
 		cleanup();
 		show({ row: row({ check: off, auto: auto({ enabled: false }) }) });
-		expect(value('Если связь пропала')).toBe('Не менять сервер Изменить');
+		expect(value('Автоматическая смена')).toBe('Выключена Изменить');
+	});
+
+	it('a slow server is a warning under a working connection', async () => {
+		const limited = { slow: true, settings: { maxLatencyMs: 150 }, last: { at: NOW, ok: true, latencyMs: 210 } };
+		const { container, rerender } = show({ row: row({ check: check(limited) }) });
+		expect(container.querySelector('.badge')?.textContent?.trim()).toBe('Работает');
+		expect(container.textContent).toContain('Задержка 210 мс, больше предела 150 мс.');
+		expect(screen.queryByRole('alert')).toBeNull();
+		expect(value('Автоматическая смена')).toBe('Включена, и при задержке больше 150 мс Изменить');
+		expect(switchButton().disabled).toBe(false);
+		// Об этом уже сказано над подключением либо идёт ручная смена.
+		for (const said of [{ explained: true, switching: false }, { explained: false, switching: true }]) {
+			await rerender(said);
+			expect(container.textContent).not.toContain('больше предела');
+		}
 	});
 
 	it('opens the settings and the history of swaps', async () => {
 		const { ontune, onhistory, rerender } = show();
-		expect(value('Если связь пропала')).toBe('Сменить сервер автоматически Изменить');
+		expect(value('Автоматическая смена')).toBe('Включена Изменить');
 		// Смен не было — открывать нечего.
 		expect(value('Смены сервера')).toBe('ещё не было');
 		await fireEvent.click(screen.getByRole('button', { name: m.common_edit() }));
 		expect(ontune).toHaveBeenCalledTimes(1);
 		const lastAttempt = { at: NOW, result: 'empty' as const, errorCode: 'freevpn.no_working_attempt' };
 		await rerender({ row: row({ auto: auto({ enabled: false, lastAttempt }) }) });
-		expect(value('Если связь пропала')).toBe('Не менять сервер Изменить');
+		expect(value('Автоматическая смена')).toBe('Выключена Изменить');
 		await fireEvent.click(screen.getByRole('button', { name: 'История' }));
 		expect(onhistory).toHaveBeenCalledTimes(1);
 	});

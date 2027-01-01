@@ -27,7 +27,7 @@ export function downReason(check: TunnelCheck, locale: string): string {
 }
 
 /** Общий текст этого отказа зовёт проверить введённое, а здесь негодно сохранённое. */
-const searchError = (code: string) => (code === 'freevpn.invalid_input' ? m.m_freevpn_fail_saved_data() : errorText(code));
+export const searchError = (code: string) => (code === 'freevpn.invalid_input' ? m.m_freevpn_fail_saved_data() : errorText(code));
 
 export interface Outage {
 	title: string;

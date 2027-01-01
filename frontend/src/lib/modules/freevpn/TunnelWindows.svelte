@@ -1,4 +1,4 @@
-<!-- Окна подключения: «Если связь пропала» и «Смены сервера». -->
+<!-- Окна подключения: «Смена сервера» и «Смены сервера». -->
 <script lang="ts">
 	import AutoswapEditor from './AutoswapEditor.svelte';
 	import type { TunnelControls } from './controls.svelte';

@@ -45,6 +45,7 @@ describe('history', () => {
 		});
 		expect(rows(swap({ cause: 'skipped_place' }))[0].why).toBe('Переехал в пропускаемый город');
 		expect(rows(swap({ cause: 'not_warp' }))[0].why).toBe('WARP не работал');
+		expect(rows(swap({ cause: undefined, slowMs: 240 }))[0].why).toBe('Долго отвечал: 240 мс');
 		expect(rows(swap({ auto: false, cause: undefined, verdict: undefined }))[0]).toMatchObject({
 			why: 'Сменили вручную',
 			outcome: { dot: null, text: '41 мс' },

@@ -655,24 +655,56 @@ describe('/free-vpn', () => {
 		expect(sent).toEqual([['/get-warp/start', { targetId: warp.id }]]);
 	});
 
+	it('no faster server is not a failure: the connection works on the one it has', async () => {
+		server.targets = [warp, second];
+		server.state = { ...server.state, autoswap: [auto()] };
+		await open();
+		await press(warp.name);
+		await press(SWITCH);
+		const kept = { running: false, stage: 'failed' as const, failedStage: 'search' as const, errorCode: 'freevpn.no_faster_server', error: 'x' };
+		await becomes(kept);
+		const KEPT = 'Сервера быстрее не нашлось, оставили нынешний.';
+		expect(screen.getByRole('alert').textContent?.trim()).toMatch(new RegExp(`^${KEPT}\\s*Закрыть$`));
+		expect(text()).not.toContain('не удалось');
+		expect(button(m.common_retry())).toBeNull();
+
+		// Задержка выше предела: о ней и об итоге — одной плашкой.
+		server.check = check({ slow: true, settings: { maxLatencyMs: 150 }, last: { at: NOW, ok: true, latencyMs: 210 } });
+		await event('tunnels');
+		expect(screen.getByRole('alert').textContent).toMatch(new RegExp(`Задержка 210 мс, больше предела 150 мс\\.\\s*${KEPT}`));
+		expect(text().split('больше предела').length).toBe(2);
+
+		await press(m.common_close());
+		expect(text()).not.toContain(KEPT);
+		expect(text()).toContain('больше предела');
+
+		// Сервер с тех пор сменила автоподмена — оставленного больше нет.
+		await becomes({ startedAtUnix: NOW - 60 });
+		expect(text()).toContain(KEPT);
+		const swaps = [{ at: NOW, auto: true, slowMs: 210, oldEndpoint: '1.1.1.1:1', newEndpoint: '2.2.2.2:2' }];
+		await becomes({}, { autoswap: [auto({ total: 1, swaps })] });
+		expect(text()).not.toContain(KEPT);
+		expect(text()).not.toContain('не удалось');
+	});
+
 	it('switch reflects the response and rolls back on error', async () => {
 		server.targets = [told('swapping')];
 		server.check = down();
 		server.state = { ...server.state, autoswap: [auto({ phase: 'running' })] };
 		await open();
-		const row = () => screen.getByText('Если связь пропала').nextElementSibling?.textContent;
+		const row = () => screen.getByText('Автоматическая смена').nextElementSibling?.textContent;
 		// Состояние не перечитывается: на странице — ответ на само нажатие, а не то, что его поправило.
 		const silent = () => json({ code: 'unavailable', message: '' }, 503);
 		answers.set('/state', silent).set('/autoswap', () => json({ code: 'freevpn.storage_error', message: 'x' }, 500));
 		await press('Не менять автоматически');
 		expect(get(notifications).at(-1)?.message).toBe(m.m_freevpn_err_storage_error());
-		expect(row()).toContain('Сменить сервер автоматически');
+		expect(row()).toContain('Включена');
 		expect(button('Не менять автоматически')).toHaveProperty('disabled', false);
 
 		answers.delete('/autoswap');
 		await press('Не менять автоматически');
 		expect(sent.at(-1)).toEqual(['/autoswap', { tunnelId: warp.id, enabled: false }]);
-		expect(row()).toContain('Не менять сервер');
+		expect(row()).toContain('Выключена');
 		// Поиск модуль останавливает уже после ответа.
 		expect(text()).toContain('Останавливаем поиск.');
 		expect(button('Не менять автоматически')).toBeNull();
@@ -715,7 +747,7 @@ describe('/free-vpn', () => {
 		answers.set('/state', () => json({ code: 'unavailable', message: '' }, 503));
 		await press(m.common_save());
 		expect(screen.queryByRole('dialog')).toBeNull();
-		expect(screen.getByText('Если связь пропала').nextElementSibling?.textContent).toContain('Не менять сервер');
+		expect(screen.getByText('Автоматическая смена').nextElementSibling?.textContent).toContain('Выключена');
 	});
 
 	it('opens the history of the connection on the screen', async () => {

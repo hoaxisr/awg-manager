@@ -143,6 +143,8 @@ export interface SwapRecord {
 	at: number;
 	auto: boolean;
 	cause?: CheckCause;
+	/** Сменила автоподмена из-за задержки, мс: связь была. */
+	slowMs?: number;
 	oldEndpoint: string;
 	newEndpoint: string;
 	oldColo?: string;
@@ -173,7 +175,15 @@ export interface AutoswapRow {
 	/** Последняя попытка, не давшая сервера; до удачной смены. */
 	/** Три попытки за этот обрыв вышли: сам роутер сервер больше не меняет. Только у ProtonVPN. */
 	exhausted?: boolean;
-	lastAttempt?: { at: number; cause?: CheckCause; result: 'empty' | 'cancelled' | 'failed'; errorCode: string };
+	lastAttempt?: {
+		at: number;
+		cause?: CheckCause;
+		/** Искали сервер быстрее: нынешний отвечал за столько, мс. */
+		slowMs?: number;
+		/** `notFaster` — остался нынешний: быстрее нет либо его задержка не измерилась. */
+		result: 'empty' | 'notFaster' | 'cancelled' | 'failed';
+		errorCode: string;
+	};
 }
 
 /**
@@ -298,7 +308,10 @@ export function setTunnelEnabled(id: string, on: boolean): Promise<void> {
 	return coreFetch(`/api/tunnels/${encodeURIComponent(id)}/${on ? 'start' : 'stop'}`, { method: 'POST' });
 }
 
-export type CheckPatch = Partial<Pick<CheckSettings, 'enabled' | 'intervalSec' | 'failThreshold'>>;
+export type CheckPatch = Partial<Pick<CheckSettings, 'enabled' | 'intervalSec' | 'failThreshold'>> & {
+	/** `null` — снять предел. */
+	maxLatencyMs?: number | null;
+};
 
 /** Правит только названные поля проверки. */
 export async function saveCheck(id: string, patch: CheckPatch): Promise<void> {

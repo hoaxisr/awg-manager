@@ -37,7 +37,7 @@ describe('AutoswapEditor', () => {
 		const text = document.body.textContent;
 		expect(text).toContain('другой сервер ProtonVPN');
 		expect(text).toContain('не больше трёх серверов');
-		expect(text).not.toMatch(/WARP|Cloudflare/);
+		expect(text).not.toMatch(/WARP|Cloudflare|при задержке/);
 	});
 
 	it('saving without changes just closes', async () => {
@@ -112,6 +112,32 @@ describe('AutoswapEditor', () => {
 		cleanup();
 		show({ check: check({ settings: { excludeColos: [] } }) });
 		expect(document.querySelectorAll('li')).toHaveLength(2);
+	});
+
+	it('the latency limit is chosen, kept and lifted', async () => {
+		const reasons = () => [...document.querySelectorAll('li')].map((li) => li.textContent);
+		const limit = 'Менять при задержке';
+		const first = show({ check: check({ last: { at: 1, ok: true, latencyMs: 62 } }) });
+		expect(field(limit).textContent).toContain('Не менять');
+		expect(document.body.textContent).toContain('Сейчас задержка 62 мс.');
+		expect(reasons()).toHaveLength(3);
+		await pick(limit, 'Больше 150 мс');
+		expect(reasons().at(-1)).toBe('Задержка больше 150 мс, и нашёлся сервер быстрее');
+		await press(m.common_save());
+		expect(first.onsave.mock.calls).toEqual([[{ check: { maxLatencyMs: 150 } }]]);
+		cleanup();
+
+		const own = show({ check: check({ last: undefined, settings: { maxLatencyMs: 170 } }) });
+		expect(field(limit).textContent).toContain('Больше 170 мс');
+		expect(document.body.textContent).not.toContain('Сейчас задержка');
+		await press(m.common_save());
+		expect(own.onsave).not.toHaveBeenCalled();
+		await pick(limit, 'Не менять');
+		await press(m.common_save());
+		expect(own.onsave.mock.calls).toEqual([[{ check: { maxLatencyMs: null } }]]);
+		// Правка не сохранена: закрытие о ней спросит.
+		await press(m.common_cancel());
+		expect(own.onclose).toHaveBeenCalledTimes(1);
 	});
 
 	it('says that the key may change too', () => {
