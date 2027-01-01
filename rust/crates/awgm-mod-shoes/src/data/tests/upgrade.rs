@@ -43,6 +43,7 @@ async fn b41_a_file_of_schema_1_loses_nothing() {
     want["model"]["groups"][1]["members"] = json!([{"tunnel": "t-aaaaaa"}]);
     want["choices"] = json!({"auto": {"tunnel": "t-aaaaaa"}, "gone": {"tunnel": "t-dddddd"}});
     want["proxies"] = json!([]);
+    want["model"]["policy"] = json!({"enabled": false, "rest": "direct"});
     let written = read();
     assert_eq!(serde_json::from_slice::<Value>(&written).expect("json"), want);
 

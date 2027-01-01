@@ -42,6 +42,7 @@ pub(super) fn minimal() -> EngineConfig {
         proxies: Vec::new(),
         groups: Vec::new(),
         rules: Vec::new(),
+        rest: Target::Direct,
         rule_cache_dir: None,
     }
 }

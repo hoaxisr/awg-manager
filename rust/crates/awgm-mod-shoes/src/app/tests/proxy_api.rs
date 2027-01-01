@@ -32,7 +32,7 @@ async fn b74_a_proxy_is_made_edited_and_removed() {
     assert_eq!(status, 201, "{made}");
     let want = json!({"id": made["id"], "title": "One", "icon": "globe", "enabled": true,
         "pick": "manual", "uplink": null, "chosen": null, "sources": [], "nodes": [], "nodeOrder": [],
-        "usedIn": {"rules": [], "groups": []}});
+        "usedIn": {"rules": [], "groups": [], "rest": false}});
     assert_eq!(made, want);
     assert_eq!(h.published.recv().await.expect("published"), manager::PROXIES);
     let one = made["id"].as_str().expect("an id");
@@ -142,10 +142,11 @@ async fn b74_what_is_refused_is_not_written() {
     for (at, target) in [
         ("rules", json!({"rules": [{"ipCidrs": ["203.0.113.0/24"], "target": {"proxy": p}}]})),
         ("groups", json!({"groups": [{"tag": "g", "kind": "selector", "members": [{"tunnel": "t-aaaaaa"}, {"proxy": p}]}]})),
+        ("rest", json!({"policy": {"enabled": false, "rest": {"proxy": p}}})),
     ] {
         assert_eq!(h.put_model(&model(target)).await.0, 204);
         let used = h.refused("DELETE", &path, Value::Null, 409, "shoes.proxy_in_use").await;
-        let empty = json!({"rules": [], "groups": []});
+        let empty = json!({"rules": [], "groups": [], "rest": false});
         assert_ne!(used[at], empty[at], "{used}");
     }
     h.put_model(&model(json!({}))).await;

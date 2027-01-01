@@ -233,6 +233,7 @@ mod tests {
     mod panel;
     mod downloads;
     mod preview;
+    mod policy;
     mod schedule;
 
     use controller::*;
