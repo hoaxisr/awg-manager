@@ -41,7 +41,7 @@ describe('shoes settings', () => {
 	});
 
 	it('turning off a saved policy mode says what the router will do; turned on, what to do next', async () => {
-		const saved = model({ policy: { enabled: true, rest: 'direct' } });
+		const saved = model({ policy: { enabled: true, rest: { tunnel: 't-nl' } } });
 		const { last } = show(saved);
 		expect(screen.getByText(m.m_shoes_policy_next())).toBeInTheDocument();
 		expect(screen.queryByText(m.m_shoes_policy_removing())).toBeNull();

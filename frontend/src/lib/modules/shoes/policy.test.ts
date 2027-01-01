@@ -4,7 +4,7 @@ import { ApiError } from '$lib/api/core';
 import { m } from '$lib/i18n';
 import { errorText } from './errors';
 import { members, model, proxy, rule } from './fixtures.test-helper';
-import { draftOf, fieldPlace, groupUsers, problems, removeGroup, sameModel, setRest } from './model';
+import { draftOf, fieldPlace, groupUsers, policyOf, problems, removeGroup, sameModel, setRest } from './model';
 import { usedByOf } from './proxy/rows';
 import { proxyErrorText } from './proxy/proxyWords';
 import { delayTargets, tunnelIds } from './view';
@@ -23,6 +23,16 @@ describe('shoes policy: «Всё остальное» is a target', () => {
 		expect(groupUsers(off, 'g')).toEqual({ rules: [], rest: true });
 		expect(removeGroup(draftOf(off), 'g')).toBeNull();
 		expect(placesText(off, groupUsers(off, 'g'))).toBe('«Всё остальное»');
+	});
+
+	it('the switch lets its group go; back on, the saved one returns unless it was removed', () => {
+		const off = model({ ...REST_GROUP, policy: policyOf(REST_GROUP, REST_GROUP, false) });
+		expect(off.policy).toEqual({ enabled: false, rest: 'direct' });
+		expect(policyOf(off, REST_GROUP, true)).toEqual(REST_GROUP.policy);
+		const removed = removeGroup(draftOf(off), 'g');
+		expect(removed).not.toBeNull();
+		expect(policyOf(removed!.model, REST_GROUP, true)).toEqual({ enabled: true, rest: 'direct' });
+		expect(policyOf(REST_TUNNEL, REST_TUNNEL, true)).toEqual(REST_TUNNEL.policy);
 	});
 
 	it('its tunnel is checked and stays among the choices', () => {

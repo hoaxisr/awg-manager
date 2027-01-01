@@ -7,7 +7,7 @@
 	import type { Model, ShoesState } from './api';
 	import { cacheErrorText } from './errors';
 	import PolicyCard from './PolicyCard.svelte';
-	import { problems, setCache, type Draft, type Place } from './model';
+	import { policyOf, problems, setCache, type Draft, type Place } from './model';
 	import { PROBLEMS } from './words';
 
 	interface Props {
@@ -52,7 +52,7 @@
 		<PolicyCard
 			enabled={model.policy.enabled}
 			saved={base.policy.enabled}
-			onchange={(enabled) => set({ policy: { ...model.policy, enabled } })}
+			onchange={(enabled) => set({ policy: policyOf(model, base, enabled) })}
 		/>
 
 		<Card>

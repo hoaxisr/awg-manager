@@ -74,6 +74,14 @@ export function setRest(d: Draft, rest: Target): Draft {
 	return patch(d, { policy: { ...d.model.policy, rest } });
 }
 
+/** Выключенный режим направления не держит: иначе группа осталась бы занятой строкой, которую не открыть. Включённый снова
+ *  в том же черновике возвращает сохранённое, если его группу не удалили. */
+export function policyOf(m: Model, base: Model, enabled: boolean): Model['policy'] {
+	const { rest } = base.policy;
+	const gone = typeof rest === 'object' && 'group' in rest && !m.groups.some((g) => g.tag === rest.group);
+	return { enabled, rest: !enabled || gone ? 'direct' : rest };
+}
+
 /** Все направления модели: правил и «Всего остального». */
 export function targets(m: Model): [Spot, Target][] {
 	return [...m.rules.map((r, i): [Spot, Target] => [i, r.target]), ['rest', m.policy.rest]];
