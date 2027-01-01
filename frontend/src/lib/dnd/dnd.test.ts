@@ -58,10 +58,27 @@ describe('lib/dnd', () => {
 	});
 
 	it('верхняя половина цели — edge before', () => {
+		source.after(document.createElement('div'));
 		pointer(handle, 'pointerdown', 10, 10);
 		pointer(window, 'pointermove', 50, 120);
 		pointer(window, 'pointerup', 50, 120);
 		expect(onDrop).toHaveBeenCalledWith('a', 'b', 'before');
+	});
+
+	// Мутация: край по половине цели → слот встаёт на прежнее место строки, бросок ничего не меняет.
+	it('сосед: любая его половина — по ту сторону от него', () => {
+		pointer(handle, 'pointerdown', 10, 10);
+		pointer(window, 'pointermove', 50, 110);
+		expect(target.nextElementSibling?.classList.contains('awgm-dnd-slot')).toBe(true);
+		pointer(window, 'pointerup', 50, 110);
+		expect(onDrop).toHaveBeenLastCalledWith('a', 'b', 'after');
+
+		target.after(source);
+		pointer(handle, 'pointerdown', 10, 10);
+		pointer(window, 'pointermove', 50, 190);
+		expect(target.previousElementSibling?.classList.contains('awgm-dnd-slot')).toBe(true);
+		pointer(window, 'pointerup', 50, 190);
+		expect(onDrop).toHaveBeenLastCalledWith('a', 'b', 'before');
 	});
 
 	it('Esc отменяет без onDrop', () => {
