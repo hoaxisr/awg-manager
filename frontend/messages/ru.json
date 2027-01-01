@@ -3593,6 +3593,7 @@
 	"m_firc_parsed": "Найдено способов: {count}. Можно сохранить ещё {free}, из них для QUIC {quic}.",
 	"m_firc_sites": "На каких сайтах проверить (до 5, через пробел)",
 	"m_firc_sites_bad": "До 5 имён сайтов вида youtube.com",
+	"m_firc_check_old": "Чтобы проверить встроенный способ, нужен FIRC 1.1.0 или новее",
 	"m_firc_check_start": "Проверить на сайтах",
 	"m_firc_add_chosen": "Добавить выбранные ({count})",
 	"m_firc_find_site": "Какой сайт открыть",

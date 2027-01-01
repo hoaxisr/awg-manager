@@ -18,7 +18,7 @@ export const putFile = (name: string, data: string) => v1.put<unknown>(`/strateg
 export const deleteFile = (name: string) => v1.del<unknown>(`/strategy-files/${encodeURIComponent(name)}`);
 
 /** Без `tunnel` — через первый включённый обход или обычный путь роутера. */
-export type CheckReq = { tunnel?: string; sites: string[] } & ({ text: string; pick: number[] } | { find: SearchSet });
+export type CheckReq = { tunnel?: string; sites: string[] } & ({ text: string; pick: number[] } | { builtin: string[] } | { find: SearchSet });
 export const readCheck = () => v1.get<CheckRes>('/strategy-check');
 export const startCheck = (req: CheckReq) => v1.post<{ id: number }>('/strategy-check', req);
 export const stopCheck = (id: number) => v1.del<unknown>(`/strategy-check?id=${id}`);
