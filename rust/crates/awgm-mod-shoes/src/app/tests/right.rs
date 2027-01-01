@@ -36,7 +36,7 @@ async fn b50_b51_the_holder_brings_up_the_interface_shoes_and_routes() {
         .expect("made");
     assert_eq!(
         create.body,
-        json!({"class": "OpkgTun", "ownId": "tun", "description": "AWG Manager shoes"})
+        json!({"class": "OpkgTun", "ownId": "tun", "description": "AWG Manager Shoes"})
     );
 
     // The IPv4 settings, the IPv6 ones and the rest.
