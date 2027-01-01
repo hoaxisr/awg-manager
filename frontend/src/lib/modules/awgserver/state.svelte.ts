@@ -3,8 +3,8 @@
 import { onResourceInvalidated } from '$lib/stores/storeRegistry';
 import { notifyToggleFailure } from '$lib/utils/failure';
 import { Loaded } from '$lib/utils/loaded.svelte';
-import { getServer, getServers, setPeerEnabled, setServerOn, watchPeers } from './api';
-import type { PeerLive, PeerView, ServerRow, ServerView } from './types';
+import { getForeign, getServer, getServers, setPeerEnabled, setServerOn, watchPeers } from './api';
+import type { ForeignServer, PeerLive, PeerView, ServerRow, ServerView } from './types';
 
 /** Переключатели: занят, пока запрос и перечитывание в пути; отказ — уведомлением. */
 class Switches {
@@ -34,6 +34,17 @@ function opening<T>(get: (fresh: boolean) => Promise<T>): () => Promise<T> {
 	};
 }
 
+/** Первое чтение списка и перечитывание по событию; возвращает отписку. */
+function follow(read: Loaded<unknown>): () => void {
+	void read.reload();
+	return onResourceInvalidated('awgserver.servers', () => void read.reload());
+}
+
+export class ForeignList {
+	readonly read = new Loaded<ForeignServer[]>(getForeign);
+	start = () => follow(this.read);
+}
+
 export class ServerList {
 	readonly read = new Loaded<ServerRow[]>(opening(getServers));
 	readonly switches = new Switches();
@@ -42,11 +53,7 @@ export class ServerList {
 		return this.switches.flip(row.id, row.name, on, () => setServerOn(row.id, on), () => this.read.reload());
 	}
 
-	/** Первая загрузка и подписка; возвращает отписку. */
-	start(): () => void {
-		void this.read.reload();
-		return onResourceInvalidated('awgserver.servers', () => void this.read.reload());
-	}
+	start = () => follow(this.read);
 }
 
 export class ServerStore {

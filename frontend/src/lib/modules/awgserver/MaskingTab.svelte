@@ -6,6 +6,7 @@
 	import { m } from '$lib/i18n';
 	import { failureText } from '$lib/utils/failure';
 	import type { ServerDraft } from './draft.svelte';
+	import { modeName } from './serverState';
 	import type { ServerMode } from './types';
 
 	let { mode, draft }: { mode: ServerMode; draft: ServerDraft } = $props();
@@ -13,7 +14,7 @@
 
 <div inert={draft.saving.busy || draft.generating.busy}>
 	<div class="kv-section">
-		<KvRow label={m.m_awgserver_mode()} value={`AmneziaWG ${mode}`} />
+		<KvRow label={m.m_awgserver_mode()} value={modeName(mode)} />
 		<p class="kv-desc">{m.m_awgserver_mode_fixed()}</p>
 		<Button size="md" loading={draft.generating.busy} onclick={() => void draft.generate()}>{m.m_awgserver_generate()}</Button>
 		{#if draft.generating.error}

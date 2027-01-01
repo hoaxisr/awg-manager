@@ -44,8 +44,10 @@
 	const tabs = $derived([
 		{ id: 'clients', label: m.m_awgserver_tab_clients(), badge: server?.peers.length },
 		{ id: 'settings', label: m.m_awgserver_tab_settings() },
-		{ id: 'masking', label: m.m_awgserver_tab_masking() },
+		...(server?.mode === 'wireguard' ? [] : [{ id: 'masking', label: m.m_awgserver_tab_masking() }]),
 	]);
+	/** Закладка из адреса, которой у этого сервера нет, — это «Клиенты». */
+	const shown = $derived(tabs.some((t) => t.id === tab) ? tab : 'clients');
 </script>
 
 <PageContainer width="full">
@@ -79,8 +81,8 @@
 			</EngineBar>
 			<StatePanel {server} {draft} reread={() => store.read.reload()} />
 		</div>
-		<Tabs {tabs} active={tab} onchange={(next) => (tab = next)} urlParam="tab" defaultTab="clients" />
-		{#if tab === 'clients'}
+		<Tabs {tabs} active={shown} onchange={(next) => (tab = next)} urlParam="tab" defaultTab="clients" />
+		{#if shown === 'clients'}
 			<ClientsTab
 				{server}
 				busy={store.switches.busy}
@@ -89,7 +91,7 @@
 			/>
 		{:else if draft.form}
 			<div class="tab-content">
-				{#if tab === 'settings'}
+				{#if shown === 'settings'}
 					<SettingsTab {server} {draft} />
 				{:else}
 					{#if server.state === 'missing'}<div class="note"><Plate tone="warn">{m.m_awgserver_missing_fields()}</Plate></div>{/if}

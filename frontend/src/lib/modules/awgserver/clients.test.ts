@@ -155,12 +155,15 @@ describe('конфигурация', () => {
 		expect(button('Скачать .conf').disabled).toBe(false);
 	});
 
-	it('без секрета кнопка и пункт меню недоступны с причиной (B28)', async () => {
-		await open(view({ peers: [peer('p2', 'Телефон', { hasSecret: false })] }));
-		const quick = within(line('Телефон')).getByRole<HTMLButtonElement>('button', { name: /Конфигурация клиента/ });
-		expect([quick.disabled, quick.title]).toEqual([true, expect.stringContaining('остался у клиента')]);
+	it('без ключа клиента — «файл только у клиента», ни кнопки, ни пункта меню (B28)', async () => {
+		await open(view({ peers: [peer('p2', 'Телефон', { hasSecret: false }), peer('p3', 'Ноутбук')] }));
+		expect(line('Телефон').textContent!.replace(/\s+/g, ' ')).toContain('10.8.0.2 · файл только у клиента');
+		expect(line('Ноутбук').textContent).not.toContain('только у клиента');
+		expect(within(line('Телефон')).queryByRole('button', { name: /Конфигурация клиента/ })).toBeNull();
+		expect(within(line('Ноутбук')).getByRole('button', { name: /Конфигурация клиента/ })).toBeTruthy();
 		await fireEvent.click(within(line('Телефон')).getByRole('button', { name: 'Действия' }));
-		expect(screen.getByRole<HTMLButtonElement>('menuitem', { name: 'Конфигурация клиента' }).disabled).toBe(true);
+		expect(screen.getByRole('menuitem', { name: 'Изменить' })).toBeTruthy();
+		expect(screen.queryByRole('menuitem', { name: 'Конфигурация клиента' })).toBeNull();
 	});
 });
 

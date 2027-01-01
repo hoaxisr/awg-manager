@@ -71,7 +71,9 @@ export async function settle() {
 }
 
 /** `gets` — ответы по пути от `/api/m/awgserver`, тест их меняет; `sent` — изменяющие запросы. */
-export function router(gets: Record<string, unknown>) {
+export function router(given: Record<string, unknown>) {
+	/** Серверов из Keenetic нет, пока тест их не дал. */
+	const gets: Record<string, unknown> = { '/foreign': [], ...given };
 	/** Ответы изменяющим запросам по «МЕТОД путь»; нет — 204. Ответ расходуется. */
 	const replies: Record<string, [number, unknown][]> = {};
 	const sent: [string, string, unknown][] = [];

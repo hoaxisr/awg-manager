@@ -1,4 +1,4 @@
-<!-- Под шапкой сервера: почему он не в порядке, чем это чинится и что вышло. -->
+<!-- Под шапкой сервера: почему он не в порядке или что в нём изменили в Keenetic, чем это чинится и что вышло. -->
 <script lang="ts">
 	import { ApiError } from '$lib/api/core';
 	import { Button } from '$lib/components/ui';
@@ -7,9 +7,9 @@
 	import { notifications } from '$lib/stores/notifications';
 	import { failureText } from '$lib/utils/failure';
 	import { Request } from '$lib/utils/request.svelte';
-	import { applyServer } from './api';
-	import DeleteServerModal from './DeleteServerModal.svelte';
+	import { applyServer, takeServer } from './api';
 	import type { ServerDraft } from './draft.svelte';
+	import LeaveServerModal from './LeaveServerModal.svelte';
 	import { droppedLine, leftLine } from './report';
 	import { serverReason } from './serverState';
 	import type { Applied, ServerView } from './types';
@@ -21,6 +21,7 @@
 	let deleting = $state(false);
 
 	const missing = $derived(server.state === 'missing');
+	const drift = $derived(server.drift?.join(', '));
 	/** Без ключа сервера выданные файлы не заработали бы: восстанавливать нечего. */
 	const noKey = $derived(
 		(missing && server.restorable === false) ||
@@ -37,6 +38,14 @@
 			await reread();
 		});
 	}
+
+	async function take() {
+		report = undefined;
+		await request.run(async () => {
+			await takeServer(server.id);
+			await reread();
+		});
+	}
 </script>
 
 {#snippet lines(title: string, items: string[])}
@@ -48,7 +57,17 @@
 	</ul>
 {/snippet}
 
-{#if missing || server.state === 'mismatch'}
+{#if drift}
+	<!-- Расхождение с Keenetic объясняет и «Не совпадает»: вторая плашка повторила бы «Применить заново». -->
+	<Plate tone="warn">
+		<p>{m.m_awgserver_drift({ changes: drift })}</p>
+		{#if failed}<p role="alert">{failed}</p>{/if}
+		<div class="links">
+			<Button variant="link" disabled={request.busy} onclick={() => void take()}>{m.m_awgserver_take()}</Button>
+			<Button variant="link" disabled={request.busy} onclick={() => void apply()}>{m.m_awgserver_apply()}</Button>
+		</div>
+	</Plate>
+{:else if missing || server.state === 'mismatch'}
 	<Plate tone={missing ? 'error' : 'warn'}>
 		<div class="state">
 			<div class="words">
@@ -86,7 +105,7 @@
 	</Plate>
 {/if}
 
-<DeleteServerModal open={deleting} {server} {draft} onclose={() => (deleting = false)} />
+<LeaveServerModal open={deleting} {server} {draft} onclose={() => (deleting = false)} />
 
 <style>
 	p {
@@ -116,6 +135,12 @@
 	.words {
 		flex: 1 1 320px;
 		min-width: 0;
+	}
+
+	.links {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 4px 18px;
 	}
 
 	.actions {

@@ -96,7 +96,7 @@ describe('список серверов (B44)', () => {
 	it('fresh — только при открытии', async () => {
 		const server = await open();
 		await event('awgserver.servers');
-		expect(server.asked).toEqual(['/servers?fresh=true', '/servers']);
+		expect(server.asked.filter((p) => p !== '/foreign')).toEqual(['/servers?fresh=true', '/servers']);
 	});
 
 	it('серверов нет — пустое состояние с кнопкой', async () => {

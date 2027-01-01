@@ -7,6 +7,7 @@
 	import { Button } from '$lib/components/ui';
 	import { m } from '$lib/i18n';
 	import CreateDrawer from './CreateDrawer.svelte';
+	import ForeignServers from './ForeignServers.svelte';
 	import ListBar from './ListBar.svelte';
 	import { serverRows } from './serverRows';
 	import { ServerList } from './state.svelte';
@@ -46,6 +47,7 @@
 		<ListBar {summary} add={m.m_awgserver_add_server()} onadd={() => (creating = true)} />
 		<TunnelTable {columns} {rows} nameLabel={m.m_awgserver_col_server()} ariaLabel={m.m_awgserver_list()} />
 	{/if}
+	<ForeignServers />
 	{#if creating}
 		<CreateDrawer onclose={() => (creating = false)} />
 	{/if}

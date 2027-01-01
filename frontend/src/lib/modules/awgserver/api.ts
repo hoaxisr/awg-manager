@@ -1,6 +1,6 @@
 // Запросы модуля awgserver — через общий транспорт ядра: 401 обрабатывает оболочка (MODULES.md §6).
 import { apiFor } from '$lib/api/core';
-import type { Applied, NewPeer, NewServer, PeerOptions, PeerPatch, PeersEvent, ServerOptions, ServerRow, ServerSettings, ServerView } from './types';
+import type { Applied, ForeignServer, NewPeer, NewServer, PeerOptions, PeerPatch, PeersEvent, ServerOptions, ServerRow, ServerSettings, ServerView } from './types';
 
 const api = apiFor('awgserver');
 const path = (id: string) => `/servers/${encodeURIComponent(id)}`;
@@ -18,6 +18,12 @@ export const createServer = (server: NewServer) => api.post<{ id: string }>('/se
 /** «Восстановить» и «Применить заново» — одна ручка (B26). */
 export const applyServer = (id: string) => api.post<Applied>(`${path(id)}/apply`);
 export const deleteServer = (id: string) => api.del<void>(path(id));
+export const getForeign = () => api.get<ForeignServer[]>('/foreign');
+export const adoptServer = (ndms: string) => api.post<{ id: string }>('/adopt', { ndms });
+/** Принятый: запись — по тому, что стоит в Keenetic. */
+export const takeServer = (id: string) => api.post<void>(`${path(id)}/take`);
+/** Принятый: уходит из панели, на роутере остаётся. */
+export const releaseServer = (id: string) => api.post<void>(`${path(id)}/release`);
 /** Новые параметры маскировки того же режима — только ответом, без записи. */
 export const generateAsc = (id: string) => api.post<ServerView['asc']>(`${path(id)}/asc/generate`);
 const peerPath = (id: string, peer: string) => `${path(id)}/peers/${encodeURIComponent(peer)}`;

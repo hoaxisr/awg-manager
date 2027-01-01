@@ -84,14 +84,9 @@
 		{#snippet menu(row, close)}
 			{@const peer = byId(row.key)}
 			<RowMenuItem {close} onclick={() => (editing = { peer })}>{m.m_awgserver_edit()}</RowMenuItem>
-			<RowMenuItem
-				{close}
-				disabled={!peer.hasSecret}
-				title={peer.hasSecret ? undefined : m.m_awgserver_no_secret()}
-				onclick={() => (showing = peer)}
-			>
-				{m.m_awgserver_conf()}
-			</RowMenuItem>
+			{#if peer.hasSecret}
+				<RowMenuItem {close} onclick={() => (showing = peer)}>{m.m_awgserver_conf()}</RowMenuItem>
+			{/if}
 			<RowMenuItem {close} onclick={() => void reset(peer)}>{m.m_awgserver_reset()}</RowMenuItem>
 			<RowMenuItem {close} danger divider onclick={() => (deleting = peer)}>{m.common_delete()}</RowMenuItem>
 		{/snippet}
@@ -99,7 +94,7 @@
 {/if}
 
 {#if editing}
-	<ClientDrawer server={server.id} peer={editing.peer} onclose={() => (editing = undefined)} onsaved={() => void onchanged()} />
+	<ClientDrawer server={server.id} wireguard={server.mode === 'wireguard'} peer={editing.peer} onclose={() => (editing = undefined)} onsaved={() => void onchanged()} />
 {/if}
 {#if showing}
 	<ConfModal server={server.id} peer={showing} onclose={() => (showing = undefined)} />
