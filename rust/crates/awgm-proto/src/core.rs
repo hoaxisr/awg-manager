@@ -1,6 +1,7 @@
 //! Клиент модуля к `core.sock` (MODULES.md §1–2): соединение на запрос, заголовок
 //! `Awgm-Module` в каждом, поток событий с одним переподключением.
 
+mod backup;
 mod own_iface;
 mod policies;
 
@@ -91,7 +92,7 @@ impl Core {
 
     /// Открыть поток; первым придёт `connected`.
     pub async fn events(&self) -> Result<Events, CoreGone> {
-        let resp = self.send(Method::GET, "/events", Vec::new()).await.map_err(|_| CoreGone)?;
+        let resp = self.send(Method::GET, "/events", Bytes::new()).await.map_err(|_| CoreGone)?;
         if resp.status() != hyper::StatusCode::OK {
             return Err(CoreGone);
         }
@@ -252,15 +253,18 @@ impl Core {
     }
 
     async fn json<T: DeserializeOwned>(&self, method: Method, path: &str, body: Option<&impl Serialize>) -> Result<T, CoreError> {
-        let b = self.call(method, path, body).await?;
-        crate::lenient::from_slice(&b).map_err(|e| CoreError::Transport(format!("{path}: ответ не по контракту: {e}")))
+        read(path, &self.call(method, path, body).await?)
     }
 
-    /// Запрос целиком: 2xx — тело, иначе тело ошибки контракта.
     async fn call(&self, method: Method, path: &str, body: Option<&impl Serialize>) -> Result<Bytes, CoreError> {
-        let fail = |e: &dyn std::fmt::Display| CoreError::Transport(format!("{path}: {e}"));
         // Типы запросов сериализуются без отказа (строки, числа, Value).
         let body = body.map(|b| serde_json::to_vec(b).expect("тело запроса сериализуется")).unwrap_or_default();
+        self.exchange(method, path, body.into()).await
+    }
+
+    /// Запрос целиком, `body` — готовый JSON или пусто: 2xx — тело, иначе тело ошибки контракта.
+    async fn exchange(&self, method: Method, path: &str, body: Bytes) -> Result<Bytes, CoreError> {
+        let fail = |e: &dyn std::fmt::Display| CoreError::Transport(format!("{path}: {e}"));
         let resp = self.send(method, path, body).await.map_err(|e| fail(&e))?;
         let status = resp.status();
         let b = resp.into_body().collect().await.map_err(|e| fail(&e))?.to_bytes();
@@ -274,7 +278,7 @@ impl Core {
     }
 
     /// Новое соединение на каждый запрос: пула нет, ядро видит pid отправителя (`SO_PEERCRED`).
-    async fn send(&self, method: Method, path: &str, body: Vec<u8>) -> Result<Response<Incoming>, String> {
+    async fn send(&self, method: Method, path: &str, body: Bytes) -> Result<Response<Incoming>, String> {
         let s = tokio::net::UnixStream::connect(&self.sock).await.map_err(|e| format!("{}: {e}", self.sock.display()))?;
         let (mut tx, conn) = hyper::client::conn::http1::handshake(TokioIo::new(s)).await.map_err(|e| e.to_string())?;
         tokio::spawn(conn);
@@ -282,9 +286,13 @@ impl Core {
         if !body.is_empty() {
             req = req.header(header::CONTENT_TYPE, "application/json");
         }
-        let req = req.body(Full::new(Bytes::from(body))).map_err(|e| e.to_string())?;
+        let req = req.body(Full::new(body)).map_err(|e| e.to_string())?;
         tx.send_request(req).await.map_err(|e| e.to_string())
     }
+}
+
+fn read<T: DeserializeOwned>(path: &str, answer: &[u8]) -> Result<T, CoreError> {
+    crate::lenient::from_slice(answer).map_err(|e| CoreError::Transport(format!("{path}: ответ не по контракту: {e}")))
 }
 
 fn port_path(proto: Proto, port: NonZeroU16) -> String {
