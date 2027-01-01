@@ -303,7 +303,8 @@ impl Drop for ProtonImportRequest {
 /// Проверенный запрос создания/смены сервера туннеля ProtonVPN через `POST /api/m/freevpn/apply`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProtonApplyRequest {
-    pub mode: TargetMode,
+    /// `None` — как у `ApplyRequest`.
+    pub mode: Option<TargetMode>,
     pub target_id: String,
     pub name: String,
     pub endpoint: String,

@@ -35,7 +35,7 @@ async fn warp_b13_b14_set_address_validation_and_conflict() {
         action: "create".to_owned(),
         endpoint: "162.159.192.1:2408".to_owned(),
         colo: String::new(),
-        mode: TargetMode::Kernel,
+        mode: Some(TargetMode::Kernel),
         target_id: String::new(),
         name: "WARP".to_owned(),
         address_v4: "172.16.0.5/32".to_owned(),

@@ -92,7 +92,7 @@ pub(crate) async fn warp_swap_unified(
         }
         let target_id = put.target_id.trim();
         let tun = snapshot.get_tunnel(put.mode, target_id)?;
-        let raw_t = snapshot.raw_tunnel(put.mode, target_id).ok_or_else(|| {
+        let raw_t = snapshot.raw_tunnel(tun.mode, target_id).ok_or_else(|| {
             FreeVpnError::TunnelsUnavailable("туннель исчез из снимка перед обновлением".to_owned())
         })?;
         // Маскировку за время операции поправил человек: сменится только сервер.

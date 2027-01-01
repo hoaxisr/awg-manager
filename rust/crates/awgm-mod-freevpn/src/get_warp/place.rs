@@ -70,7 +70,7 @@ pub(super) async fn place_found(
                 action: "swap".to_owned(),
                 endpoint: hit.endpoint.clone(),
                 colo: hit.colo.clone(),
-                mode,
+                mode: Some(mode),
                 target_id: target_id.to_owned(),
                 name: String::new(),
                 address_v4: String::new(),

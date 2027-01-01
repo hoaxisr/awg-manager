@@ -24,12 +24,12 @@ pub(crate) async fn swap_with_new_key(
     let mut data = st.data();
     let mut snapshot = st.snapshot(&data).await?;
     reconcile_draft_if_any(st, &mut data, &mut snapshot, None).await?;
-    let same = snapshot.raw_tunnel(req.mode, &id).filter(|t| t.public_key.as_ref() == Some(&old));
+    let same = req.mode.and_then(|mode| snapshot.raw_tunnel(mode, &id)).filter(|t| t.public_key.as_ref() == Some(&old));
     if !same.is_some_and(|t| autoswap::wanted(&data, &snapshot, &t, put.step != SwapStep::First)) {
         return Ok(None);
     }
 
-    let own = data.tunnel_accounts.iter().find(|ta| ta.tunnel_mode == req.mode && ta.tunnel_id == id);
+    let own = data.tunnel_accounts.iter().find(|ta| Some(ta.tunnel_mode) == req.mode && ta.tunnel_id == id);
     let own = own.map(|ta| &ta.account).filter(|a| warp::should_carry_license(Some(a)));
     let route = effective_route(None, &data.config.warp_api_route);
     let draft = DraftParams {

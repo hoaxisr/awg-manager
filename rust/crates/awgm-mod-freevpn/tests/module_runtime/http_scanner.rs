@@ -348,7 +348,7 @@ async fn freevpn_get_warp_end_to_end_empty_to_tunnel_default_colos_and_disconnec
     // 3. Проверяем POST /tunnels: лучший узел (HEL, 19 мс), автоимя "WARP HEL", "enabled": true.
     let create_req = recv_timeout(&mut create_hits, "POST /tunnels").await;
     assert_eq!(create_req.body["name"], "WARP HEL");
-    assert_eq!(create_req.body["backend"], "kernel");
+    assert_eq!(create_req.body["backend"], "nativewg");
     assert_eq!(create_req.body["enabled"], true);
     assert_eq!(create_req.body["peer"]["endpoint"], "162.159.192.9:2408");
     assert_eq!(create_req.body["interface"]["addresses"], json!(["172.16.0.2/32"]));

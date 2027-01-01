@@ -166,12 +166,8 @@ pub fn prepare_create_reuse_account(
     let primary = data.account.clone().ok_or_else(|| {
         FreeVpnError::NoAccount("учётная запись WARP не зарегистрирована".to_owned())
     })?;
-    let protocol = Protocol::parse(&req.protocol)?;
-    if req.mode == TargetMode::Native && protocol == Protocol::Wg {
-        return Err(FreeVpnError::IncompatibleProtocol(
-            "тип Native WG требует протокол AmneziaWG".to_owned(),
-        ));
-    }
+    let mode = req.mode.unwrap_or_default();
+    let protocol = Protocol::parse_for(mode, &req.protocol)?;
     let awg = resolve_awg_for_conf(&data.config.awg, req.awg.as_ref(), protocol)?;
     check_key_free(
         tunnels,
@@ -184,7 +180,7 @@ pub fn prepare_create_reuse_account(
     let address_v4 = resolve_create_address_v4(&req.address_v4, &clean.address_v4, used_ipv4)?;
     let name = resolve_create_name(&req.name, &req.colo, tunnels);
     Ok(WarpCreatePlan {
-        mode: req.mode,
+        mode,
         name,
         address_v4,
         protocol,
@@ -233,13 +229,7 @@ impl PreparedWarpSwap {
         let protocol = if req.protocol.trim().is_empty() {
             None
         } else {
-            let p = Protocol::parse(&req.protocol)?;
-            if req.mode == TargetMode::Native && p == Protocol::Wg {
-                return Err(FreeVpnError::IncompatibleProtocol(
-                    "тип Native WG требует протокол AmneziaWG".to_owned(),
-                ));
-            }
-            Some(p)
+            Some(Protocol::parse_for(tun.mode, &req.protocol)?)
         };
         let awg = match (protocol, req.awg.as_ref()) {
             (Some(Protocol::Wg), _) => None,
@@ -252,7 +242,7 @@ impl PreparedWarpSwap {
             (None, None) => None,
         };
 
-        check_owned_warp_target_exact(tun, req.mode, target_id, &data.owned)?;
+        check_owned_warp_target_exact(tun, req.mode.unwrap_or(tun.mode), target_id, &data.owned)?;
 
         let new_name = if rename {
             // Номер прежнего имени относился к прежней площадке. Площадка та же — имени здесь нет
@@ -263,7 +253,7 @@ impl PreparedWarpSwap {
             None
         };
         Ok(Self {
-            target_mode: req.mode,
+            target_mode: tun.mode,
             target_id: target_id.to_owned(),
             target_endpoint: req.endpoint.trim().to_owned(),
             current_name: tun.name.clone(),

@@ -296,7 +296,7 @@ pub(super) async fn create_warp_tunnel_stage(
         action: "create".to_owned(),
         endpoint: best_hit.endpoint.clone(),
         colo: best_hit.colo.clone(),
-        mode: req.mode,
+        mode: Some(req.mode),
         target_id: String::new(),
         name: req.name.clone(),
         address_v4: req.address_v4.clone(),

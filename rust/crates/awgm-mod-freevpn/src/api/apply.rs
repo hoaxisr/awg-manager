@@ -26,8 +26,8 @@ struct ApplyApiRequest {
     endpoint: String,
     #[serde(default)]
     colo: String,
-    #[serde(default = "default_mode")]
-    mode: TargetMode,
+    #[serde(default)]
+    mode: Option<TargetMode>,
     #[serde(default)]
     target_id: String,
     #[serde(default)]
@@ -54,21 +54,6 @@ struct ApplyApiRequest {
     autoswap: Option<bool>,
 }
 
-fn default_mode() -> TargetMode {
-    TargetMode::Kernel
-}
-
-fn validate_apply_protocol(mode: TargetMode, raw_protocol: &str) -> Result<Protocol, Fail> {
-    let protocol = Protocol::parse(raw_protocol)?;
-    if mode == TargetMode::Native && protocol == Protocol::Wg {
-        return Err(FreeVpnError::IncompatibleProtocol(
-            "тип Native WG требует протокол AmneziaWG".to_owned(),
-        )
-        .into());
-    }
-    Ok(protocol)
-}
-
 pub(super) async fn apply_post(
     State(st): State<St>,
     b: Result<Bytes, BytesRejection>,
@@ -92,10 +77,11 @@ pub(super) async fn apply_post(
         }
     }
     warp::valid_endpoint(body.endpoint.trim())?;
-    let protocol = if action == "create" || !body.protocol.trim().is_empty() {
-        validate_apply_protocol(body.mode, &body.protocol)?
-    } else {
-        Protocol::Awg
+    let protocol = match (action, body.mode) {
+        ("create", mode) => Protocol::parse_for(mode.unwrap_or_default(), &body.protocol)?,
+        (_, Some(mode)) => Protocol::parse_for(mode, &body.protocol)?,
+        // Вид туннеля скажет снимок, там же проверится и протокол.
+        (_, None) => Protocol::parse(&body.protocol)?,
     };
 
     if body.provider == ProviderKind::Proton {

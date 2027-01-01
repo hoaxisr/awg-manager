@@ -311,13 +311,14 @@ impl SnapshotDir {
         &self.default_wan
     }
 
-    pub fn get_tunnel(&self, mode: TargetMode, id: &str) -> Result<TunnelRef, FreeVpnError> {
+    /// `mode` — вид, названный в запросе: чужого вида туннель не отдаётся.
+    pub fn get_tunnel(&self, mode: Option<TargetMode>, id: &str) -> Result<TunnelRef, FreeVpnError> {
         let tun = self
             .tunnels
             .iter()
             .find(|t| t.id == id)
             .ok_or_else(|| FreeVpnError::TunnelGone(format!("туннель {id} не найден")))?;
-        if tun.mode != mode {
+        if mode.is_some_and(|m| m != tun.mode) {
             return Err(FreeVpnError::InvalidInput(format!(
                 "mode не совпадает с видом туннеля {id}"
             )));
