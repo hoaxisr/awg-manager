@@ -14,6 +14,8 @@ use crate::testrig::{Keenetic, exit_iface, settings};
 
 const ADOPT: &str = "/api/m/awgserver/adopt";
 const FOREIGN: &str = "/api/m/awgserver/foreign";
+const NO_ACL: &str = r#"PUT /ndms/interfaces/Wireguard2/acl {"permit":[]}"#;
+const FORGET: &str = "DELETE /ndms/interfaces/Wireguard2/adopt";
 
 /// Роутер с одним сервером [`human`]: «только интернет» поставил тоже человек.
 async fn stand(name: &str, description: &str) -> Keenetic {
@@ -136,15 +138,23 @@ async fn adopt_b33_refused_is_forgotten() {
     }
 }
 
-// B33: обрыв между ядром и записью: запуск забывает принятое без записи, сервер остаётся на роутере и в списке.
-// Мутация: `strays` не зовутся → красный; что принятый не сирота — `owned.rs`.
+// B33: обрыв между ядром и записью или сброс настроек: запуск снимает строки доступа модуля и забывает принятое без
+// записи, сервер остаётся на роутере и в списке. Роутер молчит — ядро помнит дальше. Мутации: `strays` не зовутся;
+// строки не сняты; забыто, хотя они остались → красный; что принятый не сирота — `owned.rs`.
 #[tokio::test]
 async fn adopt_b33_interrupted_is_back_in_the_list() {
     let h = stand("torn", "Офис").await;
     h.stand().ifaces[0].owner = Some("s-00000007".parse().unwrap());
     let m = h.started().await;
-    assert_eq!(h.writes(), ["DELETE /ndms/interfaces/Wireguard2/adopt"]);
+    assert_eq!(h.writes(), [NO_ACL, FORGET]);
     assert_eq!(foreign(&h).await[0]["ndms"], "Wireguard2");
+    assert_eq!(m.stop().await, exit::OK);
+
+    let h = stand("mute", "Офис").await;
+    h.stand().ifaces[0].owner = Some("s-00000007".parse().unwrap());
+    h.stand().refuse = vec![("/acl", 503)];
+    let m = h.started().await;
+    assert_eq!(h.writes(), [NO_ACL]);
     assert_eq!(m.stop().await, exit::OK);
 }
 
@@ -212,7 +222,7 @@ async fn adopt_b33_take_follows_the_router() {
 async fn adopt_b33_release_leaves_the_router_alone() {
     let (h, m, path, sent) = adopted("release", "Офис").await;
     assert_eq!(h.rig.call("POST", &format!("{path}/release"), "").await, (204, Value::Null));
-    assert_eq!(h.writes()[sent..], ["DELETE /ndms/interfaces/Wireguard2/adopt"]);
+    assert_eq!(h.writes()[sent..], [FORGET]);
     let file = h.file();
     assert_eq!((&file["servers"], &file["owned"]), (&json!([]), &json!({})));
     assert_eq!(foreign(&h).await[0]["ndms"], "Wireguard2");
@@ -285,20 +295,100 @@ async fn adopt_b33_restored_is_the_panels_own() {
     assert_eq!(m.stop().await, exit::OK);
 }
 
-// B33, L5: удаление компонента принятый сервер не трогает — уходят правила доступа модуля и запись. Мутации: `strip`
-// принятому; запись осталась; правила остались: красный.
-#[tokio::test]
-async fn adopt_b33_uninstall_leaves_the_server() {
-    let (h, m, path, _) = adopted("hook", "Офис").await;
+/// Открыть клиентам принятого дом.
+async fn open_home(h: &Keenetic, path: &str) {
     h.stand().ifaces.push(iface("Bridge0", "Bridge", "", "192.168.1.1", "255.255.255.0"));
     let mut body = settings(&h.file()["servers"][0]);
     (body["lanSegments"], body["policy"]) = (json!(["Bridge0"]), json!("Policy0"));
-    assert_eq!(h.rig.call("PUT", &path, &body.to_string()).await.0, 204);
+    assert_eq!(h.rig.call("PUT", path, &body.to_string()).await.0, 204);
+}
+
+// B33: возвращённый не оставляет клиентам доступа, который открыла панель; роутер отказал — сервер остаётся в панели.
+// Открытое правкой, которая до записи не дошла, тоже уходит. Мутации: набор не снят; снят после записи; отказ
+// проглочен; снимается и тому, кто его не просил; отметка не смотрится: красный.
+#[tokio::test]
+async fn adopt_b33_release_closes_the_access() {
+    let (h, m, path, _) = adopted("close", "Офис").await;
+    open_home(&h, &path).await;
+    let (sent, file) = (h.writes().len(), h.file());
+    h.stand().refuse = vec![("/acl", 502)];
+    let (status, answer) = h.rig.call("POST", &format!("{path}/release"), "").await;
+    assert_eq!((status, &answer["details"]["step"]), (502, &json!("acl")), "{answer}");
+    assert_eq!((h.writes()[sent..].to_vec(), h.file()), (vec![NO_ACL.to_owned()], file));
+    h.stand().refuse.clear();
+    assert_eq!(h.rig.call("POST", &format!("{path}/release"), "").await.0, 204);
+    assert_eq!(h.writes()[sent + 1..], [NO_ACL, FORGET]);
+    assert_eq!(h.file()["servers"], json!([]));
     assert_eq!(m.stop().await, exit::OK);
+
+    let (h, m, path, _) = adopted("half", "Офис").await;
+    h.stand().ifaces.push(iface("Bridge0", "Bridge", "", "192.168.1.1", "255.255.255.0"));
+    h.stand().refuse = vec![(r#""static""#, 502)];
+    let mut body = settings(&h.file()["servers"][0]);
+    (body["lanSegments"], body["policy"], body["nat"]) = (json!(["Bridge0"]), json!("Policy0"), json!("none"));
+    assert_eq!(h.rig.call("PUT", &path, &body.to_string()).await.1["details"]["step"], "nat");
+    assert_eq!(h.file()["servers"][0]["lanSegments"], json!([]));
     let sent = h.writes().len();
+    assert_eq!(h.rig.call("POST", &format!("{path}/release"), "").await.0, 204);
+    assert_eq!(h.writes()[sent..], [NO_ACL, FORGET]);
+    assert_eq!(m.stop().await, exit::OK);
+}
+
+// B33, B23: «только интернет» поставил человек. Правка без смены режима, «Применить заново» и новый запуск его `ip
+// static` не трогают; смена режима в панели снимает все. Мутации: стоящее не взято за своё; взято и без смены режима;
+// взято в «Применить заново»: красный.
+#[tokio::test]
+async fn adopt_b33_changed_nat_takes_all_static() {
+    for (nat, on) in [("none", false), ("full", true)] {
+        let h = stand(nat, "Офис").await;
+        h.stand().ifaces.push(iface("OpkgTun5", "OpkgTun", "", "", ""));
+        h.stand().egress["static"] = json!(["PPPoE0", "OpkgTun5"]);
+        let m = h.started().await;
+        let id = post(&h).await.1["id"].as_str().unwrap().to_owned();
+        let path = format!("{SERVERS_PATH}/{id}");
+        let bound = || {
+            let stand = h.stand();
+            stand.bound.get("Wireguard2").unwrap_or(&stand.egress).clone()
+        };
+        let mut body = settings(&h.file()["servers"][0]);
+        (body["mtu"], body["policy"]) = (json!(1380), json!("Policy0"));
+        assert_eq!(h.rig.call("PUT", &path, &body.to_string()).await.0, 204);
+        let (status, said) = h.rig.call("POST", &format!("{path}/apply"), "").await;
+        assert_eq!((status, &said["left"][0]["name"]), (200, &json!("OpkgTun5")), "{said}");
+        assert_eq!(m.stop().await, exit::OK);
+        let m = h.started().await;
+        assert_eq!(bound()["static"], json!(["PPPoE0", "OpkgTun5"]));
+
+        body["nat"] = json!(nat);
+        assert_eq!(h.rig.call("PUT", &path, &body.to_string()).await, (204, Value::Null));
+        assert_eq!((&bound()["static"], &bound()["nat"]), (&json!([]), &json!(on)));
+        assert_eq!(h.file()["owned"][&id]["staticNat"], json!([]));
+        let sent = h.writes().len();
+        assert_eq!(h.rig.call("POST", &format!("{path}/apply"), "").await.1["left"], json!([]));
+        assert!(h.writes()[sent..].iter().all(|w| !w.contains(r#""static""#) && !w.contains(r#""nat""#)), "{:?}", h.writes());
+        assert_eq!(m.stop().await, exit::OK);
+    }
+}
+
+// B33, L5: хук удаления принятого не касается — ни команд, ни правки файла. Поставленный снова модуль показывает его
+// своим, один раз, с прежними ключами клиентов, а среди заведённых в Keenetic его нет. Мутации: `strip` или пустой
+// набор принятому; запись убрана: красный.
+#[tokio::test]
+async fn adopt_b33_uninstall_leaves_the_server() {
+    let (h, m, path, _) = adopted("hook", "Офис").await;
+    open_home(&h, &path).await;
+    assert_eq!(h.rig.call("POST", &format!("{path}/peers"), r#"{"name":"Планшет"}"#).await.0, 201);
+    assert_eq!(m.stop().await, exit::OK);
+    let (sent, file) = (h.rig.requests().len(), h.file());
     let env = h.rig.env.clone();
     assert_eq!(crate::uninstall::run(move |k| env.get(k).cloned()).await, exit::OK);
-    assert_eq!(h.writes()[sent..], [r#"PUT /ndms/interfaces/Wireguard2/acl {"permit":[]}"#]);
-    assert_eq!(h.file()["servers"], json!([]));
-    assert_eq!(h.stand().ifaces[0].id, "Wireguard2");
+    assert_eq!((h.rig.requests().len(), h.file()), (sent, file));
+
+    let writes = h.writes().len();
+    let m = h.started().await;
+    let (all, card) = (h.rig.call("GET", SERVERS_PATH, "").await.1, h.rig.call("GET", &path, "").await.1);
+    assert_eq!((all.as_array().unwrap().len(), &card["adopted"], &card["state"]), (1, &json!(true), &json!("running")), "{all}");
+    assert_eq!(h.file()["servers"][0]["peers"][2]["privateKey"].as_str().map(str::len), Some(44));
+    assert_eq!((foreign(&h).await, h.writes().len()), (json!([]), writes));
+    assert_eq!(m.stop().await, exit::OK);
 }

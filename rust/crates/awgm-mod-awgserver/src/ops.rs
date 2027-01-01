@@ -85,7 +85,7 @@ impl St {
     async fn sweep(&self, list: &[IfaceOut]) -> bool {
         let mut done = true;
         for id in strays(list, &self.store.get()) {
-            adopt::unadopt(&self.core, id).await;
+            done &= adopt::disown(&self.core, id).await;
         }
         for iface in orphans(list, &self.store.get()) {
             done &= !discard(&self.core, &iface).await.is_err_and(|e| unanswered(&e));
@@ -147,21 +147,17 @@ impl St {
         self.mismatched.lock().expect("отметки целы")
     }
 
+    /// Правка файла данных.
     async fn record(&self, change: impl FnOnce(&mut Data) + Send + 'static) -> Result<(), Fail> {
-        record(&self.store, change).await
-    }
-}
-
-/// Правка файла данных.
-pub async fn record(store: &StoreHandle<Data>, change: impl FnOnce(&mut Data) + Send + 'static) -> Result<(), Fail> {
-    let done = store.update(|data| {
-        change(data);
-        Ok::<_, std::convert::Infallible>(())
-    });
-    match done.await {
-        Ok(_) => Ok(()),
-        Err(UpdateError::Rejected(never)) => match never {},
-        Err(e @ (UpdateError::Io(_) | UpdateError::Closed)) => Err(at("record", Fail::common(Code::Internal, e.to_string()))),
+        let done = self.store.update(|data| {
+            change(data);
+            Ok::<_, std::convert::Infallible>(())
+        });
+        match done.await {
+            Ok(_) => Ok(()),
+            Err(UpdateError::Rejected(never)) => match never {},
+            Err(e @ (UpdateError::Io(_) | UpdateError::Closed)) => Err(at("record", Fail::common(Code::Internal, e.to_string()))),
+        }
     }
 }
 

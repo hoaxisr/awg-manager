@@ -125,6 +125,11 @@ async fn tell(st: &St, data: &Data, old: &Server, new: &Server, trail: &mut Trai
         let bound = core.ndms_egress(own.id()).await.map_err(|e| at("egress", e))?;
         if old.nat != new.nat {
             nat::reachable(new.nat, &list)?;
+            // Режим принятого сменил человек в панели: стоящее — этого режима, а не чужое (B33).
+            if data.is_adopted(id) {
+                let found: Vec<_> = bound.r#static.iter().filter(|to| !exits.contains(to)).cloned().collect();
+                exits.extend(found);
+            }
             shift = Some(nat::shift(&own, new.nat, &list, &bound, &exits));
         }
         if old.policy != new.policy {

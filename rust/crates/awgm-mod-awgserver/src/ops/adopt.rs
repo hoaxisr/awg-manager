@@ -1,5 +1,5 @@
-//! Сервер из Keenetic под управлением (B33): принять, взять правки роутера в запись, вернуть. Роутеру ни одна из этих
-//! операций не пишет.
+//! Сервер из Keenetic под управлением (B33): принять, взять правки роутера в запись, вернуть. Роутеру из них пишет
+//! только возврат: уходят строки доступа, которые ставил модуль.
 
 use std::fs::File;
 
@@ -10,23 +10,26 @@ use awgm_proto::fail::Fail;
 use awgm_proto::keys::{base64, key_bytes, public_key};
 use awgm_proto::log;
 use awgm_proto::name::OwnId;
-use awgm_proto::ndms::BUILTIN_SERVER;
+use awgm_proto::ndms::{AclSet, BUILTIN_SERVER};
 use awgm_proto::tunnel::AwgParams;
 
 use crate::data::{Data, Mode, Nat, Peer, Server};
 use crate::ops::create::{new_id, record};
-use crate::ops::discard::uncertain;
-use crate::ops::peernets::settings_of;
-use crate::ops::{St, at, no_random, proved};
-use crate::owned::{OwnedIface, server_of, strays};
+use crate::ops::discard::{unanswered, uncertain};
+use crate::ops::peernets::{ACL, settings_of};
+use crate::ops::{St, Trail, at, no_random, proved};
+use crate::owned::{OwnedIface, prove, server_of, strays};
 use crate::seen::{self, unfit};
-use crate::{check, keys};
+use crate::{acl, check, keys};
+
+/// Пустой набор: модулю на интерфейсе ничего не нужно.
+const NO_ACCESS: AclSet = AclSet { permit: Vec::new(), permit_out: Vec::new() };
 
 pub async fn adopt(st: St, ndms: String) -> Result<OwnId, Fail> {
     let (core, data) = (&st.core, st.store.get());
     let list = core.ndms_interfaces(true).await?;
     for id in strays(&list, &data) {
-        unadopt(core, id).await;
+        disown(core, id).await;
     }
     let iface = list.iter().find(|i| i.id == ndms).ok_or_else(|| Fail::common(Code::NotFound, format!("{ndms} на роутере нет")))?;
     // До ядра: отказ ниже забывает принятое, а живого сервера он касаться не должен.
@@ -79,11 +82,19 @@ pub async fn take(st: St, id: OwnId) -> Result<(), Fail> {
     Ok(())
 }
 
-/// Вернуть Keenetic: сервер уходит из панели, на роутере остаётся как есть.
+/// Вернуть Keenetic: сервер уходит из панели, на роутере остаётся как есть, без строк доступа модуля.
 pub async fn release(st: St, id: OwnId) -> Result<(), Fail> {
     let data = st.store.get();
-    let name = adopted(&data, &id)?.name.clone();
+    let server = adopted(&data, &id)?;
     let list = st.core.ndms_interfaces(true).await?;
+    // Раньше записи: забытый доступ остался бы открытым, а панель показала бы его выключенным. Строки могла оставить и
+    // не дошедшая до записи правка.
+    if let Some(own) = prove(&list, &data, &id).filter(|_| acl::asked(server) || st.is_mismatched(&id)) {
+        let mut trail = Trail::default();
+        if let Err(fail) = trail.note(ACL, st.core.set_acl(own.id(), &NO_ACCESS).await) {
+            return Err(st.halted(&id, trail, fail).await);
+        }
+    }
     // Запись — раньше ядра: после обрыва принятое без записи забудет запуск, а запись без принятого показала бы
     // сервер в обоих списках.
     st.forget(&id).await?;
@@ -94,9 +105,20 @@ pub async fn release(st: St, id: OwnId) -> Result<(), Fail> {
             unadopt(&st.core, ndms).await;
         }
     }
-    log::info(format_args!("сервер «{name}» ({id}) возвращён Keenetic"));
+    log::info(format_args!("сервер «{}» ({id}) возвращён Keenetic", server.name));
     st.changed("released").await;
     Ok(())
+}
+
+/// Принятое без записи (B33): снять строки доступа модуля — их оставляет сброс настроек — и забыть. `false` — роутер
+/// молчал, повтор по следующему событию.
+pub async fn disown(core: &Core, ndms: &str) -> bool {
+    if let Err(e) = core.set_acl(ndms, &NO_ACCESS).await {
+        log::warn(format_args!("{ndms}: строки доступа не сняты, принятие не отменено: {e}"));
+        return !unanswered(&e);
+    }
+    unadopt(core, ndms).await;
+    true
 }
 
 /// Ядро больше не числит интерфейс за модулем. Не вышло — забудет следующий запуск.
