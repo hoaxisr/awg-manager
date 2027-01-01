@@ -77,7 +77,8 @@
   `restored`: `engine_not_enabled`. Времена — секунды Unix.
 - `verdict` — `restore` или `skip` с `reason`.
 - `deletes` в запросе — id из показанного человеку `deletes`, через запятую, без кодирования; удалять нечего — без него.
-- Коды `reason` — причины ядра (`MODULES.md` §1 «Резервная копия») и три свои: `tunnels_failed`, `deletes_changed`, `stopping`.
+- Коды `reason` — причины ядра (`MODULES.md` §1 «Резервная копия») и три свои: `tunnels_failed`, `deletes_changed`, `stopping`;
+  `not_found` — часть самого этого компонента в правленой копии.
 
 | Отказ | Когда |
 |---|---|
