@@ -26,7 +26,6 @@ fn find_created_proton_tunnel(
 }
 
 struct ProtonSwapCheck<'a> {
-    mode: TargetMode,
     target_id: &'a str,
     old_endpoint: &'a str,
     old_peer_pub: &'a str,
@@ -50,7 +49,7 @@ async fn check_proton_swap_applied(
         ));
         FreeVpnError::OutcomeUnknown(PROTON_SWAP_UNKNOWN.to_owned())
     };
-    let t = st.reread_tunnel(chk.mode, chk.target_id, &unknown).await?;
+    let t = st.reread_tunnel(chk.target_id, &unknown).await?;
     let server_matches = t.peer.endpoint == chk.new_endpoint && t.peer.public_key == chk.new_peer_pub;
     if !server_matches {
         return Err(err);
@@ -260,7 +259,7 @@ pub(crate) async fn proton_swap(
             endpoint,
             "срок ключа ProtonVPN истёк — нажмите «Сменить ключ» и повторите смену сервера",
         )?;
-        let raw_t = snapshot.raw_tunnel(tun.mode, target_id).ok_or_else(|| {
+        let raw_t = snapshot.raw_tunnel(target_id).ok_or_else(|| {
             FreeVpnError::TunnelGone(format!("туннель {target_id} не найден"))
         })?;
         let tid = runtime::tunnel_id(target_id)?;
@@ -280,7 +279,6 @@ pub(crate) async fn proton_swap(
             CoreWriteError::Definite(err) => return Err(err),
             CoreWriteError::Ambiguous(err) => {
                 let chk = ProtonSwapCheck {
-                    mode: tun.mode,
                     target_id,
                     old_endpoint: &raw_t.peer.endpoint,
                     old_peer_pub: &raw_t.peer.public_key,

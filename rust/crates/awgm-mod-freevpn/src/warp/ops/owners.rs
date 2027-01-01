@@ -30,7 +30,7 @@ pub(crate) fn owners_of_keys<'a>(
     let mut seen = BTreeSet::new();
     let mut by_key = BTreeMap::new();
     for t in tunnels {
-        let k = (t.mode, t.id.clone());
+        let k = t.id.clone();
         let mut entry = t.clone();
         if entry.name.trim().is_empty() {
             entry.name = entry.id.clone();
@@ -41,7 +41,7 @@ pub(crate) fn owners_of_keys<'a>(
         by_key.insert(k, entry);
     }
     for ta in tunnel_accounts {
-        let k = (ta.tunnel_mode, ta.tunnel_id.clone());
+        let k = ta.tunnel_id.clone();
         if !key_set.contains(ta.account.public_key.trim()) || seen.contains(&k) {
             continue;
         }

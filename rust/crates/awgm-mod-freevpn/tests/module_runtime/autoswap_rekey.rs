@@ -36,6 +36,16 @@ pub(super) fn registrar(h: &mut H) -> FetchServer {
     })
 }
 
+/// Cloudflare, принимающий и перенос лицензии WARP+.
+pub(super) fn license_registrar(h: &mut H) -> FetchServer {
+    FetchServer::install(h, |req| match req["method"].as_str() {
+        Some("POST") => (200, reg_ok_json(NEW, "tok-new")),
+        Some("GET") => (200, json!({"account_type": "limited", "warp_plus": true}).to_string()),
+        Some("PUT") => (200, "{}".to_owned()),
+        _ => (500, String::new()),
+    })
+}
+
 /// Сколько раз модуль просил регистрацию.
 pub(super) fn reg_calls(fetch: &FetchServer) -> usize {
     fetch.calls().iter().filter(|c| c["method"] == "POST").count()
@@ -267,12 +277,7 @@ async fn new_key_keeps_license_and_frees_the_address() {
         let old = &mut d["tunnelAccounts"][0]["account"];
         (old["license"], old["warpPlus"]) = (json!("LIC-TUN"), json!(true));
     });
-    let fetch = FetchServer::install(&mut h, |req| match req["method"].as_str() {
-        Some("POST") => (200, reg_ok_json(NEW, "tok-new")),
-        Some("GET") => (200, json!({"account_type": "limited", "warp_plus": true}).to_string()),
-        Some("PUT") => (200, "{}".to_owned()),
-        _ => (500, String::new()),
-    });
+    let fetch = license_registrar(&mut h);
     install_scout_lines(&h, &three_hits());
     let (m, mut events) = started_down(&h).await;
     assert_swapped(&auto_end(&h, &mut events).await);

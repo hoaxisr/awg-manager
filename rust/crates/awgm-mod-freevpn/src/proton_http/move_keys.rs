@@ -77,7 +77,7 @@ pub(crate) async fn move_proton_tunnels(
                     .and_then(|s| Place::for_proton(&s.city, &s.endpoint, st.proton_rt.now_unix() as u64));
                 (true, tun.endpoint.clone(), place, None)
             } else {
-                let Some(raw) = snapshot.raw_tunnel(tun.mode, &tun.id) else {
+                let Some(raw) = snapshot.raw_tunnel(&tun.id) else {
                     first_err_code.get_or_insert("freevpn.tunnel_gone");
                     failed_msgs.push(format!("туннель {:?} не найден", tun.name));
                     continue;
@@ -119,7 +119,7 @@ pub(crate) async fn move_proton_tunnels(
                             // вышло либо ядро не вернуло `publicKey` — туннель мог уже сменить ключ,
                             // возвращаем `outcome_unknown`.
                             match st.snapshot(&st.data()).await {
-                                Ok(fresh) => match fresh.raw_tunnel(tun.mode, &tun.id) {
+                                Ok(fresh) => match fresh.raw_tunnel(&tun.id) {
                                     Some(cur) => {
                                         let cur_pub = cur
                                             .public_key

@@ -19,7 +19,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use crate::address_holder::{AddressHolder, address_holders};
-use crate::data::ModuleData;
+use crate::data::{Ifaces, ModuleData};
 use crate::error::FreeVpnError;
 use crate::get_warp::GetWarpStatus;
 use crate::wan_ifaces::is_wan_ndms_iface;

@@ -21,7 +21,7 @@ use tokio::task::JoinHandle;
 
 use crate::api::{self, St};
 use crate::autoswap::{self, Signal};
-use crate::data::{DATA_SCHEMA_VERSION, ModuleData, Place};
+use crate::data::{DATA_SCHEMA_VERSION, ModuleData, Place, moved_ifaces};
 use crate::error::FreeVpnError;
 use crate::fetch::FetchClient;
 use crate::get_warp::{WAITS, Waits};
@@ -162,7 +162,7 @@ pub(crate) fn reconcile_pending_create(d: &mut ModuleData, snapshot: &SnapshotDi
         d.mark_owned(found.id.clone());
         // Место сервера записать не успели. Список городов, с которым модуль туннель создал, стоит в ядре:
         // пропускаемый, которого там нет, выбрал пользователь.
-        if let Some(raw) = snapshot.raw_tunnel(found.mode, &found.id)
+        if let Some(raw) = snapshot.raw_tunnel(&found.id)
             && !raw.check.settings.exclude_colos.is_empty()
         {
             let listed = &raw.check.settings.exclude_colos;
@@ -173,7 +173,7 @@ pub(crate) fn reconcile_pending_create(d: &mut ModuleData, snapshot: &SnapshotDi
         let already = d
             .tunnel_accounts
             .iter()
-            .any(|ta| ta.tunnel_mode == found.mode && ta.tunnel_id == found.id);
+            .any(|ta| ta.tunnel_id == found.id);
         if !already {
             d.tunnel_accounts.push(TunnelAccount {
                 tunnel_mode: found.mode,
@@ -209,6 +209,8 @@ async fn converge(st: &St) -> Result<(bool, Arc<SnapshotDir>), FreeVpnError> {
     let core_owned = snapshot.owned_by_core_ids();
     st.auto().own = snapshot.own_auto().map(|t| (t.id.to_string(), t.peer.endpoint.clone())).collect();
     let snapshot = Arc::new(snapshot);
+    let ifaces = snapshot.ifaces();
+    let moved = moved_ifaces(&st.ifaces.lock().unwrap_or_else(|e| e.into_inner()), &ifaces);
 
     let skip_pending_create = st.scanner.is_create_in_flight();
     let skip_pending_register = st.scanner.is_reg_in_flight();
@@ -229,6 +231,7 @@ async fn converge(st: &St) -> Result<(bool, Arc<SnapshotDir>), FreeVpnError> {
         for t in seen.tunnels().iter().filter(|_| !skip_pending_create) {
             fresh |= d.settle_key(t.mode, &t.id, &t.local_public_key);
         }
+        d.config.follow_ifaces(&moved);
         fresh | d.reconcile_owned(&alive)
     };
 
@@ -239,6 +242,7 @@ async fn converge(st: &St) -> Result<(bool, Arc<SnapshotDir>), FreeVpnError> {
     } else {
         st.update(move |d| Ok(apply_converge(d))).await?
     };
+    st.ifaces.lock().unwrap_or_else(|e| e.into_inner()).extend(ifaces);
     api::sync_exclusions(st, &snapshot).await;
     Ok((fresh, snapshot))
 }

@@ -47,7 +47,7 @@ impl SnapshotDir {
             let account = data
                 .tunnel_accounts
                 .iter()
-                .find(|ta| ta.tunnel_id == id && ta.tunnel_mode == mode);
+                .find(|ta| ta.tunnel_id == id);
             let owned = data.is_owned(&id)
                 || t.created_by
                     .as_ref()
@@ -326,6 +326,12 @@ impl SnapshotDir {
         Ok(tun.clone())
     }
 
+    /// Туннели, у которых есть интерфейс, и его имя в ядре.
+    pub(crate) fn ifaces(&self) -> Ifaces {
+        let named = self.raw.iter().filter_map(|t| Some((t.id.to_string(), t.link.as_ref()?.kernel.clone())));
+        named.collect()
+    }
+
     /// Свои туннели WARP и ProtonVPN — те, что ведёт автоподмена.
     pub(crate) fn own_auto(&self) -> impl Iterator<Item = &Tunnel> {
         self.raw
@@ -339,11 +345,8 @@ impl SnapshotDir {
         self.raw.iter().zip(&self.tunnels).any(|(raw, t)| raw.id == *id && t.is_proton)
     }
 
-    pub fn raw_tunnel(&self, mode: TargetMode, id: &str) -> Option<Tunnel> {
-        self.raw
-            .iter()
-            .find(|t| t.id.to_string() == id && mode_of(t.backend) == mode)
-            .cloned()
+    pub fn raw_tunnel(&self, id: &str) -> Option<Tunnel> {
+        self.raw.iter().find(|t| t.id.to_string() == id).cloned()
     }
 
     /// `searching` — туннелю ищется сервер, и поиск показывают.

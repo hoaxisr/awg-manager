@@ -286,7 +286,7 @@ pub(super) fn swap_target(
         .ok_or_else(|| FreeVpnError::TunnelGone(format!("туннель {id} не найден")))?;
     warp::check_owned_warp_target_exact(tun, tun.mode, id, owned)?;
     let mut endpoints = vec![tun.endpoint.clone()];
-    let raw = snapshot.raw_tunnel(tun.mode, id);
+    let raw = snapshot.raw_tunnel(id);
     if let Some(actual) = raw.as_ref().and_then(|t| t.endpoint) {
         endpoints.push(actual.to_string());
     }

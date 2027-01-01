@@ -43,8 +43,8 @@ pub(super) async fn run_get_warp_pipeline(
         }
     };
     let id = &args.req.target_id;
-    if let (Some(task), Some(t)) = (&mut args.auto, &target)
-        && let Some(tunnel) = snapshot.raw_tunnel(t.mode, id)
+    if let Some(task) = &mut args.auto
+        && let Some(tunnel) = snapshot.raw_tunnel(id)
     {
         task.remember(&data, tunnel);
     }

@@ -12,7 +12,7 @@ use awgm_store::StoreHandle;
 use tokio::sync::{mpsc, watch};
 
 use crate::autoswap::{self, Auto};
-use crate::data::{ModuleData, read_store, update_store};
+use crate::data::{Ifaces, ModuleData, read_store, update_store};
 use crate::error::FreeVpnError;
 use crate::fetch::FetchClient;
 use crate::get_warp::{GetWarpStatus, WAITS, Waits};
@@ -20,7 +20,7 @@ use crate::proton_http::{self, Pinger, ProtonRuntime, apply_tokens_overlay};
 use crate::runtime::{self, IfaceIpv4, SnapshotDir};
 use crate::scanner::{FindJunkStatus, ScanStatus};
 use crate::scanner_exec::ScannerRuntime;
-use crate::warp::{TargetMode, WarpAccount};
+use crate::warp::WarpAccount;
 use crate::warp_http;
 use super::{Route, effective_route};
 
@@ -45,6 +45,8 @@ pub struct St {
     op_tx: Arc<std::sync::Mutex<Option<mpsc::Sender<()>>>>,
     pub(super) retiring_ids: Arc<std::sync::Mutex<BTreeSet<String>>>,
     auto: Arc<std::sync::Mutex<Auto>>,
+    /// Туннель → его интерфейс ядра по последнему сведению.
+    pub(crate) ifaces: Arc<std::sync::Mutex<Ifaces>>,
     /// Что карточка показывала при последней инвалидации (B80).
     pub(crate) card_shown: Arc<std::sync::Mutex<Option<crate::card::Shown>>>,
 }
@@ -119,6 +121,7 @@ impl St {
             op_tx: Arc::new(std::sync::Mutex::new(None)),
             retiring_ids: Arc::new(std::sync::Mutex::new(BTreeSet::new())),
             auto: Arc::default(),
+            ifaces: Arc::default(),
             card_shown: Arc::default(),
         }
     }
@@ -303,7 +306,6 @@ impl St {
     /// Туннель после записи с неизвестным исходом, перечитанный один раз. Ядро не ответило — `unknown` с причиной.
     pub(crate) async fn reread_tunnel(
         &self,
-        mode: TargetMode,
         id: &str,
         unknown: &(impl Fn(&str) -> FreeVpnError + Sync),
     ) -> Result<Tunnel, FreeVpnError> {
@@ -311,7 +313,7 @@ impl St {
             Ok(fresh) => fresh,
             Err(e) => return Err(unknown(&e.to_string())),
         };
-        fresh.raw_tunnel(mode, id).ok_or_else(|| FreeVpnError::TunnelGone(format!("туннель {id} не найден")))
+        fresh.raw_tunnel(id).ok_or_else(|| FreeVpnError::TunnelGone(format!("туннель {id} не найден")))
     }
 
     fn with_router_ipv4(&self, mut snapshot: SnapshotDir) -> SnapshotDir {
