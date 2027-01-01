@@ -75,6 +75,11 @@ impl Feed {
         }
     }
 
+    /// Для строки журнала. Своего адреса в ней нет: в нём бывает пароль.
+    pub fn shown(&self) -> &'static str {
+        if self.channel().is_some() { REPO_HOST } else { "своём адресе" }
+    }
+
     fn base(&self) -> String {
         match self {
             Feed::Ours(c) => c.base(),

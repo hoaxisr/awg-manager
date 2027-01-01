@@ -24,6 +24,7 @@ fn our_addresses_are_channels() {
         ] {
             let feed = read_of(&line).unwrap();
             assert_eq!((&feed, feed.channel()), (&Feed::Ours(channel), Some(channel)), "{line}");
+            assert_eq!(feed.shown(), "repo.hoaxisr.ru");
             assert_eq!(feed.index_url(), format!("https://repo.hoaxisr.ru{path}/{dir}/Packages"));
         }
     }
@@ -38,6 +39,7 @@ fn own_address_is_used_as_is() {
     ] {
         let feed = read_of(&format!("src/gz awgm {url}\n")).unwrap();
         assert_eq!((feed.channel(), feed.index_url()), (None, index.to_owned()));
+        assert!(!index.contains(feed.shown()), "{}", feed.shown());
     }
 }
 
