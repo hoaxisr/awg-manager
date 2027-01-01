@@ -320,7 +320,6 @@ func (s *SettingsStore) defaultSettings() *Settings {
 		},
 		Updates: UpdateSettings{
 			CheckEnabled:            true,
-			Channel:                 "stable",
 			AutoInstallIntervalDays: 7,
 			AutoInstallTime:         "05:00",
 			StatsEnabled:            true,

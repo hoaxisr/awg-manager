@@ -1,19 +1,14 @@
 name: "Build"
 on:
+  # Тестовая сборка: ipk — в артефактах запуска. Выпуски собирает release.yml.
   workflow_dispatch:
-  # Сборка develop — по тегу dev-* или вручную, не на каждое вливание.
-  push:
-    tags:
-      - 'dev-*'
 
 concurrency:
-  # Теги dev-* публикуют один и тот же pre-release latest: новый тег отменяет
-  # старую сборку, иначе latest достался бы той, что закончила последней.
-  group: ${{ github.workflow }}-${{ github.event_name == 'push' && 'publish-latest' || github.ref }}
+  group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   frontend:
@@ -53,30 +48,9 @@ jobs:
       - name: Checkout
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
 
-      - name: Resolve revision for current patch
+      - name: Resolve version
         id: resolve
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          set -euo pipefail
-
-          VERSION="$(tr -d '[:space:]' < VERSION)"
-          REV=1
-          PREV=""
-
-          mkdir -p /tmp/prev-release
-          if gh release download latest --dir /tmp/prev-release --pattern VERSION 2>/dev/null \
-            && [[ -f /tmp/prev-release/VERSION ]]; then
-            PREV="$(tr -d '[:space:]' < /tmp/prev-release/VERSION)"
-            esc="${VERSION//./\\.}"
-            if [[ "$PREV" =~ ^${esc}\+r([0-9]+)$ ]]; then
-              REV=$((BASH_REMATCH[1] + 1))
-            fi
-          fi
-
-          IPK_VERSION="${VERSION}+r${REV}"
-          echo "Resolved ${IPK_VERSION} (previous: ${PREV:-none})"
-          echo "ipk_version=${IPK_VERSION}" >> "$GITHUB_OUTPUT"
+        run: echo "ipk_version=$(tr -d '[:space:]' < VERSION)+r${GITHUB_RUN_NUMBER}" >> "$GITHUB_OUTPUT"
 
   build:
     name: Build (${{ matrix.arch }})
@@ -221,7 +195,7 @@ jobs:
     # падение от гонки отличимо от падения теста по самой джобе; артефакт
     # покрытия остаётся дешёвым (-race даёт +54% времени, замер 2026-09-01:
     # 35 с → 54 с локально); и эти +54% ложатся на параллельную задачу, а не
-    # на критический путь до pre-release.
+    # на критический путь сборки.
     #
     # Что он реально ловит: детектор в Go строит векторные часы и сообщает о
     # гонке, если два конфликтующих доступа случились в одном прогоне без
@@ -251,103 +225,3 @@ jobs:
         # важен только сам детектор. -count=1 обязателен — кэш результатов
         # спрятал бы уже пройденные пакеты.
         run: go test ./... -count=1 -race
-
-  pre-release:
-    name: Pre-release
-    # Ручной запуск — сборка для стенда (артефакты), latest публикует только тег.
-    if: github.event_name == 'push'
-    runs-on: ubuntu-latest
-    needs:
-      - build
-      - test
-      - race
-      - version
-
-    steps:
-      - name: Checkout
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
-        with:
-          fetch-depth: 0
-
-      - name: Download build results
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
-        with:
-          pattern: result-*
-          path: dist
-          merge-multiple: true
-
-      - name: Setup go
-        uses: actions/setup-go@4a3601121dd01d1626a1e23e37211e3254c1c06c
-        with:
-          go-version: 1.26.4
-
-      - name: Generate develop changelog
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          IPK_VERSION: ${{ needs.version.outputs.ipk_version }}
-          EVENT_BEFORE: ${{ github.event.before }}
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          go build -o /tmp/changelog-gen ./cmd/changelog-gen
-
-          mkdir -p /tmp/prevcl
-          gh release download latest --dir /tmp/prevcl \
-            --pattern CHANGELOG.md --pattern RELEASED_SHA 2>/dev/null || true
-
-          START=""
-          if [[ -f /tmp/prevcl/RELEASED_SHA ]]; then
-            START="$(tr -d '[:space:]' < /tmp/prevcl/RELEASED_SHA)"
-          fi
-          if [[ -z "$START" ]] || ! git cat-file -e "${START}^{commit}" 2>/dev/null; then
-            START="$EVENT_BEFORE"
-          fi
-          if [[ -z "$START" ]] || [[ "$START" =~ ^0+$ ]] || ! git cat-file -e "${START}^{commit}" 2>/dev/null; then
-            START="${GITHUB_SHA}~1"
-          fi
-
-          echo "changelog range: ${START}..${GITHUB_SHA}"
-          git log --format='%s' "${START}..${GITHUB_SHA}" \
-            | /tmp/changelog-gen --version "$IPK_VERSION" --date "$(date +%F)" > /tmp/delta.md
-
-          PREV=/tmp/prevcl/CHANGELOG.md
-          [[ -f "$PREV" ]] || PREV=/dev/null
-          if [[ -s /tmp/delta.md ]]; then
-            cat /tmp/delta.md "$PREV" > dist/CHANGELOG.md
-          else
-            cat "$PREV" > dist/CHANGELOG.md
-          fi
-          printf '%s\n' "$GITHUB_SHA" > dist/RELEASED_SHA
-          echo "=== dist/CHANGELOG.md (head) ==="; head -20 dist/CHANGELOG.md || true
-
-      - name: Publish pre-release
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          shopt -s nullglob
-          files=(./dist/awg-manager_* ./dist/awgmautolist_* ./dist/VERSION ./dist/CHANGELOG.md ./dist/RELEASED_SHA)
-
-          if (( ${#files[@]} == 0 )); then
-            echo "No release files found in ./dist"
-            exit 1
-          fi
-
-          gh release delete latest --yes --cleanup-tag || true
-
-          PREV_TAG=$(gh release list --limit 30 --json tagName --jq '[.[] | select(.tagName != "latest" and (.tagName | test("^(firc-runtime|awgm-route)-") | not))] | .[0].tagName' 2>/dev/null)
-
-          EXTRA_FLAGS=()
-          if [ -n "${PREV_TAG}" ]; then
-            EXTRA_FLAGS+=("--notes-start-tag" "${PREV_TAG}")
-          fi
-
-          gh release create latest "${files[@]}" \
-            --target "${GITHUB_SHA}" \
-            --title "Development build" \
-            --generate-notes \
-            "${EXTRA_FLAGS[@]}" \
-            --prerelease

@@ -60,8 +60,7 @@ type LoggingSettingsDTO struct {
 
 // UpdateSettingsDTO mirrors frontend UpdateSettings.
 type UpdateSettingsDTO struct {
-	CheckEnabled bool   `json:"checkEnabled" example:"true"`
-	Channel      string `json:"channel" example:"stable" enums:"stable,develop"`
+	CheckEnabled bool `json:"checkEnabled" example:"true"`
 	// AutoInstallEnabled turns on unattended installation of checked
 	// updates on the configured schedule.
 	AutoInstallEnabled bool `json:"autoInstallEnabled" example:"false"`
@@ -401,7 +400,6 @@ func settingsResponse(s *storage.Settings) SettingsData {
 		DisableMemorySaving:       s.DisableMemorySaving,
 		Updates: UpdateSettingsDTO{
 			CheckEnabled:            s.Updates.CheckEnabled,
-			Channel:                 s.Updates.Channel,
 			AutoInstallEnabled:      s.Updates.AutoInstallEnabled,
 			AutoInstallIntervalDays: s.Updates.AutoInstallIntervalDays,
 			AutoInstallTime:         s.Updates.AutoInstallTime,

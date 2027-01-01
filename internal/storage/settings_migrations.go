@@ -199,12 +199,8 @@ func (s *SettingsStore) migrateToV22(settings *Settings) {
 	settings.SchemaVersion = 22
 }
 
-// migrateToV23 introduces UpdateSettings.Channel. Existing installs default
-// to the stable channel to preserve current behaviour.
+// migrateToV23 заводила канал обновлений; каналов больше нет.
 func (s *SettingsStore) migrateToV23(settings *Settings) {
-	if settings.Updates.Channel == "" {
-		settings.Updates.Channel = "stable"
-	}
 	settings.SchemaVersion = 23
 }
 

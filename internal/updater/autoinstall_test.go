@@ -172,7 +172,7 @@ func newTestUpdateService(t *testing.T, su SingboxUpdater) *Service {
 		dataDir:        dir,
 		singboxUpdater: su,
 		downloader:     dl,
-		changelog:      newChangelogFetcher(changelogURLForChannel(channelStable), 10*time.Minute, dl),
+		changelog:      newChangelogFetcher(changelogURL(), 10*time.Minute, dl),
 	}
 }
 
@@ -219,7 +219,7 @@ func TestRunAutoInstallSlot_SingboxNoUpdateAvailable_StampsCheckedMarker(t *test
 		// genuine "nothing to do" outcome, not a failed check.
 		downloader: managerUpdateDownloader(t, "2.12.0", nil),
 	}
-	svc.changelog = newChangelogFetcher(changelogURLForChannel(channelStable), 10*time.Minute, svc.downloader)
+	svc.changelog = newChangelogFetcher(changelogURL(), 10*time.Minute, svc.downloader)
 	svc.runAutoInstallSlotForced()
 
 	if su.updateCalls != 0 {
@@ -254,7 +254,7 @@ func TestRunAutoInstallSlot_NothingAvailable_SuppressesImmediateRepoll(t *testin
 		// Genuine "checked, nothing available" — not a failed check.
 		downloader: managerUpdateDownloader(t, "2.12.0", nil),
 	}
-	svc.changelog = newChangelogFetcher(changelogURLForChannel(channelStable), 10*time.Minute, svc.downloader)
+	svc.changelog = newChangelogFetcher(changelogURL(), 10*time.Minute, svc.downloader)
 	svc.runAutoInstallSlotForced()
 
 	marker := svc.readAutoInstallMarker()
@@ -365,7 +365,7 @@ func TestRunAutoInstallSlot_ManagerUpdateAvailable_StampsMarkerBeforeApply(t *te
 		version:    "2.12.0",
 		dataDir:    t.TempDir(),
 		downloader: dl,
-		changelog:  newChangelogFetcher(changelogURLForChannel(channelStable), 10*time.Minute, dl),
+		changelog:  newChangelogFetcher(changelogURL(), 10*time.Minute, dl),
 	}
 
 	svc.runAutoInstallSlotForced()
@@ -403,7 +403,7 @@ func TestRunAutoInstallSlot_InstallsVersionItChecked(t *testing.T) {
 		version:    "2.12.0",
 		dataDir:    t.TempDir(),
 		downloader: dl,
-		changelog:  newChangelogFetcher(changelogURLForChannel(channelStable), 10*time.Minute, dl),
+		changelog:  newChangelogFetcher(changelogURL(), 10*time.Minute, dl),
 	}
 	svc.appLog = logging.NewScopedLogger(logHook(func(message string) {
 		if strings.HasPrefix(message, "автообновление: awg-manager") {
@@ -424,7 +424,7 @@ func TestRunAutoInstallSlot_ManagerBusy_SkipsWithoutStamp(t *testing.T) {
 		version:    "2.12.0",
 		dataDir:    t.TempDir(),
 		downloader: dl,
-		changelog:  newChangelogFetcher(changelogURLForChannel(channelStable), 10*time.Minute, dl),
+		changelog:  newChangelogFetcher(changelogURL(), 10*time.Minute, dl),
 		upgrading:  true, // simulates a manual apply already running
 	}
 
@@ -445,7 +445,7 @@ func TestRunAutoInstallSlot_RestoreRunning_SkipsWithoutStamp(t *testing.T) {
 		version:    "2.12.0",
 		dataDir:    t.TempDir(),
 		downloader: dl,
-		changelog:  newChangelogFetcher(changelogURLForChannel(channelStable), 10*time.Minute, dl),
+		changelog:  newChangelogFetcher(changelogURL(), 10*time.Minute, dl),
 		restoring:  func() bool { return true },
 	}
 

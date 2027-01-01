@@ -7727,12 +7727,6 @@ definitions:
           attempt may start in.
         example: "05:00"
         type: string
-      channel:
-        enum:
-        - stable
-        - develop
-        example: stable
-        type: string
       checkEnabled:
         example: true
         type: boolean
@@ -8921,8 +8915,6 @@ definitions:
       autoInstallIntervalDays:
         type: integer
       autoInstallTime:
-        type: string
-      channel:
         type: string
       checkEnabled:
         type: boolean

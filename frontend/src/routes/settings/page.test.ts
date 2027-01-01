@@ -96,7 +96,6 @@ describe('страница настроек: вкладки', () => {
 		['/settings', 'Общие'],
 		['/settings?tab=logs', 'Журнал и проверки'],
 		['/settings?mode', 'Общие'],
-		['/settings?feedbackFab', 'Обновления'],
 		['/settings?highlight=downloads#downloads', 'Обновления'],
 		['/settings#logging', 'Журнал и проверки'],
 		['/settings#awgm-update', 'Обновления'],

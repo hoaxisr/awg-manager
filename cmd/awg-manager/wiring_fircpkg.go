@@ -97,14 +97,14 @@ func (a *app) setupFirc() {
 
 // wireFircPkg собирает ядро, его API и читателя демона из готовых состояния,
 // демона и opkg (тесты подставляют свои).
-// fetchFircPackage — ipk firc из стабильного канала репозитория панели:
+// fetchFircPackage — ipk firc из репозитория панели:
 // «Обновить» ставит ту версию, которую показала проверка
-// (LatestPackageVersion читает тот же канал). firc публикуется только в нём.
+// (LatestPackageVersion читает тот же каталог).
 func (a *app) fetchFircPackage(ctx context.Context) (string, error) {
 	if a.updaterService == nil {
 		return "", errors.New("репозиторий панели недоступен")
 	}
-	return a.updaterService.DownloadPackage(ctx, "stable", fircpkg.PackageName)
+	return a.updaterService.DownloadPackage(ctx, fircpkg.PackageName)
 }
 
 func (a *app) wireFircPkg(det *fircpkg.Detector, daemon fircpkg.Daemon, o fircpkg.Opkg, confPath, socket string) {

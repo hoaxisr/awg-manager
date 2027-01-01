@@ -88,7 +88,6 @@ type PingCheckDefaultsPatch struct {
 // UpdateSettingsPatch — блок updates (F684).
 type UpdateSettingsPatch struct {
 	CheckEnabled            *bool   `json:"checkEnabled,omitempty"`
-	Channel                 *string `json:"channel,omitempty"`
 	AutoInstallEnabled      *bool   `json:"autoInstallEnabled,omitempty"`
 	AutoInstallIntervalDays *int    `json:"autoInstallIntervalDays,omitempty"`
 	AutoInstallTime         *string `json:"autoInstallTime,omitempty"`

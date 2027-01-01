@@ -28,63 +28,38 @@ const (
 	pkgName               = "awg-manager"
 )
 
-const (
-	channelStable  = "stable"
-	channelDevelop = "develop"
-)
-
 // entwareRepoURL is a variable so tests can override it with httptest server URL.
 var entwareRepoURL = defaultEntwareRepoURL
 
 // downloadDir — куда скачивается пакет. Переменная — тесты подменяют путь.
 var downloadDir = "/opt/tmp"
 
-// channelBaseURL возвращает базовый URL репозитория для канала. develop
-// отдаётся из подкаталога /develop того же сервера.
-func channelBaseURL(channel string) string {
-	if channel == channelDevelop {
-		return entwareRepoURL + "/develop"
-	}
-	return entwareRepoURL
-}
-
-// versionComparator выбирает сравнялку версий по каналу: develop учитывает
-// build-revision (+rN), stable — нет (как было).
-func versionComparator(channel string) func(a, b string) int {
-	if channel == channelDevelop {
-		return semver.CompareWithRevision
-	}
-	return semver.Compare
-}
-
 // checkWithDownloader queries the entware repo's Packages.gz for the latest
 // awg-manager version and returns update info including the .ipk download URL
 // if a newer version is available.
 // stats — заголовки анонимной статистики (Service.statsHeaders), nil — без них.
-func checkWithDownloader(ctx context.Context, currentVersion, channel string, dl Downloader, stats http.Header) *UpdateInfo {
+func checkWithDownloader(ctx context.Context, currentVersion string, dl Downloader, stats http.Header) *UpdateInfo {
 	info := &UpdateInfo{
 		CurrentVersion: currentVersion,
 		CheckedAt:      time.Now(),
 	}
 
-	cmp := versionComparator(channel)
-	base := channelBaseURL(channel)
 	archDir := archSuffixToRepoDir(archSuffix())
-	pkgsURL := fmt.Sprintf("%s/%s/Packages.gz", base, archDir)
+	pkgsURL := fmt.Sprintf("%s/%s/Packages.gz", entwareRepoURL, archDir)
 
-	pkg, err := fetchLatestPackageWithDownloader(ctx, dl, pkgsURL, pkgName, cmp, stats)
+	pkg, err := fetchLatestPackageWithDownloader(ctx, dl, pkgsURL, pkgName, semver.Compare, stats)
 	if err != nil {
 		info.Error = fmt.Sprintf("entware repo: %s", err)
 		return info
 	}
 
-	if cmp(currentVersion, pkg.Version) >= 0 {
+	if semver.Compare(currentVersion, pkg.Version) >= 0 {
 		return info
 	}
 
 	info.Available = true
 	info.LatestVersion = pkg.Version
-	info.DownloadURL = fmt.Sprintf("%s/%s/%s", base, archDir, pkg.Filename)
+	info.DownloadURL = fmt.Sprintf("%s/%s/%s", entwareRepoURL, archDir, pkg.Filename)
 	info.SHA256 = pkg.SHA256
 	return info
 }

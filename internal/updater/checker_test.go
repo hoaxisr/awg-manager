@@ -71,7 +71,7 @@ func TestCheck_UpdateAvailable(t *testing.T) {
 	defer srv.Close()
 	withMockRepo(t, srv)
 
-	info := checkWithDownloader(context.Background(), "2.0.0", channelStable, newDefaultDownloader(), nil)
+	info := checkWithDownloader(context.Background(), "2.0.0", newDefaultDownloader(), nil)
 
 	if !info.Available {
 		t.Fatal("expected Available=true")
@@ -106,7 +106,7 @@ Filename: awg-manager_2.7.3_` + arch + `-kn.ipk
 	defer srv.Close()
 	withMockRepo(t, srv)
 
-	info := checkWithDownloader(context.Background(), "2.0.0", channelStable, newDefaultDownloader(), nil)
+	info := checkWithDownloader(context.Background(), "2.0.0", newDefaultDownloader(), nil)
 	if !info.Available {
 		t.Fatal("expected Available=true")
 	}
@@ -123,7 +123,7 @@ func TestCheck_AlreadyUpToDate(t *testing.T) {
 	defer srv.Close()
 	withMockRepo(t, srv)
 
-	info := checkWithDownloader(context.Background(), "2.3.11", channelStable, newDefaultDownloader(), nil)
+	info := checkWithDownloader(context.Background(), "2.3.11", newDefaultDownloader(), nil)
 	if info.Available {
 		t.Fatal("expected Available=false (same version)")
 	}
@@ -140,7 +140,7 @@ func TestCheck_BuildRevisionSameAsRepoRelease(t *testing.T) {
 	defer srv.Close()
 	withMockRepo(t, srv)
 
-	info := checkWithDownloader(context.Background(), "2.11.2+r70", channelStable, newDefaultDownloader(), nil)
+	info := checkWithDownloader(context.Background(), "2.11.2+r70", newDefaultDownloader(), nil)
 	if info.Available {
 		t.Fatal("expected Available=false when repo release matches base of build revision")
 	}
@@ -157,7 +157,7 @@ func TestCheck_NewerThanRepo(t *testing.T) {
 	defer srv.Close()
 	withMockRepo(t, srv)
 
-	info := checkWithDownloader(context.Background(), "2.3.11", channelStable, newDefaultDownloader(), nil)
+	info := checkWithDownloader(context.Background(), "2.3.11", newDefaultDownloader(), nil)
 	if info.Available {
 		t.Fatal("expected Available=false (current is newer)")
 	}
@@ -170,7 +170,7 @@ func TestCheck_PackageMissing(t *testing.T) {
 	defer srv.Close()
 	withMockRepo(t, srv)
 
-	info := checkWithDownloader(context.Background(), "2.0.0", channelStable, newDefaultDownloader(), nil)
+	info := checkWithDownloader(context.Background(), "2.0.0", newDefaultDownloader(), nil)
 	if info.Available {
 		t.Fatal("expected Available=false when package not found in index")
 	}
@@ -187,7 +187,7 @@ func TestCheck_HTTPError(t *testing.T) {
 	defer srv.Close()
 	withMockRepo(t, srv)
 
-	info := checkWithDownloader(context.Background(), "2.0.0", channelStable, newDefaultDownloader(), nil)
+	info := checkWithDownloader(context.Background(), "2.0.0", newDefaultDownloader(), nil)
 	if info.Available {
 		t.Fatal("expected Available=false on HTTP 500")
 	}
@@ -196,70 +196,22 @@ func TestCheck_HTTPError(t *testing.T) {
 	}
 }
 
-func TestCheck_DevelopDetectsNewerRevision(t *testing.T) {
-	arch := archSuffix()
-	archDir := archSuffixToRepoDir(arch)
-	ipk := "awg-manager_2.11.2+r71_" + arch + "-kn.ipk"
-	packages := "Package: awg-manager\nVersion: 2.11.2+r71\nFilename: " + ipk + "\n"
-
-	var seen downloader.Request
+// Роутер с последней тестовой сборкой получает выпуск из общего каталога.
+func TestCheck_DevBuildGetsRelease(t *testing.T) {
+	archDir := archSuffixToRepoDir(archSuffix())
+	ipk := "awg-manager_2.22.3_" + archSuffix() + "-kn.ipk"
+	packages := "Package: awg-manager\nVersion: 2.22.3\nFilename: " + ipk + "\n"
 	dl := &fakeDownloader{
 		readAllFn: func(_ context.Context, req downloader.Request) ([]byte, downloader.ResponseMeta, error) {
-			seen = req
+			if want := entwareRepoURL + "/" + archDir + "/Packages.gz"; req.URL != want {
+				t.Errorf("index URL = %q, want %q", req.URL, want)
+			}
 			return gzipBytes(t, packages), downloader.ResponseMeta{StatusCode: http.StatusOK}, nil
 		},
 	}
-
-	info := checkWithDownloader(context.Background(), "2.11.2+r70", "develop", dl, nil)
-
-	if !strings.Contains(seen.URL, "/develop/") {
-		t.Errorf("request URL %q does not contain /develop/", seen.URL)
-	}
-	wantSuffix := archDir + "/Packages.gz"
-	if !strings.HasSuffix(seen.URL, wantSuffix) {
-		t.Errorf("request URL %q does not end with %q", seen.URL, wantSuffix)
-	}
-	if !info.Available {
-		t.Fatal("expected Available=true: r71 > r70 on develop")
-	}
-	if info.LatestVersion != "2.11.2+r71" {
-		t.Errorf("LatestVersion = %q, want 2.11.2+r71", info.LatestVersion)
-	}
-	wantURL := entwareRepoURL + "/develop/" + archDir + "/" + ipk
-	if info.DownloadURL != wantURL {
-		t.Errorf("DownloadURL = %q, want %q", info.DownloadURL, wantURL)
-	}
-}
-
-func TestDownloadPackage_DevelopAutolist(t *testing.T) {
-	arch := archSuffix()
-	archDir := archSuffixToRepoDir(arch)
-	ipk := "awgmautolist_2.21.1+r5_" + arch + "-kn.ipk"
-	packages := "Package: awgmautolist\nVersion: 2.21.1+r5\nFilename: " + ipk + "\nSHA256sum: " + fakeIPKSum + "\n"
-	var indexReq downloader.Request
-	var fileReq downloader.FileRequest
-	download := fakeIPKDownload(t)
-	dl := &fakeDownloader{
-		readAllFn: func(_ context.Context, req downloader.Request) ([]byte, downloader.ResponseMeta, error) {
-			indexReq = req
-			return gzipBytes(t, packages), downloader.ResponseMeta{StatusCode: http.StatusOK}, nil
-		},
-		downloadFileFn: func(ctx context.Context, req downloader.FileRequest) (downloader.FileResult, error) {
-			fileReq = req
-			return download(ctx, req)
-		},
-	}
-	svc := &Service{downloader: dl}
-	path, err := svc.DownloadPackage(context.Background(), "develop", "awgmautolist")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(indexReq.URL, "/develop/") || !strings.HasSuffix(indexReq.URL, archDir+"/Packages.gz") {
-		t.Fatalf("index URL=%q", indexReq.URL)
-	}
-	wantURL := entwareRepoURL + "/develop/" + archDir + "/" + ipk
-	if fileReq.URL != wantURL || path != downloadDir+"/"+ipk {
-		t.Fatalf("URL=%q path=%q", fileReq.URL, path)
+	info := checkWithDownloader(context.Background(), "2.22.2+r1", dl, nil)
+	if want := entwareRepoURL + "/" + archDir + "/" + ipk; !info.Available || info.DownloadURL != want {
+		t.Fatalf("info = %+v, want %q", info, want)
 	}
 }
 
@@ -281,7 +233,7 @@ func TestDownloadPackage_StableFirc(t *testing.T) {
 		},
 	}
 	svc := &Service{downloader: dl}
-	path, err := svc.DownloadPackage(context.Background(), "stable", "firc")
+	path, err := svc.DownloadPackage(context.Background(), "firc")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -302,7 +254,7 @@ func TestDownloadPackage_RefusesWithoutChecksum(t *testing.T) {
 			return downloader.FileResult{}, nil
 		},
 	}}
-	if _, err := svc.DownloadPackage(context.Background(), "stable", "firc"); !errors.Is(err, opkg.ErrNoChecksum) || !strings.Contains(err.Error(), "firc") {
+	if _, err := svc.DownloadPackage(context.Background(), "firc"); !errors.Is(err, opkg.ErrNoChecksum) || !strings.Contains(err.Error(), "firc") {
 		t.Fatalf("err = %v, want отказ с причиной", err)
 	}
 }
@@ -320,39 +272,8 @@ func TestDownloadPackage_RejectsForeignFilename(t *testing.T) {
 		},
 	}
 	svc := &Service{downloader: dl}
-	if _, err := svc.DownloadPackage(context.Background(), "stable", "firc"); err == nil {
+	if _, err := svc.DownloadPackage(context.Background(), "firc"); err == nil {
 		t.Fatal("want error for foreign filename")
-	}
-}
-
-func TestCheck_DevelopSameRevisionUpToDate(t *testing.T) {
-	arch := archSuffix()
-	archDir := archSuffixToRepoDir(arch)
-	ipk := "awg-manager_2.11.2+r70_" + arch + "-kn.ipk"
-	packages := "Package: awg-manager\nVersion: 2.11.2+r70\nFilename: " + ipk + "\n"
-
-	var seen downloader.Request
-	dl := &fakeDownloader{
-		readAllFn: func(_ context.Context, req downloader.Request) ([]byte, downloader.ResponseMeta, error) {
-			seen = req
-			return gzipBytes(t, packages), downloader.ResponseMeta{StatusCode: http.StatusOK}, nil
-		},
-	}
-
-	info := checkWithDownloader(context.Background(), "2.11.2+r70", "develop", dl, nil)
-
-	if !strings.Contains(seen.URL, "/develop/") {
-		t.Errorf("request URL %q does not contain /develop/", seen.URL)
-	}
-	wantSuffix := archDir + "/Packages.gz"
-	if !strings.HasSuffix(seen.URL, wantSuffix) {
-		t.Errorf("request URL %q does not end with %q", seen.URL, wantSuffix)
-	}
-	if info.Available {
-		t.Fatal("expected Available=false: same revision")
-	}
-	if info.DownloadURL != "" {
-		t.Errorf("DownloadURL = %q, want empty", info.DownloadURL)
 	}
 }
 

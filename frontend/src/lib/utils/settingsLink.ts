@@ -22,7 +22,6 @@ export function resolveSettingsLink(url: URL): SettingsLink | null {
 	const listenConfirm = url.hash.match(/listen-confirm=([0-9a-f]{16,})/)?.[1];
 	if (listenConfirm) return { tab: 'access', listenConfirm };
 	if (url.searchParams.has('mode')) return { tab: 'general', anchor: 'usage-level' };
-	if (url.searchParams.has('feedbackFab')) return { tab: 'updates', anchor: 'feedback-fab' };
 	if (url.hash === '#downloads' || url.searchParams.get('highlight') === 'downloads') {
 		return { tab: 'updates', anchor: 'downloads' };
 	}

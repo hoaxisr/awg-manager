@@ -193,7 +193,6 @@ export interface LoggingSettings {
 
 export interface UpdateSettings {
 	checkEnabled: boolean;
-	channel: 'stable' | 'develop';
 	autoInstallEnabled: boolean;
 	autoInstallIntervalDays: number;
 	autoInstallTime: string;
