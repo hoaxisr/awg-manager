@@ -12,6 +12,7 @@ pub struct TunnelsWrite;
 pub struct Ports;
 pub struct Publications;
 pub struct Policies;
+pub struct Backup;
 
 pub trait Cap {
     const CAP: Capability;
@@ -45,12 +46,17 @@ impl Cap for Policies {
     const CAP: Capability = Capability::Policies;
 }
 
+impl Cap for Backup {
+    const CAP: Capability = Capability::Backup;
+}
+
 /// Поле приватное: вне этого модуля значение строит только `from_manifest`.
 pub struct Granted<C: Cap>(PhantomData<C>);
 
 impl<C: Cap> Granted<C> {
     pub fn from_manifest(m: &Manifest) -> Option<Granted<C>> {
-        m.capabilities.contains(&C::CAP).then_some(Granted(PhantomData))
+        let barred = C::CAP.catalog_only() && m.name.is_third_party();
+        (m.capabilities.contains(&C::CAP) && !barred).then_some(Granted(PhantomData))
     }
 }
 

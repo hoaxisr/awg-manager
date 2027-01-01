@@ -125,6 +125,8 @@ pub enum Capability {
     Publications,
     #[serde(rename = "policies")]
     Policies,
+    #[serde(rename = "backup")]
+    Backup,
 }
 
 impl Capability {
@@ -137,7 +139,13 @@ impl Capability {
             Capability::Ports => "ports",
             Capability::Publications => "publications",
             Capability::Policies => "policies",
+            Capability::Backup => "backup",
         }
+    }
+
+    /// Право только у модулей каталога: копия настроек содержит все ключи.
+    pub fn catalog_only(self) -> bool {
+        matches!(self, Capability::Backup)
     }
 }
 
@@ -219,6 +227,9 @@ impl Manifest {
                 let why = if set { "только у стороннего компонента (имя x-…)" } else { "обязательно у стороннего компонента (имя x-…)" };
                 return Err(ManifestError::Invalid(format!("{field}: {why}")));
             }
+        }
+        if let Some((i, c)) = self.capabilities.iter().enumerate().find(|(_, c)| c.catalog_only() && self.name.is_third_party()) {
+            return bad(format!("capabilities[{i}]"), c.as_str(), "только у компонентов каталога");
         }
         let text = |field: String, s: &str, max: usize| {
             if text_ok(s, max) { Ok(()) } else { bad(field, s, &format!("длина — 1…{max}, {NAME_RULE}")) }
