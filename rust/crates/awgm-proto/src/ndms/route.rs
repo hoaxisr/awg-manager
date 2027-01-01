@@ -59,6 +59,27 @@ pub fn route_no(iface: &str, net: Net) -> Value {
     command(iface, net, |route| route["no"] = json!(true))
 }
 
+/// Тело команды о маршруте по умолчанию, одно у `ip` и `ipv6`.
+pub fn default_route(iface: &str, no: bool) -> Value {
+    let mut route = json!({"default": true, "interface": iface});
+    if no {
+        route["no"] = json!(true);
+    }
+    route
+}
+
+/// Постановка маршрута по умолчанию IPv4. Повтор роутер принимает.
+pub fn default_add(iface: &str, comment: &str) -> Value {
+    let mut route = default_route(iface, false);
+    route["comment"] = json!(comment);
+    json!({"ip": {"route": route}})
+}
+
+/// Снятие его же. Роутер отвечает `file exists` и на прошедшее снятие ([`GONE`]).
+pub fn default_no(iface: &str) -> Value {
+    json!({"ip": {"route": default_route(iface, true)}})
+}
+
 fn command(iface: &str, net: Net, rest: impl FnOnce(&mut Value)) -> Value {
     let (family, mut route) = match net.address {
         IpAddr::V4(address) => {
@@ -92,6 +113,16 @@ mod tests {
             json!({"ip": {"route": {"network": "192.168.77.0", "mask": "255.255.255.0", "interface": "Wireguard5", "no": true}}})
         );
         assert_eq!(route_no("W", net("fc00::/18")), json!({"ipv6": {"route": {"prefix": "fc00::/18", "interface": "W", "no": true}}}));
+    }
+
+    // Формы — проба KN-1810 01.01.2027. Мутации: снятие без `no`; постановка без комментария: красный.
+    #[test]
+    fn default_route_commands() {
+        assert_eq!(
+            default_add("OpkgTun9", "awgm shoes"),
+            json!({"ip": {"route": {"default": true, "interface": "OpkgTun9", "comment": "awgm shoes"}}})
+        );
+        assert_eq!(default_no("OpkgTun9"), json!({"ip": {"route": {"default": true, "interface": "OpkgTun9", "no": true}}}));
     }
 
     // Формы настроек — стенд 29.12 и 2.x. Мутации: `{}` — запись; одна запись не список; `host` или
