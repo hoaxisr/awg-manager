@@ -19,14 +19,14 @@ export interface Line {
 	href?: string;
 	rest?: number;
 	proxy?: boolean;
-	/** Прокси, что выходят по этой линии: их байты в ней уже есть. */
+	/** Туннели и прокси, что выходят по этой линии: их байты в ней уже есть. */
 	inside?: Inside[];
 	color: string;
 	rx: number;
 	tx: number;
 }
 
-export type Inside = Pick<Line, 'id' | 'name' | 'href' | 'rx' | 'tx'>;
+export type Inside = Pick<Line, 'id' | 'name' | 'href' | 'proxy' | 'rx' | 'tx'>;
 
 /** Что просят показать: туннель или прокси (`through` — внутри чего он уже посчитан). */
 export interface Source {
@@ -63,7 +63,7 @@ export function view(out: TrafficOut, sources: Source[], width: number): View {
 		const { rx, tx } = series(id);
 		const inside = folded
 			.filter((f) => f.host.id === id)
-			.map(({ row: p }) => ({ id: p.id, name: p.name, href: p.href, rx: sum(series(p.id).rx), tx: sum(series(p.id).tx) }));
+			.map(({ row: p }) => ({ id: p.id, name: p.name, href: p.href, proxy: p.proxy, rx: sum(series(p.id).rx), tx: sum(series(p.id).tx) }));
 		return { id, name, href, proxy, inside, rx: sum(rx), tx: sum(tx), both: rx.map((v, i) => v + tx[i]) };
 	});
 

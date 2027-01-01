@@ -1,6 +1,7 @@
 // История трафика туннелей и прокси за час: ручка при показе и после переподключения, поток `traffic`
 // дописывает завершившиеся интервалы по их времени.
 import { getTraffic, type TrafficOut, type TrafficSeries } from '$lib/api/system';
+import type { WanRef } from '$lib/api/tunnels';
 import { Tailed } from './tailed.svelte';
 
 /** Интервалов в окне: час по 10 с. */
@@ -64,6 +65,13 @@ export function counters(data: TrafficOut | null, ids: string[]): { rx: number; 
 	const list = series(data, ids);
 	return { rx: sum(list.map((s) => s.rxTotal)), tx: sum(list.map((s) => s.txTotal)) };
 }
+
+/** Строка туннеля: вышедший через другой туннель посчитан и в нём. У туннелей компонентов `wan` нет. */
+export const tunnelRow = ({ id, name, wan }: { id: string; name: string; wan?: WanRef }) => ({
+	id,
+	name,
+	through: typeof wan === 'object' && 'tunnel' in wan ? wan.tunnel : undefined,
+});
 
 /** `folded` — вышедшие через другую строку: их байты уже в ней; `host` — последняя в цепочке. `lines` — остальные. */
 export function split<T extends { id: string; through?: string }>(rows: T[]): { lines: T[]; folded: { row: T; host: T }[] } {

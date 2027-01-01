@@ -42,10 +42,12 @@ export function activeSteps({ operation: op }: CatalogView): Step[] {
 
 const MIB = 1024 * 1024;
 
+/** Число мегабайт без единицы — для «6,2 из 9,8 МБ». */
+export const mib = (bytes: number) => (bytes / MIB).toLocaleString(currentLocale.current, { maximumFractionDigits: 1 });
+
 export function progressText(p: Progress): string {
 	switch (p.step) {
 		case 'download': {
-			const mib = (bytes: number) => (bytes / MIB).toLocaleString(currentLocale.current, { maximumFractionDigits: 1 });
 			// Размер стороннего знает только сервер, и говорит его не каждый.
 			if (p.total === 0) return m.components_progress_downloaded({ done: mib(p.done) });
 			return m.components_progress_download({ done: mib(p.done), total: mib(p.total) });
@@ -159,7 +161,7 @@ const CAUSES: Record<string, () => string> = {
 /** О чём отказ: о наборе целиком, о стороннем — у него свой автор и повтора рядом нет — о локальном файле или об одном своём. */
 type About = 'set' | 'third' | 'own' | 'file';
 
-function explain(e: OpError, title: (name: string) => string, about: About): Pick<Failure, 'text' | 'hint'> {
+export function explain(e: OpError, title: (name: string) => string, about: About): Pick<Failure, 'text' | 'hint'> {
 	const d = e.details ?? {};
 	// Код при этом — от нужного компонента: у него своя плашка с советом.
 	if (typeof d.dependency === 'string') return { text: m.components_fail_dependency({ name: title(d.dependency) }), hint: '' };

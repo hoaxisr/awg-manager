@@ -8,6 +8,7 @@
 	import { tunnels } from '$lib/stores/tunnels';
 	import { moduleTunnels } from '$lib/stores/moduleTunnels';
 	import { moduleTunnelHref } from '$lib/components/tunnels/sections/moduleRows';
+	import { tunnelRow } from '$lib/stores/traffic.svelte';
 	import { BAR, view, type Mode } from './series';
 	import PeriodSelect, { PERIODS } from './PeriodSelect.svelte';
 	import StackedBars from './StackedBars.svelte';
@@ -28,7 +29,7 @@
 	// Прокси называет сама история.
 	const list = $derived(
 		$tunnels.data && [
-			...$tunnels.data.map((t) => ({ id: t.id, name: t.name, href: `/tunnels/${t.id}` })),
+			...$tunnels.data.map((t) => ({ ...tunnelRow(t), href: `/tunnels/${t.id}` })),
 			...($moduleTunnels.data ?? []).map((t) => ({ id: t.id, name: t.name, href: moduleTunnelHref(t.id) })),
 			...(history.data?.out.proxies ?? []).map((p) => ({ ...p, proxy: true })),
 		],
