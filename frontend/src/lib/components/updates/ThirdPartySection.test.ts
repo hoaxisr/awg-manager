@@ -222,7 +222,7 @@ describe('скачанное', () => {
 			}),
 		});
 		expect(value('Название')).toBe('Foo x-foo');
-		expect(value('Движок')).toBeUndefined();
+		expect(value('Маршрутизация')).toBeUndefined();
 		expect(value('Автор')).toBe('Ivan');
 		expect(value('Версия')).toBe('0.5 установлена 0.4');
 		expect(value('Сейчас установлен из')).toBe('https://other.example/foo.tar.zst');
@@ -246,7 +246,7 @@ describe('скачанное', () => {
 	it('an engine says whom it replaces', async () => {
 		const shoes = row('shoes', { title: both('Движок прокси'), exclusive: { group: 'routing', holder: 'shoes' } });
 		await show({ pending: pending({ title: both('x-foo'), exclusive: { group: 'routing', locks: [] } }) }, [shoes]);
-		expect(value('Движок')).toContain('Заменит «Движок прокси». Настройки сохранятся.');
+		expect(value('Маршрутизация')).toContain('Заменит «Движок прокси». Настройки сохранятся.');
 		// Название и есть имя: второй раз не нужно.
 		expect(value('Название')).toBe('x-foo');
 	});

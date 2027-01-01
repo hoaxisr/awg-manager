@@ -34,12 +34,12 @@ describe('editTunnelSchema endpoint', () => {
 
     it('rejects bare (unbracketed) IPv6', () => {
         expect(endpointErr('2001:db8::1:51820')).toBe(
-            'IPv6 endpoint указывается в квадратных скобках: [2001:db8::1]:51820',
+            'Адрес IPv6 в Endpoint пишется в квадратных скобках: [2001:db8::1]:51820',
         );
     });
 
     it('rejects empty endpoint', () => {
-        expect(endpointErr('')).toBe('Endpoint обязателен');
+        expect(endpointErr('')).toBe('Укажите адрес сервера (Endpoint)');
     });
 
     // Bracketed-form shape checks: content must be a plausible v6 literal

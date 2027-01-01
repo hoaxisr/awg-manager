@@ -72,7 +72,7 @@ describe('DNS server drawer', () => {
 		expect(address()).not.toHaveAccessibleDescription(/Адрес по имени/);
 		await type('dns.example');
 		expect(address()).toHaveAccessibleDescription(
-			'Адрес по имени движок узнаёт у самого роутера. Если роутер спрашивает движок, имя не найдётся: укажите IP-адрес',
+			'Имя сервера узнаётся у самого роутера. Если роутер сам пересылает запросы в маршрутизацию, имя не найдётся: укажите IP-адрес',
 		);
 		expect(way()).not.toHaveAccessibleDescription();
 		await pick('Обычный, TCP');

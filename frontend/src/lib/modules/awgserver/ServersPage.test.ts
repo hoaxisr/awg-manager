@@ -43,7 +43,7 @@ describe('список серверов (B44)', () => {
 		expect(within(line('Гости')).getByRole('link', { name: 'Восстановить' }).getAttribute('href')).toBe('/servers/wireguard/s-2');
 		expect(within(line('Дом')).queryByRole('link', { name: 'Восстановить' })).toBeNull();
 		expect(line('Офис').textContent).toContain('Не совпадает');
-		expect(screen.getByText('Серверов: 4. Работают 1.')).toBeTruthy();
+		expect(screen.getByText('Серверов: 4. Работает 1.')).toBeTruthy();
 	});
 
 	it('восстановить нечем — ссылки «Восстановить» нет', async () => {
