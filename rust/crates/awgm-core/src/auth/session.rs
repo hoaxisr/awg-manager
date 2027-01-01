@@ -351,7 +351,7 @@ fn hash(secret: &str) -> String {
     hex(&Sha256::digest(secret))
 }
 
-fn hex(b: &[u8]) -> String {
+pub(crate) fn hex(b: &[u8]) -> String {
     b.iter().map(|b| format!("{b:02x}")).collect()
 }
 

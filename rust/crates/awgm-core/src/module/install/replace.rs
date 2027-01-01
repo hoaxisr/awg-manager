@@ -95,12 +95,12 @@ async fn beside(ctx: &Ctx, name: &ModuleName, stop: &mut watch::Receiver<()>) ->
         let home = modules.join(n.as_str());
         disk::check_layout(&home)?;
         disk::discard(&home);
-        Ok(fit(space, &modules, &n, &ar) == Ok(false))
+        Ok(matches!(fit(space, &modules, &n, &ar), Ok(Way::Full | Way::Light)))
     });
     if !roomy.await? {
         return Ok(None);
     }
-    match fetch_new(ctx, name, a, interface, stop).await {
+    match fetch_new(ctx, name, a, None, interface, stop).await {
         Ok(f) => Ok(Some(f)),
         Err(e) => {
             drop_new(ctx, name).await;

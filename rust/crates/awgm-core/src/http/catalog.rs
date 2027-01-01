@@ -24,6 +24,7 @@ struct EntryOut<'a> {
     requires: &'a [ModuleName],
     #[serde(skip_serializing_if = "Option::is_none")]
     exclusive: Option<&'a str>,
+    /// Сколько скачает установка или обновление сейчас.
     size: u64,
     unpacked_size: u64,
     /// Сколько займёт на этом накопителе.
@@ -100,7 +101,7 @@ pub(super) async fn modules_catalog(State(a): State<App>) -> Response {
             group: e.group,
             requires: &e.requires,
             exclusive: e.exclusive.as_deref(),
-            size: ar.size,
+            size: usage.light.get(&e.name).copied().unwrap_or(ar.size),
             unpacked_size: ar.unpacked_size,
             disk_bytes: disk::packed(ar.unpacked_size, usage.ubifs),
             installed: a.modules.state(e.name.as_str()).is_some(),

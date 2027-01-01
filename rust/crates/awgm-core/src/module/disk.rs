@@ -7,6 +7,7 @@ mod space;
 mod accept;
 mod layout;
 mod find;
+mod reuse;
 
 use space::*;
 #[cfg(test)]
@@ -16,6 +17,7 @@ use layout::*;
 pub(super) use sweep::{remove, remove_current, remove_data};
 pub(super) use layout::{make_home, current_dir, strip, place, discard, check_layout};
 pub(super) use find::inspect;
+pub(super) use reuse::{gather, merge};
 
 use std::ffi::CString;
 use std::io::{self, ErrorKind, Read, Write};
@@ -39,6 +41,7 @@ pub(crate) use layout::{at, create_upload};
 pub use space::{need, packed, freed, occupied, resumable, free_space};
 pub use accept::accept;
 pub use find::find;
+pub use reuse::reusable;
 
 /// Архитектура сборки ядра — ключ архива в каталоге выпуска.
 #[cfg(all(target_arch = "mips", target_endian = "little"))]
@@ -61,6 +64,8 @@ pub(super) const NEW: &str = ".new";
 pub(super) const ARCHIVE: &str = ".archive";
 /// Прежний каталог той же версии, пока новый встаёт на место (`place`).
 pub(super) const OLD: &str = ".old";
+/// Файлы стоящей версии для новой, пока качается облегчённый архив (`gather`).
+pub(super) const REUSE: &str = ".reuse";
 
 /// Каталог неподтверждённого стороннего модуля в каталоге модулей (B27): `archive` и `tree`. Именем
 /// модуля быть не может, старт ядра его стирает (`sweep`).

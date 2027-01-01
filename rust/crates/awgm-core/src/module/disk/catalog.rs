@@ -1,6 +1,7 @@
 //! Каталог релиза: чтение и проверка.
 
 use super::*;
+use awgm_proto::catalog::Archive;
 
 /// Каталог выпуска без модулей.
 pub fn empty_catalog() -> Catalog {
@@ -33,7 +34,8 @@ pub fn load_catalog(path: &Path) -> Catalog {
     // Ссылку в текст не берём: в `https://` бывает строка запроса, а у `file:///` — имя модуля.
     if !cfg!(feature = "dev") {
         let local = |url: &String| url.starts_with("file:///");
-        let ours = c.modules.iter().find(|e| e.archives.values().any(|a| local(&a.url))).map(|e| &e.name);
+        let urls = |a: &Archive| local(&a.url) || a.light.as_ref().is_some_and(|l| local(&l.url));
+        let ours = c.modules.iter().find(|e| e.archives.values().any(urls)).map(|e| &e.name);
         if let Some(name) = ours.or_else(|| c.external.iter().find(|e| e.archives.values().any(local)).map(|e| &e.name)) {
             return bad(format!("модуль {name}: {FILE_URL_DEV_ONLY}"));
         }

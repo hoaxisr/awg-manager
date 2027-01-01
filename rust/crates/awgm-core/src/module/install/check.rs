@@ -60,17 +60,42 @@ pub(super) async fn outdated(ctx: &Ctx) -> Vec<ModuleName> {
     spawn_blocking(read).await.unwrap_or_default()
 }
 
-/// Хватает ли места (B9, П9): `Ok(true)` — только если прежнюю версию срезать до скачивания,
-/// `Err` — сколько нужно и сколько есть. Блокирующее.
-pub(super) fn fit(space: Space, modules: &Path, name: &ModuleName, a: &Archive) -> Result<bool, (u64, u64)> {
-    let Some((have, ubifs)) = space(modules) else { return Ok(false) };
-    let need = disk::need(a.size, a.unpacked_size, ubifs);
-    let have = have.saturating_add(disk::resumable(&modules.join(name.as_str())));
+/// Чем ставить модуль (`fit`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Way {
+    /// Облегчённый архив, остальное — от стоящей версии; она цела до замены.
+    Light,
+    /// Полный архив рядом со стоящей версией.
+    Full,
+    /// Полный архив, но до скачивания стоящая версия срезается.
+    Strip,
+}
+
+/// Как поставить модуль при нынешнем месте (B9, П9); `Err` — сколько нужно и сколько есть. Место неизвестно —
+/// его хватает. Суммы файлов стоящей версии не сверяются (`disk::reusable`). Блокирующее.
+pub(super) fn fit(space: Space, modules: &Path, name: &ModuleName, a: &Archive) -> Result<Way, (u64, u64)> {
+    let home = modules.join(name.as_str());
+    let old = disk::current_dir(&home);
+    let light = a.light.as_ref().filter(|_| old.as_ref().is_some_and(|d| disk::reusable(d, a)));
+    let beside = if light.is_some() { Way::Light } else { Way::Full };
+    let Some((have, ubifs)) = space(modules) else { return Ok(beside) };
+    let have = have.saturating_add(disk::resumable(&home));
+    // Облегчённый просит не больше полного: не хватило ему — рядом не встанет и полный.
+    let need = light.map_or((a.size, a.unpacked_size), |l| (l.size, l.unpacked_size));
+    let need = disk::need(need.0, need.1, ubifs);
     if have >= need {
-        return Ok(false);
+        return Ok(beside);
     }
-    let freed = disk::current_dir(&modules.join(name.as_str())).map_or(0, |d| disk::freed(&d, ubifs));
-    if have.saturating_add(freed) >= need { Ok(true) } else { Err((need, have)) }
+    let freed = old.map_or(0, |d| disk::freed(&d, ubifs));
+    if have.saturating_add(freed) >= disk::need(a.size, a.unpacked_size, ubifs) { Ok(Way::Strip) } else { Err((need, have)) }
+}
+
+/// Сколько байт скачает установка модуля, начнись она сейчас. Блокирующее.
+pub(super) fn download_size(space: Space, modules: &Path, name: &ModuleName, a: &Archive) -> u64 {
+    match &a.light {
+        Some(l) if fit(space, modules, name, a) == Ok(Way::Light) => l.size,
+        _ => a.size,
+    }
 }
 
 /// Не хватает места набору целиком (П4): `Some` — сколько нужно и сколько есть вместе с тем, что
@@ -80,11 +105,12 @@ pub(super) fn fit(space: Space, modules: &Path, name: &ModuleName, a: &Archive) 
 /// установка его удалит (В2). Правило `packed` — к каждому отдельно, как в каталоге: панель складывает его
 /// числа и обязана прийти к тому же ответу. Блокирующее.
 pub(super) fn short(space: Space, modules: &Path, c: &Catalog, todo: &[Todo], held: u64) -> Option<(u64, u64)> {
-    let put: Vec<&Archive> = todo.iter().filter(|(_, gone)| gone.is_none()).filter_map(|(n, _)| archive(c, n)).collect();
+    let put: Vec<_> = todo.iter().filter(|(_, gone)| gone.is_none()).filter_map(|(n, _)| Some((n, archive(c, n)?))).collect();
     // Архив удаляется сразу после распаковки: разом лежит один.
-    let largest = put.iter().map(|a| a.size).max()?;
+    let largest = put.iter().map(|(n, a)| download_size(space, modules, n, a)).max()?;
     let (free, ubifs) = space(modules)?;
-    let unpacked = put.iter().fold(0, |s: u64, a| s.saturating_add(disk::packed(a.unpacked_size, ubifs)));
+    // И при облегчённом архиве — распакованное целиком: перешедшее от прежней версии вошло и в `freed`.
+    let unpacked = put.iter().fold(0, |s: u64, (_, a)| s.saturating_add(disk::packed(a.unpacked_size, ubifs)));
     let freed = todo.iter().filter_map(|(n, gone)| {
         let d = disk::current_dir(&modules.join(n.as_str()))?;
         Some(if gone.is_some() { disk::occupied(&d, ubifs) } else { disk::freed(&d, ubifs) })
