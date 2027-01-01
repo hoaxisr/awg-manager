@@ -1,8 +1,13 @@
-import { afterEach, expect, it } from 'vitest';
+import { afterEach, expect, it, vi } from 'vitest';
 import { cleanup, render, screen } from '@testing-library/svelte';
 import { tick } from 'svelte';
+import type { CoreUpdate } from '$lib/api/coreUpdate';
+import { coreUpdate } from '$lib/stores/coreUpdate';
 import { link, mismatch, restarting } from '$lib/stores/link';
 import LinkLost from './LinkLost.svelte';
+
+const api = vi.hoisted(() => ({ getUpdate: vi.fn() }));
+vi.mock('$lib/api/coreUpdate', () => api);
 
 afterEach(() => {
 	cleanup();
@@ -35,6 +40,20 @@ it('hides the lost link while a requested restart lasts', async () => {
 	expect(bars()).toEqual(['Панель версии 3.0.0 не подходит к AWG Manager 3.0.1: переустановите пакет']);
 	mismatch.set(null);
 	restarting.set(false);
+	await tick();
+	expect(bars()).toEqual(['Нет связи с AWG Manager']);
+});
+
+// Мутации: «нет связи» и во время установки; установкой назван любой шаг → красный.
+it('names the installation that took the link down', async () => {
+	const at = (step: string) => ({ operation: { version: '3.0.1', step, done: 0, total: 0 } }) as CoreUpdate;
+	api.getUpdate.mockResolvedValue(at('install'));
+	render(LinkLost);
+	await coreUpdate.refetch();
+	link.set('down');
+	await tick();
+	expect(bars()).toEqual(['Устанавливается 3.0.1. Панель перезапустится сама.']);
+	coreUpdate.patch(() => at('verify'));
 	await tick();
 	expect(bars()).toEqual(['Нет связи с AWG Manager']);
 });

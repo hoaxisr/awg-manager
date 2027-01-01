@@ -10,10 +10,10 @@
 	let { settings }: Props = $props();
 	const draft = $derived(settings.draft);
 
-	/** Подпись формата — сегодняшняя дата в нём. */
+	/** Подпись формата — 31 декабря в нём: у дня до 13-го не видно, где день, а где месяц. */
 	function example(format: DateFormat): string {
 		const tag = format === 'auto' ? autoFormatLocale(draft.locale) : format;
-		const date = new Intl.DateTimeFormat(tag, { day: '2-digit', month: '2-digit', year: 'numeric' }).format(new Date());
+		const date = new Intl.DateTimeFormat(tag, { day: '2-digit', month: '2-digit', year: 'numeric' }).format(new Date(new Date().getFullYear(), 11, 31));
 		return format === 'auto' ? m.settings_date_auto({ example: date }) : date;
 	}
 </script>

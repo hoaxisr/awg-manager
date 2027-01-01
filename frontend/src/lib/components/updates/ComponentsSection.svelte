@@ -53,8 +53,8 @@
 
 	// Загрузка стороннего набора не меняет: она идёт и отменяется в окне.
 	const operation = $derived(['install', 'uninstall'].includes(catalog?.operation?.kind ?? '') ? catalog!.operation : null);
-	/** Слот держит резервная копия: набор менять нельзя, а идёт не установка. */
-	const held = $derived(catalog?.operation?.kind === 'backup' || catalog?.operation?.kind === 'restore');
+	/** Слот держит резервная копия или обновление панели: набор менять нельзя, а идёт не установка компонента. */
+	const held = $derived(['backup', 'restore', 'core'].includes(catalog?.operation?.kind ?? ''));
 	const removing = $derived(
 		operation !== null && (operation.steps.length > 0 ? operation.steps : [operation]).every((s) => s.kind === 'uninstall'),
 	);
@@ -128,7 +128,8 @@
 	<h2 class="kv-title">{m.components_title()}</h2>
 	<p class="kv-desc">{m.components_desc()}</p>
 
-	{#if components.reloadError}
+	<!-- Обновление панели само останавливает ядро: его молчание тогда не отказ. -->
+	{#if components.reloadError && catalog?.operation?.kind !== 'core'}
 		<LoadError title={m.components_reload_failed()} error={components.reloadError} onretry={() => components.reload()} />
 	{/if}
 
