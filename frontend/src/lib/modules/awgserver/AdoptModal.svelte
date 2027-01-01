@@ -62,6 +62,7 @@
 	ul {
 		margin: 0;
 		padding-left: 18px;
+		list-style: disc;
 	}
 
 	li + li {
