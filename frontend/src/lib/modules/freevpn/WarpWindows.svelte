@@ -1,7 +1,9 @@
 <!-- Окна раздела WARP: настройки поиска и окна подключения. -->
 <script lang="ts">
 	import { locale } from '$lib/i18n';
+	import AccountImport from './AccountImport.svelte';
 	import { notifyFailed } from './controls.svelte';
+	import LicenseEditor from './LicenseEditor.svelte';
 	import MaskingEditor from './MaskingEditor.svelte';
 	import MaskingSearch from './MaskingSearch.svelte';
 	import type { WarpRow } from './rows';
@@ -41,5 +43,10 @@
 		<MaskingEditor {st} tunnelId={row.id} onsearch={() => windows.show('maskingSearch', row.id)} onclose={windows.close} />
 	{:else if name === 'maskingSearch' && row}
 		<MaskingSearch {st} tunnelId={row.id} onclose={windows.close} />
+	{:else if name === 'license' && (row || !windows.current?.id)}
+		<!-- Без подключения — ключ основного аккаунта. -->
+		<LicenseEditor {st} tunnelId={row?.ownAccount ? row.id : undefined} onclose={windows.close} />
+	{:else if name === 'import'}
+		<AccountImport {st} onclose={windows.close} />
 	{/if}
 {/key}

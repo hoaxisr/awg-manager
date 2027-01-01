@@ -52,11 +52,16 @@ describe('WarpAdvanced', () => {
 		expect(value('Маскировка')).toBe('Своя, задана вручную Изменить');
 		await fireEvent.click(screen.getAllByRole('button', { name: 'Изменить' })[0]);
 		expect(windows.current).toEqual({ name: 'masking', id: mine.id });
-		expect(value('Тариф')).toBe('Бесплатный');
+		expect(value('Тариф')).toBe('Бесплатный Ввести ключ WARP+');
+		await fireEvent.click(screen.getByRole('button', { name: 'Ввести ключ WARP+' }));
+		expect(windows.current).toEqual({ name: 'license', id: mine.id });
+		expect(screen.getByText(m.m_freevpn_account_kept_hint())).toBeTruthy();
 		await rerender({ row: { ...mine, account: { ...mine.account!, warpPlus: true } } });
-		expect(value('Тариф')).toBe('WARP+');
+		expect(value('Тариф')).toBe('WARP+ Ввести ключ WARP+');
 		await rerender({ row: { ...mine, account: { ...mine.account!, licenseUnverified: true } } });
 		expect(value('Тариф')).toContain('Не подтверждён');
+		await rerender({ row: { ...mine, account: { ...mine.account!, hasToken: false } } });
+		expect(screen.queryByRole('button', { name: 'Ввести ключ WARP+' })).toBeNull();
 		await rerender({ row: { ...mine, masking: undefined } });
 		expect(screen.queryByText('Маскировка')).toBeNull();
 	});

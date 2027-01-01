@@ -208,6 +208,8 @@
 			/>
 		{:else if view === 'empty' && !running && fail?.outcome !== 'failed'}
 			<WarpEmpty
+				{st}
+				{windows}
 				skip={st.data.config.excludeColos}
 				locale={locale.current}
 				blocked={blockedReason(st.data)}

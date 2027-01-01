@@ -2,10 +2,15 @@
 <script lang="ts">
 	import { m } from '$lib/i18n';
 	import { Button } from '$lib/components/ui';
+	import AccountCard from './AccountCard.svelte';
 	import { skipCities, skipLabel } from './places';
 	import StateBox from './StateBox.svelte';
+	import type { FreeVpnState } from './state.svelte';
+	import type { WarpWindows } from './warpWindows.svelte';
 
 	interface Props {
+		st: FreeVpnState;
+		windows: WarpWindows;
 		/** Коды пропускаемых серверов. */
 		skip: string[];
 		locale: string;
@@ -15,7 +20,7 @@
 		onget: () => void;
 	}
 
-	let { skip, locale, blocked, busy, onget }: Props = $props();
+	let { st, windows, skip, locale, blocked, busy, onget }: Props = $props();
 
 	const desc = $derived.by(() => {
 		if (skip.length === 0) return m.m_freevpn_warp_desc();
@@ -29,6 +34,7 @@
 	<Button variant="primary" size="md" loading={busy} disabled={blocked !== ''} onclick={onget}>{m.m_freevpn_get()}</Button>
 	<span class="sub">{blocked || m.m_freevpn_get_hint()}</span>
 </StateBox>
+<AccountCard {st} {windows} {busy} />
 
 <style>
 	.sub {

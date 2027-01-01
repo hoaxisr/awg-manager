@@ -2,7 +2,7 @@
 import type { FreeVpnState } from './state.svelte';
 
 /** `skip` и `via` — настройки поиска, общие для всех подключений. */
-export type WarpWindow = 'skip' | 'via' | 'server' | 'masking' | 'maskingSearch';
+export type WarpWindow = 'skip' | 'via' | 'server' | 'masking' | 'maskingSearch' | 'license' | 'import';
 
 export class WarpWindows {
 	current = $state.raw<{ name: WarpWindow; id: string } | null>(null);

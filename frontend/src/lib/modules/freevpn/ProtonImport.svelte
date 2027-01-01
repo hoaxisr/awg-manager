@@ -2,7 +2,8 @@
 <script lang="ts">
 	import { ApiError } from '$lib/api/core';
 	import { m } from '$lib/i18n';
-	import { Button, FileLink, Input } from '$lib/components/ui';
+	import { Input } from '$lib/components/ui';
+	import FilePicker from '$lib/components/ui/FilePicker.svelte';
 	import { readConfFile, type ConfFile } from '$lib/utils/confFile';
 	import DraftDrawer from './DraftDrawer.svelte';
 	import { apiErrorMessage } from './errors';
@@ -65,13 +66,17 @@
 >
 	<p>{m.m_freevpn_proton_import_desc()}</p>
 	{#if replaces}<p>{m.m_freevpn_proton_import_replaces()}</p>{/if}
-	<div class="files">
-		<FileLink label={m.m_freevpn_proton_import_pick()} accept=".conf" multiple variant="secondary" size="md" disabled={saving} onpick={add} />
-		{#if files.length > 0}
-			<span>{files.map((f) => f.name).join(', ')}</span>
-			<Button variant="link" disabled={saving} onclick={() => (files = [])}>{m.m_freevpn_proton_import_clear()}</Button>
-		{/if}
-	</div>
+	<FilePicker
+		label={m.m_freevpn_proton_import_pick()}
+		accept=".conf"
+		multiple
+		names={files.map((f) => f.name)}
+		disabled={saving}
+		dropTitle={m.m_freevpn_import_drop()}
+		clearLabel={m.m_freevpn_proton_import_clear()}
+		onpick={add}
+		onclear={() => (files = [])}
+	/>
 	<Input
 		label={m.m_freevpn_proton_import_paste()}
 		bind:value={text}
@@ -84,13 +89,3 @@
 	/>
 	{#if error}<StateNotice tone="error" alert>{problem}</StateNotice>{/if}
 </DraftDrawer>
-
-<style>
-	.files {
-		display: flex;
-		flex-wrap: wrap;
-		align-items: center;
-		gap: 8px 14px;
-		overflow-wrap: anywhere;
-	}
-</style>

@@ -48,9 +48,12 @@
 {#if plan || row.addressV4}
 	<div class="kv-sub">
 		<h3 class="kv-sub-title">{m.m_freevpn_group_cloudflare()}</h3>
-		{#if plan}{@render line(m.m_freevpn_plan(), plan)}{/if}
+		{#if plan}
+			{@render line(m.m_freevpn_plan(), plan, m.m_freevpn_license_enter(), row.account?.hasToken ? () => windows.show('license', row.id) : undefined, busy)}
+		{/if}
 		{#if row.addressV4}{@render line(m.m_freevpn_address(), row.addressV4)}{/if}
 		{#if registered}{@render line(m.m_freevpn_registered(), registered)}{/if}
+		{#if plan}<p class="kv-muted kept">{m.m_freevpn_account_kept_hint()}</p>{/if}
 	</div>
 {/if}
 
@@ -62,3 +65,9 @@
 		</div>
 	</div>
 {/if}
+
+<style>
+	.kept {
+		margin: 10px 0 0;
+	}
+</style>
