@@ -4220,5 +4220,132 @@
 	"m_connections_only_device": "Только это устройство",
 	"ui_pager_label": "Страницы списка",
 	"ui_pager_page": "Страница {page} из {pages}",
-	"ui_pager_next": "Далее"
+	"ui_pager_next": "Далее",
+	"m_policies_desc": "Через какое подключение выходят в интернет выбранные устройства. Те же политики видны в Keenetic.",
+	"m_policies_load_failed": "Не удалось прочитать политики",
+	"m_policies_summary": "Политик: {total}. Устройств в них: {devices}.",
+	"m_policies_create": "Создать политику",
+	"m_policies_create_done": "Создать",
+	"m_policies_create_failed": "Не удалось создать политику",
+	"m_policies_new": "Новая политика",
+	"m_policies_name": "Название",
+	"m_policies_empty": "Политик пока нет",
+	"m_policies_empty_hint": "Все устройства выходят в интернет через основное подключение роутера.",
+	"m_policies_col_policy": "Политика",
+	"m_policies_col_devices": "Устройства",
+	"m_policies_col_exits": "Выходы по порядку",
+	"m_policies_col_actions": "Действия",
+	"m_policies_menu": "Действия с политикой «{name}»",
+	"m_policies_open_item": "Открыть",
+	"m_policies_in_rules": "в правилах {engines}",
+	"m_policies_foreign": "создана не в Keenetic",
+	"m_policies_readonly": "только просмотр",
+	"m_policies_no_devices": "нет устройств",
+	"m_policies_no_exits": "нет выходов",
+	"m_policies_offline": "не в сети",
+	"m_policies_back": "Все политики",
+	"m_policies_not_found": "Такой политики на роутере нет.",
+	"m_policies_foreign_page": "Создана не в Keenetic · только просмотр",
+	"m_policies_foreign_hint": "Менять эту политику нужно там, где её создали.",
+	"m_policies_delete": "Удалить политику",
+	"m_policies_delete_title": "Удалить политику «{name}»?",
+	"m_policies_delete_text": "Политика исчезнет и из Keenetic.",
+	"m_policies_delete_changes": "Что изменится",
+	"m_policies_delete_stays": "Что останется",
+	"m_policies_delete_segments": "Клиенты {names} будут выходить через основное подключение.",
+	"m_policies_delete_rules": "Правила {engines}, настроенные для этой политики, перестанут срабатывать.",
+	"m_policies_delete_exits": "Туннели и подключения, которые были её выходами.",
+	"m_policies_basics": "Основное",
+	"m_policies_standalone": "Не брать маршруты роутера",
+	"m_policies_standalone_hint": "Включено — статические маршруты из настроек роутера в этой политике не действуют.",
+	"m_policies_leave": "Изменения в «Основном» не сохранены и пропадут.",
+	"m_policies_exits": "Выходы",
+	"m_policies_exits_desc": "Работает первый по списку, у которого есть связь.",
+	"m_policies_exits_empty": "Выходов нет — добавьте выход.",
+	"m_policies_add_exit": "Добавить выход",
+	"m_policies_add_exit_desc": "Встанет последним, порядок меняется стрелками.",
+	"m_policies_add_exit_none": "Добавлять нечего: все подключения уже в политике.",
+	"m_policies_add_module": "Правила {title}: устройства политики пойдут через него целиком",
+	"m_policies_exit_tunnel": "Туннель панели",
+	"m_policies_exit_tunnel_off": "Туннель панели · не работает",
+	"m_policies_exit_module": "Устройства идут через {title} целиком, по его правилам",
+	"m_policies_exit_router": "Подключение роутера · {interface}",
+	"m_policies_exit_held": "Туннель панели. Сейчас убран из политики, вернётся на это место сам",
+	"m_policies_held": "нет связи",
+	"m_policies_open": "открыть",
+	"m_policies_up": "Выше: {name}",
+	"m_policies_down": "Ниже: {name}",
+	"m_policies_moved": "Выход переставлен: место {at} из {of}",
+	"m_policies_remove": "Убрать",
+	"m_policies_remove_exit": "Убрать выход «{name}»",
+	"m_policies_last_title": "Убрать последний выход?",
+	"m_policies_last_text": "В политике «{name}» не останется ни одного выхода. Без интернета останутся: {who} — пока вы не добавите выход.",
+	"m_policies_down_only": "{title} остановлен: через этот выход интернета нет, а другого в политике нет.",
+	"m_policies_down_module": "{title} остановлен: через этот выход интернета нет.",
+	"m_policies_open_module": "Открыть {title}",
+	"m_policies_devices": "Устройства",
+	"m_policies_devices_desc": "Остальные устройства выходят по политике «по умолчанию».",
+	"m_policies_devices_empty": "В этой политике нет устройств.",
+	"m_policies_add_devices": "Добавить устройства",
+	"m_policies_add_count": "Добавить {count}",
+	"m_policies_show_offline": "Показывать тех, кто не в сети",
+	"m_policies_now_in": "сейчас в политике «{name}»",
+	"m_policies_unnamed": "без имени",
+	"m_policies_unregistered": "сначала зарегистрируйте в Keenetic",
+	"m_policies_return": "Вернуть в «по умолчанию»",
+	"m_policies_return_name": "Вернуть в «по умолчанию»: {name}",
+	"m_policies_segments": "Ещё в этой политике: {names}. Их привязывают в Keenetic и на странице «Сервер AmneziaWG».",
+	"m_policies_devices_failed": "Применилось не всё:",
+	"m_policies_stale": "Пока страница была открыта, политику изменили в Keenetic. Показано, что стоит на роутере сейчас. Проверьте и повторите.",
+	"m_policies_refused": "Роутер отказал: {reason}. Показано, что получилось на самом деле.",
+	"m_policies_write_failed": "Не удалось изменить политику",
+	"m_policies_unsure": "Изменение могло примениться. Показано, что сейчас на роутере.",
+	"m_policies_held_count": [
+		{
+			"declarations": [
+				"input count",
+				"local countPlural = count: plural"
+			],
+			"selectors": [
+				"countPlural"
+			],
+			"match": {
+				"countPlural=*": "нет связи: {count}"
+			}
+		}
+	],
+	"m_policies_returns": [
+		{
+			"declarations": [
+				"input count",
+				"local countPlural = count: plural"
+			],
+			"selectors": [
+				"countPlural"
+			],
+			"match": {
+				"countPlural=one": "{names} вернётся сам, когда появится связь",
+				"countPlural=*": "{names} вернутся сами, когда появится связь"
+			}
+		}
+	],
+	"m_policies_delete_devices": [
+		{
+			"declarations": [
+				"input count",
+				"local countPlural = count: plural"
+			],
+			"selectors": [
+				"countPlural"
+			],
+			"match": {
+				"countPlural=one": "{count} устройство перейдёт в политику «по умолчанию»: {names}.",
+				"countPlural=few": "{count} устройства перейдут в политику «по умолчанию»: {names}.",
+				"countPlural=many": "{count} устройств перейдут в политику «по умолчанию»: {names}.",
+				"countPlural=*": "{count} устройства перейдут в политику «по умолчанию»: {names}."
+			}
+		}
+	],
+	"m_policies_refresh": "Обновить",
+	"m_shoes_policy_open": "Открыть «Политики доступа»"
 }

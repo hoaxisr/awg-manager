@@ -10,6 +10,8 @@
 		warn?: string;
 		bad?: string;
 		off?: boolean;
+		/** На узком месте действия уходят под текст. */
+		wrap?: boolean;
 		/** Без него название — не ссылка. */
 		onopen?: () => void;
 		lead?: Snippet;
@@ -20,10 +22,10 @@
 		children?: Snippet;
 	}
 
-	let { title, note, warn, bad, off = false, onopen, lead, name, below, children }: Props = $props();
+	let { title, note, warn, bad, off = false, wrap = false, onopen, lead, name, below, children }: Props = $props();
 </script>
 
-<div class="row">
+<div class="row" class:wrap>
 	{@render lead?.()}
 	<div class="text" class:off>
 		{#if name}{@render name()}{:else if onopen}<Button variant="link" onclick={onopen}>{title}</Button>{:else}<span>{title}</span>{/if}
@@ -42,6 +44,19 @@
 		gap: 12px;
 		padding: 9px 0;
 		border-top: 1px solid var(--color-border);
+	}
+
+	.wrap {
+		flex-wrap: wrap;
+		gap: 6px 12px;
+	}
+
+	.wrap .text {
+		flex: 1 1 140px;
+	}
+
+	.wrap > :global(:last-child) {
+		margin-left: auto;
 	}
 
 	.text {

@@ -1,6 +1,7 @@
 // Ответы роутера для тестов страниц: подменён только `fetch`.
 import { tick } from 'svelte';
 import { vi } from 'vitest';
+import { moduleFetch } from '$lib/test-utils/moduleFetch.test-helper';
 import type { PeerView, ServerRow, ServerView } from './types';
 
 /** Потоки модуля: `jsdom` своего `EventSource` не имеет. */
@@ -72,30 +73,8 @@ export async function settle() {
 
 /** `gets` — ответы по пути от `/api/m/awgserver`, тест их меняет; `sent` — изменяющие запросы. */
 export function router(given: Record<string, unknown>) {
-	/** Серверов из Keenetic нет, пока тест их не дал. */
-	const gets: Record<string, unknown> = { '/foreign': [], ...given };
-	/** Ответы изменяющим запросам по «МЕТОД путь»; нет — 204. Ответ расходуется. */
-	const replies: Record<string, [number, unknown][]> = {};
-	const sent: [string, string, unknown][] = [];
-	const asked: string[] = [];
 	Source.open = [];
 	vi.stubGlobal('EventSource', Source);
-	vi.stubGlobal(
-		'fetch',
-		vi.fn(async (url: string, init: RequestInit = {}) => {
-			const path = url.replace('/api/m/awgserver', '');
-			if (init.method && init.method !== 'GET') {
-				sent.push([init.method, path, init.body ? JSON.parse(init.body as string) : undefined]);
-				const reply = replies[`${init.method} ${path}`]?.shift();
-				return reply ? new Response(JSON.stringify(reply[1]), { status: reply[0] }) : new Response(null, { status: 204 });
-			}
-			// Оболочка спрашивает и своё (`/api/modules`): в счёт идут только запросы модуля.
-			if (url.startsWith('/api/m/')) asked.push(path);
-			const key = path.split('?')[0];
-			return key in gets
-				? new Response(JSON.stringify(gets[key]))
-				: new Response(JSON.stringify({ code: 'not_found', message: 'нет' }), { status: 404 });
-		}),
-	);
-	return { gets, sent, asked, replies };
+	// Серверов из Keenetic нет, пока тест их не дал.
+	return moduleFetch('awgserver', { '/foreign': [], ...given });
 }

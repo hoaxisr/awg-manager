@@ -4124,5 +4124,130 @@
 	"m_connections_only_device": "Only this device",
 	"ui_pager_label": "List pages",
 	"ui_pager_page": "Page {page} of {pages}",
-	"ui_pager_next": "Next"
+	"ui_pager_next": "Next",
+	"m_policies_desc": "Which connection the chosen devices use to reach the internet. The same policies are visible in Keenetic.",
+	"m_policies_load_failed": "Could not read the policies",
+	"m_policies_summary": "Policies: {total}. Devices in them: {devices}.",
+	"m_policies_create": "Create policy",
+	"m_policies_create_done": "Create",
+	"m_policies_create_failed": "Could not create the policy",
+	"m_policies_new": "New policy",
+	"m_policies_name": "Name",
+	"m_policies_empty": "No policies yet",
+	"m_policies_empty_hint": "Every device reaches the internet through the router’s main connection.",
+	"m_policies_col_policy": "Policy",
+	"m_policies_col_devices": "Devices",
+	"m_policies_col_exits": "Exits in order",
+	"m_policies_col_actions": "Actions",
+	"m_policies_menu": "Actions for the “{name}” policy",
+	"m_policies_open_item": "Open",
+	"m_policies_in_rules": "used in {engines} rules",
+	"m_policies_foreign": "not created in Keenetic",
+	"m_policies_readonly": "view only",
+	"m_policies_no_devices": "no devices",
+	"m_policies_no_exits": "no exits",
+	"m_policies_offline": "offline",
+	"m_policies_back": "All policies",
+	"m_policies_not_found": "There is no such policy on the router.",
+	"m_policies_foreign_page": "Not created in Keenetic · view only",
+	"m_policies_foreign_hint": "Change this policy where it was created.",
+	"m_policies_delete": "Delete policy",
+	"m_policies_delete_title": "Delete the “{name}” policy?",
+	"m_policies_delete_text": "The policy will disappear from Keenetic too.",
+	"m_policies_delete_changes": "What will change",
+	"m_policies_delete_stays": "What stays",
+	"m_policies_delete_segments": "Clients of {names} will use the main connection.",
+	"m_policies_delete_rules": "{engines} rules set for this policy will stop matching.",
+	"m_policies_delete_exits": "The tunnels and connections that were its exits.",
+	"m_policies_basics": "General",
+	"m_policies_standalone": "Ignore router routes",
+	"m_policies_standalone_hint": "When on, static routes from the router settings do not apply in this policy.",
+	"m_policies_leave": "The changes under General are not saved and will be lost.",
+	"m_policies_exits": "Exits",
+	"m_policies_exits_desc": "The first one in the list with a working link is used.",
+	"m_policies_exits_empty": "No exits — add one.",
+	"m_policies_add_exit": "Add exit",
+	"m_policies_add_exit_desc": "It goes last; use the arrows to reorder.",
+	"m_policies_add_exit_none": "Nothing to add: every connection is already in the policy.",
+	"m_policies_add_module": "{title} rules: all traffic of the policy’s devices goes through it",
+	"m_policies_exit_tunnel": "Panel tunnel",
+	"m_policies_exit_tunnel_off": "Panel tunnel · not running",
+	"m_policies_exit_module": "Devices go through {title} entirely, by its rules",
+	"m_policies_exit_router": "Router connection · {interface}",
+	"m_policies_exit_held": "Panel tunnel. Removed from the policy for now; it returns to this place by itself",
+	"m_policies_held": "no link",
+	"m_policies_open": "open",
+	"m_policies_up": "Move up: {name}",
+	"m_policies_down": "Move down: {name}",
+	"m_policies_moved": "Exit moved to {at} of {of}",
+	"m_policies_remove": "Remove",
+	"m_policies_remove_exit": "Remove exit “{name}”",
+	"m_policies_last_title": "Remove the last exit?",
+	"m_policies_last_text": "The “{name}” policy will have no exits. These will be left without internet until you add one: {who}.",
+	"m_policies_down_only": "{title} is stopped: there is no internet through this exit, and the policy has no other.",
+	"m_policies_down_module": "{title} is stopped: there is no internet through this exit.",
+	"m_policies_open_module": "Open {title}",
+	"m_policies_devices": "Devices",
+	"m_policies_devices_desc": "All other devices follow the default policy.",
+	"m_policies_devices_empty": "No devices in this policy.",
+	"m_policies_add_devices": "Add devices",
+	"m_policies_add_count": "Add {count}",
+	"m_policies_show_offline": "Show offline devices",
+	"m_policies_now_in": "now in “{name}”",
+	"m_policies_unnamed": "unnamed",
+	"m_policies_unregistered": "register it in Keenetic first",
+	"m_policies_return": "Return to default",
+	"m_policies_return_name": "Return to default: {name}",
+	"m_policies_segments": "Also in this policy: {names}. They are assigned in Keenetic and on the “AmneziaWG server” page.",
+	"m_policies_devices_failed": "Not everything was applied:",
+	"m_policies_stale": "The policy was changed in Keenetic while the page was open. This is what the router has now. Check it and try again.",
+	"m_policies_refused": "The router refused: {reason}. This is what actually happened.",
+	"m_policies_write_failed": "Could not change the policy",
+	"m_policies_unsure": "The change may have been applied. This is what the router has now.",
+	"m_policies_held_count": [
+		{
+			"declarations": [
+				"input count",
+				"local countPlural = count: plural"
+			],
+			"selectors": [
+				"countPlural"
+			],
+			"match": {
+				"countPlural=*": "no link: {count}"
+			}
+		}
+	],
+	"m_policies_returns": [
+		{
+			"declarations": [
+				"input count",
+				"local countPlural = count: plural"
+			],
+			"selectors": [
+				"countPlural"
+			],
+			"match": {
+				"countPlural=one": "{names} returns by itself when the link is back",
+				"countPlural=*": "{names} return by themselves when the link is back"
+			}
+		}
+	],
+	"m_policies_delete_devices": [
+		{
+			"declarations": [
+				"input count",
+				"local countPlural = count: plural"
+			],
+			"selectors": [
+				"countPlural"
+			],
+			"match": {
+				"countPlural=one": "{count} device will move to the default policy: {names}.",
+				"countPlural=*": "{count} devices will move to the default policy: {names}."
+			}
+		}
+	],
+	"m_policies_refresh": "Refresh",
+	"m_shoes_policy_open": "Open “Access policies”"
 }
