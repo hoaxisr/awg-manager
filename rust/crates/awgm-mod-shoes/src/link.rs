@@ -1,12 +1,15 @@
 //! Share links (`vless://`, `trojan://`, `ss://`, `vmess://`, `hysteria2://`,
-//! `tuic://`) into the settings of a shoes client. Pure: no network, no files.
+//! `tuic://`, `anytls://`, `naive+https://`) into the settings of a shoes client. Pure: no network, no files.
 //! The text comes from someone else's server, and a refusal is a code that
 //! quotes nothing from it.
 
+pub(crate) mod anytls;
 pub(crate) mod check;
 mod encryption;
 pub(crate) mod hysteria2;
 mod key;
+mod naive;
+pub(crate) mod shadowtls;
 mod spec;
 pub(crate) mod ss;
 mod stream;
@@ -25,7 +28,8 @@ pub use spec::*;
 use crate::config::Secret;
 
 /// Every scheme [`parse`] takes; `hy2` is Hysteria2's short name.
-pub const SCHEMES: [&str; 7] = ["vless", "trojan", "ss", "vmess", "hysteria2", "hy2", "tuic"];
+pub const SCHEMES: [&str; 10] =
+    ["vless", "trojan", "ss", "vmess", "hysteria2", "hy2", "tuic", "anytls", "naive+https", "naive+quic"];
 
 /// The known scheme `link` starts with, and what follows its `://`.
 pub(crate) fn scheme_of(link: &str) -> Option<(&'static str, &str)> {
@@ -42,11 +46,15 @@ pub fn parse(link: &str) -> Result<NodeSpec, LinkError> {
     let (scheme, rest) = scheme_of(link.trim()).ok_or(LinkError::UnknownScheme)?;
     match scheme {
         "vless" => vless::parse(rest),
-        "trojan" => trojan::parse(rest),
+        "trojan" => uri::password_link(rest, trojan::from_params),
         "ss" => ss::parse(rest),
         "vmess" => vmess::parse(rest),
         "hysteria2" | "hy2" => hysteria2::parse(rest),
         "tuic" => tuic::parse(rest),
+        "anytls" => uri::password_link(rest, anytls::from_params),
+        "naive+https" => naive::parse(rest),
+        // The engine has NaiveProxy over HTTP/2 alone.
+        "naive+quic" => Err(Unsupported::NaiveQuic.into()),
         _ => Err(LinkError::UnknownScheme),
     }
 }
@@ -79,7 +87,13 @@ fn uuid(text: &str) -> Result<Secret, LinkError> {
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
+mod tests_anytls;
+#[cfg(test)]
+mod tests_naive;
+#[cfg(test)]
 mod tests_quic;
+#[cfg(test)]
+mod tests_shadowtls;
 #[cfg(test)]
 mod tests_tcp;
 #[cfg(test)]

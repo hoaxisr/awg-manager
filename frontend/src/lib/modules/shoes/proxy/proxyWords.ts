@@ -84,6 +84,7 @@ const REASONS: Record<Reason, () => string> = {
 	realm: m.m_shoes_proxy_reason_realm,
 	client_certificate: m.m_shoes_proxy_reason_client_certificate,
 	certificate_name: m.m_shoes_proxy_reason_certificate_name,
+	naive_quic: m.m_shoes_proxy_reason_naive_quic,
 	bad_link: m.m_shoes_proxy_reason_bad_link,
 	fake_range: m.m_shoes_proxy_reason_fake_range,
 };
@@ -96,6 +97,7 @@ const NOTES: Record<Note, () => string> = {
 	upmbps: m.m_shoes_proxy_note_upmbps,
 	ech: m.m_shoes_proxy_note_ech,
 	congestion_control: m.m_shoes_proxy_note_congestion_control,
+	extra_headers: m.m_shoes_proxy_note_extra_headers,
 };
 
 /** Что из ссылки не применяется. */

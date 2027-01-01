@@ -5,7 +5,7 @@ use serde_json::{Map, Value};
 
 use crate::link::uri::{Params, check_host, node as named, scalar};
 use crate::link::{BadLink, LinkError, NodeSpec, Unsupported};
-use crate::link::{check, hysteria2, ss, trojan, tuic, vless, vmess, ws};
+use crate::link::{anytls, check, hysteria2, shadowtls, ss, trojan, tuic, vless, vmess, ws};
 
 type Entry = Map<String, Value>;
 
@@ -83,7 +83,13 @@ pub(super) fn node(entry: &Value) -> Result<NodeSpec, LinkError> {
         }
         "ss" => {
             let mut params = Params::new();
-            put(&mut params, "plugin", text("plugin"));
+            let plugin = text("plugin");
+            if !plugin.is_empty() {
+                let options = object(e, "plugin-opts");
+                let options = options.keys().map(|key| (key.as_str(), scalar(&options, key)));
+                params.insert("plugin".into(), shadowtls::plugin_spec(&plugin, options));
+            }
+            put(&mut params, "fp", text("client-fingerprint"));
             ss::from_params(&text("cipher"), text("password"), &params)?
         }
         "vmess" => vmess::from_params(&text("uuid"), &text("cipher"), &text("alterId"), &stream(e, &host))?,
@@ -111,6 +117,13 @@ pub(super) fn node(entry: &Value) -> Result<NodeSpec, LinkError> {
             put(&mut params, "udp_relay_mode", text("udp-relay-mode"));
             put(&mut params, "congestion_control", text("congestion-controller"));
             tuic::from_params(text("uuid"), text("password"), &params)?
+        }
+        "anytls" => {
+            let mut params = stream(e, &host);
+            for key in anytls::POOL {
+                put(&mut params, key, text(key));
+            }
+            anytls::from_params(text("password"), params)?
         }
         _ => return Err(Unsupported::Protocol.into()),
     };

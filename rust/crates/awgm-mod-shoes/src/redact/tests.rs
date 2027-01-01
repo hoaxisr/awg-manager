@@ -74,3 +74,16 @@ fn b87_a_removed_node_stays_hidden() {
     hidden.learn(&[]);
     assert_eq!(hidden.hide("node.example s3cretpass"), "px.p1.k ***");
 }
+
+// The wrappers of beta 4. Mutations: either password of ShadowTLS, its name,
+// the user of NaiveProxy or the password of AnyTLS left in: red.
+#[test]
+fn b87_credentials_of_anytls_naive_and_shadow_tls() {
+    let hidden = learned(&[
+        ("a", "anytls://anytls-secret@a.example:443?sni=cover.example"),
+        ("n", "naive+https://naive-user:naive-secret@n.example:443"),
+        ("s", "ss://aes-128-gcm:ss-secret@s.example:443?plugin=shadow-tls%3Bhost%3Dfront.example%3Bpassword%3Dtls-secret%3Bversion%3D3"),
+    ]);
+    let line = "anytls-secret cover.example naive-user naive-secret ss-secret tls-secret front.example";
+    assert_eq!(hidden.hide(line), "*** px.p1.a *** *** *** *** px.p1.s");
+}

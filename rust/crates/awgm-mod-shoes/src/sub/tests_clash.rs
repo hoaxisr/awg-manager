@@ -212,3 +212,25 @@ proxies: [{{name: a}}]", "[".repeat(40), "]".repeat(40));
     assert_eq!(names(&format!("x: {}1{}
 proxies: [{{name: a}}]", "[".repeat(20), "]".repeat(20))).0, ["a"]);
 }
+
+#[test]
+fn anytls_and_shadow_tls_are_the_nodes_their_links_are() {
+    same(
+        json!({"name":"A","type":"anytls","server":"h","port":443,"password":"p","sni":"s","alpn":["h2"],
+               "skip-cert-verify":true,"client-fingerprint":"firefox","idle-session-check-interval":10,
+               "idle-session-timeout":20,"min-idle-session":1,"udp":true}),
+        "anytls://p@h:443?sni=s&alpn=h2&insecure=1&fp=firefox&idle-session-check-interval=10&idle-session-timeout=20&min-idle-session=1#A",
+    );
+    let entry = |opts: serde_json::Value| {
+        json!({"name":"S","type":"ss","server":"h","port":1,"cipher":"aes-128-gcm","password":"p",
+               "plugin":"shadow-tls","client-fingerprint":"chrome","plugin-opts":opts})
+    };
+    same(
+        entry(json!({"host":"f.example","password":"a;b","version":3,"alpn":["h2"]})),
+        "ss://aes-128-gcm:p@h:1/?plugin=shadow-tls%3Bhost%3Df.example%3Bpassword%3Da%5C%3Bb%3Bversion%3D3&fp=chrome#S",
+    );
+    let old = entry(json!({"host":"f.example","password":"s","version":2}));
+    assert_eq!(node(old), Err(Unsupported::Plugin.into()));
+    let unknown = entry(json!({"host":"f.example","password":"s","version":3,"fingerprint":"ab"}));
+    assert_eq!(node(unknown), Err(Unsupported::Plugin.into()));
+}

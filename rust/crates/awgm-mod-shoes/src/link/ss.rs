@@ -6,6 +6,7 @@ use base64::engine::general_purpose::STANDARD;
 
 use crate::config::Secret;
 
+use super::shadowtls;
 use super::spec::*;
 use super::uri::{Params, b64, node, param, parse_host_port, percent_decode, split_uri};
 
@@ -42,14 +43,14 @@ pub(crate) fn parse(rest: &str) -> Result<NodeSpec, LinkError> {
 }
 
 pub(crate) fn from_params(method: &str, password: String, params: &Params) -> Result<(Proto, Vec<Note>), LinkError> {
-    if param(params, "plugin").is_some() {
-        return Err(Unsupported::Plugin.into());
-    }
+    let shadow_tls = param(params, "plugin").map(shadowtls::plugin).transpose()?;
     let (cipher, password) = checked(&method.to_ascii_lowercase(), password)?;
     if password.is_empty() {
         return Err(BadLink::Credential.into());
     }
-    Ok((Proto::Shadowsocks(Ss { cipher, password: Secret::new(password) }), Vec::new()))
+    // The engine's ShadowTLS sends a hello of no browser.
+    let notes = if shadow_tls.is_some() && param(params, "fp").is_some() { vec![Note::Fingerprint] } else { Vec::new() };
+    Ok((Proto::Shadowsocks(Ss { cipher, password: Secret::new(password), shadow_tls }), notes))
 }
 
 fn pair(user: &str) -> Result<(String, String), BadLink> {

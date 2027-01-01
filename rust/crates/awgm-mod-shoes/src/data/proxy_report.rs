@@ -22,7 +22,7 @@ pub struct ProxyReport {
 
 /// The type of an entry is the subscription's own words, so only those of the
 /// module are passed on.
-const PROTOCOLS: [&str; 6] = ["vless", "trojan", "ss", "vmess", "hysteria2", "tuic"];
+const PROTOCOLS: [&str; 8] = ["vless", "trojan", "ss", "vmess", "hysteria2", "tuic", "anytls", "naive"];
 
 pub fn report(data: &Data, seen: &Seen) -> ProxyReport {
     let fake = data.model.fake_ip.ranges();

@@ -125,6 +125,18 @@ pub(crate) fn scalar(object: &Map<String, Value>, key: &str) -> String {
     }
 }
 
+type FromPassword = fn(String, Params) -> Result<(Proto, Vec<Note>), LinkError>;
+
+/// `password@host:port?…#name`, port 443 unless said otherwise.
+pub(super) fn password_link(
+    rest: &str,
+    from_params: FromPassword,
+) -> Result<NodeSpec, LinkError> {
+    let u = split_uri(rest, 443)?;
+    let (proto, notes) = from_params(percent_decode(u.userinfo), u.params)?;
+    node(&u.fragment, u.host, u.port, proto, notes)
+}
+
 /// A nameless node is called by its address.
 pub(crate) fn node(name: &str, host: String, port: u16, mut proto: Proto, notes: Vec<Note>) -> Result<NodeSpec, LinkError> {
     check::settle(&host, &mut proto)?;

@@ -25,6 +25,8 @@ pub enum Proto {
     Vmess(Vmess),
     Hysteria2(Hy2),
     Tuic(Tuic),
+    AnyTls(AnyTls),
+    Naive(Naive),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -46,6 +48,34 @@ pub struct Trojan {
 pub struct Ss {
     pub cipher: &'static str,
     pub password: Secret,
+    pub shadow_tls: Option<ShadowTls>,
+}
+
+/// ShadowTLS version 3 around Shadowsocks.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShadowTls {
+    pub password: Secret,
+    /// The name of the handshake: a server ShadowTLS passes for.
+    pub sni: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AnyTls {
+    pub password: Secret,
+    /// Seconds between two looks at the idle sessions, and how long one is
+    /// kept; none leaves the engine's default.
+    pub idle_check: Option<u32>,
+    pub idle_timeout: Option<u32>,
+    pub min_idle: Option<u32>,
+    pub layers: Layers,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Naive {
+    pub username: Secret,
+    pub password: Secret,
+    pub padding: bool,
+    pub layers: Layers,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -178,6 +208,7 @@ pub enum Note {
     Bandwidth,
     Ech,
     CongestionControl,
+    ExtraHeaders,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -246,6 +277,7 @@ pub enum Unsupported {
     ClientCertificate,
     /// The certificate is checked for another name than the handshake has.
     CertificateName,
+    NaiveQuic,
 }
 
 impl From<BadLink> for LinkError {

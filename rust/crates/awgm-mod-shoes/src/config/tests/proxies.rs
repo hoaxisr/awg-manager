@@ -261,3 +261,27 @@ fn a_node_is_known_by_its_source_and_name() {
         assert_ne!(key, other);
     }
 }
+
+// What shoes reads of the three wrappers of beta 4; the names are those of its
+// `ClientProxyConfig`.
+#[test]
+fn anytls_naive_and_shadow_tls() {
+    let tls = "type: tls, sni_hostname: \"s.example\", alpn_protocols: [\"h2\"], client_hello: chrome";
+    assert_eq!(
+        written("anytls://p@h:1?sni=s.example&alpn=h2&idle-session-check-interval=10&idle-session-timeout=20&min-idle-session=1"),
+        format!(
+            "address: \"h:1\"\nprotocol: {{{tls}, protocol: {{type: anytls, password: \"p\", \
+             idle_session_check_interval_secs: 10, idle_session_timeout_secs: 20, min_idle_session: 1}}}}"
+        ),
+    );
+    assert_eq!(
+        written("naive+https://u:p@h:1?sni=s.example"),
+        format!("address: \"h:1\"\nprotocol: {{{tls}, protocol: {{type: naiveproxy, username: \"u\", password: \"p\"}}}}"),
+    );
+    assert!(written("naive+https://u:p@h:1?padding=0").contains("password: \"p\", padding: false}"));
+    assert_eq!(
+        written("ss://aes-128-gcm:p@h:1?plugin=shadow-tls%3Bhost%3Df.example%3Bpassword%3Ds%3Bversion%3D3"),
+        "address: \"h:1\"\nprotocol: {type: shadowtls, password: \"s\", sni_hostname: \"f.example\", \
+         protocol: {type: shadowsocks, cipher: \"aes-128-gcm\", password: \"p\"}}",
+    );
+}
