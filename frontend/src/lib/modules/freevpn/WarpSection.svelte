@@ -169,7 +169,7 @@
 			/>
 		{:else if kept && ended}
 			{@const slow = slowness(kept)}
-			<StateNotice tone="warn" alert text={slow ? ended.text : detail ? '' : m.m_freevpn_fail_swap_kept({ name: kept.name })}>
+			<StateNotice tone="info" alert text={slow ? ended.text : detail ? '' : m.m_freevpn_fail_swap_kept({ name: kept.name })}>
 				{slow ? slow.title : ended.text}
 				{#snippet action()}
 					<Button variant="link" onclick={() => dismissed.set(ended.run)}>{m.common_close()}</Button>

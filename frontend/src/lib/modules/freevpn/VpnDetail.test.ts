@@ -111,11 +111,11 @@ describe('VpnDetail', () => {
 		expect(value('Автоматическая смена')).toBe('Выключена Изменить');
 	});
 
-	it('a slow server is a warning under a working connection', async () => {
+	it('a slow server is a note under a working connection', async () => {
 		const limited = { slow: true, settings: { maxLatencyMs: 150 }, last: { at: NOW, ok: true, latencyMs: 210 } };
 		const { container, rerender } = show({ row: row({ check: check(limited) }) });
 		expect(container.querySelector('.badge')?.textContent?.trim()).toBe('Работает');
-		expect(container.textContent).toContain('Задержка 210 мс, больше предела 150 мс.');
+		expect(container.querySelector('.ui-plate.info')?.textContent).toContain('Задержка 210 мс, больше предела 150 мс.');
 		expect(screen.queryByRole('alert')).toBeNull();
 		expect(value('Автоматическая смена')).toBe('Включена, и при задержке больше 150 мс Изменить');
 		expect(switchButton().disabled).toBe(false);

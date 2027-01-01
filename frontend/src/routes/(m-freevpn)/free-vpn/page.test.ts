@@ -665,6 +665,7 @@ describe('/free-vpn', () => {
 		await becomes(kept);
 		const KEPT = 'Сервера быстрее не нашлось, оставили нынешний.';
 		expect(screen.getByRole('alert').textContent?.trim()).toMatch(new RegExp(`^${KEPT}\\s*Закрыть$`));
+		expect(screen.getByRole('alert').classList).toContain('info');
 		expect(text()).not.toContain('не удалось');
 		expect(button(m.common_retry())).toBeNull();
 

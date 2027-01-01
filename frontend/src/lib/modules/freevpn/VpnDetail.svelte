@@ -119,7 +119,7 @@
 {:else if trouble}
 	<StateNotice tone="error" text={trouble.text} action={search}>{trouble.title}</StateNotice>
 {:else if slow}
-	<StateNotice tone="warn" text={slow.text}>{slow.title}</StateNotice>
+	<StateNotice tone="info" text={slow.text}>{slow.title}</StateNotice>
 {:else if row.status.code === 'paused'}
 	<p class="paused">{m.m_freevpn_paused({ vpn: row.vpn })}</p>
 {/if}

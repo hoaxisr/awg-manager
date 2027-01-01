@@ -4,7 +4,7 @@
 	import Plate from '$lib/components/ui/Plate.svelte';
 
 	interface Props {
-		tone: 'warn' | 'error';
+		tone: 'info' | 'warn' | 'error';
 		text?: string;
 		/** Прочесть сразу, как появится. */
 		alert?: boolean;
