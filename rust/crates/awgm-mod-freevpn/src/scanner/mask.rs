@@ -51,12 +51,20 @@ impl MaskRun {
         }
     }
 
-    /// Маскировка работает: ответила хотя бы пятая часть проверенных и серверу есть что
-    /// предложить. Единичные ответы — рукопожатия, которые провайдер пропустил случайно.
-    pub fn is_convincing(&self) -> bool {
+    /// Отвечал хоть один сервер.
+    pub fn has_answers(&self) -> bool {
         self.answered > 0
-            && self.answered.saturating_mul(5) >= self.scanned
-            && (!self.hits.is_empty() || self.fallback.is_some())
+    }
+
+    /// Маскировка работает: ответила хотя бы пятая часть проверенных. Единичные ответы — рукопожатия,
+    /// которые провайдер пропустил случайно.
+    pub fn is_passing(&self) -> bool {
+        self.has_answers() && self.answered.saturating_mul(5) >= self.scanned
+    }
+
+    /// Маскировка работает, и серверу есть что предложить.
+    pub fn is_convincing(&self) -> bool {
+        self.is_passing() && (!self.hits.is_empty() || self.fallback.is_some())
     }
 
     /// Прогон лучше `other`: убедительный, с находками, с запасным сервером, с большей долей
@@ -64,7 +72,7 @@ impl MaskRun {
     fn beats(&self, other: &Self) -> bool {
         let rank = |r: &Self| (r.is_convincing(), !r.hits.is_empty(), r.fallback.is_some());
         let share = |a: &Self, b: &Self| {
-            u64::from(a.answered) * u64::from(b.scanned.max(b.answered))
+            u64::from(a.answered) * u64::from(b.scanned.max(b.answered).max(1))
         };
         (rank(self), share(self, other)) > (rank(other), share(other, self))
     }

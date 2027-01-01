@@ -152,6 +152,9 @@ pub(super) async fn run_get_warp_pipeline(
             t.endpoints.dedup();
         }
     }
+    if let Some(now) = now_ms {
+        filters.max_rtt_ms = faster::limit(now, filters.max_rtt_ms);
+    }
     let scan_req = ScanRequest {
         filters: filters.clone(),
         max_hits: GET_WARP_MAX_HITS,
@@ -226,8 +229,10 @@ pub(super) async fn run_get_warp_pipeline(
     let nested = outer_warp.as_ref().is_some_and(|t| t.is_warp);
     let budget_ms = adaptive_budget_ms(&filters, nested);
     let mut ran_masking = false;
+    // Сервер быстрее находится не всегда: о маскировке работающего туннеля говорят ответившие, а не находки.
+    let enough = |run: &MaskRun| if now_ms.is_some() { run.is_passing() } else { run.is_convincing() };
 
-    if !found.current().is_convincing() && budget_ms > 0 {
+    if !enough(found.current()) && budget_ms > 0 {
         let mut planner = AdaptivePlanner::new(&base_awg, budget_ms);
         if !planner.is_empty() {
             ran_masking = true;
@@ -265,7 +270,7 @@ pub(super) async fn run_get_warp_pipeline(
                 match step_res {
                     Ok(ProcessOutcome::Cancelled) => return StepOutcome::Cancelled,
                     Ok(ProcessOutcome::Completed) => {
-                        if found.current().is_convincing() {
+                        if enough(found.current()) {
                             break;
                         }
                     }
@@ -288,7 +293,16 @@ pub(super) async fn run_get_warp_pipeline(
     if *args.cancel_rx.borrow() {
         return StepOutcome::Cancelled;
     }
-    let mut hits = found.winner().hits.clone();
+    let won = found.winner();
+    let mut hits = won.hits.clone();
+    // Быстрый сервер исключённой площадки человеку предлагают: это не «быстрее не нашлось».
+    let offered = auto.is_none() && hits.is_empty() && won.fallback.is_some();
+    if let Some(now) = now_ms.filter(|_| won.has_answers() && !offered) {
+        hits = match faster::only_faster(hits, now) {
+            Ok(hits) => hits,
+            Err(e) => return StepOutcome::Failed(GetWarpStage::Search, e),
+        };
+    }
     if hits.is_empty() {
         let failed_stage = if ran_masking {
             GetWarpStage::Masking
@@ -299,12 +313,6 @@ pub(super) async fn run_get_warp_pipeline(
             failed_stage,
             FreeVpnError::NoWorkingAttempt("подходящий сервер WARP не найден".to_owned()),
         );
-    }
-    if let Some(now) = now_ms {
-        hits = match faster::only_faster(hits, now) {
-            Ok(hits) => hits,
-            Err(e) => return StepOutcome::Failed(GetWarpStage::Search, e),
-        };
     }
 
     // Маскировку, которую нашёл подбор, получает и туннель. Найденная автоподменой — только он:

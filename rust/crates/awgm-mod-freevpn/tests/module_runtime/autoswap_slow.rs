@@ -35,6 +35,7 @@ async fn slow_tunnel_gets_a_faster_server() {
     let runs = scout_runs(&log);
     let key = sample_acct("gw-scan", "tok-gw-scan", [82u8; 32]).private_key.clone();
     assert_eq!((runs.len(), &runs[0]["private_key"], &runs[0]["max_candidates"]), (1, &json!(key.as_str()), &json!(400)));
+    assert_eq!(runs[0]["max_rtt_ms"], 160);
     core_set(&h, SWAP_ID, |t| set_check(t, "ok", None));
     changed(&h, SWAP_ID);
     verdict_is(&h, &mut events, "works").await;
@@ -46,27 +47,38 @@ async fn slow_tunnel_gets_a_faster_server() {
 }
 
 // B87, B88: быстрее не нашлось, задержка находки неизвестна либо нынешняя не измерилась — туннель и файл данных
-// прежние, а попытка видна. Нечего сравнивать — поиска нет. Мутации: ставить лучшую находку; брать `ping_ms: 0`;
-// без замера искать → красный.
+// прежние, а попытка видна. Нечего сравнивать — поиска нет. Ответившие, хоть и медленные, говорят, что маскировка
+// работает: другую подбирают, только если ответило меньше пятой части, и с тем же порогом. Мутации: ставить лучшую
+// находку; брать `ping_ms: 0`; без замера искать; подбирать без находок; не подбирать вовсе; медленных ответивших
+// считать пустым поиском → красный.
 #[tokio::test]
 async fn slow_tunnel_keeps_its_server() {
+    let hit = |ping| vec![vec![scout_hit(THREE[0], ping, "FRA", "DE")]];
+    let rejected = |n: u32, reason: &str, scanned| -> Vec<Value> {
+        let lines = (1..=n).map(|i| scout_reject(&format!("162.159.193.{i}:2408"), reason, 190, "FRA"));
+        lines.chain([scout_done(scanned)]).collect()
+    };
+    let silence = || rejected(0, "", 400);
+    // Запусков помощника: ни одного; один; подошла первая подобранная маскировка; не подошла ни одна.
     for (name, now, found, result, code, ran) in [
-        ("worse", Some(200), 161, "notFaster", "freevpn.no_faster_server", true),
-        ("unknown", Some(200), 0, "notFaster", "freevpn.no_faster_server", true),
-        ("silent", None, 20, "notFaster", "freevpn.ping_failed", false),
-        ("empty", Some(200), -1, "empty", "freevpn.no_working_attempt", true),
+        ("worse", Some(200), hit(161), "notFaster", "freevpn.no_faster_server", 1),
+        ("unknown", Some(200), hit(0), "notFaster", "freevpn.no_faster_server", 1),
+        ("silent", None, hit(20), "notFaster", "freevpn.ping_failed", 0),
+        ("slow", Some(200), vec![rejected(25, "rtt", 100)], "notFaster", "freevpn.no_faster_server", 1),
+        ("picked", Some(200), vec![silence(), rejected(25, "rtt", 100)], "notFaster", "freevpn.no_faster_server", 2),
+        ("blocked", Some(200), vec![rejected(1, "rtt", 400), silence()], "notFaster", "freevpn.no_faster_server", 3),
+        ("excluded", Some(200), vec![rejected(25, "colo_excluded", 100)], "notFaster", "freevpn.no_faster_server", 1),
+        ("empty", Some(200), vec![silence()], "empty", "freevpn.no_working_attempt", 3),
     ] {
         let h = slow_module(&format!("fv-slow-keep-{name}"), now, |_| true).await;
-        let line = match u32::try_from(found) {
-            Ok(ping) => scout_hit(THREE[0], ping, "FRA", "DE"),
-            Err(_) => scout_done(400),
-        };
-        let log = install_scout_lines(&h, &[line]);
+        let log = install_scout_runs(&h, &found);
         let (m, disk, mut events) = started_slow(&h).await;
         let row = auto_end(&h, &mut events).await;
         let last = &row["lastAttempt"];
         assert_eq!((&last["result"], &last["errorCode"], &last["slowMs"]), (&json!(result), &json!(code), &json!(240)), "{row}");
-        assert_eq!((last.get("cause"), row.get("nextIn"), log.exists()), (None, None, ran), "{name}: {row}");
+        let runs = if log.exists() { scout_runs(&log) } else { vec![] };
+        assert_eq!((last.get("cause"), row.get("nextIn"), runs.len().min(3)), (None, None, ran), "{name}: {row}");
+        assert!(runs.iter().all(|r| r["max_rtt_ms"] == 160), "{name}");
         assert_eq!((written_endpoints(&h), h.disk::<Value>()), (vec![], disk), "{name}");
         assert_eq!(h.target_of(SWAP_ID).await["status"]["code"], "working", "{name}");
         assert_eq!(m.stop().await, exit::OK);
@@ -74,7 +86,8 @@ async fn slow_tunnel_keeps_its_server() {
 }
 
 // B67, B87: ни одна быстрая находка не соединилась — туннель на прежнем сервере, смены не было, и обрыв потом
-// начинается с нуля. Мутация: не возвращать / считать поиск пустым поиском обрыва → красный.
+// начинается с нуля, а поиск — без порога задержки. Мутация: не возвращать / считать поиск пустым поиском обрыва /
+// порог всегда → красный.
 #[tokio::test]
 async fn slow_server_returns_if_none_answers() {
     let h = slow_module("fv-slow-back", Some(200), |ep| ep == OLD).await;
@@ -88,7 +101,7 @@ async fn slow_server_returns_if_none_answers() {
     goes_down(&h, SWAP_ID);
     auto_end(&h, &mut events).await;
     let next = scout_runs(&log)[1].clone();
-    assert_eq!((&next["max_candidates"], &next["exclude_endpoints"]), (&json!(400), &json!([OLD])));
+    assert_eq!((&next["max_candidates"], &next["exclude_endpoints"], &next["max_rtt_ms"]), (&json!(400), &json!([OLD]), &json!(0)));
     assert_eq!(m.stop().await, exit::OK);
 }
 

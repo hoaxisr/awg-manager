@@ -64,3 +64,30 @@ async fn button_returns_the_working_server_if_none_answers() {
         assert_eq!(m.stop().await, exit::OK);
     }
 }
+
+// B88: порог держит движок, и заданный человеком строже не слабеет; лежащему — только заданный человеком. Мутации:
+// порог не отдавать; заменять им заданный; брать больший → красный.
+#[tokio::test]
+async fn engine_gets_the_stricter_limit() {
+    for (check, asked, sent) in [("ok", 0, 160), ("ok", 90, 90), ("ok", 500, 160), ("down", 0, 0), ("down", 500, 500)] {
+        let h = module(&format!("fv-faster-limit-{check}-{asked}"), check, Some(200), |_| true).await;
+        edit_disk(&h, |d| d["autoswapOff"] = json!([SWAP_ID]));
+        let log = install_scout_lines(&h, &[scout_hit(THREE[0], 20, "FRA", "DE")]);
+        let m = h.started().await;
+        let gw = run_get_warp(&h, json!({"targetId": SWAP_ID, "maxRttMs": asked})).await;
+        assert_eq!((&gw["stage"], &scout_runs(&log)[0]["max_rtt_ms"]), (&json!("done"), &json!(sent)), "{check}, {asked}");
+        assert_eq!(m.stop().await, exit::OK);
+    }
+}
+
+// B40, B88: быстрый сервер исключённой площадки человеку по-прежнему предлагают. Мутация: «быстрее не нашлось» →
+// красный.
+#[tokio::test]
+async fn button_still_offers_the_excluded_city() {
+    let h = module("fv-faster-offer", "ok", Some(200), |_| true).await;
+    install_scout_lines(&h, &[scout_reject(THREE[0], "colo_excluded", 20, "DME"), scout_done(1)]);
+    let m = h.started().await;
+    let gw = run_get_warp(&h, json!({"targetId": SWAP_ID})).await;
+    assert_eq!((&gw["errorCode"], &gw["fallbackHit"]["endpoint"]), (&json!("freevpn.no_working_attempt"), &json!(THREE[0])), "{gw}");
+    assert_eq!(m.stop().await, exit::OK);
+}

@@ -37,12 +37,20 @@ pub(super) async fn current_ms(args: &GetWarpTaskArgs) -> Result<Option<u32>, Fr
     Err(FreeVpnError::PingFailed(format!("задержка нынешнего сервера не измерена, сервер не сменён: {why}")))
 }
 
-/// Находки, ради которых стоит рвать рабочую связь: не больше 80 % задержки нынешнего сервера `now`.
+/// Предел задержки находок, ради которых стоит рвать рабочую связь: 80 % задержки нынешнего сервера `now`, а если
+/// человек задал строже (`asked`, 0 — не задан) — его. Держит его движок: медленные не занимают места среди находок.
+pub(super) fn limit(now: u32, asked: u32) -> u32 {
+    let limit = now.saturating_mul(4) / 5;
+    if asked == 0 { limit } else { limit.min(asked) }
+}
+
+/// Последняя проверка находок: задержка ноль — неизвестна.
 pub(super) fn only_faster(mut hits: Vec<Hit>, now: u32) -> Result<Vec<Hit>, FreeVpnError> {
-    hits.retain(|h| h.ping_ms > 0 && u64::from(h.ping_ms) * 5 <= u64::from(now) * 4);
+    hits.retain(|h| (1..=limit(now, 0)).contains(&h.ping_ms));
     if hits.is_empty() {
-        return Err(FreeVpnError::NoFaster(format!("сервера заметно быстрее нынешнего ({now} мс) не нашлось, сервер не сменён")));
+        return Err(FreeVpnError::NoFaster(format!(
+            "сервера заметно быстрее нынешнего ({now} мс) не нашлось, сервер не сменён"
+        )));
     }
     Ok(hits)
 }
-

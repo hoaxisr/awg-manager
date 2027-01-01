@@ -29,7 +29,7 @@ use crate::fetch;
 use crate::runtime::{self, SnapshotDir};
 use crate::scan_route;
 use crate::scanner::{
-    ERR_SCANNER_UNAVAILABLE, Hit, MaskSearch, ScanBuildContext, ScanParams, ScanRequest,
+    ERR_SCANNER_UNAVAILABLE, Hit, MaskRun, MaskSearch, ScanBuildContext, ScanParams, ScanRequest,
     adaptive_budget_ms, bound_scan_error, build_scan_params_for_route, is_false,
     merge_preserved_awg3, plan_auto_scan_account, validate_scan_common_inputs,
 };
