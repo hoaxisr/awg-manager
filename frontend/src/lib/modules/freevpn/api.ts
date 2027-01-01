@@ -6,6 +6,7 @@ import type { CardTone } from '$lib/api/card';
 import type { L10n } from '$lib/api/coreModules';
 import type { CheckCause, CheckSettings, Tunnel, TunnelState } from '$lib/api/tunnels';
 import type { ProtonAccount } from './protonApi';
+import type { Hit, ScanStatus } from './scanApi';
 
 export { getCheckLog } from '$lib/api/tunnels';
 export type { CheckCause, CheckEntry, CheckEvent, TunnelCheck, TunnelState } from '$lib/api/tunnels';
@@ -80,15 +81,6 @@ export interface FreeVpnConfig {
 	awg: AwgParams;
 }
 
-export interface Hit {
-	endpoint: string;
-	handshakeMs: number;
-	pingMs: number;
-	colo: string;
-	warp: string;
-	tgOk: boolean;
-}
-
 export interface ApplyResult {
 	tunnelId: string;
 	name: string;
@@ -125,6 +117,8 @@ export interface FreevpnState {
 	owned: string[];
 	fetchAvailable: boolean;
 	scannerAvailable: boolean;
+	/** Последний ручной поиск сервера. */
+	scanner: ScanStatus;
 	/** Только операция пользователя; автоматическая смена — в `autoswap`. */
 	getWarp: GetWarpStatus;
 	/** По строке на каждый свой туннель WARP и ProtonVPN. */

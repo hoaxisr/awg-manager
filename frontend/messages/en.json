@@ -1647,6 +1647,52 @@
 	"m_more_show": "Show advanced settings",
 	"m_more_hide": "Hide advanced settings",
 	"m_freevpn_group_connection": "Connection",
+	"m_freevpn_group_cloudflare": "Cloudflare account",
+	"m_freevpn_mask": "Masking",
+	"m_freevpn_mask_custom": "Custom",
+	"m_freevpn_mask_none": "Not disguised as a protocol",
+	"m_freevpn_mask_generated": "{kind}, picked automatically",
+	"m_freevpn_mask_manual": "{kind}, set by hand",
+	"m_freevpn_pick_self": "Choose myself",
+	"m_freevpn_pick_title": "Choose a server",
+	"m_freevpn_pick_searching": "Looking for servers…",
+	"m_freevpn_pick_now": "Current",
+	"m_freevpn_pick_switch": "Switch",
+	"m_freevpn_pick_again": "Search again",
+	"m_freevpn_pick_no_tg": "Telegram does not answer",
+	"m_freevpn_pick_empty": "No server answered. Try searching again.",
+	"m_freevpn_pick_stopped": "The search was stopped before any server answered.",
+	"m_freevpn_pick_found": [
+		{
+			"declarations": [
+				"input count",
+				"local countPlural = count: plural"
+			],
+			"selectors": [
+				"countPlural"
+			],
+			"match": {
+				"countPlural=one": "Found {count} server. The connection and routes stay the same.",
+				"countPlural=other": "Found {count} servers. The connection and routes stay the same."
+			}
+		}
+	],
+	"m_freevpn_pick_skipped": [
+		{
+			"declarations": [
+				"input count",
+				"input cities",
+				"local countPlural = count: plural"
+			],
+			"selectors": [
+				"countPlural"
+			],
+			"match": {
+				"countPlural=one": "{cities} is not shown: it is in “Skip servers”.",
+				"countPlural=other": "{cities} are not shown: they are in “Skip servers”."
+			}
+		}
+	],
 	"m_freevpn_group_account": "Account",
 	"m_freevpn_group_another": "One more connection",
 	"m_freevpn_skip": "Skip servers",

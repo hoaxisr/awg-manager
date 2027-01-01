@@ -14,7 +14,7 @@
 	import { emptySearch, swapsText } from './history';
 	import { outage, serverAge } from './outage';
 	import { placeLabel } from './places';
-	import { contactText, unchecked, type VpnRow } from './rows';
+	import { contactText, planText, unchecked, type VpnRow } from './rows';
 	import StateNotice from './StateNotice.svelte';
 	import Reason from './Reason.svelte';
 	import Rows from './Rows.svelte';
@@ -74,11 +74,7 @@
 	const trouble = $derived(switching || explained ? null : outage(row, locale));
 	const slow = $derived(switching || explained ? null : slowness(row));
 	const limit = $derived(row.check?.settings.maxLatencyMs);
-	const plan = $derived.by(() => {
-		if (!row.account) return '';
-		if (row.account.licenseUnverified) return m.m_freevpn_plan_unverified();
-		return row.account.warpPlus ? 'WARP+' : m.m_freevpn_plan_free();
-	});
+	const plan = $derived(planText(row.account));
 </script>
 
 {#snippet autoOff()}
