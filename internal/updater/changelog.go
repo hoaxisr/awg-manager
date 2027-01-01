@@ -117,7 +117,7 @@ func Single(entries map[string]Entry, version string) *Entry {
 // MinorLine returns changelog entries sharing major.minor with version,
 // with entry version <= version, sorted newest-first. Used when no
 // upgrade is pending so "what's new" covers the whole 2.11.x line.
-// Revision-aware: develop entries like "2.11.2+r95" are compared using
+// Revision-aware: test-build entries like "2.11.2+r95" are compared using
 // CompareWithRevision so same-base revisions are ordered correctly.
 func MinorLine(entries map[string]Entry, version string) []Entry {
 	base := semver.Base(version)
@@ -146,7 +146,7 @@ func MinorLine(entries map[string]Entry, version string) []Entry {
 }
 
 // Slice returns entries where fromVer < v <= toVer, sorted newest-first.
-// Revision-aware: develop entries like "2.11.2+r95" are compared using
+// Revision-aware: test-build entries like "2.11.2+r95" are compared using
 // CompareWithRevision so same-base revisions (e.g. r93→r95) are handled
 // correctly. Stable versions (no +rN) behave identically to semver.Compare.
 func Slice(entries map[string]Entry, fromVer, toVer string) []Entry {

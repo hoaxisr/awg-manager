@@ -12,15 +12,9 @@ import (
 	"github.com/hoaxisr/awg-manager/internal/sys/appver"
 )
 
-// changelogURLForChannel возвращает URL CHANGELOG.md для канала. develop
-// отдаётся из /develop. База берётся из entwareRepoURL (переопределяема в
-// тестах), чтобы остаться согласованной с Packages.gz.
-func changelogURLForChannel(channel string) string {
-	if channel == channelDevelop {
-		return entwareRepoURL + "/develop/CHANGELOG.md"
-	}
-	return entwareRepoURL + "/CHANGELOG.md"
-}
+// changelogURL — CHANGELOG.md рядом с каталогами пакетов. База берётся из
+// entwareRepoURL (переопределяема в тестах).
+func changelogURL() string { return entwareRepoURL + "/CHANGELOG.md" }
 
 // changelogFetcher pulls the monolithic CHANGELOG.md, parses it, and
 // serves cached results. Single-flight via fetchMu so a slow HTTP call
@@ -73,17 +67,6 @@ func (c *changelogFetcher) Invalidate() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.cached = nil
-}
-
-// SetURL переключает источник changelog (например при смене канала).
-// Сброс кэша гарантирует, что следующий Fetch ударит по новому URL.
-func (c *changelogFetcher) SetURL(url string) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.url != url {
-		c.url = url
-		c.cached = nil
-	}
 }
 
 func (c *changelogFetcher) peek() (map[string]Entry, bool) {

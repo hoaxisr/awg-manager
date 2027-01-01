@@ -4,7 +4,6 @@
 	import { api } from '$lib/api/client';
 	import { Button, Modal } from '$lib/components/ui';
 	import { diagnosticsStore } from '$lib/stores/diagnostics';
-	import { developFeedbackIncidentPending } from '$lib/stores/developFeedbackIncident';
 	import type { DiagnosticsTargetSeed } from '$lib/stores/diagnostics';
 	import { notifications } from '$lib/stores/notifications';
 	import { copyToClipboard } from '$lib/utils/clipboard';
@@ -35,7 +34,6 @@
 	let downloadingReport = $state(false);
 	let creatingIncident = $state(false);
 	let incidentModalOpen = $state(false);
-	let awaitingIncidentModal = $state(false);
 	let eventSource: EventSource | null = null;
 
 	// Hide stopped tunnels — diagnostics only run on running ones.
@@ -194,21 +192,6 @@
 	function openIncidentModal() {
 		incidentModalOpen = true;
 	}
-
-	$effect(() => {
-		if (!$developFeedbackIncidentPending) return;
-		developFeedbackIncidentPending.set(false);
-		awaitingIncidentModal = true;
-		if (!running) {
-			start();
-		}
-	});
-
-	$effect(() => {
-		if (!awaitingIncidentModal || running) return;
-		awaitingIncidentModal = false;
-		openIncidentModal();
-	});
 
 	function buildIncidentIssueBody(): string {
 		const pagePath = typeof window !== 'undefined'

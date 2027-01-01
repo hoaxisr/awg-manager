@@ -39,7 +39,6 @@
 	import { outboundReferenced } from '$lib/stores/outboundReferenced';
 	import TunnelReferencedModal from '$lib/components/tunnels/TunnelReferencedModal.svelte';
 	import { TriangleAlert } from 'lucide-svelte';
-	import DevelopFeedbackFab from '$lib/components/layout/DevelopFeedbackFab.svelte';
 	import {
 		isSectionVisible,
 		pathToSection,
@@ -76,8 +75,6 @@
 	let disconnectSSE: (() => void) | null = null;
 	let unsubSysInfo: (() => void) | null = null;
 	let unsubSubscriptions: (() => void) | null = null;
-
-	const isDevelopChannel = $derived($settingsStore?.updates?.channel === 'develop');
 
 	let knownInstanceId = '';
 
@@ -512,10 +509,6 @@
 		entityLabel={$outboundReferenced?.entityLabel}
 		onclose={() => outboundReferenced.close()}
 	/>
-
-	{#if $isAuthenticated && isDevelopChannel}
-		<DevelopFeedbackFab />
-	{/if}
 {/if}
 
 <style>

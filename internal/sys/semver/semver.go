@@ -77,7 +77,7 @@ func parseComponent(part string) int {
 // CompareWithRevision сравнивает версии с учётом build-revision вида "+rN".
 // Сначала сравнивается база (как Compare); при равных базах решает целое
 // после "+r". Отсутствующий или нечисловой revision трактуется как 0.
-// Нужно для develop-канала, где версии имеют вид "<base>+r<N>" и обычный
+// Нужно для тестовых сборок, где версии имеют вид "<base>+r<N>" и обычный
 // Compare (игнорирующий build-metadata) считал бы соседние сборки равными.
 func CompareWithRevision(a, b string) int {
 	if c := Compare(a, b); c != 0 {

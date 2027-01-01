@@ -2717,7 +2717,6 @@ const api_UpdateSettingsDTO: v.GenericSchema = v.looseObject({
 	autoInstallEnabled: v.optional(v.nullable(v.boolean())),
 	autoInstallIntervalDays: v.optional(v.nullable(v.number())),
 	autoInstallTime: v.optional(v.nullable(v.string())),
-	channel: v.optional(v.nullable(v.string())),
 	checkEnabled: v.optional(v.nullable(v.boolean())),
 	snapshotDisabled: v.optional(v.nullable(v.boolean())),
 	statsEnabled: v.optional(v.nullable(v.boolean())),

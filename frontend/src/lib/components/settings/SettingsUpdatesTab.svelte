@@ -4,8 +4,7 @@
 	import { get } from 'svelte/store';
 	import { api } from '$lib/api/client';
 	import { m } from '$lib/i18n';
-	import { SegmentedControl, Toggle } from '$lib/components/ui';
-	import { developFeedbackFabVisible } from '$lib/stores/developFeedbackFab';
+	import { Toggle } from '$lib/components/ui';
 	import {
 		downloadOutbounds,
 		downloadOutboundsError,
@@ -13,18 +12,15 @@
 		ensureDownloadOutboundsLoaded,
 	} from '$lib/stores/downloadRoute';
 	import { notifications } from '$lib/stores/notifications';
-	import { setSettings as setGlobalSettings, usageLevel } from '$lib/stores/settings';
+	import { usageLevel } from '$lib/stores/settings';
 	import { systemInfo } from '$lib/stores/system';
 	import type { DownloadOutbound, Settings, UpdateInfo } from '$lib/types';
 	import {
 		areDownloadRouteDetailsVisible,
 		isRoutingSubTabVisible,
-		isUpdateChannelSwitchVisible,
 	} from '$lib/types/usageLevel';
-	import { hasDevelopChannelQuizPassed } from '$lib/utils/developChannelGate';
 	import { downloadErrorToText } from '$lib/utils/downloadError';
 	import { CalendarClock, CircleArrowDown, CloudDownload, ListRestart } from 'lucide-svelte';
-	import DevelopChannelGateModal from './DevelopChannelGateModal.svelte';
 	import DnsRouteSettings from './DnsRouteSettings.svelte';
 	import DownloadSettings from './DownloadSettings.svelte';
 	import InstallSettings from './InstallSettings.svelte';
@@ -42,10 +38,6 @@
 	const update = pageState<{ info: UpdateInfo | null }>('update-info', () => ({ info: null }));
 	const showDownloadRoute = $derived(areDownloadRouteDetailsVisible($usageLevel));
 	const showDnsRoute = $derived(Boolean($systemInfo.data?.isOS5) && isRoutingSubTabVisible($usageLevel, 'dnsRoutes'));
-	// Кнопка отзыва есть только на канале develop; её тумблер — у того же уровня,
-	// что и выбор канала.
-	const showFeedback = $derived($usageLevel === 'expert' && editor.settings.updates.channel === 'develop');
-	let developGateOpen = $state(false);
 
 	onMount(() => {
 		if (update.info) return;
@@ -66,38 +58,6 @@
 			enabled ? m.settings_page_update_check_enabled() : m.settings_page_update_check_disabled(),
 			m.settings_page_save_error(),
 		);
-	}
-
-	function requestChannel(channel: 'stable' | 'develop') {
-		if (editor.settings.updates.channel === channel) return;
-		if (channel === 'develop' && !hasDevelopChannelQuizPassed()) {
-			developGateOpen = true;
-			return;
-		}
-		void selectChannel(channel);
-	}
-
-	async function selectChannel(channel: 'stable' | 'develop') {
-		if (editor.settings.updates.channel === channel) return;
-		editor.saving = true;
-		try {
-			editor.settings = await api.updateSettings({ updates: { channel } });
-			setGlobalSettings(editor.settings);
-			// Кэш проверки относится к прежнему каналу — перепроверяем.
-			update.info = await api.checkUpdate(true);
-			notifications.success(
-				channel === 'develop' ? m.settings_page_channel_develop() : m.settings_page_channel_stable(),
-			);
-		} catch (e) {
-			notifications.error(m.settings_page_channel_failed({ error: downloadErrorToText(e) }));
-		} finally {
-			editor.saving = false;
-		}
-	}
-
-	async function confirmDevelopChannel() {
-		developGateOpen = false;
-		await selectChannel('develop');
 	}
 
 	async function refreshDownloadOutbounds() {
@@ -172,35 +132,6 @@
 						disabled={editor.saving}
 					/>
 				</div>
-				{#if isUpdateChannelSwitchVisible(editor.settings.usageLevel)}
-					<div class="setting-row">
-						<div class="flex flex-col gap-1">
-							<span class="font-medium">{m.settings_page_channel_label()}</span>
-							<span class="setting-description">{m.settings_page_channel_description()}</span>
-						</div>
-						<SegmentedControl
-							value={editor.settings.updates.channel}
-							options={[
-								{ value: 'stable', label: m.settings_page_channel_option_stable() },
-								{ value: 'develop', label: m.settings_page_channel_option_develop() },
-							] satisfies Array<{ value: 'stable' | 'develop'; label: string }>}
-							ariaLabel={m.settings_page_channel_label()}
-							disabled={editor.saving}
-							onchange={requestChannel}
-						/>
-					</div>
-				{/if}
-				{#if showFeedback}
-					<div class="setting-sub" id="feedback-fab">
-						<div class="setting-row toggle-inline-row">
-							<div class="flex flex-col gap-1">
-								<span class="font-medium">{m.settings_page_feedback_label()}</span>
-								<span class="setting-description">{m.settings_page_feedback_description()}</span>
-							</div>
-							<Toggle checked={$developFeedbackFabVisible} onchange={(v) => developFeedbackFabVisible.set(v)} />
-						</div>
-					</div>
-				{/if}
 			</div>
 		</div>
 		{#if showDnsRoute && showDownloadRoute}
@@ -252,10 +183,3 @@
 		</div>
 	</div>
 {/snippet}
-
-<DevelopChannelGateModal
-	open={developGateOpen}
-	busy={editor.saving}
-	onclose={() => (developGateOpen = false)}
-	onpassed={confirmDevelopChannel}
-/>

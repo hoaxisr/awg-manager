@@ -34,13 +34,13 @@ func TestUpdate_PartialBlockKeepsSiblings(t *testing.T) {
 		}},
 		{"updates", `{"updates":{"statsEnabled":false}}`, func(t *testing.T, s *storage.Settings) {
 			u := s.Updates
-			if u.StatsEnabled || !u.CheckEnabled || u.Channel != "develop" || u.AutoInstallIntervalDays != 14 || u.AutoInstallTime != "04:30" {
+			if u.StatsEnabled || !u.CheckEnabled || u.AutoInstallIntervalDays != 14 || u.AutoInstallTime != "04:30" {
 				t.Errorf("updates = %+v", u)
 			}
 		}},
 		{"updates.snapshotDisabled", `{"updates":{"snapshotDisabled":true}}`, func(t *testing.T, s *storage.Settings) {
 			u := s.Updates
-			if !u.SnapshotDisabled || !u.StatsEnabled || !u.CheckEnabled || u.Channel != "develop" || u.AutoInstallTime != "04:30" {
+			if !u.SnapshotDisabled || !u.StatsEnabled || !u.CheckEnabled || u.AutoInstallTime != "04:30" {
 				t.Errorf("updates = %+v", u)
 			}
 		}},
@@ -63,7 +63,7 @@ func TestUpdate_PartialBlockKeepsSiblings(t *testing.T) {
 				cur.Server = storage.ServerSettings{Port: 2222, Interface: "br0", Interfaces: []string{"br0"}}
 				cur.PingCheck = storage.PingCheckSettings{Enabled: true, Defaults: storage.PingCheckDefaults{
 					Method: "icmp", Target: "8.8.8.8", Interval: 45, FailThreshold: 7}}
-				cur.Updates = storage.UpdateSettings{CheckEnabled: true, Channel: "develop", StatsEnabled: true,
+				cur.Updates = storage.UpdateSettings{CheckEnabled: true, StatsEnabled: true,
 					AutoInstallIntervalDays: 14, AutoInstallTime: "04:30"}
 				cur.DNSRoute = storage.DNSRouteSettings{AutoRefreshEnabled: true, RefreshIntervalHours: 6,
 					RefreshMode: "daily", RefreshDailyTime: "03:00"}

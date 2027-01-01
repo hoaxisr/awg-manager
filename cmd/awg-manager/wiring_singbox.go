@@ -95,7 +95,7 @@ func (a *app) setupSingbox() {
 	// that earlier point in main.go's setup sequence.
 	a.updaterService = updater.New(version, a.settingsStore, a.loggingService, a.dataDir, &singboxUpdaterAdapter{op: a.singboxOp})
 	a.updaterService.SetEventBus(a.eventBus)
-	a.autolistService.SetInstaller(opkg.NewClient(), a.settingsStore, version, a.updaterService.Channel, a.updaterService)
+	a.autolistService.SetInstaller(opkg.NewClient(), a.settingsStore, version)
 	// Start — в wiring_server, после SetDownloader/SetFeatures: SetDownloader
 	// пишет поля без синхронизации с горутиной проверок.
 }

@@ -11,6 +11,7 @@ import (
 	"github.com/hoaxisr/awg-manager/internal/events"
 	"github.com/hoaxisr/awg-manager/internal/logging"
 	"github.com/hoaxisr/awg-manager/internal/storage"
+	"github.com/hoaxisr/awg-manager/internal/sys/semver"
 )
 
 const checkInterval = 24 * time.Hour
@@ -79,22 +80,9 @@ func New(version string, settings *storage.SettingsStore, appLogger logging.AppL
 		return backup.TakeUpdateSnapshot(dataDir, version, time.Now(), spare)
 	}
 	s.downloader = newLoggingDownloader(newDefaultDownloader(), s.appLog)
-	s.changelog = newChangelogFetcher(changelogURLForChannel(channelStable), 10*time.Minute, s.downloader)
+	s.changelog = newChangelogFetcher(changelogURL(), 10*time.Minute, s.downloader)
 	return s
 }
-
-// channel returns the configured update channel, defaulting to stable.
-func (s *Service) channel() string {
-	if s.settings != nil {
-		if st, err := s.settings.Get(); err == nil && st.Updates.Channel != "" {
-			return st.Updates.Channel
-		}
-	}
-	return channelStable
-}
-
-// Channel returns the current update channel.
-func (s *Service) Channel() string { return s.channel() }
 
 func (s *Service) SetDownloader(dl Downloader) {
 	if dl == nil {
@@ -182,9 +170,7 @@ func (s *Service) doCheck() {
 	s.appLog.Debug("check", "", "Checking for updates")
 
 	ctx := context.Background()
-	ch := s.channel()
-	s.changelog.SetURL(changelogURLForChannel(ch))
-	info := checkWithDownloader(ctx, s.version, ch, s.downloader, s.statsHeaders())
+	info := checkWithDownloader(ctx, s.version, s.downloader, s.statsHeaders())
 
 	s.mu.Lock()
 	s.cached = info
@@ -224,9 +210,7 @@ func (s *Service) CheckNow(ctx context.Context) *UpdateInfo {
 	}
 	s.mu.Unlock()
 
-	ch := s.channel()
-	s.changelog.SetURL(changelogURLForChannel(ch))
-	info := checkWithDownloader(ctx, s.version, ch, s.downloader, s.statsHeaders())
+	info := checkWithDownloader(ctx, s.version, s.downloader, s.statsHeaders())
 
 	// A user-forced refresh should also invalidate the changelog cache so
 	// the next "Что нового" click hits the repo server for fresh content.
@@ -240,29 +224,28 @@ func (s *Service) CheckNow(ctx context.Context) *UpdateInfo {
 	return info
 }
 
-// LatestPackageVersion — версия пакета в стабильном канале репозитория, тем
+// LatestPackageVersion — версия пакета в репозитории, тем
 // же разбором Packages.gz, что у проверки самой панели. Заголовки статистики
 // не шлются: это не проверка обновления панели.
 func (s *Service) LatestPackageVersion(ctx context.Context, packageName string) (string, error) {
-	pkgsURL := fmt.Sprintf("%s/%s/Packages.gz", channelBaseURL(channelStable), archSuffixToRepoDir(archSuffix()))
-	pkg, err := fetchLatestPackageWithDownloader(ctx, s.downloader, pkgsURL, packageName, versionComparator(channelStable), nil)
+	pkgsURL := fmt.Sprintf("%s/%s/Packages.gz", entwareRepoURL, archSuffixToRepoDir(archSuffix()))
+	pkg, err := fetchLatestPackageWithDownloader(ctx, s.downloader, pkgsURL, packageName, semver.Compare, nil)
 	if err != nil {
 		return "", fmt.Errorf("entware repo: %w", err)
 	}
 	return pkg.Version, nil
 }
 
-// DownloadPackage downloads a package from the selected channel and verifies
-// its checksum. The caller owns the returned file and must remove it.
-func (s *Service) DownloadPackage(ctx context.Context, channel, packageName string) (string, error) {
-	base := channelBaseURL(channel)
+// DownloadPackage downloads a package from the repository and verifies its
+// checksum. The caller owns the returned file and must remove it.
+func (s *Service) DownloadPackage(ctx context.Context, packageName string) (string, error) {
 	archDir := archSuffixToRepoDir(archSuffix())
-	pkgsURL := fmt.Sprintf("%s/%s/Packages.gz", base, archDir)
-	pkg, err := fetchLatestPackageWithDownloader(ctx, s.downloader, pkgsURL, packageName, versionComparator(channel), s.statsHeaders())
+	pkgsURL := fmt.Sprintf("%s/%s/Packages.gz", entwareRepoURL, archDir)
+	pkg, err := fetchLatestPackageWithDownloader(ctx, s.downloader, pkgsURL, packageName, semver.Compare, s.statsHeaders())
 	if err != nil {
 		return "", fmt.Errorf("entware repo: %w", err)
 	}
-	downloadURL := fmt.Sprintf("%s/%s/%s", base, archDir, pkg.Filename)
+	downloadURL := fmt.Sprintf("%s/%s/%s", entwareRepoURL, archDir, pkg.Filename)
 	return downloadPackage(ctx, downloadURL, pkg.SHA256, packageName, s.downloader)
 }
 

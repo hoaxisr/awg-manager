@@ -16,7 +16,6 @@ function settingsWith(snapshotDisabled?: boolean): Settings {
 		usageLevel: 'basic',
 		updates: {
 			checkEnabled: false,
-			channel: 'stable',
 			autoInstallEnabled: false,
 			autoInstallIntervalDays: 7,
 			autoInstallTime: '05:00',
