@@ -1,6 +1,8 @@
 //! Сведение записей с резервной копией по ID (backup B13): что удалить и как привести остальное. Обе функции
 //! работают и на копии снимка (проверка), и в мутаторе хранилища; при отказе запись не годна.
 
+use std::borrow::Cow;
+
 use super::*;
 use crate::tunnel::conf;
 
@@ -20,7 +22,8 @@ pub struct Merged {
 /// родителей. Остаётся ребёнок удаляемого — `HasChildren`.
 // ponytail: и тот, кого архив уводит к другому родителю: сначала его уводит человек.
 pub fn doom(d: &mut CoreData, want: &Want) -> Result<Vec<(TunnelId, String)>, RecordError> {
-    let gone = d.tunnels.iter().filter(|(id, t)| !want.get(*id).is_some_and(|w| editable(t, w)));
+    let stays = |id: &TunnelId, t: &Tunnel, w: &TunnelBackup| editable(t, &kept(t, w)) && (t.backend == w.backend || native(&d.tunnels, want, id, d.tunnels.len()));
+    let gone = d.tunnels.iter().filter(|(id, t)| !want.get(*id).is_some_and(|w| stays(id, t, w)));
     let gone: Vec<_> = gone.map(|(id, t)| (id.clone(), t.name.clone())).collect();
     let mut done = Vec::with_capacity(gone.len());
     passes(gone, |x| {
@@ -29,6 +32,23 @@ pub fn doom(d: &mut CoreData, want: &Want) -> Result<Vec<(TunnelId, String)>, Re
         Ok(())
     })?;
     Ok(done)
+}
+
+/// Копия снята до перевода туннеля на средства Keenetic (B52): он остаётся на них, остальное — из копии.
+fn kept<'a>(t: &Tunnel, w: &'a TunnelBackup) -> Cow<'a, TunnelBackup> {
+    if (t.backend, w.backend) != (Backend::NativeWg, Backend::Kernel) {
+        return Cow::Borrowed(w);
+    }
+    Cow::Owned(TunnelBackup { backend: Backend::NativeWg, default_route: false, ..w.clone() })
+}
+
+/// Будет ли `id` после сведения работать средствами Keenetic — вместе с тем, через кого он идёт по копии: родителя на
+/// модуле ядра прошивка не примет. `left` — от цикла в испорченной копии.
+fn native(r: &Records, want: &Want, id: &TunnelId, left: usize) -> bool {
+    let Some(w) = want.get(id).filter(|_| left > 0) else { return false };
+    let now = r.get(id).is_some_and(|t| t.backend == Backend::NativeWg && editable(t, &kept(t, w)));
+    let parent = if let WanRef::Tunnel(p) = &w.wan { native(r, want, p, left - 1) } else { true };
+    (now || w.backend == Backend::NativeWg) && parent
 }
 
 /// Правка меняет всё, кроме бэкенда и создателя, а порт реле не снимает (B40).
@@ -44,7 +64,7 @@ pub fn merge(d: &mut CoreData, want: &Want) -> Result<Merged, RecordError> {
     for (id, w) in want {
         let t = edit::record(&d.tunnels, id)?;
         // Значения мутаторы приводят к своему виду: адреса сетей, пробелы вокруг названия.
-        if !same(t, w) {
+        if !same(t, &kept(t, w)) {
             return Err(named(&w.name, RecordError::Invalid("запись в копии изменена вручную".to_owned())));
         }
     }
@@ -66,6 +86,7 @@ fn step(d: &mut CoreData, id: &TunnelId, w: &TunnelBackup, m: &mut Merged) -> Re
         m.created.push((id.clone(), w.enabled));
         return Ok(());
     };
+    let w = &*kept(&old, w);
     if !same(&old, &TunnelBackup { enabled: old.enabled, ..w.clone() }) {
         edit(d, id, w.clone().into(), None)?;
         m.edited.push((id.clone(), old.clone()));
