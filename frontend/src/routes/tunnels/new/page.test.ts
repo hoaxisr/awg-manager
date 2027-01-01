@@ -101,8 +101,10 @@ describe('новый туннель', () => {
 		const { container } = open();
 		await conf(container);
 		await waitFor(() => expect(screen.getByText('Как поднимать туннель')).toBeTruthy());
+		expect(screen.getByText(/^Перевести такой туннель на модуль ядра потом нельзя/)).toBeTruthy();
 		await fireEvent.click(screen.getByLabelText('Как поднимать туннель'));
 		await fireEvent.click(screen.getByRole('option', { name: /Через модуль ядра/ }));
+		expect(screen.getByText(/^Потом туннель можно перевести на средства Keenetic/)).toBeTruthy();
 		await submit(container);
 		await waitFor(() => expect(h.create).toHaveBeenCalled());
 		expect(sent().backend).toBe('kernel');

@@ -322,8 +322,8 @@ describe('refusal', () => {
 
 	it('names the engine that holds the place', () => {
 		const e = new ApiError('conflict', 'x', 409, { occupied: 'tg' });
-		expect(failure(refusal(e, title, 'set').error).reason).toBe('установлен может быть только один движок, сейчас это «Телеграм»');
-		expect([refusal(e, title, 'set').note, refusal(e, title).note]).toEqual([undefined, 'Чтобы заменить его, отметьте новый движок в наборе компонентов.']);
+		expect(failure(refusal(e, title, 'set').error).reason).toBe('установить можно только один компонент маршрутизации, сейчас это «Телеграм»');
+		expect([refusal(e, title, 'set').note, refusal(e, title).note]).toEqual([undefined, 'Чтобы заменить его, отметьте другой компонент маршрутизации в наборе компонентов.']);
 	});
 
 	it('explains no_space and gives its advice', () => {

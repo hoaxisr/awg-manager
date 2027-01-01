@@ -78,6 +78,6 @@ describe('ASCEditor signature generator', () => {
 		// Метки QNAME: 2"vk" 3"com" 0.
 		await waitFor(() => expect(p.i1).toContain('02766b03636f6d00'));
 		expect(p.i2).toBe('');
-		expect(screen.getByRole('status').textContent).toBe('Сгенерирована сигнатура «DNS Query» (vk.com)');
+		expect(screen.getByRole('status').textContent).toBe('Созданы пакеты-приманки «DNS Query» (vk.com)');
 	});
 });

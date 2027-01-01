@@ -184,7 +184,7 @@ describe('shoes state panel', () => {
 		const absent = { status: 'absent' as const, version: null, build: null, reason: null };
 		const { ontoggle, rerender } = show(shoesState({ engine: absent, right: FREE, running: false, ready: false }));
 		expect(toggle()).toBeDisabled();
-		expect(text()).toContain('Движок не установлен');
+		expect(text()).toContain('Shoes не установлен');
 		expect(text()).toContain('Переустановите компонент маршрутизации.');
 		expect(screen.queryByText(m.failure_details())).toBeNull();
 
@@ -229,14 +229,14 @@ describe('shoes state panel', () => {
 		expect(button('Запустить снова')).toBeNull();
 		// Не вышло — и сказать об этом нечего, кроме самого отказа.
 		await rerender({ state: shoesState({ running: false, ready: false, starting: false }) });
-		expect(screen.getByText('Движок не запущен').closest('.notice')).toHaveClass('error');
+		expect(screen.getByText('Shoes не запущен').closest('.notice')).toHaveClass('error');
 		expect(button('Запустить снова')).toBeEnabled();
 	});
 
 	it('the routes given back by FIRC are not told as taken', () => {
 		const lastError = { code: 'shoes.lock_held', message: 'busy', ruleList: null };
 		show(shoesState({ running: false, ready: false, lastError }));
-		expect(text()).toContain('Движок не запущен');
+		expect(text()).toContain('Shoes не запущен');
 		expect(text()).not.toContain('Маршруты заняты');
 		expect(button('Запустить снова')).toBeEnabled();
 		cleanup();
@@ -251,7 +251,7 @@ describe('shoes state panel', () => {
 		expect(offered()).toBe(false);
 		await rerender({ state: shoesState({ ready: false, lastError }) });
 		expect(screen.getByText('Запускается')).toBeInTheDocument();
-		expect(screen.getByText('Движок упал, запускается снова').closest('.notice')).toHaveClass('warn');
+		expect(screen.getByText('Shoes упал, запускается снова').closest('.notice')).toHaveClass('warn');
 		expect(offered()).toBe(false);
 		await rerender({ state: shoesState({ running: false, ready: false, right: { ...HELD, lock: 'FIRC' }, lastError }) });
 		expect(offered()).toBe(false);

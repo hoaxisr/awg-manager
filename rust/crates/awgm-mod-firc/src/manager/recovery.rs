@@ -343,7 +343,7 @@ impl Manager {
             .filter(|holder| !holder_is_firc_value(holder.as_str()));
         let message = match holder {
             Some(holder) => format!(
-                "FIRC возвращён пользователю, но не запустится, пока включён другой движок {holder}: {detail}"
+                "FIRC возвращён пользователю, но не запустится, пока маршрутизацией занят {holder}: {detail}"
             ),
             None => format!("FIRC возвращён пользователю; {detail}"),
         };

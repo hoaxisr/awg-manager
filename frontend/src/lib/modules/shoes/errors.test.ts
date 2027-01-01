@@ -21,14 +21,14 @@ describe('shoes errors: a refused request', () => {
 	it('errorText has own words for every code of section 2 and never the server message', () => {
 		const texts: Record<string, string> = {
 			'shoes.rule_list': 'Не скачался один из списков.',
-			'shoes.config': 'Движок не принял настройки',
-			'shoes.refused': 'Движок не принял настройки',
-			'shoes.exited': 'Движок остановился и не запустился снова',
-			'shoes.controller': 'Состояние движка неизвестно',
+			'shoes.config': 'Shoes не принял настройки',
+			'shoes.refused': 'Shoes не принял настройки',
+			'shoes.exited': 'Shoes остановился и не запустился снова',
+			'shoes.controller': 'Состояние Shoes неизвестно',
 			'shoes.ndms': 'Роутер не принял часть настроек',
 			'shoes.core': 'Нет связи с AWG Manager',
-			'shoes.not_ready': 'Движок не установлен или не подходит',
-			'shoes.no_iptables': 'На роутере нет программы iptables: без неё движок не может отвечать устройствам на запросы DNS. Установите пакет iptables и включите маршрутизацию снова.',
+			'shoes.not_ready': 'Shoes не установлен или не подходит',
+			'shoes.no_iptables': 'На роутере нет программы iptables: без неё Shoes не может отвечать устройствам на запросы DNS. Установите пакет iptables и включите маршрутизацию снова.',
 			'shoes.right_unavailable': 'Не удалось проверить, свободен ли FIRC. Повторите',
 			'shoes.firc_not_released': 'FIRC ещё не освободил маршруты. Включите ещё раз',
 			'shoes.firc_outdated': 'Обновите FIRC: эта версия не умеет уступать маршруты',
@@ -103,7 +103,7 @@ describe('shoes errors: a refused request', () => {
 			'Здесь есть неверный адрес',
 			'Это направление недоступно. Выберите другое',
 		]);
-		expect([text({ stage: 'check' }), text({ field: 'later' })]).toEqual(['Движок не принял настройки', 'Настройки не сохранены']);
+		expect([text({ stage: 'check' }), text({ field: 'later' })]).toEqual(['Shoes не принял настройки', 'Настройки не сохранены']);
 	});
 
 	// Мутация: 'stopped' на любой отказ → красный.
@@ -145,14 +145,14 @@ describe('shoes errors: the last error of the state', () => {
 		const right = (changes: Partial<ShoesState['right']>) => ({ right: { held: true, holder: 'shoes', lock: null, error: null, ...changes } });
 		const stopped = { running: false, ready: false };
 		expect([text('shoes.refused'), text('shoes.refused', stopped)]).toEqual([
-			'Новые настройки не применились: движок работает на прежних',
-			'Движок не принял настройки',
+			'Новые настройки не применились: Shoes работает на прежних',
+			'Shoes не принял настройки',
 		]);
 		// Упал и запущен снова; упал и на второй раз; упал, перечитывая новые настройки, и уже отвечает на прежних (B12, B37).
 		expect([text('shoes.exited', { ready: false }), text('shoes.exited', stopped), text('shoes.exited')]).toEqual([
-			'Движок упал, запускается снова',
-			'Движок остановился и не запустился снова',
-			'Новые настройки не применились: движок работает на прежних',
+			'Shoes упал, запускается снова',
+			'Shoes остановился и не запустился снова',
+			'Новые настройки не применились: Shoes работает на прежних',
 		]);
 		// Держит ли их ещё кто-то, говорит `right`, а не прошлая попытка.
 		expect([last('shoes.lock_held', right({ lock: 'FIRC' })), last('shoes.lock_held')]).toEqual([null, null]);

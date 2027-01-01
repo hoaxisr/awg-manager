@@ -7,7 +7,7 @@
 	import { NodesCard, nodeOrderOf, SourcesCard } from '$lib/components/routing/proxy';
 	import { LeaveGuard, RowMenu, RowMenuItem, SaveBar } from '$lib/components/ui';
 	import EntityIcon from '$lib/components/ui/EntityIcon.svelte';
-	import { locale, m } from '$lib/i18n';
+	import { m } from '$lib/i18n';
 	import { serverNow } from '$lib/utils/serverClock';
 	import DisableConfirm from './DisableConfirm.svelte';
 	import { rowsOf } from './nodeRows';
@@ -48,7 +48,7 @@
 	const nodes = $derived(
 		saved ? rowsOf(saved, { live, preview: store.previews[id] ?? [], probes: store.probes[id] ?? {} }, now / 1000) : [],
 	);
-	const sources = $derived(tunnel ? sourceRows(tunnel.sources ?? [], live, now, locale.current) : []);
+	const sources = $derived(tunnel ? sourceRows(tunnel.sources ?? [], live, now) : []);
 	const writing = $derived(
 		new Set([...store.pending].flatMap((k) => (k.startsWith(`node:${id}:`) ? [k.slice(`node:${id}:`.length)] : []))),
 	);

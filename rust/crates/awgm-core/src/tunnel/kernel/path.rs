@@ -106,5 +106,5 @@ fn kernel_route(e: RouteError) -> Reason {
 }
 
 fn no_route(e: RouteError) -> Reason {
-    Reason::Kernel(format!("нет маршрута до endpoint: {e}"))
+    Reason::Kernel(format!("нет маршрута до сервера: {e}"))
 }

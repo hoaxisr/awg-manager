@@ -196,7 +196,7 @@
 						fullWidth
 						onchange={(v) => (picked = v as TunnelBackend)}
 					/>
-					<p class="kv-desc">{m.tunnel_new_kind_final()}</p>
+					<p class="kv-desc">{backend === 'kernel' ? m.tunnel_new_kind_final_kernel() : m.tunnel_new_kind_final()}</p>
 				{/if}
 				{#each kind ? [] : off as x (x.backend)}
 					<p class="kv-desc">{m.tunnel_edit_kind_unavailable({ name: backendLabel(x.backend), reason: x.reason })}</p>

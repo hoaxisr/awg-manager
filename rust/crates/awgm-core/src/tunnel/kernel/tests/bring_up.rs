@@ -181,6 +181,6 @@ async fn tunnels_b8_no_endpoint_route_means_no_default_route() {
     let x = linked(tun_with(|c| c.default_route = true), LABEL, "disabled", None).await;
     x.rec.rule("route get", Run::Fail);
     let r = x.start(StartMode::Cold).await;
-    assert!(matches!(&r.result, Err(Reason::Kernel(m)) if m.contains("нет маршрута до endpoint")), "{:?}", r.result);
+    assert!(matches!(&r.result, Err(Reason::Kernel(m)) if m.contains("нет маршрута до сервера")), "{:?}", r.result);
     assert!(!x.posts().contains(&droute_b("OpkgTun3", false)), "{:?}", x.posts());
 }
