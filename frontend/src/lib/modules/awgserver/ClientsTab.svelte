@@ -97,7 +97,7 @@
 	<ClientDrawer server={server.id} wireguard={server.mode === 'wireguard'} peer={editing.peer} onclose={() => (editing = undefined)} onsaved={() => void onchanged()} />
 {/if}
 {#if showing}
-	<ConfModal server={server.id} peer={showing} onclose={() => (showing = undefined)} />
+	<ConfModal server={server.id} app={server.mode === 'wireguard' ? 'WireGuard' : 'AmneziaWG'} peer={showing} onclose={() => (showing = undefined)} />
 {/if}
 <ConfirmModal
 	open={!!deleting}

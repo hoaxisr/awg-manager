@@ -835,7 +835,7 @@
 	"m_awgserver_reset": "Reset counter",
 	"m_awgserver_reset_failed": "Could not reset the counter",
 	"m_awgserver_qr_alt": "QR code of the client configuration",
-	"m_awgserver_qr_hint": "Scan it in the AmneziaWG app",
+	"m_awgserver_qr_hint": "Scan it in the {app} app",
 	"m_awgserver_qr_too_big": "Too long for a QR code — download the file.",
 	"m_awgserver_download": "Download .conf",
 	"m_awgserver_conf_loading": "Loading…",

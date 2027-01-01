@@ -847,7 +847,7 @@
 	"m_awgserver_reset": "Сбросить счётчик",
 	"m_awgserver_reset_failed": "Не удалось сбросить счётчик",
 	"m_awgserver_qr_alt": "QR-код конфигурации клиента",
-	"m_awgserver_qr_hint": "Отсканируйте в приложении AmneziaWG",
+	"m_awgserver_qr_hint": "Отсканируйте в приложении {app}",
 	"m_awgserver_qr_too_big": "Слишком длинно для QR-кода — скачайте файл.",
 	"m_awgserver_download": "Скачать .conf",
 	"m_awgserver_conf_loading": "Загрузка…",

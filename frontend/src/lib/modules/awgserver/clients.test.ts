@@ -127,8 +127,8 @@ describe('окно клиента', () => {
 
 describe('конфигурация', () => {
 	const conf = { '/servers/s-1/peers/p2/conf': CONF };
-	const withConf = async (text = CONF) => {
-		await open(view(), conf);
+	const withConf = async (text = CONF, server = view()) => {
+		await open(server, conf);
 		vi.mocked(fetch).mockResolvedValueOnce(new Response(text));
 		await fireEvent.click(within(line('Телефон')).getByRole('button', { name: 'Конфигурация клиента' }));
 		await vi.waitFor(() => expect(button('Копировать').disabled).toBe(false));
@@ -145,6 +145,11 @@ describe('конфигурация', () => {
 		expect(vi.mocked(saveConf).mock.calls).toEqual([['Телефон', CONF]]);
 		expect(draw.mock.calls[0]).toContain(CONF.replace('ab12', 'AB12'));
 		expect(vi.mocked(fetch).mock.calls.at(-1)![0]).toBe('/api/m/awgserver/servers/s-1/peers/p2/conf');
+	});
+
+	it.each([['3.1', 'AmneziaWG'], ['wireguard', 'WireGuard']] as const)('подпись под кодом: %s — приложение %s', async (mode, app) => {
+		await withConf(CONF, view({ mode }));
+		expect(await screen.findByText(`Отсканируйте в приложении ${app}`)).toBeTruthy();
 	});
 
 	it('не помещается в код: «скачайте файл», картинки нет', async () => {

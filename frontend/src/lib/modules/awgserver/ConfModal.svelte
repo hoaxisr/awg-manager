@@ -11,7 +11,15 @@
 	import { drawQr, type Qr } from './qr';
 	import type { PeerView } from './types';
 
-	let { server, peer, onclose }: { server: string; peer: PeerView; onclose: () => void } = $props();
+	interface Props {
+		server: string;
+		peer: PeerView;
+		/** Приложение, которым сканируют код. */
+		app: 'AmneziaWG' | 'WireGuard';
+		onclose: () => void;
+	}
+
+	let { server, peer, app, onclose }: Props = $props();
 
 	let conf = $state.raw<string>();
 	/** `null` — в код не помещается. */
@@ -40,7 +48,7 @@
 		{/if}
 		{#if image}
 			<img src={image.src} alt={m.m_awgserver_qr_alt()} style:--cell="{image.cells}px" />
-			<p>{m.m_awgserver_qr_hint()}</p>
+			<p>{m.m_awgserver_qr_hint({ app })}</p>
 		{:else if image === null}
 			<p role="status">{m.m_awgserver_qr_too_big()}</p>
 		{:else if !error}
