@@ -227,6 +227,14 @@ mod tests {
     }
 
     // Мутации: без `IP_FREEBIND`; не тот порядок байтов адреса → красный.
+    /// Мутация: печатать сам `ErrorKind` → «connection refused».
+    #[tokio::test]
+    async fn refused_connection_is_told_in_plain_words() {
+        let addr = TcpListener::bind("127.0.0.1:0").await.unwrap().local_addr().unwrap();
+        let e = connect_tcp_addrs(&[addr], None, Instant::now() + Duration::from_secs(10)).await.unwrap_err();
+        assert_eq!(e.to_string(), "в соединении отказано");
+    }
+
     #[tokio::test]
     async fn udp_binds_ahead_of_address() {
         // TEST-NET-1: ни у одной машины его нет.
