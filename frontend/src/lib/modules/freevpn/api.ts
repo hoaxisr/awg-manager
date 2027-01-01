@@ -304,5 +304,3 @@ export type CheckPatch = Partial<Pick<CheckSettings, 'enabled' | 'intervalSec' |
 export async function saveCheck(id: string, patch: CheckPatch): Promise<void> {
 	await coreFetch(`/api/tunnels/${encodeURIComponent(id)}`, { method: 'PUT', body: { check: patch } });
 }
-
-/** Записи с номером больше `after`, старые — первыми; `next` — последний выданный номер. */
