@@ -37,7 +37,7 @@ pub fn conf(text: &str) -> Result<(AwgInterface, AwgPeer), String> {
         if line.eq_ignore_ascii_case("[peer]") {
             peers += 1;
             if peers > 1 {
-                return Err("несколько секций [Peer]: поддерживается один пир".to_owned());
+                return Err("несколько секций [Peer]: поддерживается один сервер (секция [Peer])".to_owned());
             }
             section = Section::Peer;
             continue;

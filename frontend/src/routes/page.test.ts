@@ -39,7 +39,7 @@ beforeEach(() => {
 			}
 			if (url.startsWith('/api/m/shoes/') && url !== '/api/m/shoes/card') return new Response('[]', { status: 503 });
 			if (url === '/api/m/shoes/card') return new Response('{"code":"unavailable","message":"нет ответа"}', { status: 503 });
-			return new Response('{"rows":[{"label":"Замена сервера","value":"Включена"}]}');
+			return new Response('{"rows":[{"label":"Смена сервера","value":"Включена"}]}');
 		}),
 	);
 });
@@ -50,7 +50,7 @@ describe('«Обзор»', () => {
 	it('карточки ядра и модулей с `card`, сброс порядка', async () => {
 		modules.invalidate();
 		render(Page);
-		expect(await screen.findByText('Замена сервера')).toBeTruthy();
+		expect(await screen.findByText('Смена сервера')).toBeTruthy();
 		expect(await screen.findByText(/нет ответа/)).toBeTruthy();
 		const all = ['Туннели', 'Трафик туннелей', 'Система', 'Маршрутизация', 'Бесплатные VPN'];
 		expect(headings().sort()).toEqual([...all].sort());

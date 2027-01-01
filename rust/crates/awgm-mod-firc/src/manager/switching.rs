@@ -115,7 +115,7 @@ impl Manager {
             return Err(Failure::new(
                 409,
                 "firc.not_enabled",
-                "FIRC не выбран движком маршрутизации (право группы не у FIRC)",
+                "FIRC не выбран для маршрутизации (право группы не у FIRC)",
             ));
         }
         if !self.disabled_flag() {

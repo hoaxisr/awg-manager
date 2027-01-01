@@ -20,7 +20,7 @@ pub(crate) const RESOURCE: &str = "freevpn.card";
 pub(crate) struct Shown {
     /// Свои туннели и ищется ли каждому сервер.
     own: Vec<(String, bool)>,
-    /// Строка замены, когда есть туннели с автоподменой: включена ли и сколько замен за сутки; `None` вместо
+    /// Строка замены, когда есть туннели с автоподменой: включена ли и сколько смен за сутки; `None` вместо
     /// числа — часы отстают от истории, считать «сутки» не по чему.
     swap: Option<(bool, Option<String>)>,
 }
@@ -112,10 +112,10 @@ pub(crate) async fn get(State(st): State<St>) -> Result<Json<Card>, Fail> {
     let swap = shown.swap.map(|(on, count)| {
         let (ru, en) = if on { ("Включена", "On") } else { ("Выключена", "Off") };
         let value = match count {
-            Some(n) => l10n(format!("{ru}, замен за сутки: {n}"), format!("{en}, changes in 24 hours: {n}")),
+            Some(n) => l10n(format!("{ru}, смен за сутки: {n}"), format!("{en}, changes in 24 hours: {n}")),
             None => l10n(ru, en),
         };
-        Row::new(l10n("Замена сервера", "Server change"), value)
+        Row::new(l10n("Смена сервера", "Server change"), value)
     });
     let mut rows = fit(rows, ROWS_MAX - usize::from(swap.is_some()));
     rows.extend(swap);

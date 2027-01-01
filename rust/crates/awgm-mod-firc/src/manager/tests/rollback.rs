@@ -89,7 +89,7 @@ async fn b36_return_blocked_by_other_engine_reports_clear_message() {
     assert!(
         error
             .message
-            .contains("FIRC возвращён пользователю, но не запустится, пока включён другой движок shoes"),
+            .contains("FIRC возвращён пользователю, но не запустится, пока маршрутизацией занят shoes"),
         "{}",
         error.message
     );
