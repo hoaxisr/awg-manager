@@ -231,7 +231,7 @@
 	"components_swap_tight": "There is not enough space for two engines: “{name}” will be removed before the new one is downloaded.",
 	"components_swap_confirm": "Replace",
 	"components_firc_off_title": "The FIRC component has been removed",
-	"components_firc_off_text": "If FIRC was running through AWG Manager, it is now off. Its package and rules are still on the router. To go back to it, choose “Routing (FIRC)” in the component set.",
+	"components_firc_off_text": "If FIRC was running through AWG Manager, it is now off. Its package and rules are still on the router. To go back to it, choose “Routing and proxies (FIRC)” in the component set.",
 	"components_firc_off_alone": "To run FIRC on its own, without AWG Manager, turn the new engine off and run on the router:",
 	"components_settings_deleted": "The settings of the removed components will be erased.",
 	"components_set_messy": "Cannot clean up after themselves: {names}. Their rules may stay in the router until it restarts.",

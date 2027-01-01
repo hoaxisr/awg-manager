@@ -1,7 +1,7 @@
 {
   "name": "shoes",
-  "title": {"ru": "Маршрутизация (shoes)", "en": "Routing (shoes)"},
-  "description": {"ru": "Какие сайты и адреса открывать через туннель. Движок — shoes", "en": "Which sites and addresses go through a tunnel. Engine: shoes"},
+  "title": {"ru": "Маршрутизация и прокси (Shoes)", "en": "Routing and proxies (Shoes)"},
+  "description": {"ru": "Сайты и адреса через выбранный туннель или прокси. Прокси по ссылкам и подпискам: VLESS, VMess, Trojan, Shadowsocks, Hysteria2, TUIC, AnyTLS, NaiveProxy", "en": "Sites and addresses through a chosen tunnel or proxy. Proxies from links and subscriptions: VLESS, VMess, Trojan, Shadowsocks, Hysteria2, TUIC, AnyTLS, NaiveProxy"},
   "bin": "awgm-mod-shoes",
   "executors": [{"name": "shoes", "path": "bin/shoes"}],
   "requires": {"modules": [], "kmod": false},

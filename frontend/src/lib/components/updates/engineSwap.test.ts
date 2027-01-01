@@ -11,8 +11,8 @@ import ComponentSetModal from './ComponentSetModal.svelte';
 import ComponentsSection from './ComponentsSection.svelte';
 import { ComponentsState } from './componentsState.svelte';
 
-const FIRC = 'Маршрутизация (FIRC)';
-const SHOES = 'Маршрутизация (shoes)';
+const FIRC = 'Маршрутизация и прокси (FIRC)';
+const SHOES = 'Маршрутизация и прокси (Shoes)';
 const firc = engineRow('firc', FIRC);
 const shoes = engineRow('shoes', SHOES);
 const tg = row('tg', { title: both('Телеграм') });
