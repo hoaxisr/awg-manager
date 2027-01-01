@@ -2,6 +2,7 @@
 //! нечего, `tunnel.changed` даёт сравнение снимков (`tunnel::events`).
 
 use super::*;
+use crate::ndms::facade::Ndms;
 
 impl Tunnels {
     pub async fn adopt_by(&self, _g: &Granted<TunnelsWrite>, module: &ModuleName, id: &TunnelId) -> Result<(), TunnelError> {
@@ -18,14 +19,8 @@ impl Tunnels {
         Ok(())
     }
 
-    /// Сброс настроек модуля. Без права: зовёт ядро, а не модуль.
-    pub async fn forget_all_by(&self, module: &ModuleName) -> Result<(), TunnelError> {
-        let by = module.clone();
-        let forget = move |d: &mut CoreData| {
-            record::forget_all(d, &by);
-            Ok::<(), RecordError>(())
-        };
-        self.x.w.store.update(forget).await?;
-        Ok(())
+    /// Канал NDMS: принятое модулем ведёт он — и серверы, и туннели (`Ndms::forget_all_adopted`).
+    pub fn ndms(&self) -> &Ndms {
+        &self.x.w.ndms
     }
 }

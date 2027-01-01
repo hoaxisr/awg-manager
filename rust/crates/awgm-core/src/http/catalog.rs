@@ -294,8 +294,10 @@ pub(super) async fn module_stop(State(a): State<App>, Path(name): Path<String>) 
 }
 
 pub(super) async fn module_reset(State(a): State<App>, Path(name): Path<String>) -> Result<StatusCode, ApiError> {
+    a.modules.resettable(&name).await.map_err(|e| action_error(&name, e))?;
     // Раньше настроек: отказ роутера сброс останавливает.
     if let Ok(n) = name.parse() {
+        a.tunnels.ndms().close_adopted(&n).await.map_err(install::unremoved)?;
         a.ports.forget(&n).await.map_err(port_refused)?;
         a.publications.forget(&n).await.map_err(publication_refused)?;
     }

@@ -1,4 +1,4 @@
-//! Удаление модуля, который принял серверы из Keenetic и туннели пользователя: сами они остаются, судьба остального —
+//! Удаление и сброс модуля, который принял серверы из Keenetic и туннели пользователя: сами они остаются, судьба остального —
 //! по настройкам.
 
 use super::*;
@@ -70,7 +70,7 @@ async fn uninstall_adopted_follow_settings() {
         assert_eq!(x.uninstall("aa", settings, false).await, None);
         let want = match settings {
             Settings::Keep => (format!("USER {HELD} {THEIRS}"), "Wireguard2 Wireguard3 Wireguard4".to_owned(), "Wireguard2 Wireguard3 Wireguard4 t-aaaaaa t-bbbbbb".to_owned()),
-            Settings::Delete => (format!("USER {THEIRS}"), "Wireguard3 Wireguard4".to_owned(), "Wireguard4 t-bbbbbb".to_owned()),
+            Settings::Delete => (format!("USER {THEIRS}"), "Wireguard4".to_owned(), "Wireguard4 t-bbbbbb".to_owned()),
         };
         assert_eq!(x.stands(), want);
         assert!(!x.touched(), "{:?}", x.f.posts());
@@ -95,5 +95,33 @@ async fn uninstall_adopted_refused_by_ndms() {
     let (lines, _, known) = x.stands();
     assert_eq!((lines, known), (format!("USER _WEBADMIN_Wireguard2 {THEIRS}"), "Wireguard4 t-bbbbbb".to_owned()));
     x.gone().await;
+    x.fin().await;
+}
+
+// R158: сброс — как удаление с настройками: строк доступа принятых (и сменившего ключ) нет сразу, память пуста, сами
+// серверы и чужое на месте. Отказ роутера — до файла данных. Сбрасывать нельзя — не тронуто ничего. Мутации:
+// `close_adopted` не зовётся; зовётся после сброса; закрывает и чужие; пропускает сменивший ключ; серверы не забыты;
+// без `resettable`; роутер спрашивают и без принятых: красный.
+#[tokio::test]
+async fn reset_adopted_closes_access() {
+    let x = ix(|d| vec![Found::Ok(put(d, "aa", &with_hook(RUN, "exit 0"), |_| {}))]).await;
+    x.adopted().await;
+    let reset = async || x.call("POST", "/api/modules/aa/reset", "").await;
+    let before = x.stands();
+    assert_eq!(before.2, "Wireguard2 Wireguard3 Wireguard4 t-aaaaaa t-bbbbbb");
+    let claim = x.m.claim("aa").await.unwrap();
+    assert_eq!((reset().await.0, x.stands() == before, x.f.posts()), (409, true, vec![]));
+    drop(claim);
+    x.f.rule(r#""acl":"_WEBADMIN_Wireguard2""#, Reply::Status("boom"));
+    let (s, v) = reset().await;
+    assert_eq!((s, v["code"].as_str(), x.has("data/aa.json")), (502, Some("ndms_rejected"), true), "{v}");
+    assert!(v["message"].as_str().unwrap().contains("Wireguard2"), "{v}");
+    assert_eq!(x.stands().2, before.2);
+    x.f.clear_rules();
+    assert_eq!((reset().await.0, x.has("data/aa.json")), (204, false));
+    assert_eq!(x.stands(), (format!("USER {THEIRS}"), "Wireguard4".to_owned(), "Wireguard4 t-bbbbbb".to_owned()));
+    assert!(!x.touched(), "{:?}", x.f.posts());
+    x.f.clear();
+    assert_eq!((reset().await.0, x.f.requests().len()), (204, 0));
     x.fin().await;
 }

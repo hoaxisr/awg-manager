@@ -62,6 +62,8 @@ pub(crate) enum Cmd {
     Ready(oneshot::Sender<()>),
     Blocked(Dep, oneshot::Sender<()>),
     Start(oneshot::Sender<Result<(), ActionError>>),
+    /// Сбросить ли настройки можно: ничего не меняет.
+    Resettable(oneshot::Sender<Result<(), ActionError>>),
     Reset(oneshot::Sender<Result<(), ActionError>>),
     Stop(oneshot::Sender<Result<(), ActionError>>),
     /// Процесса нет и не будет: `Shared::claimed` уже стоит (`Modules::claim`).

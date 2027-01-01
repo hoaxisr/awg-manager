@@ -110,7 +110,7 @@ pub async fn release(st: St, id: OwnId) -> Result<(), Fail> {
     Ok(())
 }
 
-/// Принятое без записи (B33): снять строки доступа модуля — их оставляет сброс настроек — и забыть. `false` — роутер
+/// Принятое без записи (B33): снять строки доступа модуля и забыть. `false` — роутер
 /// молчал, повтор по следующему событию.
 pub async fn disown(core: &Core, ndms: &str) -> bool {
     if let Err(e) = core.set_acl(ndms, &NO_ACCESS).await {

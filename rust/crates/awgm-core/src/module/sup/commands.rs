@@ -1,6 +1,7 @@
 //! Команды владельцу модуля: захват, старт, сброс, остановка.
 
 use super::*;
+use crate::coresock::guest_error;
 
 impl Owner {
     pub(super) async fn on_cmd(&mut self, cmd: Cmd) {
@@ -16,6 +17,9 @@ impl Owner {
             Cmd::Start(reply) => {
                 let r = self.start();
                 let _ = reply.send(r);
+            }
+            Cmd::Resettable(reply) => {
+                let _ = reply.send(self.resettable());
             }
             Cmd::Reset(reply) => {
                 let r = self.reset().await;
@@ -62,24 +66,29 @@ impl Owner {
         if self.reg.unrestored(self.name()) { Err(ActionError::Conflict(self.state())) } else { Ok(()) }
     }
 
-    /// Только без процесса; файла нет — успех. Чужие файлы каталога (`amneziawg.ko`, В11) не
-    /// трогаются. Принятые туннели — снова пользователя: о них помнил удалённый файл. Не записано — отказ, повтор
-    /// доделает. Ждёт сам владелец: раньше ответа модуль не запустится.
-    async fn reset(&mut self) -> Result<(), ActionError> {
+    /// Только без процесса.
+    fn resettable(&self) -> Result<(), ActionError> {
         if self.closing {
             return Err(ActionError::Closed);
         }
         if self.claimed() || self.run.is_some() {
             return Err(ActionError::Conflict(self.state()));
         }
-        vacant(&self.lock_file()).map_err(|l| l.refusal(self.state()))?;
+        vacant(&self.lock_file()).map_err(|l| l.refusal(self.state()))
+    }
+
+    /// Файла нет — успех. Чужие файлы каталога (`amneziawg.ko`, В11) не трогаются. Принятое — снова пользователя:
+    /// о нём помнил удалённый файл. Не записано — отказ, повтор доделает. Ждёт сам владелец: раньше ответа модуль не
+    /// запустится.
+    async fn reset(&mut self) -> Result<(), ActionError> {
+        self.resettable()?;
         let f = self.data_file();
         match std::fs::remove_file(&f) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(ActionError::Io(format!("{}: {e}", f.display()))),
             _ => {}
         }
         let Some(t) = &self.tunnels else { return Ok(()) };
-        t.forget_all_by(self.name()).await.map_err(|e| ActionError::Io(e.to_string()))
+        t.ndms().forget_all_adopted(self.name()).await.map_err(|e| ActionError::Io(guest_error(e).message().to_owned()))
     }
 
     /// SIGTERM процессу, через `STOP_BOUND` — SIGKILL группе и процессу. Идущая остановка не меняется.

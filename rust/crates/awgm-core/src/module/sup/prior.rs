@@ -148,7 +148,7 @@ pub(in crate::module) async fn broken(slot: Arc<Slot>, reg: Registry, paths: Arc
         };
         let Some(cmd) = cmd else { return };
         match cmd {
-            Cmd::Start(r) | Cmd::Stop(r) | Cmd::Reset(r) => drop(r.send(Err(ActionError::Conflict(slot.state())))),
+            Cmd::Start(r) | Cmd::Stop(r) | Cmd::Resettable(r) | Cmd::Reset(r) => drop(r.send(Err(ActionError::Conflict(slot.state())))),
             // Просьба, которую уже не ждут, не исполняется.
             Cmd::Claim(r) if r.is_closed() => {}
             Cmd::Claim(r) => {
