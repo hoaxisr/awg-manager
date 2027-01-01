@@ -85,8 +85,8 @@ fn ports_capability_parses() {
 
 // Мутация: снять `rename` у `Publications` → красный.
 #[test]
-fn publications_and_policies_capabilities_parse() {
-    for (name, cap) in [("publications", Capability::Publications), ("policies", Capability::Policies)] {
+fn other_capabilities_parse() {
+    for (name, cap) in [("publications", Capability::Publications), ("policies", Capability::Policies), ("backup", Capability::Backup)] {
         let m = Manifest::parse(&with(|v| v["capabilities"] = json!([name]))).unwrap();
         assert_eq!((m.capabilities, cap.as_str()), (vec![cap], name));
     }
@@ -187,6 +187,7 @@ fn manifest_third_party_fields() {
         ("contract у модуля каталога", with(|v| v["contract"] = json!(1)), "contract"),
         ("author у модуля каталога", with(|v| v["author"] = json!("a")), "author"),
         ("чужой ключ", third(|v| v["resources"] = json!(["foo.list"])), "resources[0]"),
+        ("право каталога", third(|v| v["capabilities"] = json!(["policies", "backup"])), "capabilities[1] = \"backup\": только у компонентов каталога"),
     ] {
         match Manifest::parse(&src) {
             Err(ManifestError::Invalid(e)) => assert!(e.starts_with(field), "{what}: {e}"),

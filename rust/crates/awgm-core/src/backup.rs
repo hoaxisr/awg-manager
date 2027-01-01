@@ -5,11 +5,13 @@ mod archive;
 mod files;
 mod modules;
 mod reason;
+mod slot;
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 
+use awgm_proto::backup::ARCHIVE_MAX;
 use awgm_proto::error::ErrorBody as Reason;
 use awgm_proto::manifest::L10n;
 use awgm_proto::name::ModuleName;
@@ -30,7 +32,6 @@ use crate::sys::sync::lock;
 use crate::tunnel::record::TunnelId;
 use crate::tunnel::supervisor::{Named, Plan};
 use archive::{Archive, ModulePart};
-pub use archive::ARCHIVE_MAX;
 pub use modules::Largest;
 use reason::ReasonCode;
 
@@ -45,6 +46,7 @@ struct Inner {
     /// Корень путей из манифестов (`--sys-root`).
     root: PathBuf,
     unrestored: Unrestored,
+    slot: slot::Slot,
 }
 
 /// `GET /api/backup`.
@@ -147,11 +149,16 @@ impl Backup {
     }
 
     pub fn new(root: PathBuf, unrestored: Unrestored) -> Backup {
-        Backup(Arc::new(Inner { view: Mutex::default(), root, unrestored }))
+        Backup(Arc::new(Inner { view: Mutex::default(), root, unrestored, slot: Default::default() }))
     }
 
     pub fn unrestored(&self) -> &Unrestored {
         &self.0.unrestored
+    }
+
+    /// Слот операций, занятый компонентом.
+    pub fn slot(&self) -> &slot::Slot {
+        &self.0.slot
     }
 
     fn root(&self) -> &Path {

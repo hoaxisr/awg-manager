@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use awgm_proto::backup::BackupDecl;
+use awgm_proto::backup::{ARCHIVE_MAX, BackupDecl};
 use awgm_proto::error::ErrorBody as Reason;
 use awgm_proto::events::ModuleState;
 use awgm_proto::manifest::Manifest;
@@ -13,7 +13,7 @@ use serde_json::json;
 use tokio::runtime::Handle;
 use tokio::task::spawn_blocking;
 
-use super::archive::{ARCHIVE_MAX, Archive, Data, FileEntry, ModulePart, Skipped, place};
+use super::archive::{Archive, Data, FileEntry, ModulePart, Skipped, place};
 use super::files::{Files, fits};
 use super::reason::ReasonCode;
 use super::{PartState, Refused, stopping};
@@ -28,9 +28,14 @@ pub struct Largest {
     pub bytes: u64,
 }
 
-/// Установленные компоненты и их файлы данных. Каталог из `serve --module` — не установка.
+/// Установленные компоненты. Каталог из `serve --module` — не установка.
+pub(super) fn on_disk(m: &Modules) -> impl Iterator<Item = ModuleInfo> {
+    m.list().into_iter().filter(|i| i.source == Source::Disk)
+}
+
+/// То же с файлами данных.
 pub(super) fn installed(m: &Modules) -> Vec<(ModuleInfo, PathBuf)> {
-    m.list().into_iter().filter(|i| i.source == Source::Disk).filter_map(|i| m.data_file(&i.name).map(|f| (i, f))).collect()
+    on_disk(m).filter_map(|i| m.data_file(&i.name).map(|f| (i, f))).collect()
 }
 
 /// Манифест компонента с целыми файлами; `Err` — почему его нет.

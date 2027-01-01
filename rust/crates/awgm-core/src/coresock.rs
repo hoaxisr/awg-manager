@@ -2,6 +2,7 @@
 //! соединения (`SO_PEERCRED`), права из манифеста (`Granted`), ручки туннелей, событий и NDMS.
 
 mod adopt;
+mod backup;
 mod describe;
 mod egress;
 mod ifaces;
@@ -42,26 +43,22 @@ use tokio::net::UnixListener;
 use crate::bus::{Bus, Event, Key, ModuleKey, Sub, SubKind};
 use crate::data::CoreData;
 use crate::grant::{self, Cap, Granted, NdmsRead, NdmsWrite};
-use crate::http::{ApiError, Raw, body, label, port_key, stopping};
+use crate::http::{ApiError, App, Raw, body, label, port_key, stopping};
 use crate::module::exclusive::{Exclusive, Refusal};
 use crate::module::ports::{self, Ports};
 use crate::module::publications::{self, Publications};
 use crate::module::{Modules, ReadyError};
 use crate::ndms::facade::{GuestError, Ndms};
 use crate::store::StoreHandle;
-use crate::tunnel::guest::Guests;
 use crate::tunnel::link;
-use crate::tunnel::supervisor::Tunnels;
 
 /// Предел тела `POST /events`: событие — ключ и малые данные, оно копируется каждому
 /// подписчику панели.
 const EVENT_BODY_MAX: usize = 16 * 1024;
 
 pub struct CoreSock {
-    /// `None` — туннелей нет (`awgm-core cleanup`): `/tunnels*` — 503.
-    pub tunnels: Option<Tunnels>,
-    /// `None` — тогда же.
-    pub guests: Option<Guests>,
+    /// `None` — ядро удаляется (`awgm-core cleanup`): `/tunnels*`, `/policies*` и `/backup*` — 503.
+    pub app: Option<App>,
     pub ndms: Ndms,
     pub store: StoreHandle<CoreData>,
     pub bus: Bus,
@@ -122,6 +119,7 @@ pub fn router(s: CoreSock) -> Router {
         .route("/ndms/write", post(ndms_write))
         .route("/shared/{key}", get(shared::get))
         .merge(policies::routes())
+        .merge(backup::routes())
         .fallback(|| async { ApiError::new(Code::NotFound, "нет такого пути") })
         .method_not_allowed_fallback(|| async { ApiError::new(Code::MethodNotAllowed, "метод не поддерживается") })
         .with_state(st)
@@ -145,6 +143,7 @@ impl Connected<IncomingStream<'_, UnixListener>> for Peer {
 /// запущенного ядром.
 pub struct Caller {
     pub name: ModuleName,
+    pub pid: i32,
     pub manifest: Arc<Manifest>,
 }
 
@@ -162,7 +161,7 @@ impl FromRequestParts<St> for Caller {
         let manifest = st.s.modules.manifest(name.as_str()).ok_or_else(|| deny("модуль не установлен"))?;
         let peer = parts.extensions.get::<ConnectInfo<Peer>>().and_then(|c| c.0.0);
         match (peer, st.s.modules.pid(name.as_str())) {
-            (Some(p), Some(m)) if p == m => Ok(Caller { name, manifest }),
+            (Some(p), Some(m)) if p == m => Ok(Caller { name, pid: p, manifest }),
             _ => Err(deny("запрос не от процесса модуля")),
         }
     }
@@ -418,6 +417,7 @@ async fn iface_acl(State(st): State<St>, c: Caller, g: Granted<NdmsWrite>, UrlPa
 #[cfg(test)]
 mod tests {
     mod adopt;
+    mod backup;
     mod basics;
     mod ports;
     mod events;
@@ -453,6 +453,7 @@ mod tests {
     use crate::ndms::hooks::Hook;
     use crate::testutil::{FakeNdms, Reply, TmpDir};
     use crate::tunnel::record::{self, TunnelCreate};
+    use crate::tunnel::supervisor::Tunnels;
     use crate::tunnel::world::World;
 
     const KN1810: &str = include_str!("ndms/testdata/show_interface_kn1810.json");
@@ -496,13 +497,18 @@ mod tests {
         t: Tunnels,
         x: Exclusive,
         ports: Ports,
-        app: crate::http::App,
+        app: App,
         sock: PathBuf,
         _hooks: mpsc::Sender<Hook>,
     }
 
     /// Мир на `FakeNdms`, туннели и сервер `core.sock` в `TmpDir`; `seed` — `core.json` до старта.
     async fn cx_on(f: FakeNdms, seed: Option<Value>, mods: Vec<(Installed, Option<i32>)>) -> Cx {
+        cx_app(f, seed, mods, |a, _, _| a).await
+    }
+
+    /// То же; `set` ставит своё поверх `App`.
+    async fn cx_app(f: FakeNdms, seed: Option<Value>, mods: Vec<(Installed, Option<i32>)>, set: impl FnOnce(App, &World, &Path) -> App) -> Cx {
         let d = TmpDir::new("csock");
         let (w, hooks, t) = tunnels_on(&f, &d, seed).await;
         let run = d.join("run");
@@ -512,9 +518,9 @@ mod tests {
         exclusive.start().await;
         let modules = Modules::fixed(mods);
         let app = crate::testutil::app(&w, &d, t.clone(), modules.clone(), crate::testutil::access(&w, &d));
-        let app = crate::http::App { exclusive: exclusive.clone(), ..app };
+        let app = set(App { exclusive: exclusive.clone(), ..app }, &w, &d);
         let ports = app.ports.clone();
-        let cs = CoreSock { tunnels: Some(t.clone()), guests: Some(app.guests.clone()), ndms: w.ndms.clone(), store: w.store.clone(), bus: w.bus.clone(), modules, exclusive: exclusive.clone(), ports: ports.clone(), publications: app.publications.clone() };
+        let cs = CoreSock { app: Some(app.clone()), ndms: w.ndms.clone(), store: w.store.clone(), bus: w.bus.clone(), modules, exclusive: exclusive.clone(), ports: ports.clone(), publications: app.publications.clone() };
         tokio::spawn(serve(l, router(cs), std::future::pending()));
         Cx { f, d, w, t, x: exclusive, ports, app, sock: run.join(CORE_SOCK_FILE), _hooks: hooks }
     }

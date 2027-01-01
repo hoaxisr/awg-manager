@@ -16,8 +16,6 @@ use crate::data::{CORE_SCHEMA, CoreBackup};
 /// Файл данных компонента: корень — объект.
 pub type Data = Map<String, Value>;
 
-/// Предел архива (Q7).
-pub const ARCHIVE_MAX: usize = 4 << 20;
 const ARCHIVE_VERSION: u32 = 1;
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]

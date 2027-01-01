@@ -85,11 +85,16 @@ pub(super) fn exited(pid: i32) -> bool {
 }
 
 /// Подбор процесса и снятие pid из реестра — под одним замком: между ними `Modules::pid`
-/// не прочитает номер, который ядро могло выдать заново.
+/// не прочитает номер, который ядро могло выдать заново. Привязанное к процессу (`Modules::until_exit`)
+/// роняется после замка.
 pub(super) fn reap(child: &mut Child, sh: &Mutex<Shared>) -> Option<ExitStatus> {
     let mut s = lock(sh);
     s.pid = None;
-    child.try_wait().ok().flatten()
+    let bound = s.bound.take();
+    let status = child.try_wait().ok().flatten();
+    drop(s);
+    drop(bound);
+    status
 }
 
 /// Причина `failed`: прежний процесс держит замок и после SIGKILL.
