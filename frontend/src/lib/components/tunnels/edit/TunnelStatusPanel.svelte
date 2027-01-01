@@ -158,11 +158,9 @@
 		overflow-wrap: anywhere;
 	}
 
-	/* Предложение перевода — голубое и над строками раздела: свой отступ снизу. */
+	/* Предложение перевода — над строками раздела: свой отступ снизу. */
 	.status-main + :global(.convert-offer) {
 		margin: 0 0 8px;
-		border-color: transparent;
-		background: var(--color-accent-tint);
 	}
 
 	.hint {
