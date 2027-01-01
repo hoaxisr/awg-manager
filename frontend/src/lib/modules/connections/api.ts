@@ -1,0 +1,93 @@
+// Запросы модуля connections и их формы (rust/crates/awgm-mod-connections/BEHAVIOR.md, «Ручки»).
+import { ApiError, apiFor } from '$lib/api/core';
+
+const api = apiFor('connections');
+
+export type RouteKind = 'tunnel' | 'direct' | 'iface' | 'local';
+
+export interface Route {
+	key: string;
+	kind: RouteKind;
+	name: string;
+	iface?: string;
+	count: number;
+	bytesIn: number;
+	bytesOut: number;
+}
+
+export type Missing = 'routes' | 'clients' | 'rules' | 'groups' | 'peers';
+
+export interface Summary {
+	id: string;
+	/** Секунды Unix по часам роутера. */
+	at: number;
+	total: number;
+	truncated: boolean;
+	bytesIn: number;
+	bytesOut: number;
+	protocols: { tcp: number; udp: number; icmp: number };
+	states: string[];
+	routes: Route[];
+	missing: Missing[];
+}
+
+export interface Row {
+	proto: string;
+	src: string;
+	srcPort: number;
+	dst: string;
+	dstPort: number;
+	state?: string;
+	ttl?: number;
+	/** К открывшему соединение; `bytesOut` — от него. */
+	bytesIn: number;
+	bytesOut: number;
+	packets: number;
+	route: string;
+	client?: { name: string; mac?: string };
+	host?: string;
+	rules?: { group: string; host: string }[];
+	engineGroup?: string;
+}
+
+export interface Group {
+	key: string;
+	name: string;
+	/** Адрес, когда в `name` не он. */
+	sub?: string;
+	count: number;
+	bytesIn: number;
+	bytesOut: number;
+}
+
+/** Отбор снимка; пустая строка — не отбирать. */
+export interface Filter {
+	route: string;
+	proto: string;
+	state: string;
+	q: string;
+	client: string;
+	dst: string;
+}
+
+export const NO_FILTER: Filter = { route: '', proto: '', state: '', q: '', client: '', dst: '' };
+
+function query(params: object): string {
+	const out = new URLSearchParams();
+	for (const [name, value] of Object.entries(params)) if (value !== '') out.set(name, String(value));
+	return out.toString();
+}
+
+const path = (id: string) => `/snapshot/${encodeURIComponent(id)}`;
+
+export const takeSnapshot = () => api.post<Summary>('/snapshot');
+export const releaseSnapshot = (id: string) => api.del<void>(path(id));
+export const getRows = (id: string, params: object) =>
+	api.get<{ total: number; offset: number; rows: Row[] }>(`${path(id)}/rows?${query(params)}`);
+export const getGroups = (id: string, params: object) =>
+	api.get<{ total: number; groups: Group[] }>(`${path(id)}/groups?${query(params)}`);
+export const killConnection = ({ proto, src, srcPort, dst, dstPort }: Row) =>
+	api.post<void>('/kill', { proto, src, srcPort, dst, dstPort });
+
+/** Снимка, о котором спрашивают, у модуля больше нет. */
+export const snapshotGone = (e: unknown) => e instanceof ApiError && e.code === 'connections.snapshot_gone';

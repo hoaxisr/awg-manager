@@ -184,7 +184,7 @@ describe('страница прокси с узлами', () => {
 		await open();
 		h.post.mockResolvedValue({ queued: false });
 		await press(m.m_proxy_menu({ name: 'sub.example' }));
-		await fireEvent.click(screen.getByRole('menuitem', { name: m.m_proxy_refresh() }));
+		await fireEvent.click(screen.getByRole('menuitem', { name: m.common_refresh() }));
 		await flush();
 		expect(screen.getByText(m.m_firc_not_queued())).toBeInTheDocument();
 		cleanup();

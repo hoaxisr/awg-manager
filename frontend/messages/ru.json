@@ -3182,7 +3182,7 @@
 	"m_firc_why_bw_tls": "Сервер файла",
 	"m_proxy_sources": "Откуда узлы",
 	"m_proxy_source_add": "Новый источник",
-	"m_proxy_refresh": "Обновить",
+	"common_refresh": "Обновить",
 	"m_proxy_edit": "Изменить",
 	"m_proxy_no_sources": "Источников нет",
 	"m_proxy_source_delete_title": "Удалить источник: {name}?",
@@ -4112,5 +4112,113 @@
 	"update_incomplete": "Установка прервана",
 	"update_incomplete_retry": "Новая версия установилась не до конца. Повторная установка это исправит.",
 	"update_incomplete_command": "Новая версия установилась не до конца. Выполните в консоли роутера:",
-	"update_incomplete_warning": "Компоненты придётся поставить заново, настройки сохранятся."
+	"update_incomplete_warning": "Компоненты придётся поставить заново, настройки сохранятся.",
+	"m_connections_desc": "Что сейчас открыто через роутер: кто, куда и каким путём.",
+	"m_connections_taken": "Снимок в {time}",
+	"m_connections_load_failed": "Список соединений не прочитан",
+	"m_connections_missing": "Не всё получено: {what}.",
+	"m_connections_missing_routes": "маршруты названы не все",
+	"m_connections_missing_clients": "нет имён устройств",
+	"m_connections_missing_rules": "нет групп роутера",
+	"m_connections_missing_groups": "нет групп FIRC",
+	"m_connections_missing_peers": "нет клиентов сервера",
+	"m_connections_truncated": "Показаны первые {limit} соединений, на роутере их больше.",
+	"m_connections_none": "Соединений нет",
+	"m_connections_none_hint": "Через роутер сейчас никто ничего не открывает.",
+	"m_connections_not_found": "Ничего не найдено",
+	"m_connections_not_found_hint": [
+		{
+			"declarations": [
+				"input count",
+				"local countPlural = count: plural"
+			],
+			"selectors": [
+				"countPlural"
+			],
+			"match": {
+				"countPlural=one": "Под фильтр не попало ни одно из {n} соединения.",
+				"countPlural=few": "Под фильтр не попало ни одно из {n} соединений.",
+				"countPlural=many": "Под фильтр не попало ни одно из {n} соединений.",
+				"countPlural=*": "Под фильтр не попало ни одно из {n} соединений."
+			}
+		}
+	],
+	"m_connections_reset_filter": "Сбросить фильтр",
+	"m_connections_reset": "Сбросить",
+	"m_connections_count_word": [
+		{
+			"declarations": [
+				"input count",
+				"local countPlural = count: plural"
+			],
+			"selectors": [
+				"countPlural"
+			],
+			"match": {
+				"countPlural=one": "соединение",
+				"countPlural=few": "соединения",
+				"countPlural=many": "соединений",
+				"countPlural=*": "соединения"
+			}
+		}
+	],
+	"m_connections_routes": "Соединения по маршрутам",
+	"m_connections_direct": "Напрямую",
+	"m_connections_router": "Роутер",
+	"m_connections_kind_tunnel": "туннель",
+	"m_connections_kind_local": "сам роутер",
+	"m_connections_search": "Поиск",
+	"m_connections_search_hint": "Адрес, порт или имя устройства",
+	"m_connections_chip_search": "«{text}»",
+	"m_connections_chip_remove": "Убрать фильтр: {filter}",
+	"m_connections_all": "Все",
+	"m_connections_route": "Маршрут",
+	"m_connections_proto": "Протокол",
+	"m_connections_state": "Состояние",
+	"m_connections_view": "Вид списка",
+	"m_connections_view_list": "Списком",
+	"m_connections_view_client": "По устройствам",
+	"m_connections_view_dst": "По узлам",
+	"m_connections_shown": "Показано {shown} из {total}",
+	"m_connections_devices": "Устройств: {total}",
+	"m_connections_hosts": "Узлов: {total}",
+	"m_connections_more": "Показать ещё {next} из {left}",
+	"m_connections_list": "Соединения",
+	"m_connections_source": "Источник",
+	"m_connections_destination": "Назначение",
+	"m_connections_traffic": "Трафик",
+	"m_connections_kill": "Разорвать",
+	"m_connections_kill_one": "Разорвать {conn}",
+	"m_connections_killed": "Соединение {from} → {to} разорвано. Программа может открыть его заново.",
+	"m_connections_kill_refused": "Не удалось разорвать соединение: роутер отказал (ошибка {errno}). Оно осталось в списке.",
+	"m_connections_kill_failed": "Не удалось разорвать соединение: {reason}",
+	"m_connections_one": "Соединение",
+	"m_connections_device": "Устройство",
+	"m_connections_host": "Имя узла",
+	"m_connections_rule": "Правило DNS",
+	"m_connections_group": "Группа",
+	"m_connections_packets": [
+		{
+			"declarations": [
+				"input count",
+				"local countPlural = count: plural"
+			],
+			"selectors": [
+				"countPlural"
+			],
+			"match": {
+				"countPlural=one": "{n} пакет",
+				"countPlural=few": "{n} пакета",
+				"countPlural=many": "{n} пакетов",
+				"countPlural=*": "{n} пакета"
+			}
+		}
+	],
+	"m_connections_expires": "Истечёт через",
+	"m_connections_ttl": "{min} мин {sec} с",
+	"m_connections_ttl_idle": "без трафика",
+	"m_connections_only_device": "Только это устройство",
+	"ui_pager_label": "Страницы списка",
+	"ui_pager_page": "Страница {page} из {pages}",
+	"ui_pager_next": "Далее"
 }

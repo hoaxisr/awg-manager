@@ -64,7 +64,7 @@
 			{#if !readonly}
 				{#snippet menu(close: () => void)}
 					{#if row.refreshable}
-						<RowMenuItem {close} disabled={off || refreshing} onclick={() => onrefresh(row.key)}>{m.m_proxy_refresh()}</RowMenuItem>
+						<RowMenuItem {close} disabled={off || refreshing} onclick={() => onrefresh(row.key)}>{m.common_refresh()}</RowMenuItem>
 					{/if}
 					<RowMenuItem {close} onclick={() => onopen(row.key)}>{m.m_proxy_edit()}</RowMenuItem>
 					<RowMenuItem {close} danger divider onclick={() => (removing = row)}>{m.common_delete()}</RowMenuItem>
