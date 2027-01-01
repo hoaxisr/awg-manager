@@ -51,6 +51,7 @@ mod support;
 mod startup;
 mod retire;
 mod http_warp;
+mod license_tunnel;
 mod op_lock;
 mod retire_recovery;
 mod http_scanner;

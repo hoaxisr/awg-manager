@@ -508,7 +508,7 @@ async fn warp_b8_b9_b10_item7_import_with_token_allows_license_and_delete() {
             other => panic!("неожиданный вызов: {other:?}"),
         }
     });
-    let pub_card = warp_http::set_license(lic_fetch.client(), &store, "NEW-PAID-KEY", None)
+    let pub_card = warp_http::set_license(lic_fetch.client(), &store, &LicenseSlot::Primary, "NEW-PAID-KEY", None)
         .await
         .unwrap();
     assert!(pub_card.warp_plus);
@@ -543,7 +543,7 @@ async fn warp_b8_b9_b10_item7_import_with_token_allows_license_and_delete() {
     let zero_http = FakeFetch::new("fv-imp-zero-f", |c| {
         panic!("сеть не должна вызываться: {c:?}")
     });
-    let err = warp_http::set_license(zero_http.client(), &tstore, "ANY-KEY", None)
+    let err = warp_http::set_license(zero_http.client(), &tstore, &LicenseSlot::Primary, "ANY-KEY", None)
         .await
         .unwrap_err();
     assert_eq!(err.code(), "freevpn.token_required");

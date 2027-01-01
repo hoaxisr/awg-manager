@@ -18,7 +18,7 @@ use serde_json::json;
 use sha2::{Digest, Sha256};
 use tokio::sync::watch;
 
-use crate::data::{ModuleData, PendingCreate, PendingKey, read_store, update_store};
+use crate::data::{ModuleData, PendingCreate, PendingKey, read_store, same_account_identity, update_store};
 use crate::error::FreeVpnError;
 use crate::fetch::{FetchClient, FetchError, FetchRequest};
 use crate::warp::{
@@ -37,7 +37,7 @@ use license::{put_license_with_fallback, verify_license_meta};
 use retire::cleanup_failed_new_registration;
 use register::{NewRegInput, register_new_persisted};
 pub(crate) use register::register_persisted_slot;
-pub use license::set_license;
+pub use license::{LicenseSlot, set_license};
 pub use retire::{retire_account, retire_account_confirmed};
 pub use account::register_account;
 pub(crate) use create_new::{prepare_create_new_account_with_options, rollback_and_clear_pending_create};
