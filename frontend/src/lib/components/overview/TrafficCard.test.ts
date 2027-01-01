@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { render, screen } from '@testing-library/svelte';
+import { cleanup, render, screen } from '@testing-library/svelte';
 
 const history = vi.fn();
 const list = vi.hoisted(() => ({ set: (_: unknown[]) => {} }));
@@ -70,6 +70,21 @@ describe('TrafficCard', () => {
 			'Прокси ↓ 1,5 Мбит/с ↑ 0 бит/с Всего ↓ 2,5 КБ ↑ 0 Б',
 		]);
 		expect(screen.getByText(/Прокси «Кино» идёт через туннель «Дом»/)).toBeTruthy();
+	});
+
+	// Мутации: сложить оба туннеля; строка «Туннели» — все подряд; примечание только при прокси.
+	it('туннель через туннель учтён один раз', async () => {
+		list.set([
+			{ id: 'a', name: 'Дом', enabled: true, wan: 'auto' },
+			{ id: 'b', name: 'Работа', enabled: true, wan: { tunnel: 'a' } },
+		]);
+		const { container } = render(TrafficCard);
+		await vi.waitFor(() => expect(values(container)).toEqual(['1 Мбит/с', '0 бит/с', '1 КБ', '0 Б']));
+		expect(container.querySelector('.note')?.textContent).toMatch(/^Туннель «Работа» идёт через туннель «Дом»/);
+		history.mockResolvedValue({ ...(await history()), proxies: [proxy('firc:us', 'США')] });
+		cleanup();
+		const again = render(TrafficCard).container;
+		await vi.waitFor(() => expect(rows(again)[0]).toBe('Туннели ↓ 1 Мбит/с ↑ 0 бит/с Всего ↓ 1 КБ ↑ 0 Б'));
 	});
 
 	// Мутация: в строке «Прокси» складывать все подряд.

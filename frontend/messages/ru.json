@@ -2275,8 +2275,9 @@
 	"overview_title_traffic": "Трафик туннелей",
 	"overview_title_traffic_proxies": "Трафик туннелей и прокси",
 	"overview_traffic_via_tunnel": "Прокси «{name}» идёт через туннель «{host}» — в общей сумме он учтён один раз.",
+	"overview_traffic_tunnel_via_tunnel": "Туннель «{name}» идёт через туннель «{host}» — в общей сумме он учтён один раз.",
 	"overview_traffic_via_proxy": "Прокси «{name}» идёт через прокси «{host}» — в общей сумме он учтён один раз.",
-	"overview_traffic_via_many": "Прокси {names} идут через туннели или другие прокси — в общей сумме они учтены один раз.",
+	"overview_traffic_via_many": "{names} идут через другие туннели или прокси — в общей сумме они учтены один раз.",
 	"overview_traffic_quoted": "«{name}»",
 	"overview_card_state": "Состояние",
 	"overview_card_load_error": "Не удалось получить карточку",
@@ -2345,6 +2346,7 @@
 	"traffic_note": "Приём и отдача вместе. История хранится сутки и после перезапуска панели начинается заново.",
 	"traffic_kind_proxy": "прокси",
 	"traffic_inside": "в том числе прокси",
+	"traffic_inside_tunnel": "в том числе туннель",
 	"traffic_chart": "График трафика по туннелям и прокси, стрелки выбирают столбец",
 	"traffic_chart_value": "{from}–{to}: {total}",
 	"logs_repeated": [

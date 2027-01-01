@@ -123,6 +123,15 @@ it('прокси — линия с пометкой, идущий через т�
 	expect(screen.getByRole('link', { name: 'Кино' }).getAttribute('href')).toBe('/engine/firc/proxy');
 });
 
+// Мутации: вложенный туннель — своей линией; назван прокси.
+it('туннель через туннель — строкой под ним', async () => {
+	list.set({ data: [{ id: 'a', name: 'WARP', wan: 'auto' }, { id: 'b', name: 'Работа', wan: { tunnel: 'a' } }] });
+	await shown();
+	await choose('Трафик');
+	expect(rows()).toEqual(['WARP 100 % ↓ 18 МБ ↑ 0 Б в том числе туннель Работа↓ 0 Б ↑ 2 МБ']);
+	expect(screen.getByRole('link', { name: 'Работа' }).getAttribute('href')).toBe('/tunnels/b');
+});
+
 it('туннелей нет, а прокси есть — график', async () => {
 	getTraffic.mockResolvedValue({ ...history(), proxies: [{ id: 'a', name: 'США', href: '/engine/firc/proxy' }] });
 	list.set({ data: [] });
