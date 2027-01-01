@@ -12,7 +12,7 @@ use awgm_proto::error::ErrorBody as Reason;
 use serde_json::json;
 
 use super::archive::FileEntry;
-use super::reason::ReasonCode;
+use super::reason::{ReasonCode, Untaken};
 use crate::log;
 use crate::module::exclusive::{Flock, Refusal, lock};
 use crate::sys::dirs;
@@ -125,14 +125,19 @@ impl Files {
         Ok(Files { root: root.to_owned(), decl: decl.clone(), _lock: held.transpose()? })
     }
 
-    pub(super) fn read(&self) -> Result<Vec<FileEntry>, Reason> {
+    /// Больше предела копии — `TooLarge`: её не отдадут, и память роутера дальше не тратится.
+    pub(super) fn read(&self) -> Result<Vec<FileEntry>, Untaken> {
         let (root, decl) = (&self.root, &self.decl);
         let (mut out, mut total) = (Vec::new(), 0);
+        let mut add = |bytes: usize| {
+            total += bytes as u64;
+            if total > ARCHIVE_MAX as u64 { Err(Untaken::TooLarge(total)) } else { Ok(()) }
+        };
         for path in &decl.files {
             let path = path.clone();
             out.push(match open(root, &path, FILE_MAX)? {
                 Some((mode, data)) => {
-                    total += data.len();
+                    add(data.len())?;
                     FileEntry::Data { path, mode, data }
                 }
                 None => FileEntry::Absent { path },
@@ -141,20 +146,16 @@ impl Files {
         for d in &decl.dirs {
             let names = names(root, &d.path)?;
             if names.len() > d.max_files as usize {
-                return Err(many(d));
+                return Err(many(d).into());
             }
             for n in names {
                 let path = format!("{}/{}", d.path, n.to_string_lossy());
                 if !n.to_str().is_some_and(name_ok) {
-                    return Err(at(ReasonCode::UnlistedPath, &path, "негодное имя файла"));
+                    return Err(at(ReasonCode::UnlistedPath, &path, "негодное имя файла").into());
                 }
                 if let Some((mode, data)) = open(root, &path, d.max_bytes)? {
-                    total += data.len();
+                    add(data.len())?;
                     out.push(FileEntry::Data { path, mode, data });
-                }
-                // Копия уже больше предела, и её не отдадут: память роутера дальше не тратится.
-                if total > ARCHIVE_MAX {
-                    return Ok(out);
                 }
             }
         }

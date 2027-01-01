@@ -43,8 +43,12 @@ pub(crate) fn modules_up(d: &Path, mods: Vec<Installed>) -> Modules {
 
 /// То же на шине мира.
 pub(crate) fn modules_on(bus: Bus, d: &Path, mods: Vec<Installed>) -> Modules {
+    spawn_modules(bus, d, Registry::of(mods), None)
+}
+
+fn spawn_modules(bus: Bus, d: &Path, reg: Registry, t: Option<Tunnels>) -> Modules {
     let paths = Paths { run: d.join("run"), data: d.join("data"), fetch: d.join("awgm-fetch") };
-    crate::module::spawn(Registry::of(mods), paths, bus, None, Boot::Run)
+    crate::module::spawn(reg, paths, bus, t, Boot::Run)
 }
 
 /// Фейковый сервер на сокете модуля; звать после `modules_up`: запуск снимает прежний файл сокета.
@@ -217,6 +221,13 @@ pub(crate) fn app(w: &World, dir: &Path, tunnels: Tunnels, modules: Modules, acc
         restart: Default::default(),
         run: dir.join("run").into(),
     }
+}
+
+/// `app` с модулями `reg` под надзором и их исключительными группами.
+pub(crate) fn app_on(w: &World, d: &Path, tunnels: Tunnels, reg: Registry, access: Access) -> App {
+    let exclusive = Exclusive::new(w.store.clone(), w.bus.clone(), d.join("root"), reg.clone());
+    let modules = spawn_modules(w.bus.clone(), d, reg, Some(tunnels.clone()));
+    App { exclusive, ..app(w, d, tunnels, modules, access) }
 }
 
 /// Установщик с задачей поверх частей `a`: компонентов нет ни на диске, ни в каталоге выпуска.

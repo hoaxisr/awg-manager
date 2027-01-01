@@ -1,38 +1,41 @@
 //! Файлы данных компонентов в резервной копии.
 
-mod files;
-
 use super::*;
+use crate::module::{Broken, test_module};
 use awgm_devkit::pipe_line;
+use awgm_proto::manifest::{Exclusive as Group, Foreign};
 use std::collections::BTreeMap;
 use std::fs::File;
 
 /// Ядро с компонентами-скриптами: на запуске (`UP`) и по SIGTERM (`TERM`) каждый пишет в `<d>/<имя>.log` свой файл
 /// данных и внешний файл `a`, о запуске сообщает в FIFO `<имя>.up`. На `backup-scope` — строка `SCOPE <версия>` и
 /// то, что велит `<имя>.scope`.
-struct Mx {
-    b: Bx,
+pub(super) struct Mx {
+    pub(super) b: Bx,
     up: BTreeMap<&'static str, File>,
 }
 
 /// `names` запущены; `set` правит манифест, `more` — компоненты без годных файлов.
-async fn mx(names: &[&'static str], set: impl Fn(&mut Manifest), more: Vec<Found>) -> Mx {
-    let x = hx().await;
-    let up = names.iter().map(|n| (*n, x.d.pipe(&format!("{n}.up")).1)).collect();
-    let script = |n: &&str| {
-        let at = x.d.join(n);
+pub(super) async fn mx(names: &[&'static str], set: impl Fn(&mut Manifest), more: Vec<Found>) -> Mx {
+    let mut up = BTreeMap::new();
+    let script = |d: &TmpDir, n: &&str| {
+        let at = d.join(n);
         let body = format!(
             "if [ \"$1\" = backup-scope ]; then echo \"SCOPE $AWGM_BACKUP_VERSION\" >> '{0}.log'; [ ! -f '{0}.scope' ] || . '{0}.scope'; exit 0; fi
 see() {{ echo \"$1 $(cat \"$AWGM_DATA_FILE\" 2>/dev/null | tr -d ' \\n') $(cat '{1}/a' 2>/dev/null)\" >> '{0}.log'; }}\ntrap 'see TERM; exit 0' TERM\nsee UP; echo up > '{0}.up'\nwhile :; do sleep 1000 & wait; done",
             at.display(),
-            outer(&x.d, n).display(),
+            outer(d, n).display(),
         );
-        let mut i = test_module(&x.d.join("mods"), n, &body);
+        let mut i = test_module(&d.join("mods"), n, &body);
         set(Arc::make_mut(&mut i.manifest));
         Found::Ok(i)
     };
-    let mods = names.iter().map(script).chain(more).collect();
-    let m = Mx { b: bx_of(x, mods).await, up };
+    let b = bx(None, |d| {
+        up.extend(names.iter().map(|n| (*n, d.pipe(&format!("{n}.up")).1)));
+        names.iter().map(|n| script(d, n)).chain(more).collect()
+    })
+    .await;
+    let m = Mx { b, up };
     for n in names {
         m.started(n).await;
     }
@@ -40,31 +43,39 @@ see() {{ echo \"$1 $(cat \"$AWGM_DATA_FILE\" 2>/dev/null | tr -d ' \\n') $(cat '
 }
 
 /// Каталог внешних файлов `n`.
-fn outer(d: &std::path::Path, n: &str) -> std::path::PathBuf {
+pub(super) fn outer(d: &std::path::Path, n: &str) -> std::path::PathBuf {
     d.join("root/opt/etc").join(n)
+}
+
+fn told(e: &Event) -> Option<(String, String)> {
+    match e {
+        Event::Invalidated { resource, reason } => Some((resource.as_str().to_owned(), reason.clone())),
+        Event::Core(CoreEvent::ModuleChanged { name, state }) => Some((name.to_string(), format!("{state:?}"))),
+        _ => None,
+    }
 }
 
 impl Mx {
     /// Процесс `n` записал `UP`; возврат — его pid.
-    async fn started(&self, n: &str) -> i32 {
+    pub(super) async fn started(&self, n: &str) -> i32 {
         assert_eq!(pipe_line(self.up[n].try_clone().unwrap()).await, "up");
         self.pid(n).unwrap()
     }
 
-    fn pid(&self, n: &str) -> Option<i32> {
+    pub(super) fn pid(&self, n: &str) -> Option<i32> {
         self.b.a.modules.pid(n)
     }
 
-    fn file(&self, n: &str) -> std::path::PathBuf {
-        self.b.x.d.join(format!("data/{n}.json"))
+    pub(super) fn file(&self, n: &str) -> std::path::PathBuf {
+        self.b.d.join(format!("data/{n}.json"))
     }
 
-    fn put(&self, n: &str, text: &str) {
+    pub(super) fn put(&self, n: &str, text: &str) {
         std::fs::write(self.file(n), text).unwrap();
     }
 
-    fn log(&self, n: &str) -> Vec<String> {
-        std::fs::read_to_string(self.b.x.d.join(format!("{n}.log"))).unwrap().lines().map(|l| l.trim().to_owned()).collect()
+    pub(super) fn log(&self, n: &str) -> Vec<String> {
+        std::fs::read_to_string(self.b.d.join(format!("{n}.log"))).unwrap().lines().map(|l| l.trim().to_owned()).collect()
     }
 
     async fn ready(&self, n: &str) {
@@ -72,21 +83,46 @@ impl Mx {
         assert_eq!(self.b.a.modules.state(n), Some(ModuleState::Running));
     }
 
-    /// Восстановить `v` до конца; возврат — части компонентов и события.
-    async fn restored(&mut self, v: &Value) -> (Vec<Value>, Vec<(String, String)>) {
-        self.b.drain();
-        assert_eq!(self.b.restore(v, "").await, (StatusCode::ACCEPTED, Value::Null));
-        let seen = self.b.finished().await;
-        let mut parts = self.b.view().await["last"]["parts"].as_array().unwrap().clone();
-        assert_eq!(parts.remove(0), json!({"id": "core", "state": "restored"}));
-        (parts, seen)
+    /// Копия нынешнего, как её соберёт компонент, с правкой.
+    pub(super) async fn archive(&self, f: impl FnOnce(&mut Value)) -> Value {
+        let names = self.b.hold(BackupKind::Backup);
+        let core = self.b.ask("GET", "/backup/core", &Value::Null).await.1;
+        let (mut parts, mut skipped) = (serde_json::Map::new(), Vec::new());
+        for n in names {
+            let (s, mut v) = self.b.ask("GET", &format!("/backup/modules/{n}"), &Value::Null).await;
+            assert_eq!(s, 200, "{v}");
+            match v.get("skipped") {
+                Some(why) => skipped.push(json!({"module": n, "reason": why})),
+                None => _ = parts.insert(n.to_string(), v["part"].take()),
+            }
+        }
+        self.b.free();
+        let mut v = json!({"core": core, "modules": parts, "skipped": skipped});
+        f(&mut v);
+        v
     }
 
-    fn data(&self, n: &str) -> Value {
+    /// Восстановить `v` частями, как это сделает компонент; возврат — итоги компонентов и события.
+    pub(super) async fn restored(&mut self, v: &Value) -> (Vec<Value>, Vec<(String, String)>) {
+        self.b.drain();
+        self.b.hold(BackupKind::Restore);
+        assert_eq!(self.b.ask("PUT", "/backup/core", &v["core"]).await, (204, Value::Null));
+        let mut parts = Vec::new();
+        for (n, part) in v["modules"].as_object().unwrap() {
+            let (s, mut r) = self.b.ask("PUT", &format!("/backup/modules/{n}"), part).await;
+            assert_eq!(s, 200, "{r}");
+            r["id"] = json!(n);
+            parts.push(r);
+        }
+        self.b.free();
+        (parts, std::iter::from_fn(|| self.b.tap.try_recv().ok()).filter_map(|e| told(&e)).collect())
+    }
+
+    pub(super) fn data(&self, n: &str) -> Value {
         serde_json::from_slice(&std::fs::read(self.file(n)).unwrap()).unwrap()
     }
 
-    async fn fin(self) {
+    pub(super) async fn fin(self) {
         self.b.a.modules.clone().shutdown().await;
     }
 }
@@ -98,12 +134,12 @@ async fn export_takes_data_of_running_modules() {
     let data = json!({"schema": 1, "ключ": [MARK, null]});
     m.put("aa", &data.to_string());
     let pids = (m.pid("aa"), m.pid("bb"));
-    let v = m.b.archive(|_| {}).await;
+    let v = m.archive(|_| {}).await;
     let title = &m.b.a.modules.manifest("aa").unwrap().title;
     let bare = json!({"version": crate::VERSION, "schema": 3, "title": title});
     let mut full = bare.clone();
     full["data"] = data;
-    assert_eq!((&v["modules"], v.get("skipped")), (&json!({"aa": full, "bb": bare}), None));
+    assert_eq!((&v["modules"], &v["skipped"]), (&json!({"aa": full, "bb": bare}), &json!([])));
     assert_eq!((m.pid("aa"), m.pid("bb")), pids);
     assert_eq!((m.log("aa"), m.log("bb")), (vec!["UP".to_owned()], vec!["UP".to_owned()]));
     m.fin().await;
@@ -119,7 +155,7 @@ async fn export_names_modules_left_out() {
     for (n, text) in [("aa", &*bad), ("bb", "{\n\"a\": "), ("cc", "{}")] {
         m.put(n, text);
     }
-    let v = m.b.archive(|_| {}).await;
+    let v = m.archive(|_| {}).await;
     let left = |n: &str, code: &str, why: &str| json!({"module": n, "reason": {"code": code, "message": why}});
     let want = json!([
         left("aa", "not_ready", "файл настроек не читается: строка 1, столбец 0"),
@@ -133,46 +169,48 @@ async fn export_names_modules_left_out() {
     m.fin().await;
 }
 
-// Q7: отказ называет компонент и размер. Мутации: без проверки файла до чтения → копия готова; назван не самый большой
-// или никто → красный.
+// Q7. Мутации: без проверки размера до чтения → файл разобран; `bytes` — не размер файла → красный.
 #[tokio::test]
-async fn export_over_limit_names_the_module() {
-    let m = mx(&["aa", "bb", "cc"], |_| {}, Vec::new()).await;
-    let of = |mib: usize| json!({"a": "x".repeat(mib << 20)}).to_string();
-    let refused = async |n: &str, bytes: usize, size: &str| {
-        let (s, v) = m.b.x.call("POST", "/api/backup/export", None).await;
-        let text = format!("копия больше 4 МиБ: больше всего занимают настройки компонента {n}, {size} МиБ");
-        assert_eq!((s, v), (StatusCode::CONFLICT, json!({"code": "conflict", "message": text, "details": {"module": n, "bytes": bytes}})));
-        assert!(!m.b.slot().0);
-    };
-    // Вместе — больше предела, порознь — нет.
-    m.put("aa", &of(1));
-    m.put("bb", &of(3));
-    m.put("cc", &of(1));
-    refused("bb", (3 << 20) + 8, "3,0").await;
-    // Один файл больше предела: в копии отступов нет, но в память он не читается.
-    m.put("aa", &format!("{{}}{}", " ".repeat(5 << 20)));
-    m.put("bb", "{}");
-    refused("aa", (5 << 20) + 2, "5,0").await;
+async fn part_alone_over_limit_is_409() {
+    let m = mx(&["aa", "bb"], |_| {}, Vec::new()).await;
+    m.b.hold(BackupKind::Backup);
+    // Негодный, но в память он и не читается.
+    m.put("aa", &format!("{{{}", " ".repeat(5 << 20)));
+    m.put("bb", &json!({"a": "x".repeat(3 << 20)}).to_string());
+    let text = "копия больше 4 МиБ: больше всего занимают настройки компонента aa, 5,0 МиБ";
+    let want = json!({"code": "conflict", "message": text, "details": {"module": "aa", "bytes": (5 << 20) + 1}});
+    assert_eq!(m.b.ask("GET", "/backup/modules/aa", &Value::Null).await, (409, want));
+    let (s, v) = m.b.ask("GET", "/backup/modules/bb", &Value::Null).await;
+    assert_eq!((s, &v["bytes"]), (200, &json!((3 << 20) + 8)));
     m.fin().await;
 }
 
-fn part(schema: u32, data: Value) -> Value {
+// Мутация: имя вызвавшего не сверяется → он остановил бы сам себя, красный.
+#[tokio::test]
+async fn part_of_caller_is_404() {
+    let m = mx(&["aa"], |_| {}, Vec::new()).await;
+    m.b.hold(BackupKind::Restore);
+    let p = part(1, json!({}));
+    for (method, path) in [("GET", "backup"), ("PUT", "backup"), ("POST", "backup/check"), ("GET", "ff"), ("PUT", "A"), ("POST", "A/check")] {
+        let (s, v) = m.b.ask(method, &format!("/backup/modules/{path}"), &p).await;
+        assert_eq!((s, err(&v)), (404, "not_found"), "{method} {path}");
+    }
+    assert_eq!(m.b.a.modules.pid("backup"), Some(m.b.who.pid));
+    m.fin().await;
+}
+
+pub(super) fn part(schema: u32, data: Value) -> Value {
     json!({"version": "9", "schema": schema, "title": {"ru": "М", "en": "М"}, "data": data})
 }
 
-fn done(id: &str, state: &str) -> Value {
-    json!({"id": id, "title": {"ru": "М", "en": "М"}, "state": state})
+pub(super) fn done(id: &str, state: &str) -> Value {
+    json!({"id": id, "state": state})
 }
 
-fn why(id: &str, state: &str, code: &str, message: &str) -> Value {
+pub(super) fn why(id: &str, state: &str, code: &str, message: &str) -> Value {
     let mut v = done(id, state);
     v["reason"] = json!({"code": code, "message": message});
     v
-}
-
-fn mode(p: &std::path::Path) -> u32 {
-    std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(p).unwrap().permissions()) & 0o777
 }
 
 // B16: файл меняется, пока процесса нет. Мутации: писать без `claim` или до него → `TERM` с новым файлом или без него;
@@ -187,7 +225,7 @@ async fn restore_replaces_data_of_a_stopped_module() {
     }
     let (old, left) = (m.pid("aa").unwrap(), m.pid("dd"));
     // `cc` — в копии без файла, `dd` в копии нет.
-    let v = m.b.archive(|v| {
+    let v = m.archive(|v| {
         let mut bare = part(1, Value::Null);
         bare.as_object_mut().unwrap().remove("data");
         v["modules"] = json!({"aa": part(1, json!({"v": 2})), "bb": part(1, json!({"v": 2})), "cc": bare});
@@ -205,9 +243,9 @@ async fn restore_replaces_data_of_a_stopped_module() {
     assert_eq!((m.data("aa"), m.data("bb"), m.data("cc"), mode(&m.file("aa"))), (json!({"v": 2}), json!({"v": 2}), json!({"v": 1}), 0o600));
 
     // Каталога данных ещё нет.
-    let dir = m.b.x.d.join("data");
+    let dir = m.b.d.join("data");
     std::fs::remove_dir_all(&dir).unwrap();
-    let v = m.b.archive(|v| v["modules"] = json!({"bb": part(1, json!({"v": 3}))})).await;
+    let v = m.archive(|v| v["modules"] = json!({"bb": part(1, json!({"v": 3}))})).await;
     assert_eq!(m.restored(&v).await.0, [done("bb", "restored")]);
     assert_eq!((m.data("bb"), mode(&dir)), (json!({"v": 3}), 0o700));
     m.fin().await;
@@ -225,7 +263,7 @@ async fn restore_skips_what_does_not_fit() {
     let tmp = TmpDir::new("stale");
     let broken = Found::Broken(Broken { name: "dd".parse().unwrap(), version: None, reason: "файлы компонента повреждены: x".into() });
     let mut m = mx(&["aa", "bb", "cc"], |m| m.schema = 3, vec![broken, old(&tmp)]).await;
-    let v = m.b.archive(|v| {
+    let v = m.archive(|v| {
         let ok = part(3, json!({"schema": 3}));
         v["modules"] = json!({
             "aa": part(4, json!({})), "bb": part(3, json!({"schema": 4})), "cc": ok, "dd": ok,
@@ -246,19 +284,15 @@ async fn restore_skips_what_does_not_fit() {
         why("ff", "skipped", "not_installed", "компонент не установлен"),
         why("oo", "skipped", "not_ready", "эта версия компонента не для этого ядра"),
     ];
-    let (s, seen) = m.b.x.call("POST", "/api/backup/check", Some(v.clone())).await;
-    assert_eq!(s, StatusCode::OK);
-    let shown = want.iter().map(|p| {
-        let mut v = json!({"name": p["id"], "title": p["title"], "verdict": if p["state"] == "restored" { "restore" } else { "skip" }});
-        if let Some(r) = p.get("reason") {
-            v["reason"] = r.clone();
-        }
-        v
-    });
-    assert_eq!(seen["modules"], shown.collect::<Value>());
+    for p in &want {
+        let n = p["id"].as_str().unwrap();
+        let (s, mut r) = m.b.ask("POST", &format!("/backup/modules/{n}/check"), &v["modules"][n]).await;
+        r["id"] = json!(n);
+        assert_eq!((s, &r), (200, p));
+    }
     assert_eq!(m.restored(&v).await.0, want);
     m.started("cc").await;
-    let files: Vec<_> = std::fs::read_dir(m.b.x.d.join("data")).unwrap().map(|e| e.unwrap().file_name()).collect();
+    let files: Vec<_> = std::fs::read_dir(m.b.d.join("data")).unwrap().map(|e| e.unwrap().file_name()).collect();
     assert_eq!(files, ["cc.json"]);
     assert_eq!(m.log("aa").len(), 1);
     m.fin().await;
@@ -272,14 +306,14 @@ async fn restore_failure_leaves_the_module_as_it_was() {
     for n in ["aa", "bb", "cc"] {
         m.put(n, "{\"v\":1}");
     }
-    let v = m.b.archive(|v| {
+    let v = m.archive(|v| {
         let p = part(1, json!({"v": MARK}));
         v["modules"] = json!({"aa": p, "bb": p, "cc": p});
     })
     .await;
     // `aa` занят — не остановить; временный файл `bb` не создать.
     let held = m.b.a.modules.claim("aa").await.unwrap();
-    let part = m.b.x.d.join("data/bb.json.part");
+    let part = m.b.d.join("data/bb.json.part");
     std::fs::create_dir(&part).unwrap();
     crate::log::take_lines();
     let (parts, seen) = m.restored(&v).await;
@@ -298,19 +332,19 @@ async fn restore_failure_leaves_the_module_as_it_was() {
     m.fin().await;
 }
 
-// Q4. Мутации: брать после запуска; не сверять держателя из копии; отбирать право у другого (`forget`); брать право
+// Q4. Мутации: брать после запуска; не сверять держателя из слота; слот его не запоминает; отбирать право у другого (`forget`); брать право
 // неустановленному → красный.
 #[tokio::test]
-async fn restore_takes_the_right_before_start() {
+async fn part_put_takes_group_right_from_slot() {
     let routing = |m: &mut Manifest| m.exclusive = Some(Group { group: "routing".into(), locks: Vec::new() });
     let mut m = mx(&["aa", "bb"], routing, Vec::new()).await;
-    let right = |m: &Mx| m.b.x.w.store.get().exclusive.get("routing").map(ToString::to_string);
+    let right = |m: &Mx| m.b.w.store.get().exclusive.get("routing").map(ToString::to_string);
     let of = |v: &Value, holder: &str| {
         let mut v = v.clone();
         v["core"]["exclusive"] = json!({"routing": holder});
         v
     };
-    let v = m.b.archive(|v| {
+    let v = m.archive(|v| {
         let p = part(1, json!({}));
         v["modules"] = json!({"aa": p, "bb": p, "ff": p});
     })
