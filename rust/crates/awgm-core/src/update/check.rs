@@ -194,7 +194,8 @@ impl Inner {
             return None;
         }
         if let Outcome::Failed(e) = &outcome {
-            log::warn(format_args!("проверка обновления: {}", escape(&e.message)));
+            let at = feed.as_ref().map(|f| format!(" на {}", f.shown())).unwrap_or_default();
+            log::warn(format_args!("проверка обновления{at}: {}", escape(&e.message)));
         }
         let found = Found { feed: feed.clone(), outcome: outcome.clone() };
         {

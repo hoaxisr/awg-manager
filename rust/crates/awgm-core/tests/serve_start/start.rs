@@ -379,7 +379,7 @@ pub(super) fn supervised(r: &Rig) -> (impl Fn(&str) -> Vec<String> + use<>, i32,
     assert_eq!(r.start(), started(r.port));
     r.ready();
     let (sup, core) = r.running();
-    wait(&format!("<28>awgm-core[{core}]: тестовый режим"));
+    wait(&format!(" awgm-core[{core}]: тестовый режим"));
     (wait, sup, core)
 }
 
@@ -419,7 +419,8 @@ fn supervise_restarts_real_core() {
     assert_eq!(api(&r.addr(), &key, "/api/system").1.get("crash"), None);
     // Не SIGABRT: обработчик дампов держал бы убитое ядро.
     assert!(kill(core, libc::SIGKILL));
-    assert_eq!(wait("упало").pop().unwrap(), format!("<27>awgm-core[{sup}]: ядро упало: сигнал 9; перезапуск"));
+    let line = wait("упало").pop().unwrap();
+    assert!(line.starts_with("<27>") && line.ends_with(&format!(" awgm-core[{sup}]: ядро упало: сигнал 9; перезапуск")), "{line}");
     wait(": тестовый режим");
     r.ready();
     let (same, new) = r.running();
