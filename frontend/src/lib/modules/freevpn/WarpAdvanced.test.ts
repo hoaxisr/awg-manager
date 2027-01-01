@@ -45,11 +45,13 @@ describe('WarpAdvanced', () => {
 		expect(pick().disabled).toBe(true);
 	});
 
-	it('shows the masking and the plan without links that lead nowhere', async () => {
+	it('shows the masking and the plan, each with its window', async () => {
 		const { targets, obfuscationSources } = parseTargets(TARGETS);
 		const [mine] = warpRows(targets, [], parseState(STATE_DONE), obfuscationSources);
-		const { rerender } = show({ row: mine });
-		expect(value('Маскировка')).toBe('Своя, задана вручную');
+		const { windows, rerender } = show({ row: mine });
+		expect(value('Маскировка')).toBe('Своя, задана вручную Изменить');
+		await fireEvent.click(screen.getAllByRole('button', { name: 'Изменить' })[0]);
+		expect(windows.current).toEqual({ name: 'masking', id: mine.id });
 		expect(value('Тариф')).toBe('Бесплатный');
 		await rerender({ row: { ...mine, account: { ...mine.account!, warpPlus: true } } });
 		expect(value('Тариф')).toBe('WARP+');

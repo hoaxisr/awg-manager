@@ -1,11 +1,11 @@
 <!-- «Выбор сервера»: поиск запускается при открытии, переключение — по строке. -->
 <script lang="ts">
-	import { onDestroy, onMount } from 'svelte';
+	import { onDestroy, onMount, untrack } from 'svelte';
 	import { locale, m } from '$lib/i18n';
 	import { Button, SideDrawer } from '$lib/components/ui';
-	import { registerAccount } from './accountApi';
 	import { notifyFailed } from './controls.svelte';
 	import { apiErrorMessage, errorText } from './errors';
+	import { OwnRun } from './ownRun.svelte';
 	import type { WarpRow } from './rows';
 	import { startScan, stopScan, switchServer } from './scanApi';
 	import { serverRows, skippedText, type ServerRow } from './serverList';
@@ -19,59 +19,34 @@
 
 	let { st, row, onclose }: Props = $props();
 
-	/** Наш запуск: итоги чужих поисков здесь не показываются. */
-	let runId = $state(0);
-	let starting = $state(false);
-	let error = $state('');
+	const run = untrack(
+		() =>
+			new OwnRun(st, 'scanner', {
+				start: () =>
+					startScan({
+						filters: { protocol: 'awg', excludeColos: st.data?.config.excludeColos ?? [], adaptive: false },
+						maxHits: 10,
+						// С маскировкой самого подключения находки годятся ему без её смены.
+						overrideAwg: st.masking.find((x) => x.id === row.id)?.awg,
+					}),
+				stop: stopScan,
+			}),
+	);
 	let switching = $state('');
-	let closed = false;
 
-	const scan = $derived(runId && st.data?.scanner.runId === runId ? st.data.scanner : null);
-	const running = $derived(starting || scan?.running === true);
+	const scan = $derived(run.status);
+	const running = $derived(run.running);
 	const skip = $derived(st.data?.config.excludeColos ?? []);
 	const servers = $derived(scan && !scan.running ? serverRows(scan.hits, row.endpoint, locale.current) : []);
 	/** Почему списка нет или он неполон. */
 	const note = $derived.by(() => {
-		if (error) return error;
+		if (run.error) return apiErrorMessage(run.error);
 		if (running) return '';
-		if (!scan) return runId ? m.m_freevpn_err_run_id_mismatch() : '';
+		if (!scan) return run.runId ? m.m_freevpn_err_run_id_mismatch() : '';
 		if (scan.errorCode) return errorText(scan.errorCode);
 		if (scan.hits.length > 0) return '';
 		return scan.stage === 'cancelled' ? m.m_freevpn_pick_stopped() : m.m_freevpn_pick_empty();
 	});
-
-	const stop = (id: number): Promise<void> => stopScan(id).catch(notifyFailed);
-
-	async function search(): Promise<void> {
-		starting = true;
-		error = '';
-		runId = 0;
-		try {
-			if (!st.data?.account) {
-				await registerAccount();
-				await st.reload();
-			}
-			if (closed) return;
-			const status = await startScan({
-				filters: { protocol: 'awg', excludeColos: skip, adaptive: false },
-				maxHits: 10,
-				// С маскировкой самого подключения находки годятся ему без её смены.
-				overrideAwg: st.masking.find((x) => x.id === row.id)?.awg,
-			});
-			if (closed) return void stop(status.runId);
-			runId = status.runId;
-			void st.apply({ scanner: status });
-		} catch (e) {
-			error = apiErrorMessage(e);
-		} finally {
-			starting = false;
-		}
-	}
-
-	async function cancel(): Promise<void> {
-		await stop(runId);
-		await st.reload();
-	}
 
 	async function pick(server: ServerRow): Promise<void> {
 		switching = server.endpoint;
@@ -87,18 +62,14 @@
 		switching = '';
 	}
 
-	onMount(() => void search());
-	// Брошенный поиск держал бы следующий.
-	onDestroy(() => {
-		closed = true;
-		if (scan?.running) void stop(runId);
-	});
+	onMount(() => void run.start());
+	onDestroy(run.close);
 </script>
 
 <SideDrawer open title={m.m_freevpn_pick_title()} onClose={onclose}>
 	{#if running}
 		<p role="status">{m.m_freevpn_pick_searching()}</p>
-		<Button variant="link" disabled={!scan} onclick={cancel}>{m.common_stop()}</Button>
+		<Button variant="link" disabled={!scan} onclick={run.stop}>{m.common_stop()}</Button>
 	{:else}
 		{#if note}<p role="status">{note}</p>{/if}
 		{#if servers.length > 0}
@@ -133,7 +104,7 @@
 	{#snippet footer()}
 		<Button size="md" onclick={onclose}>{m.common_close()}</Button>
 		{#if !running}
-			<Button variant="primary" size="md" disabled={switching !== ''} onclick={search}>{m.m_freevpn_pick_again()}</Button>
+			<Button variant="primary" size="md" disabled={switching !== ''} onclick={run.start}>{m.m_freevpn_pick_again()}</Button>
 		{/if}
 	{/snippet}
 </SideDrawer>

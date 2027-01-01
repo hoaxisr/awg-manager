@@ -109,7 +109,7 @@ describe('warpRows', () => {
 	it('own masking is told from the saved one', () => {
 		const saved = state.config.awg;
 		const flag = (awg: typeof saved, config = saved) =>
-			warpRows([own], [], { ...state, config: { ...state.config, awg: config } }, [{ id: own.id, generated: false, awg }])[0].ownMasking;
+			warpRows([own], [], { ...state, config: { ...state.config, awg: config } }, [{ id: own.id, name: own.name, generated: false, awg }])[0].ownMasking;
 		expect(warpRows([own], [], state, masking)[0].ownMasking).toBe(true);
 		// Подобранную модулем терять не жалко, даже если в настройках уже другая.
 		expect(warpRows([own], [], state, [{ ...masking[0], generated: true }])[0].ownMasking).toBe(false);

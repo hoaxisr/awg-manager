@@ -2,6 +2,8 @@
 <script lang="ts">
 	import { locale } from '$lib/i18n';
 	import { notifyFailed } from './controls.svelte';
+	import MaskingEditor from './MaskingEditor.svelte';
+	import MaskingSearch from './MaskingSearch.svelte';
 	import type { WarpRow } from './rows';
 	import SearchSettings from './SearchSettings.svelte';
 	import ServerPicker from './ServerPicker.svelte';
@@ -32,8 +34,12 @@
 	/>
 {/if}
 
-{#if name === 'server' && row}
-	{#key row.id}
+{#key windows.current}
+	{#if name === 'server' && row}
 		<ServerPicker {st} {row} onclose={windows.close} />
-	{/key}
-{/if}
+	{:else if name === 'masking' && row && st.data}
+		<MaskingEditor {st} tunnelId={row.id} onsearch={() => windows.show('maskingSearch', row.id)} onclose={windows.close} />
+	{:else if name === 'maskingSearch' && row}
+		<MaskingSearch {st} tunnelId={row.id} onclose={windows.close} />
+	{/if}
+{/key}

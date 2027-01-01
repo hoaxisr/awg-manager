@@ -3,7 +3,7 @@ import { maskingText } from './masking';
 import type { AwgParams } from './api';
 
 const text = (signatureProfile: AwgParams['signatureProfile'], generated: boolean) =>
-	maskingText({ id: 't', generated, awg: { signatureProfile, jc: 10, jmin: 40, jmax: 70, timingJitter: false, randomTrailers: false, disableCookies: false } });
+	maskingText({ id: 't', name: 'n', generated, awg: { signatureProfile, jc: 10, jmin: 40, jmax: 70, timingJitter: false, randomTrailers: false, disableCookies: false } });
 
 describe('maskingText', () => {
 	it('names the kind and who chose it', () => {

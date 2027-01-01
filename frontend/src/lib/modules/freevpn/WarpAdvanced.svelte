@@ -40,7 +40,7 @@
 <div class="kv-sub">
 	<h3 class="kv-sub-title">{m.m_freevpn_group_connection()}</h3>
 	{@render line(m.m_freevpn_server(), server, m.m_freevpn_pick_self(), () => windows.show('server', row.id), busy)}
-	{#if row.masking}{@render line(m.m_freevpn_mask(), maskingText(row.masking))}{/if}
+	{#if row.masking}{@render line(m.m_freevpn_mask(), maskingText(row.masking), m.common_edit(), () => windows.show('masking', row.id), busy)}{/if}
 	{@render line(m.m_freevpn_skip(), skipLabel(config.excludeColos, locale.current) || m.m_freevpn_skip_none(), m.common_edit(), () => windows.show('skip'))}
 	{@render line(m.m_freevpn_via(), scanViaLabel(config.scanInterface, routes), m.common_edit(), () => windows.show('via'))}
 </div>

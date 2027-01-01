@@ -1650,7 +1650,7 @@
 	"m_freevpn_group_cloudflare": "Cloudflare account",
 	"m_freevpn_mask": "Obfuscation",
 	"m_freevpn_mask_custom": "Custom",
-	"m_freevpn_mask_none": "Not disguised as a protocol",
+	"m_freevpn_mask_none": "No protocol obfuscation",
 	"m_freevpn_mask_generated": "{kind}, picked automatically",
 	"m_freevpn_mask_manual": "{kind}, set by hand",
 	"m_freevpn_pick_self": "Choose myself",
@@ -1690,6 +1690,62 @@
 			"match": {
 				"countPlural=one": "{cities} is not shown: it is in “Skip servers”.",
 				"countPlural=other": "{cities} are not shown: they are in “Skip servers”."
+			}
+		}
+	],
+	"m_freevpn_mask_quic_long": "QUIC, like ordinary websites",
+	"m_freevpn_mask_desc": "What the start of the connection looks like from outside. Applies to this connection and to new ones.",
+	"m_freevpn_mask_search": "Pick again",
+	"m_freevpn_mask_take": "Take from another tunnel",
+	"m_freevpn_mask_take_from": "Tunnel",
+	"m_freevpn_mask_take_pick": "Choose a tunnel",
+	"m_freevpn_mask_like": "Looks like",
+	"m_freevpn_mask_junk": "Extra packets at the start",
+	"m_freevpn_mask_count": "How many",
+	"m_freevpn_mask_count_hint": "Providers usually block fewer than 7.",
+	"m_freevpn_mask_size_from": "Size from, bytes",
+	"m_freevpn_mask_size_to": "to, bytes",
+	"m_freevpn_mask_awg3": "AmneziaWG 3.x settings",
+	"m_freevpn_junk_title": "Obfuscation matching",
+	"m_freevpn_junk_desc": "We try different variants on WARP servers and see how many answer.",
+	"m_freevpn_junk_preparing": "Preparing…",
+	"m_freevpn_junk_progress": "Variant {attempt} of {max}",
+	"m_freevpn_junk_answered": "Servers that answered:",
+	"m_freevpn_junk_packets": "{jc} extra packets, {jmin}–{jmax} bytes each",
+	"m_freevpn_junk_score": "{working} of {total}",
+	"m_freevpn_junk_silent": "No answer",
+	"m_freevpn_junk_best": "The best one is already selected; you can choose another.",
+	"m_freevpn_junk_none": "No server answered with any variant.",
+	"m_freevpn_junk_stopped": "Stopped before any variant was fully checked.",
+	"m_freevpn_junk_again": "Try again",
+	"m_freevpn_junk_no_key": "There is no spare key, and picking with this connection’s key would interrupt it. Choose a server yourself (“Choose myself”) or try again later.",
+	"m_freevpn_junk_desc_count": [
+		{
+			"declarations": [
+				"input count",
+				"local countPlural = count: plural"
+			],
+			"selectors": [
+				"countPlural"
+			],
+			"match": {
+				"countPlural=one": "We try different variants on {count} WARP server and see whether it answers.",
+				"countPlural=other": "We try different variants on {count} WARP servers and see how many answer."
+			}
+		}
+	],
+	"m_freevpn_junk_done": [
+		{
+			"declarations": [
+				"input count",
+				"local countPlural = count: plural"
+			],
+			"selectors": [
+				"countPlural"
+			],
+			"match": {
+				"countPlural=one": "Done, checked {count} variant.",
+				"countPlural=other": "Done, checked {count} variants."
 			}
 		}
 	],
