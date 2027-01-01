@@ -39,8 +39,11 @@ async fn slot_is_one_for_installer_and_backup() {
     let (s, v) = c.call("POST", PATH, "backup", restore()).await;
     assert_eq!((s, err(&v)), (409, "conflict"));
     drop(core);
-    assert_eq!(c.call("POST", PATH, "backup", restore()).await.0, 200);
-    assert_eq!(c.app.installer.view().operation, Some((None, "restore")));
+    for kind in ["backup", "restore"] {
+        c.call("DELETE", PATH, "backup", json!({})).await;
+        assert_eq!(c.call("POST", PATH, "backup", json!({"kind": kind})).await.0, 200);
+        assert_eq!(c.app.installer.view().operation, Some((None, kind)));
+    }
     assert!(matches!(reserve(&c.app), Err(Refused::Busy)));
     for who in ["backup", "zz"] {
         let (s, v) = c.call("POST", PATH, who, json!({"kind": "backup"})).await;
