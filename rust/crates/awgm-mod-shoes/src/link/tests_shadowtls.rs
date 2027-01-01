@@ -44,4 +44,7 @@ fn refusals() {
     ] {
         assert_eq!(parse(&format!("{SS}{}", encoded(&spec))), Err(refused), "{spec}");
     }
+    for key in ["shadow-tls", "v2ray-plugin"] {
+        assert_eq!(parse(&format!("ss://aes-128-gcm:p@h:1?{key}=e30")), Err(Unsupported::Plugin.into()), "{key}");
+    }
 }

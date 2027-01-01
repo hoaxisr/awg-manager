@@ -43,6 +43,10 @@ pub(crate) fn parse(rest: &str) -> Result<NodeSpec, LinkError> {
 }
 
 pub(crate) fn from_params(method: &str, password: String, params: &Params) -> Result<(Proto, Vec<Note>), LinkError> {
+    // Shadowrocket names a plugin as a parameter of its own; without it the node would never connect.
+    if ["shadow-tls", "v2ray-plugin"].iter().any(|key| param(params, key).is_some()) {
+        return Err(Unsupported::Plugin.into());
+    }
     let shadow_tls = param(params, "plugin").map(shadowtls::plugin).transpose()?;
     let (cipher, password) = checked(&method.to_ascii_lowercase(), password)?;
     if password.is_empty() {

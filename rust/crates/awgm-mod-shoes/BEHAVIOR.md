@@ -1201,14 +1201,17 @@ tunnel interfaces that already exist, and never passes through the module itself
   is left out. `pick` gives the kind: `manual` a selector, `fastest` a url-test and
   `first` a fallback group.
 
-  AnyTLS, NaiveProxy and ShadowTLS (engine `0.3.8-awgm.5`, read in its source, not
-  tried). AnyTLS (`anytls://`, Clash `type: anytls`) and NaiveProxy
+  AnyTLS, NaiveProxy and ShadowTLS (engine `0.3.8-awgm.5`; on 2027-01-01 its
+  `mipsel` build under QEMU carried connections to sing-box 1.14.11 over each).
+  AnyTLS (`anytls://`, Clash `type: anytls`) and NaiveProxy
   (`naive+https://`) are written inside TLS or REALITY like any TCP protocol,
   NaiveProxy always with ALPN `h2`. The three idle-session settings of AnyTLS are
   written when they are numbers; the engine takes 30 s for one of 5 s or less.
   ShadowTLS is version 3 around Shadowsocks alone: the `shadow-tls` plugin of a
   link or of a Clash entry, with `host` (the name of the handshake), `password`
-  and `version=3`; another version, plugin or option makes the node unsupported.
+  and `version=3`; another version, plugin or option makes the node unsupported,
+  and so does `shadow-tls` or `v2ray-plugin` as a parameter of its own, as
+  Shadowrocket writes them.
   The engine checks no certificate there, the password proves the server, and it
   sends a hello of no browser (note `fp`). UDP of such a node is UDP over TCP
   (UoT v2) inside the Shadowsocks stream, as of a plain Shadowsocks node: the
