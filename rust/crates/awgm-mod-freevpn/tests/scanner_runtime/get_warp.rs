@@ -23,10 +23,10 @@ async fn scanner_stop_run_id_isolation_registration_abort_and_busy_no_net() {
     let mut fj = FindJunkCoordinator::new();
     let norm_fj = normalize_find_junk_request(FindJunkRequest::default()).unwrap();
     let fj1 = fj.begin_preparing(&norm_fj, 100);
-    assert!(fj.activate_prepared(fj1, "ppp0".to_owned()));
+    assert!(fj.activate_prepared(fj1, "ppp0".to_owned(), 0));
     fj.finish(fj1, None, None, false, 101);
     let fj2 = fj.begin_preparing(&norm_fj, 102);
-    assert!(fj.activate_prepared(fj2, "ppp0".to_owned()));
+    assert!(fj.activate_prepared(fj2, "ppp0".to_owned(), 0));
     assert!(!fj.stop_for_run(fj1, 103));
     assert!(fj.is_running());
     assert_eq!(fj.status().run_id, fj2);

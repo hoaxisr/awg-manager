@@ -17,11 +17,11 @@ use crate::fetch::FetchRoute;
 use crate::runtime::SnapshotDir;
 use awgm_proto::body::secret as secret_body;
 use crate::warp::{self, PublicWarpAccount, RegisterRequest};
-use crate::warp_http::{self, RegisterParams};
+use crate::warp_http::{self, LicenseSlot, RegisterParams};
 use super::{require_ready, parse_optional_body, unix_now, parse_optional_route, effective_route};
 use super::st::St;
 use super::ops::{spawn_op, spawn_account_op};
-use super::guards::{ensure_primary_key_not_scanning, ensure_scan_slot_not_scanning, reconcile_pending_if_any, reconcile_pending_register_if_any};
+use super::guards::{ensure_primary_key_not_scanning, ensure_scan_slot_not_scanning, ensure_slot_not_scanning, reconcile_pending_if_any, reconcile_pending_register_if_any};
 
 #[derive(Default, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -186,6 +186,9 @@ pub(super) async fn account_license(
     #[serde(rename_all = "camelCase", deny_unknown_fields)]
     struct Body {
         license: String,
+        /// Нет — рабочий слот.
+        #[serde(default)]
+        tunnel_id: Option<String>,
         #[serde(default, alias = "interface")]
         ifname: String,
         #[serde(default)]
@@ -199,9 +202,10 @@ pub(super) async fn account_license(
         let public = {
             let _lock = st.op_lock.lock().await;
             let data = st.data();
-            ensure_primary_key_not_scanning(&st, &data)?;
+            let slot = body.tunnel_id.map_or(LicenseSlot::Primary, LicenseSlot::Tunnel);
+            ensure_slot_not_scanning(&st, &data, &slot)?;
             let route = effective_route(explicit_route, &data.config.warp_api_route);
-            warp_http::set_license(&st.fetch, &st.store, &body.license, route).await?
+            warp_http::set_license(&st.fetch, &st.store, &slot, &body.license, route).await?
         };
         st.publish("account_license").await;
         Ok(public)

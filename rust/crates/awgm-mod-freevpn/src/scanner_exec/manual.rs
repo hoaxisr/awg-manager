@@ -194,6 +194,8 @@ impl ScannerRuntime {
                 Some(&mut start_cancel_rx),
                 now_unix,
                 op_label,
+                // Ручной скан — секунды, подбор маскировки — минуты.
+                kind == StartingKind::Scan,
             )
             .await?
             else {

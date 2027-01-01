@@ -127,11 +127,6 @@ fn adaptive_candidates_have_enough_packets_and_skip_only_the_tried_one() {
     }
 }
 
-fn find_junk_of(salt: u64) -> (u16, u16, u16) {
-    let (c, _) = generate_find_junk_candidate("none", &AwgParams::default(), salt).unwrap();
-    (c.jc, c.jmin, c.jmax)
-}
-
 // B31: `find-junk` перебирает 8..=12 пакетов: с меньшим числом рукопожатие не проходит, и попытка
 // была бы потрачена зря.
 #[test]
@@ -144,47 +139,15 @@ fn find_junk_candidates_have_enough_packets() {
 #[tokio::test]
 async fn find_junk_does_not_repeat_a_tried_candidate() {
     // Соль, на которой генератор повторился бы среди 30 попыток.
-    let salts = |salt: u64| (1..=30u64).map(move |n| salt.wrapping_add(n * 0x9e37_79b9));
     let salt = (0..5000)
         .find(|s| {
-            let distinct: std::collections::BTreeSet<_> = salts(*s).map(find_junk_of).collect();
+            let distinct: std::collections::BTreeSet<_> =
+                (1..=30).map(|n| find_junk_of(attempt_salt(*s, n))).collect();
             distinct.len() < 30
         })
         .expect("соль с повтором");
-    let (d, fake, st) = make_runtime_state(
-        "fv-fj-repeat",
-        ModuleData {
-            account: Some(sample_account("fj2", [78u8; 32])),
-            ..ModuleData::default()
-        },
-        Some("#!/bin/sh\ncat >> \"$(dirname \"$0\")/stdin.log\"\necho >> \"$(dirname \"$0\")/stdin.log\"\nprintf '{\"type\":\"done\",\"scanned\":15}\\n'\n"),
-        Duration::from_millis(150),
-    )
-    .await;
-    let mut ev_rx = events(&fake);
-    st.scanner()
-        .start_find_junk(
-            st.clone(),
-            FindJunkRequest {
-                max_attempts: 30,
-                per_subnet: 1,
-                ..FindJunkRequest::default()
-            },
-            salt,
-            4000,
-        )
-        .await
-        .unwrap();
-    soon(async {
-        while ev_rx.recv().await.unwrap()["reason"] != "find_junk_finished" {}
-    })
-    .await;
-    let tried: Vec<Value> = std::fs::read_to_string(d.join("mod/bin/stdin.log"))
-        .unwrap()
-        .lines()
-        .filter(|l| !l.is_empty())
-        .map(|l| serde_json::from_str::<Value>(l).unwrap()["awg"].clone())
-        .collect();
+    let (_, stdin) = find_junk_run("fv-fj-repeat", "", 30, salt).await;
+    let tried: Vec<Value> = stdin.into_iter().map(|p| p["awg"].clone()).collect();
     assert_eq!(tried.len(), 30);
     for (i, t) in tried.iter().enumerate() {
         assert!(!tried[..i].contains(t), "попытка {} повторяет прежнюю: {t}", i + 1);
@@ -233,7 +196,7 @@ async fn find_junk_b31_b36_ranking_incomplete_run_id_and_apply() {
     })
     .unwrap();
     let run_id = coord.begin_preparing(&norm, 100);
-    assert!(coord.activate_prepared(run_id, String::new()));
+    assert!(coord.activate_prepared(run_id, String::new(), 0));
 
     let stop1 = coord.record_attempt(
         run_id,

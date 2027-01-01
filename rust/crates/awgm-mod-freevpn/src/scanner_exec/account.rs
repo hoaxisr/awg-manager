@@ -133,6 +133,7 @@ pub(crate) async fn resolve_or_register_scan_account_cancellable(
     cancel_rx: Option<&mut watch::Receiver<bool>>,
     now_unix: i64,
     op_label: &str,
+    may_interrupt: bool,
 ) -> Result<Option<WarpAccount>, FreeVpnError> {
     match plan_scan_account_for_route(data, snapshot.tunnels(), outer_warp)? {
         ScanAccountPlan::Ready(acct) => Ok(Some(acct)),
@@ -143,6 +144,8 @@ pub(crate) async fn resolve_or_register_scan_account_cancellable(
             if cancel_rx.as_ref().is_some_and(|rx| *rx.borrow()) {
                 return Ok(None);
             }
+            // Долгому поиску ключ туннеля не отдаётся: связь встала бы на всё его время (B89).
+            let fallback_interrupt = fallback_interrupt.filter(|_| may_interrupt);
             let api_route = api::effective_route(explicit_api_route, &data.config.warp_api_route);
             let st_check = st.clone();
             let st_bg = st.clone();

@@ -171,7 +171,8 @@ fn random_junk(salt: u64) -> (u16, u16, u16) {
     (jc, jmin, jmin + span)
 }
 
-/// Генерирует кандидата маскировки AWG для одной попытки `find-junk` в рамках B26 (`none`/`custom`).
+/// Генерирует кандидата маскировки AWG для одной попытки `find-junk`: `none` и `custom` (B26) или
+/// вид-генератор, который подбор `auto` назначил попытке (B89).
 pub fn generate_find_junk_candidate(
     i1_profile: &str,
     base_awg: &AwgParams,
@@ -198,6 +199,13 @@ pub fn generate_find_junk_candidate(
             content_padding: String::new(),
             random_trailers: false,
             disable_cookies: false,
+        }
+    } else if GENERATED_PROFILES.contains(&i1_profile) {
+        AwgParams {
+            jc,
+            jmin,
+            jmax,
+            ..adaptive_candidate(i1_profile, base_awg)?
         }
     } else {
         AwgParams {

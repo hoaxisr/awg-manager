@@ -134,12 +134,74 @@ pub(super) async fn put_license_with_fallback(
     Ok((bases, put_idx))
 }
 
+/// Чей аккаунт получает ключ WARP+: рабочий слот или аккаунт своего туннеля (B91).
+#[derive(Debug, Clone)]
+pub enum LicenseSlot {
+    Primary,
+    Tunnel(String),
+}
+
+impl LicenseSlot {
+    pub fn account<'a>(&self, data: &'a ModuleData) -> Option<&'a WarpAccount> {
+        match self {
+            Self::Primary => data.account.as_ref(),
+            Self::Tunnel(id) => data
+                .tunnel_accounts
+                .iter()
+                .find(|t| t.tunnel_id == *id)
+                .map(|t| &t.account),
+        }
+    }
+
+    fn account_mut<'a>(&self, data: &'a mut ModuleData) -> Option<&'a mut WarpAccount> {
+        match self {
+            Self::Primary => data.account.as_mut(),
+            Self::Tunnel(id) => data
+                .tunnel_accounts
+                .iter_mut()
+                .find(|t| t.tunnel_id == *id)
+                .map(|t| &mut t.account),
+        }
+    }
+
+    fn missing(&self) -> FreeVpnError {
+        match self {
+            Self::Primary => {
+                FreeVpnError::NoAccount("учётная запись WARP не зарегистрирована".to_owned())
+            }
+            Self::Tunnel(_) => FreeVpnError::TokenRequired(
+                "у этого подключения нет своего аккаунта WARP с токеном".to_owned(),
+            ),
+        }
+    }
+
+    /// Пишет `account` в слот, найденный заново: туннеля уже нет или в слоте другая регистрация —
+    /// не пишет ничего.
+    async fn save(
+        &self,
+        store: &StoreHandle<ModuleData>,
+        account: WarpAccount,
+    ) -> Result<(), FreeVpnError> {
+        let slot = self.clone();
+        update_store(store, move |d| {
+            if let Some(current) = slot.account_mut(d)
+                && same_account_identity(current, &account)
+            {
+                *current = account;
+            }
+            Ok(())
+        })
+        .await
+    }
+}
+
 /// Двухфазная привязка лицензии WARP+ (пустой ключ — ошибка 400, как в 2.x).
 /// После успешного `PUT /account` ключ сразу записывается на диск (с `licenseUnverified=true`),
 /// затем подтверждается через `GET /account`.
 pub async fn set_license(
     fetch: &FetchClient,
     store: &StoreHandle<ModuleData>,
+    slot: &LicenseSlot,
     raw_license: &str,
     route: Option<(String, Vec<String>)>,
 ) -> Result<PublicWarpAccount, FreeVpnError> {
@@ -155,10 +217,7 @@ pub async fn set_license(
         ));
     }
     let data = read_store(store);
-    let mut acct = data
-        .account
-        .clone()
-        .ok_or_else(|| FreeVpnError::NoAccount("учётная запись WARP не зарегистрирована".to_owned()))?;
+    let mut acct = slot.account(&data).cloned().ok_or_else(|| slot.missing())?;
     if !acct.has_token || acct.id.is_empty() || acct.token.is_empty() {
         return Err(FreeVpnError::TokenRequired(
             "импортированный аккаунт без токена не поддерживает управление лицензией".to_owned(),
@@ -178,22 +237,12 @@ pub async fn set_license(
 
     // PUT уже принят Cloudflare: фиксируем ключ на диске сразу, до подтверждения GET.
     warp::apply_license_meta(&mut acct, license, None);
-    let unverified = acct.clone();
-    update_store(store, move |d| {
-        d.account = Some(unverified);
-        Ok(())
-    })
-    .await?;
+    slot.save(store, acct.clone()).await?;
 
     let get_meta = verify_license_meta(fetch, &bases, put_idx, &acct, route_ref).await;
     if get_meta.is_some() {
         warp::apply_license_meta(&mut acct, license, get_meta.as_ref());
-        let verified = acct.clone();
-        update_store(store, move |d| {
-            d.account = Some(verified);
-            Ok(())
-        })
-        .await?;
+        slot.save(store, acct.clone()).await?;
     }
     Ok(acct.to_public())
 }

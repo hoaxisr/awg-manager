@@ -22,7 +22,7 @@ async fn warp_b11_b12_two_phase_license_recovery_and_warnings() {
         panic!("сеть не должна вызываться на пустой ключ: {c:?}")
     });
     for empty in ["", "   "] {
-        let err = warp_http::set_license(zero_fetch.client(), &e_store, empty, None)
+        let err = warp_http::set_license(zero_fetch.client(), &e_store, &LicenseSlot::Primary, empty, None)
             .await
             .unwrap_err();
         assert_eq!(err.code(), "freevpn.invalid_input");
@@ -53,7 +53,7 @@ async fn warp_b11_b12_two_phase_license_recovery_and_warnings() {
             other => panic!("неожиданный вызов: {other:?}"),
         }
     });
-    let pub_card = warp_http::set_license(fetch.client(), &st1, "KEY-OK", None)
+    let pub_card = warp_http::set_license(fetch.client(), &st1, &LicenseSlot::Primary, "KEY-OK", None)
         .await
         .unwrap();
     assert!(pub_card.warp_plus);
@@ -87,7 +87,7 @@ async fn warp_b11_b12_two_phase_license_recovery_and_warnings() {
         "GET" => FakeReply::ok(503, "still down"),
         _ => panic!("неожиданный вызов"),
     });
-    let pub_u = warp_http::set_license(unv_fetch.client(), &st2, "KEY-UNV", None)
+    let pub_u = warp_http::set_license(unv_fetch.client(), &st2, &LicenseSlot::Primary, "KEY-UNV", None)
         .await
         .unwrap();
     assert!(pub_u.license_unverified);

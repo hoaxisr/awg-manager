@@ -5,7 +5,7 @@ use crate::error::FreeVpnError;
 use crate::module;
 use crate::runtime::SnapshotDir;
 use crate::warp::WarpAccount;
-use crate::warp_http;
+use crate::warp_http::{self, LicenseSlot};
 use super::Route;
 use super::st::St;
 
@@ -41,6 +41,17 @@ pub(super) fn ensure_primary_key_not_scanning(st: &St, data: &ModuleData) -> Res
         ensure_key_not_scanning(st, &acct.public_key)?;
     }
     Ok(())
+}
+
+pub(super) fn ensure_slot_not_scanning(
+    st: &St,
+    data: &ModuleData,
+    slot: &LicenseSlot,
+) -> Result<(), FreeVpnError> {
+    match slot.account(data) {
+        Some(acct) => ensure_key_not_scanning(st, &acct.public_key),
+        None => ensure_not_getting_warp(st),
+    }
 }
 
 pub(super) fn ensure_scan_slot_not_scanning(st: &St, data: &ModuleData) -> Result<(), FreeVpnError> {

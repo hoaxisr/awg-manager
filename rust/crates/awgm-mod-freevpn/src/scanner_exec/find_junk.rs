@@ -33,6 +33,8 @@ impl ScannerRuntime {
         let scan_iface_for_coord = scan_iface.clone();
         let outer_warp = prep.resolved_route.outer_tunnel;
         let used_ipv4 = prep.snapshot.used_ipv4().to_vec();
+        let sample = attempt_sample(norm.per_subnet, outer_warp.as_ref(), salt);
+        let sample_size = sample.len() as u32;
         let runtime_clone = self.clone();
         let st_clone = st.clone();
 
@@ -43,7 +45,7 @@ impl ScannerRuntime {
                 prep.start_seq,
                 run_id,
                 |g| {
-                    g.find_junk.activate_prepared(run_id, scan_iface_for_coord);
+                    g.find_junk.activate_prepared(run_id, scan_iface_for_coord, sample_size);
                     g.active_find_junk_key = Some(scan_pub_key);
                     (g.find_junk.status().clone(), ActiveKind::FindJunk(run_id))
                 },
@@ -60,6 +62,7 @@ impl ScannerRuntime {
                                 scan_iface,
                                 outer_warp,
                                 used_ipv4,
+                                sample,
                                 salt,
                                 cancel_rx,
                                 started_rx,
@@ -88,20 +91,13 @@ impl ScannerRuntime {
         pinned_iface: String,
         outer_warp: Option<TunnelRef>,
         used_ipv4: Vec<String>,
+        sample: Vec<String>,
         salt: u64,
         mut cancel_rx: watch::Receiver<bool>,
         started_rx: oneshot::Receiver<()>,
     ) {
         let _ = started_rx.await;
         let outer_is_warp = outer_warp.as_ref().is_some_and(|t| t.is_warp);
-        let mut sample = build_sample_endpoints(norm.per_subnet, outer_is_warp, salt);
-        if let Some(outer) = outer_warp.as_ref()
-            && outer.is_warp
-            && let Some((host, _)) = outer.endpoint.trim().split_once(':')
-            && let Some(outer_ip) = bare_ip_host(host)
-        {
-            sample.retain(|ep| ep.split_once(':').is_none_or(|(ip, _)| ip != outer_ip));
-        }
 
         let mut run_error: Option<(String, String)> = None;
         let mut was_cancelled = false;
@@ -114,10 +110,18 @@ impl ScannerRuntime {
             }
             let mut attempt_salt =
                 salt.wrapping_add(u64::from(attempt_num).wrapping_mul(0x9e37_79b9));
-            // Испробованное не повторяется: сочетаний 16 605, попыток — не больше 30.
+            // `auto` — виды-генераторы по кругу (B89), остальные серии идут одним видом.
+            let profile = if norm.i1_profile == "auto" {
+                GENERATED_PROFILES[(attempt_num as usize - 1) % GENERATED_PROFILES.len()]
+            } else {
+                norm.i1_profile.as_str()
+            };
+            // Испробованное сочетание вида и мусора не повторяется: мусора 16 605, попыток — не больше 30.
             let candidate = loop {
-                match generate_find_junk_candidate(&norm.i1_profile, &base_awg, attempt_salt) {
-                    Ok((awg, _)) if !tried.insert((awg.jc, awg.jmin, awg.jmax)) => {
+                match generate_find_junk_candidate(profile, &base_awg, attempt_salt) {
+                    Ok((awg, used))
+                        if !tried.insert((used.clone(), awg.jc, awg.jmin, awg.jmax)) =>
+                    {
                         attempt_salt = attempt_salt.wrapping_add(1);
                     }
                     other => break other,
@@ -365,4 +369,18 @@ impl ScannerRuntime {
         }
         self.find_junk_status()
     }
+}
+
+/// Выборка серверов одной серии; внешний WARP свой же адрес не проверяет (B31, B40).
+fn attempt_sample(per_subnet: usize, outer_warp: Option<&TunnelRef>, salt: u64) -> Vec<String> {
+    let outer_is_warp = outer_warp.is_some_and(|t| t.is_warp);
+    let mut sample = build_sample_endpoints(per_subnet, outer_is_warp, salt);
+    if let Some(outer) = outer_warp
+        && outer.is_warp
+        && let Some((host, _)) = outer.endpoint.trim().split_once(':')
+        && let Some(outer_ip) = bare_ip_host(host)
+    {
+        sample.retain(|ep| ep.split_once(':').is_none_or(|(ip, _)| ip != outer_ip));
+    }
+    sample
 }
