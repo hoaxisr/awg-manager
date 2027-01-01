@@ -148,6 +148,11 @@ impl Modules {
         self.act(name, Cmd::Stop).await
     }
 
+    /// Не откажет ли `reset`: спрашивают до шагов на роутере — в отказанном сбросе меняться нечему.
+    pub async fn resettable(&self, name: &str) -> Result<(), ActionError> {
+        self.act(name, Cmd::Resettable).await
+    }
+
     /// «Сбросить настройки модуля»: только без процесса; удаляет `<имя>.json`, состояние не
     /// меняется.
     pub async fn reset(&self, name: &str) -> Result<(), ActionError> {

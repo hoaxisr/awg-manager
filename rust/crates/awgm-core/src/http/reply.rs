@@ -64,6 +64,12 @@ impl From<TunnelError> for ApiError {
     }
 }
 
+impl From<OpError> for ApiError {
+    fn from(e: OpError) -> ApiError {
+        ApiError { code: e.code, message: e.message, details: e.details }
+    }
+}
+
 impl From<ApiError> for OpError {
     fn from(e: ApiError) -> OpError {
         OpError { code: e.code, message: e.message, details: e.details, forcible: false }

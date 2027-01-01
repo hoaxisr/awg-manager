@@ -25,7 +25,7 @@ use remove::*;
 use replace::*;
 use upload::ProbeSource;
 pub use remove::{remove_all, unmark_all};
-pub(super) use remove::unremoved;
+pub(crate) use remove::unremoved;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Read};

@@ -70,7 +70,7 @@ impl Ndms {
         }
         let record = Adopted { module: module.clone(), own_id: own.clone(), public_key: i.public_key.clone() };
         let id = id.to_owned();
-        self.remember(move |d| drop(d.adopted.insert(id.clone(), record.clone()))).await?;
+        self.remember(move |d| drop(d.adopted.insert(id, record))).await?;
         Ok(kernel)
     }
 
@@ -95,15 +95,15 @@ impl Ndms {
         Ok(all.filter_map(|i| Some((self.owner(i)?.0, i.id.clone()))).collect())
     }
 
-    /// Снять строки доступа модуля со всех принятых им: его удаляют вместе с настройками. Прочее на интерфейсах
-    /// остаётся. Отказ по одному остальные не держит.
+    /// Снять строки доступа модуля со всех принятых им: его настройки стирают (удаление с ними, сброс). Прочее на
+    /// интерфейсах остаётся. Ключ не сверяется, как и в `forget_guest`: на сменившем его строки модуля открывают то же.
+    /// Отказ по одному остальные не держит. Не принимал — роутер не спрашивается.
     pub(crate) async fn close_adopted(&self, module: &ModuleName) -> Result<(), Vec<Unremoved>> {
         let _flight = self.creation_flight().await;
-        let all = self.adopted_now().await.map_err(|e| vec![Unremoved { id: None, why: guest_rci(e) }])?;
         let mut left = Vec::new();
-        for (_, id) in all.into_iter().filter(|(m, _)| m == module) {
-            if let Err(e) = self.acl_close(module, &id).await {
-                left.push(Unremoved { id: Some(id), why: guest_write(e) });
+        for (id, _) in self.store.get().adopted.iter().filter(|(_, a)| a.module == *module) {
+            if let Err(e) = self.acl_close(module, id).await {
+                left.push(Unremoved { id: Some(id.clone()), why: guest_write(e) });
             }
         }
         if left.is_empty() { Ok(()) } else { Err(left) }
@@ -131,18 +131,13 @@ impl Ndms {
         self.remember(move |d| d.adopted.retain(|i, a| *i != id || a.module != module)).await
     }
 
-    /// Правка принятых; без изменений до файла не доходит: отказ записи не должен мешать тому, у кого принятых нет.
-    async fn remember(&self, f: impl Fn(&mut CoreData) + Send + 'static) -> Result<(), GuestError> {
-        let now = self.store.get();
-        let mut next = CoreData::clone(&now);
-        f(&mut next);
-        if next == *now {
-            return Ok(());
-        }
+    /// Правка принятых. Решает очередь хранилища, а не снимок: принятие, запрошенное модулем перед концом, не
+    /// теряется. Без изменений до файла не доходит (`StoreHandle::update`).
+    async fn remember(&self, f: impl FnOnce(&mut CoreData) + Send + 'static) -> Result<(), GuestError> {
         let edit = move |d: &mut CoreData| {
             f(d);
             Ok::<_, Infallible>(())
         };
-        self.store.update(edit).await.map(drop).map_err(|e| GuestError::Internal(e.to_string()))
+        self.store.update(edit).await.map(drop).map_err(|e| GuestError::Internal(format!("core.json не записан: {e}")))
     }
 }
