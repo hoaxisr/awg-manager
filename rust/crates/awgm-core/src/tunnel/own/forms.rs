@@ -5,6 +5,7 @@
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 use awgm_proto::ndms::iface;
+use awgm_proto::ndms::route;
 use serde_json::{Value, json};
 
 /// Тело своей записи `n`: настройки общих форм (`awgm_proto::ndms::iface`) id не несут.
@@ -51,16 +52,18 @@ pub(super) fn no_ip_global(n: &str) -> Value {
 /// id интерфейса — значением, не ключом пути: `GigabitEthernet0/Vlan2` в пути ломается (rci B4).
 pub(super) fn name_server(n: &str, addr: IpAddr, no: bool) -> Value {
     let mut v = json!({"address": addr.to_string(), "interface": n});
-    with_no(&mut v, no);
+    if no {
+        v["no"] = json!(true);
+    }
     json!({"ip": {"name-server": v}})
 }
 
 pub(super) fn default_route(n: &str, no: bool) -> Value {
-    json!({"ip": {"route": route(n, no)}})
+    json!({"ip": {"route": route::default_route(n, no)}})
 }
 
 pub(super) fn default_route6(n: &str, no: bool) -> Value {
-    json!({"ipv6": {"route": route(n, no)}})
+    json!({"ipv6": {"route": route::default_route(n, no)}})
 }
 
 /// Разрешить `n` в политике доступа на месте `order` среди разрешённых. Политики нет —
@@ -76,18 +79,6 @@ pub(super) fn policy_deny(n: &str, policy: &str) -> Value {
 
 fn permit(policy: &str, v: Value) -> Value {
     json!({"ip": {"policy": {policy: {"permit": v}}}})
-}
-
-fn route(n: &str, no: bool) -> Value {
-    let mut v = json!({"default": true, "interface": n});
-    with_no(&mut v, no);
-    v
-}
-
-fn with_no(v: &mut Value, no: bool) {
-    if no {
-        v["no"] = json!(true);
-    }
 }
 
 pub(super) fn up(n: &str, on: bool) -> Value {

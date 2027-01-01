@@ -34,6 +34,7 @@ async fn shoes_uninstall_real_binary() {
             "GET /ndms/rci/ip/route",
             "GET /ndms/rci/ipv6/route",
             "POST /ndms/write",
+            "GET /ndms/rci/ip/route",
             "DELETE /ndms/interfaces/OpkgTun0",
         ]
     );

@@ -57,6 +57,7 @@ impl H {
         fake.rule("GET", "/ndms/interfaces", 200, json!([]));
         fake.rule("GET", "/ndms/rci/ip/route", 200, json!([]));
         fake.rule("GET", "/ndms/rci/ipv6/route", 200, json!([]));
+        fake.rule("GET", "/ndms/rci/show/rc/interface/OpkgTun", 200, json!({}));
         // The addresses of B68 are there already: an enable has none to add.
         fake.rule("GET", "/ndms/rci/ntp", 200, json!({"server": NTP[..2]}));
         fake.rule(

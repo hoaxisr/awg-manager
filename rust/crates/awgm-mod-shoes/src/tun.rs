@@ -132,10 +132,15 @@ pub async fn configure(core: &Core, id: &str) -> Result<(), CoreError> {
     write(core, rest, &[]).await
 }
 
+/// The router's configuration of the interface.
+pub async fn settings_of(core: &Core, id: &str) -> Result<Value, CoreError> {
+    core.ndms_rci(&format!("show/rc/interface/{id}")).await
+}
+
 /// Whether the router's configuration of the interface has `acl` bound for
 /// IPv4 and for IPv6. What cannot be read counts as not bound.
 async fn bound(core: &Core, id: &str, acl: &str) -> (bool, bool) {
-    let Ok(config) = core.ndms_rci(&format!("show/rc/interface/{id}")).await else {
+    let Ok(config) = settings_of(core, id).await else {
         return (false, false);
     };
     let has = |family: &str| {
@@ -160,7 +165,7 @@ async fn bound(core: &Core, id: &str, acl: &str) -> (bool, bool) {
 const REJECT: bool = true;
 
 /// The comment of every route of the module.
-const COMMENT: &str = "awgm shoes";
+pub const COMMENT: &str = "awgm shoes";
 
 /// The routes to `id` that the router's configuration has with the module's
 /// comment, whatever the data file says. A route somebody else added to the

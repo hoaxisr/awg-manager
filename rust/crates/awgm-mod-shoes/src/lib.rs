@@ -22,6 +22,7 @@ pub mod link;
 mod lists;
 mod manager;
 mod ntp;
+mod policy;
 mod process;
 mod redact;
 mod rulelist;

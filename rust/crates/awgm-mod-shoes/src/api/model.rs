@@ -71,13 +71,13 @@ fn refused(e: Invalid) -> Fail {
 
 async fn validate(st: &St, model: &Model) -> Result<(), Fail> {
     let data = st.store.get().clone();
-    let known = Exits::read_for(&st.core, &st.net, &model.exits()).await.map_err(Fail::from)?;
-    let stored = data.model.exits();
-    for (field, member) in model.named() {
+    let known = Exits::read_for(&st.core, &st.net, &model.named_exits()).await.map_err(Fail::from)?;
+    let stored = data.model.named_exits();
+    for (place, member) in model.named() {
         if let Some(exit) = member.exit().filter(|exit| !stored.contains(exit))
             && let Some(why) = known.refusal(&exit)
         {
-            return Err(refused(Invalid::at(field, why)));
+            return Err(refused(Invalid::at(place.to_string(), why)));
         }
     }
     data.knows_proxies(model).map_err(refused)?;

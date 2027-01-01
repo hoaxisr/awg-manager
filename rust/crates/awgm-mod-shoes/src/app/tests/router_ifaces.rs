@@ -6,7 +6,7 @@ use super::*;
 const WG: &str = "Wireguard0";
 
 /// A connection of the router with `kernel` for its device.
-fn conn(id: &str, kernel: Option<&str>, changes: Value) -> Value {
+pub(super) fn conn(id: &str, kernel: Option<&str>, changes: Value) -> Value {
     let whole = json!({"id": id, "type": "X", "description": "", "state": "up", "linkUp": true, "conf": "running",
                        "address": "", "kernel": kernel, "global": true, "own": false});
     with(whole, changes)
@@ -14,7 +14,7 @@ fn conn(id: &str, kernel: Option<&str>, changes: Value) -> Value {
 
 /// What the router has: these, beside the interface of the module, which the
 /// harness would leave alone once the module makes it.
-fn router(h: &H, ifaces: &[Value]) {
+pub(super) fn router(h: &H, ifaces: &[Value]) {
     let mut own = iface("AWG Manager shoes [awgm:shoes/tun]");
     own["own"] = json!(true);
     let all = Value::Array(std::iter::once(own).chain(ifaces.iter().cloned()).collect());
@@ -24,7 +24,7 @@ fn router(h: &H, ifaces: &[Value]) {
     h.fake.on("POST", "/ndms/interfaces", move |_| set());
 }
 
-fn device(h: &H, name: &str, flags: &str) {
+pub(super) fn device(h: &H, name: &str, flags: &str) {
     let dir = h.path("net").join(name);
     std::fs::create_dir_all(&dir).expect("a directory");
     std::fs::write(dir.join("flags"), format!("{flags}\n")).expect("written");

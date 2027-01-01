@@ -70,6 +70,8 @@ pub struct EngineConfig {
     pub groups: Vec<Group>,
     /// Ordered: the first matching rule decides, as in sing-box.
     pub rules: Vec<Rule>,
+    /// Where goes what no rule matches (B15).
+    pub rest: Target,
     /// Where shoes keeps copies of remote rule sets; `None` unless the user set
     /// a directory, and then they are in memory only.
     pub rule_cache_dir: Option<PathBuf>,

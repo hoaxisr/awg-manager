@@ -238,7 +238,9 @@ fn engine_error(error: ControllerError) -> Fail {
 async fn ifaces(State(st): State<St>, RawQuery(query): RawQuery) -> Result<Json<Vec<IfaceView>>, Fail> {
     let fresh = query.as_deref() == Some(FRESH);
     let exits = Exits::read(&st.core, &st.net, Some(fresh)).await.map_err(Fail::from)?;
-    Ok(Json(exits.shown(&st.store.get().exits())))
+    let data = st.store.get();
+    let used = data.exits().into_iter().chain(data.model.named_exits()).collect();
+    Ok(Json(exits.shown(&used)))
 }
 
 /// The member behind a name of the controller; the

@@ -48,6 +48,7 @@ mod converge;
 mod dns;
 mod interface;
 mod outcome;
+mod policy;
 mod right;
 mod routing;
 mod rule_lists;
@@ -55,6 +56,7 @@ mod show;
 
 use choices::write_choices;
 use dns::Dns;
+use policy::{Policy, beside};
 use routing::Routes;
 
 pub use crate::card::{CARD, publish_change};
@@ -244,6 +246,7 @@ pub struct Manager {
     ntp_due: bool,
     /// Why they are not, or not all, there.
     ntp_error: Option<LastError>,
+    policy: Policy,
     dns: Dns,
     firc: Firc,
     /// `fircd --release` runs: the enables that wait for it. A disable empties
@@ -354,6 +357,7 @@ pub fn spawn(setup: Setup, tx: Sender<Msg>, rx: Receiver<Msg>) -> std::io::Resul
         tried_at: None,
         ntp_due,
         ntp_error: None,
+        policy: Policy::default(),
         dns,
         firc: setup.firc,
         releasing: None,

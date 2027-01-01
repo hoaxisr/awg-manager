@@ -8,6 +8,7 @@ mod exit;
 mod harness;
 mod limit;
 mod model_file;
+mod policy;
 mod proxies;
 mod proxy_checks;
 mod routes;

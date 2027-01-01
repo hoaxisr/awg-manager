@@ -143,6 +143,12 @@ impl Model {
                 target: target(&rule.target),
             });
         }
+        // Said here: shoes is not told of a `rest` that is switched off.
+        if let TargetModel::Group(tag) = &self.policy.rest
+            && !self.groups.iter().any(|group| group.tag == *tag)
+        {
+            return Err(Invalid::at(Place::Rest.to_string(), format!("there is no group {tag:?}")));
+        }
         let member = |member: &Member| match member {
             Member::Tunnel(_) | Member::Iface(_) => GroupMember::Tunnel(member.to_string()),
             Member::Proxy(id) => GroupMember::Proxy(id.clone()),
@@ -192,6 +198,7 @@ impl Model {
                 })
                 .collect(),
             rules,
+            rest: target(self.policy.target()),
             rule_cache_dir,
         };
         render_placed(&config).map_err(|refused| Invalid {
