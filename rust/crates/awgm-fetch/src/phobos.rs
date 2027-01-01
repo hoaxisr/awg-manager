@@ -102,7 +102,7 @@ async fn package(job: &PhobosRequest, roots: rustls::RootCertStore, net: &impl N
     let addrs = timeout_at(deadline, net.resolve(host, job.port))
         .await
         .map_err(|_| network("таймаут".into()))?
-        .map_err(|e| network(format!("имя узла не разрешилось: {}", e.kind())))?;
+        .map_err(|_| network(request::NAME_UNKNOWN.into()))?;
     let own = net.own().map_err(|e| io_fail("адреса роутера", e))?;
     if !addrs.iter().all(|a| awgm_net::is_outside(a.ip(), &own)) {
         return Err(Fail::Phobos(exit::INTERNAL, format!("{host}: адрес внутренний")));

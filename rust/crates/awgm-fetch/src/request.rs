@@ -22,7 +22,7 @@ use tokio::time::{Instant, timeout_at};
 mod open;
 mod parse;
 
-pub(crate) use open::{handshake, host_header, map_net_err, open, send};
+pub(crate) use open::{NAME_UNKNOWN, handshake, host_header, map_net_err, open, send};
 pub(crate) use parse::{extract_single_line, json_error, parse_request_line, validate_request};
 
 
