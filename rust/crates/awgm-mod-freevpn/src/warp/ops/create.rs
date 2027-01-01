@@ -214,7 +214,10 @@ impl PreparedWarpSwap {
         req: &ApplyRequest,
         rename: bool,
     ) -> Result<Self, FreeVpnError> {
-        valid_endpoint(&req.endpoint)?;
+        // Нынешний сервер остаётся, каким бы ни был: в карточке туннеля могло стоять имя.
+        if req.endpoint != tun.endpoint {
+            valid_endpoint(&req.endpoint)?;
+        }
         if req.action != "swap" {
             return Err(FreeVpnError::InvalidInput(
                 "ожидается action=\"swap\"".to_owned(),

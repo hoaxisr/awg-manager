@@ -25,6 +25,7 @@ mod apply;
 mod config;
 mod create;
 mod guards;
+mod masking;
 mod ops;
 mod proton;
 mod rekey;
@@ -43,6 +44,7 @@ use account::{account_register, account_import, account_license, account_address
 use config::{config_post, autoswap_post, export_post};
 pub(crate) use config::sync_exclusions;
 use apply::apply_post;
+use masking::masking_post;
 pub(crate) use create::{WarpCreateOptions, warp_create_unified};
 pub(crate) use rekey::swap_with_new_key;
 pub(crate) use swap::{SwapStep, SwapBy, AutoPut, GetWarpPut, warp_swap_unified, return_server};
@@ -72,6 +74,7 @@ pub fn router(st: St) -> Router {
         .route("/api/m/freevpn/account/address", post(account_address))
         .route("/api/m/freevpn/account/delete", post(account_delete))
         .route("/api/m/freevpn/apply", post(apply_post))
+        .route("/api/m/freevpn/masking", post(masking_post))
         .route("/api/m/freevpn/export", post(export_post))
         .route("/api/m/freevpn/config", post(config_post))
         .route("/api/m/freevpn/proton/connect", post(proton_connect))

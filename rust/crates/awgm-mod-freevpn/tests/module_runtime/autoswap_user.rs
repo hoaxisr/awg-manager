@@ -305,6 +305,7 @@ async fn user_start_preempts_auto() {
         ("scan/start", json!({})),
         ("find-junk/start", json!({"i1Profile": "none"})),
         ("account/address", json!({"address": "172.16.0.9"})),
+        ("masking", json!({"tunnelId": SWAP_ID, "awg": {"signatureProfile": "none"}})),
         ("apply", swap_to("162.159.192.9:2408", "ARN")),
     ] {
         h.install_fake_warpscout("#!/bin/sh\ncat >/dev/null\nexec sleep 30\n");

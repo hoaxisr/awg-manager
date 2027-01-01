@@ -25,6 +25,7 @@ use crate::get_warp::GetWarpStatus;
 use crate::wan_ifaces::is_wan_ndms_iface;
 pub use crate::wan_ifaces::parse_default_route_iface;
 use crate::scanner::{FindJunkStatus, ScanStatus};
+use crate::signature::is_generated_profile;
 use crate::tunnel_status::Status;
 use crate::warp::{
     self, AwgParams as WarpAwgParams, DEFAULT_MTU, DEFAULT_TUNNEL_IPV4, ObfuscationSource,
@@ -38,6 +39,7 @@ mod write_body;
 mod stream;
 pub use snapshot::{IfaceIpv4, SnapshotDir, created_tunnel_ref, iface_ipv4, snapshot, snapshot_with_routes, tunnel_id};
 pub use write_body::{CoreWriteError, EditSwapBody, TunnelCreateSpec, build_create_body, build_proton_edit_body, build_return_body, build_swap_body, build_tunnel_create_body, read_error, write_error};
+pub(crate) use write_body::written_awg;
 pub use stream::{MAX_EVENT_BODY_BYTES, bounded_find_junk_stream_event, bounded_get_warp_stream_event, bounded_scan_stream_event, publish_find_junk_stream, publish_get_warp_stream, publish_scan_stream};
 
 fn mode_of(backend: Backend) -> TargetMode {
@@ -85,6 +87,14 @@ pub fn warp_awg_from_proto(p: &ProtoAwgParams) -> WarpAwgParams {
         random_trailers: p.random_trailers,
         disable_cookies: p.disable_cookies,
     }
+}
+
+/// Маскировка туннеля для страницы. Вида сигнатуры ядро не хранит, поэтому та же, что в настройках,
+/// показывается как там; настройки без собранной сигнатуры — не маскировка туннеля.
+pub(crate) fn shown_awg(p: &ProtoAwgParams, saved: &WarpAwgParams) -> WarpAwgParams {
+    let built = !saved.i1.is_empty() || !is_generated_profile(&saved.signature_profile);
+    let written = ProtoAwgParams { qlen: p.qlen, ..proto_awg_from_warp(saved, None) };
+    if built && written == *p { saved.clone() } else { warp_awg_from_proto(p) }
 }
 
 /// Отпечаток всего, что смена сервера перезаписывает; `qlen` она сохраняет.

@@ -87,7 +87,7 @@ impl SnapshotDir {
                 .unwrap_or_default()
                 .to_owned();
             let running = t.state == TunnelState::Running;
-            let awg = warp_awg_from_proto(&t.interface.awg);
+            let awg = shown_awg(&t.interface.awg, &data.config.awg);
             let generated = data.masks.get(&id).is_some_and(|m| *m == mask_print(&t.interface.awg));
             sources.push(ObfuscationSource {
                 id: id.clone(),

@@ -89,16 +89,21 @@ pub(super) async fn find_junk_apply(
             let status = st.scanner.mark_find_junk_applied(run_id, applied_attempt);
             (awg, status)
         };
-        st.publish("find_junk_applied").await;
-        if st.should_publish_streams()
-            && let Some(status) = &applied_status
-        {
-            st.publish_find_junk_stream(status).await;
-        }
+        publish_applied(&st, "find_junk_applied", applied_status).await;
         Ok(applied)
     })
     .await?;
     Ok(Json(applied))
+}
+
+/// Маскировка сохранена; `applied` — серия, из которой её взяли.
+pub(super) async fn publish_applied(st: &St, reason: &str, applied: Option<FindJunkStatus>) {
+    st.publish(reason).await;
+    if st.should_publish_streams()
+        && let Some(status) = &applied
+    {
+        st.publish_find_junk_stream(status).await;
+    }
 }
 
 pub(super) async fn get_warp_start(
