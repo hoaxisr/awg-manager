@@ -45,7 +45,7 @@ mod restore;
 
 use boot::run;
 use boot::read_hooks;
-pub use restore::{Named, Plan};
+pub use restore::RestoreError;
 
 /// Старт ядра: столько WAN должен простоять поднятым без переходов, прежде чем лежащие
 /// туннели получат `Boot` (B22). Одиночное ожидание, не повтор.

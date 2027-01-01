@@ -20,7 +20,7 @@ describe('ComponentStateModal', () => {
 	it('shows the state, the reason and the output of the core', () => {
 		open({ actions: ['start', 'reset'], reason: { code: 'refused', message: 'порт занят' }, stderrTail: ['I старт', 'E порт занят: 7681'] });
 		expect(screen.getByText('Остановился')).toBeTruthy();
-		expect(screen.getByText('Компонент отказался запускаться')).toBeTruthy();
+		expect(screen.getByText('Компонент отказался запускаться. Обновите или переустановите его, причина — в «Журнале»')).toBeTruthy();
 		expect(screen.getByText('Подробности').closest('details')!.textContent).toBe('Подробностипорт занят');
 		expect(document.querySelector('pre')?.textContent).toBe('I старт\nE порт занят: 7681');
 	});
@@ -77,9 +77,10 @@ describe('ComponentStateModal', () => {
 	it('the reason of an outdated one is told at once: its state does not say it', () => {
 		const reason = { code: 'wrong_contract', message: 'нужна версия компонента для контракта 1', details: { contract: 1 } };
 		open({ state: 'outdated', actions: ['install', 'uninstall'], reason, hookless: true });
-		expect(screen.getByText('Нужна версия компонента для контракта 1', { selector: 'p' })).toBeTruthy();
-		// Слова ядра — те же самые.
-		expect(screen.queryByText('Подробности')).toBeNull();
+		expect(screen.getByText('Компонент не подходит к этой версии AWG Manager: обновите его (контракт 1)', { selector: 'p' })).toBeTruthy();
+		// Слова ядра с технической подробностью — под раскрытием.
+		expect(screen.getByText('Подробности')).toBeTruthy();
+		expect(screen.getByText('Подробности').closest('details')!.textContent).toContain(reason.message);
 	});
 
 	it.each(['failed', 'outdated'] as const)('warns that a %s one the core cannot clean up may leave its rules', async (state) => {

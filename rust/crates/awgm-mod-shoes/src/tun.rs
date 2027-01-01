@@ -70,7 +70,7 @@ pub async fn ensure(core: &Core) -> Result<Iface, CoreError> {
     let request = CreateIface {
         class: IfaceClass::OpkgTun,
         own_id: OWN_ID.parse().expect("a valid own id"),
-        description: "AWG Manager shoes".to_owned(),
+        description: "AWG Manager Shoes".to_owned(),
     };
     let (id, kernel) = core.ndms_ensure_iface(&request).await?;
     Ok(Iface {

@@ -51,7 +51,7 @@ describe('ReplaceTunnelConfigModal', () => {
 		render(ReplaceTunnelConfigModal, { props: PROPS });
 
 		await fireEvent.click(screen.getByRole('button', { name: /Вставить ссылку/ }));
-		const field = screen.getByPlaceholderText(/Вставьте vpn:\/\//);
+		const field = screen.getByPlaceholderText(/Вставьте ссылку vpn:\/\//);
 		await fireEvent.input(field, { target: { value: premiumVpnKey() } });
 
 		await waitFor(() => expect(screen.getByText(/Amnezia Premium не поддерживаются/)).toBeTruthy(), {

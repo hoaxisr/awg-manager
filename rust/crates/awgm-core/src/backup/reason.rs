@@ -1,6 +1,6 @@
-//! Коды причин у частей резервной копии: перевод — в панели, рядом — готовый русский текст.
+//! Причины у частей резервной копии: перевод кода — в панели, рядом — готовый русский текст.
 
-use awgm_proto::error::WireCode;
+use awgm_proto::error::{ErrorBody as Reason, WireCode};
 use serde::Serialize;
 
 #[derive(Clone, Copy, Serialize)]
@@ -32,10 +32,33 @@ pub enum ReasonCode {
     Interrupted,
     /// Восстановлен, но право группы не взято: оно у другого компонента или занят чужой замок; кто — в тексте.
     EngineNotEnabled,
-    /// Отказ удаления туннеля или записи `core.json`; какой — в тексте. У компонента — поэтому не начат.
-    TunnelsFailed,
-    /// Ядро останавливается, часть не начата.
-    Stopping,
 }
 
 impl WireCode for ReasonCode {}
+
+/// Почему часть в копию не взята.
+pub enum Untaken {
+    /// Компонент в копию не входит.
+    Skipped(Reason),
+    /// Файлы одного компонента больше предела копии; сколько байт.
+    TooLarge(u64),
+    /// Компонент с внешними файлами не остановился; почему.
+    Stuck(String),
+    /// Ядро останавливается.
+    Closed,
+}
+
+impl From<Reason> for Untaken {
+    fn from(why: Reason) -> Untaken {
+        Untaken::Skipped(why)
+    }
+}
+
+/// Почему часть не восстановлена.
+pub enum Undone {
+    /// Не начата.
+    Skipped(Reason),
+    Failed(Reason),
+    /// Ядро останавливается.
+    Closed,
+}

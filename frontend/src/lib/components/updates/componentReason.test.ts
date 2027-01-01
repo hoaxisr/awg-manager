@@ -26,6 +26,8 @@ describe('reasonView', () => {
 	});
 
 	it('the words of the core are not repeated when they say the same', () => {
-		expect(reasonView({ code: 'exited', message: 'код 1', details: { code: 1 } })).toEqual({ text: 'Код 1' });
+		expect(reasonView({ code: 'prior_gone', message: 'прошлый запуск компонента закрылся, компонент можно запустить' })).toEqual({
+			text: 'Прошлый запуск компонента закрылся, компонент можно запустить',
+		});
 	});
 });

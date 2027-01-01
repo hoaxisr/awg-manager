@@ -7,6 +7,7 @@ use std::net::Ipv4Addr;
 
 use awgm_proto::asc::{I_MAX, check_awg, i_bytes};
 use awgm_proto::body::present;
+use awgm_proto::clock::unix_now;
 use awgm_proto::error::Code;
 use awgm_proto::fail::Fail;
 use awgm_proto::log;
@@ -231,7 +232,7 @@ pub async fn edit(st: St, id: OwnId, pid: String, patch: Patch) -> Result<(), Fa
             if let (Some((own, _)), Some(command)) = (&place, command) {
                 // Выключение и включение пира обнуляют его счётчик (B30).
                 if patch.enabled.is_some() {
-                    live::read(&st, &id, live::unix_now(), None).await;
+                    live::read(&st, &id, unix_now(), None).await;
                 }
                 let sent = st.core.ndms_write(&WriteReq { cmds: vec![forms::peer(own, command)], tolerate: Vec::new() }).await;
                 sent.map_err(|e| Broken { unsure: reached(&e), fail: at("peer", e) })?;

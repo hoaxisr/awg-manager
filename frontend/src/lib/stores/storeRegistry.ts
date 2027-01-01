@@ -5,7 +5,7 @@ import { MODULE_RESOURCE_KEYS, type ModuleResourceKey } from '$lib/modules/resou
  * Ключи инвалидации ядра. Набор закрытый и равен `Resource::ALL`
  * (rust/crates/awgm-core/src/bus.rs) — сверяет `resource_keys_match_frontend_union`.
  */
-export const CORE_RESOURCE_KEYS = ['backup', 'listen', 'module-tunnels', 'modules', 'ports', 'publications', 'router-tunnels', 'settings', 'tunnels', 'update'] as const;
+export const CORE_RESOURCE_KEYS = ['listen', 'module-tunnels', 'modules', 'ports', 'publications', 'router-tunnels', 'settings', 'tunnels', 'update'] as const;
 
 /** Ключ ядра или модуля (lib/modules/resources.ts). */
 export type ResourceKey = (typeof CORE_RESOURCE_KEYS)[number] | ModuleResourceKey;

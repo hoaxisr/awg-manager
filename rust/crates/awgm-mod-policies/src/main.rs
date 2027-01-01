@@ -24,7 +24,7 @@ fn main() {
 
 /// Модуль от чтения окружения до выхода; результат — код выхода.
 pub async fn run(get: impl Fn(&str) -> Option<String>, stop: impl Future<Output = ()>) -> u8 {
-    module::run(NAME, get, stop, |_| Ok::<_, Infallible>(()), |core, ()| (api::router(core.clone()), life(core))).await
+    module::run_bare(NAME, get, stop, |core| (api::router(core.clone()), life(core))).await
 }
 
 /// О правке в веб-интерфейсе роутера события нет.

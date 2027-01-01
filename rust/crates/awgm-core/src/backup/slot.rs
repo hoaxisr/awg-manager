@@ -2,6 +2,7 @@
 //! его просьбе либо с его концом, а идущая в ядре часть держит слот до своего конца. Сроков нет: зависший компонент
 //! останавливает человек.
 
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, Weak};
 
 use awgm_proto::backup::BackupKind;
@@ -19,12 +20,27 @@ pub struct Held {
     name: ModuleName,
     pid: i32,
     kind: BackupKind,
-    _slot: Reserved,
+    /// Права групп из части ядра, восстановленной в этом слоте (Q4).
+    rights: Mutex<BTreeMap<String, ModuleName>>,
+    slot: Reserved,
 }
 
 impl Held {
     fn by(&self, who: &Caller) -> bool {
         self.pid == who.pid && self.name == who.name
+    }
+
+    /// Ядро останавливается: новую часть не начинать.
+    pub fn stopping(&self) -> bool {
+        self.slot.stopping()
+    }
+
+    pub fn rights(&self) -> BTreeMap<String, ModuleName> {
+        lock(&self.rights).clone()
+    }
+
+    pub fn set_rights(&self, rights: BTreeMap<String, ModuleName>) {
+        *lock(&self.rights) = rights;
     }
 }
 
@@ -34,7 +50,8 @@ pub struct Slot(Arc<Mutex<Option<Arc<Held>>>>);
 impl Slot {
     /// Занять слот; возврат — установленные компоненты без вызвавшего.
     pub fn hold(&self, a: &App, who: &Caller, kind: BackupKind) -> Result<Vec<ModuleName>, Refused> {
-        let held = Arc::new(Held { name: who.name.clone(), pid: who.pid, kind, _slot: a.installer.reserve(kind.as_str())? });
+        let slot = a.installer.reserve(kind.as_str())?;
+        let held = Arc::new(Held { name: who.name.clone(), pid: who.pid, kind, rights: Mutex::default(), slot });
         let bound = Bound { slot: self.clone(), held: Arc::downgrade(&held) };
         // Слот установщика свободен — прежняя запись здесь уже снята.
         *lock(&self.0) = Some(held);
@@ -50,7 +67,6 @@ impl Slot {
     }
 
     /// Ссылка на время работы над частью: пока жива, слот занят.
-    #[cfg(test)]
     pub fn held(&self, who: &Caller) -> Option<Arc<Held>> {
         lock(&self.0).clone().filter(|h| h.by(who))
     }

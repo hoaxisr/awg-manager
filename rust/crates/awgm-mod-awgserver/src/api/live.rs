@@ -3,6 +3,7 @@
 use std::convert::Infallible;
 use std::time::Duration;
 
+use awgm_proto::clock::unix_now;
 use awgm_proto::fail::Fail;
 use awgm_proto::name::OwnId;
 use axum::extract::{Path, State};
@@ -13,7 +14,7 @@ use serde::Serialize;
 use tokio::time::{MissedTickBehavior, interval};
 
 use crate::api::server_id;
-use crate::live::{Stat, Stats, read, unix_now};
+use crate::live::{Stat, Stats, read};
 use crate::ops::St;
 
 const TICK: Duration = Duration::from_secs(10);

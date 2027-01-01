@@ -1,0 +1,19 @@
+{
+  "name": "backup",
+  "title": {"ru": "Резервное копирование", "en": "Backup"},
+  "description": {"ru": "Сохранение настроек в файл и восстановление из него", "en": "Save settings to a file and restore them"},
+  "bin": "awgm-mod-backup",
+  "executors": [],
+  "requires": {"modules": [], "kmod": false},
+  "group": "system",
+  "capabilities": ["backup"],
+  "resources": ["backup.state"],
+  "streams": [],
+  "public": [],
+  "menu": [
+    {"section": "system", "id": "backup", "href": "/backup",
+     "label": {"ru": "Резервное копирование", "en": "Backup"}, "order": 105}
+  ],
+  "ui": {"routes": ["/backup"]},
+  "schema": 1
+}

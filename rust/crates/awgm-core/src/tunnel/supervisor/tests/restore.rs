@@ -1,6 +1,7 @@
 //! Восстановление туннелей и настроек из копии (backup B13): порядок, события задачам, отказы.
 
 use super::*;
+use awgm_proto::backup::Named;
 use crate::data::CoreBackup;
 
 const C: &str = "t-cccccc";
@@ -22,7 +23,7 @@ fn backup(x: &Sx, f: impl FnOnce(&mut Value)) -> CoreBackup {
 }
 
 impl Sx {
-    async fn restore(&self, w: &CoreBackup, deletes: &[&str]) -> Result<(), String> {
+    async fn restore(&self, w: &CoreBackup, deletes: &[&str]) -> Result<(), RestoreError> {
         let r = self.t().restore(w.clone(), ids(deletes)).await;
         self.sync().await;
         r
@@ -116,7 +117,7 @@ async fn restore_deletes_first() {
     assert_eq!(names_of(&x.t().restore_plan(&w).unwrap().deletes), [A, B]);
     // Человек согласился не с тем. Мутация: список не сверяется → красный.
     let before = x.w.store.get();
-    assert!(x.restore(&w, &[A]).await.unwrap_err().contains("изменился"));
+    assert_eq!(x.restore(&w, &[A]).await, Err(RestoreError::Changed(x.t().restore_plan(&w).unwrap().deletes)));
     assert_eq!((x.posts(), *x.w.store.get() == *before), (vec![], true));
 
     let mut seen = x.w.store.subscribe();
@@ -134,6 +135,27 @@ async fn restore_deletes_first() {
     assert!(x.holds(B, &w) && x.rec_of(A).is_none());
 }
 
+// Туннель завели, пока роутер удалял лишний: на него человек не соглашался. Мутации: список в мутаторе не сверяется →
+// туннель остался, а ответ — «восстановлено»; отказ пишет настройки → красный.
+#[tokio::test(start_paused = true)]
+async fn restore_refuses_a_tunnel_made_meanwhile() {
+    let x = running().await;
+    let w = backup(&x, |v| {
+        v["tunnels"].as_object_mut().unwrap().remove(A);
+        v["settings"]["auth"]["sessionTtlHours"] = json!(48);
+    });
+    let (t, want) = (x.t().clone(), w.clone());
+    let going = tokio::spawn(async move { t.restore(want, ids(&[A])).await });
+    x.f.wait_reqs(|r| r.iter().any(|q| q.body.to_string().contains("\"no\":true"))).await;
+    let new = x.t().create(record::sample("новый")).await.unwrap();
+    let want = vec![Named { id: new.clone(), name: "новый".into() }];
+    assert_eq!(going.await.unwrap(), Err(RestoreError::Changed(want)));
+    assert_eq!((x.rec_of(A).is_none(), x.w.store.get().settings.auth.session_ttl_hours), (true, 24));
+    // С новым списком — до конца.
+    assert_eq!(x.restore(&w, &[&new.to_string()]).await, Ok(()));
+    assert!(x.w.store.get().backup() == w);
+}
+
 // Отказ роутера удалить: дальше ничего. Мутация: отказ удаления не останавливает → красный.
 #[tokio::test(start_paused = true)]
 async fn restore_stops_on_refused_delete() {
@@ -145,7 +167,7 @@ async fn restore_stops_on_refused_delete() {
     });
     x.f.rule("\"no\":true", Reply::Status("interface is busy"));
     let before = x.w.store.get();
-    let e = x.restore(&w, &[A]).await.unwrap_err();
+    let Err(RestoreError::Failed(e)) = x.restore(&w, &[A]).await else { panic!("не отказ роутера") };
     assert!(e.starts_with("туннель «tun» не удалён: ") && e.contains("interface is busy"), "{e}");
     let now = x.w.store.get();
     assert_eq!((now.settings == before.settings, x.rec_of(B).unwrap().name()), (true, "tun"));
@@ -164,8 +186,9 @@ async fn restore_refused_before_any_change() {
             v["tunnels"].as_object_mut().unwrap().remove(A);
             f(v);
         });
-        assert!(x.t().restore_plan(&w).err().unwrap().to_string().contains(want), "{want}");
-        assert!(x.restore(&w, &[A]).await.unwrap_err().contains(want), "{want}");
+        let e = x.t().restore_plan(&w).unwrap_err();
+        assert!(e.to_string().contains(want), "{want}: {e}");
+        assert_eq!(x.restore(&w, &[A]).await, Err(RestoreError::Invalid(e)));
         assert_eq!((x.posts(), x.rec_of(A).is_some()), (vec![], true));
     }
 }
@@ -190,7 +213,7 @@ async fn restore_brings_checks_to_existing_guests_only() {
     for id in ["x-foo:de-1", "x-foo:nl"] {
         let want = format!("неверное значение: туннель {id}: неверное значение: check.intervalSec 10…3600");
         assert_eq!(x.t().restore_plan(&with(5, id)).err().unwrap().to_string(), want);
-        assert_eq!(x.restore(&with(5, id), &[B]).await, Err(want));
+        assert_eq!(x.restore(&with(5, id), &[B]).await.unwrap_err().to_string(), want);
     }
     assert_eq!(x.w.store.get(), before);
 

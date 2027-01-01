@@ -101,9 +101,9 @@ async fn card_shape() {
     .await
     .unwrap();
     let swap = |ru: &str, en: &str| {
-        json!({"label": {"ru": "Замена сервера", "en": "Server change"}, "value": {"ru": ru, "en": en}})
+        json!({"label": {"ru": "Смена сервера", "en": "Server change"}, "value": {"ru": ru, "en": en}})
     };
-    rows.push(swap("Включена, замен за сутки: 1", "On, changes in 24 hours: 1"));
+    rows.push(swap("Включена, смен за сутки: 1", "On, changes in 24 hours: 1"));
     let (_, v) = ask(app.clone(), "GET", CARD, "").await;
     assert_eq!(v, json!({"rows": rows}));
 
@@ -114,7 +114,7 @@ async fn card_shape() {
     .await
     .unwrap();
     let (_, v) = ask(app, "GET", CARD, "").await;
-    assert_eq!(v["rows"][3], swap("Выключена, замен за сутки: 1", "Off, changes in 24 hours: 1"));
+    assert_eq!(v["rows"][3], swap("Выключена, смен за сутки: 1", "Off, changes in 24 hours: 1"));
 }
 
 // Мутации: ключ, токен, лицензия или адрес в строке; убрать `fit` → красный.
@@ -144,7 +144,7 @@ async fn card_carries_no_secrets() {
     all.extend(["162.159.192.1", "172.16.0.2"]);
     assert_card(&v, &all);
     assert_eq!(v["rows"][6], json!({"label": {"ru": "Ещё", "en": "More"}, "value": "4"}));
-    assert_eq!(v["rows"][7]["label"]["ru"], "Замена сервера");
+    assert_eq!(v["rows"][7]["label"]["ru"], "Смена сервера");
 }
 
 fn swap_log(records: &[(u64, bool)]) -> SwapLog {
@@ -180,12 +180,12 @@ async fn card_swaps_of_a_day() {
     let now = u64::try_from(unix_now()).unwrap();
     let young = |n: usize| vec![(now - 60, false); n];
     let full = HISTORY_MAX + HISTORY_SPARE;
-    assert_eq!(swap_row(vec![(now - 60, false), (now - 30, true)]).await, "Включена, замен за сутки: 1");
-    assert_eq!(swap_row(young(full - 1)).await, format!("Включена, замен за сутки: {}", full - 1));
-    assert_eq!(swap_row(young(full)).await, format!("Включена, замен за сутки: {full}+"));
+    assert_eq!(swap_row(vec![(now - 60, false), (now - 30, true)]).await, "Включена, смен за сутки: 1");
+    assert_eq!(swap_row(young(full - 1)).await, format!("Включена, смен за сутки: {}", full - 1));
+    assert_eq!(swap_row(young(full)).await, format!("Включена, смен за сутки: {full}+"));
     let mut old = young(full);
     old[0].0 = now - 90_000;
-    assert_eq!(swap_row(old).await, format!("Включена, замен за сутки: {}", full - 1));
+    assert_eq!(swap_row(old).await, format!("Включена, смен за сутки: {}", full - 1));
     assert_eq!(swap_row(vec![(now + 3600, false)]).await, "Включена");
 }
 

@@ -51,14 +51,14 @@ describe('карточка списка', () => {
 		expect(nodeName({ key: 'x:', name: '' }, sources)).toBe(m.m_proxy_node());
 		const state = live('t', { nodes: [{ key: 'l:', name: '', state: 'down' }] });
 		expect(nodesView(state, [], sources).down[0].name).toBe('host.example:443');
-		expect(sourceRows(sources, state, 0, 'ru')[0].title).toBe('host.example:443');
+		expect(sourceRows(sources, state, 0)[0].title).toBe('host.example:443');
 	});
 
 	// Мутация: у сохранённой подписки без состояния писать «сохраните».
 	it('tells an unread subscription state from an unsaved one', () => {
 		const sub = { kind: 'subscription' as const, name: 'S', url: 'https://h/k' };
-		expect(sourceRows([{ ...sub, id: 's' }], undefined, 0, 'ru')[0].note).toBe(m.m_firc_sub_unknown());
-		expect(sourceRows([sub], undefined, 0, 'ru')[0].note).toBe(m.m_proxy_sub_unsaved());
+		expect(sourceRows([{ ...sub, id: 's' }], undefined, 0)[0].note).toBe(m.m_firc_sub_unknown());
+		expect(sourceRows([sub], undefined, 0)[0].note).toBe(m.m_proxy_sub_unsaved());
 	});
 });
 

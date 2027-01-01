@@ -209,7 +209,7 @@ async fn b36_uninstall_start_blocked_by_other_engine_warns_lock_and_exits_zero()
     assert_eq!(fx.raw(), json!({"schema": 1, "owner": "user"}));
     let logs = awgm_proto::log::take_lines().join("\n");
     assert!(logs.starts_with("W "), "{logs}");
-    assert!(logs.contains("не запустится, пока включён другой движок shoes"), "{logs}");
+    assert!(logs.contains("не запустится, пока маршрутизацией занят shoes"), "{logs}");
 }
 
 #[tokio::test]

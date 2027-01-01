@@ -1,11 +1,8 @@
-//! Архив настроек, версия 1. У типов архива нет `Debug`: внутри ключи.
+//! Части резервной копии: разбор присланного. У типов частей нет `Debug`: внутри ключи.
 
-use std::collections::BTreeMap;
-
-use awgm_proto::backup::version_ok;
+use awgm_proto::backup::{NEWER, Unread, version_ok};
 use awgm_proto::error::ErrorBody as Reason;
 use awgm_proto::manifest::L10n;
-use awgm_proto::name::ModuleName;
 use base64ct::{Base64, Encoding};
 use serde::de::{DeserializeOwned, Error};
 use serde::{Deserialize, Deserializer, Serialize};
@@ -15,30 +12,6 @@ use crate::data::{CORE_SCHEMA, CoreBackup};
 
 /// Файл данных компонента: корень — объект.
 pub type Data = Map<String, Value>;
-
-const ARCHIVE_VERSION: u32 = 1;
-
-#[derive(Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
-pub struct Archive {
-    #[serde(rename = "type")]
-    kind: Kind,
-    version: u32,
-    /// Секунды Unix.
-    pub exported_at: u64,
-    pub core_version: String,
-    pub core: CoreBackup,
-    pub modules: BTreeMap<ModuleName, ModulePart>,
-    /// Компоненты, не вошедшие целиком.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub skipped: Vec<Skipped>,
-}
-
-#[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
-enum Kind {
-    #[serde(rename = "awgm-backup")]
-    Backup,
-}
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
@@ -110,69 +83,46 @@ impl From<FileEntry> for FileRaw {
     }
 }
 
-#[derive(Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Skipped {
-    pub module: ModuleName,
-    pub reason: Reason,
+/// Отказ взять часть в работу.
+pub enum Unfit {
+    /// Не та версия; текст готов.
+    Version(&'static str),
+    Unread(Unread),
 }
 
-impl Archive {
-    pub fn new(exported_at: u64, core: CoreBackup) -> Archive {
-        let core_version = crate::VERSION.to_owned();
-        Archive { kind: Kind::Backup, version: ARCHIVE_VERSION, exported_at, core_version, core, modules: BTreeMap::new(), skipped: Vec::new() }
+impl From<Unread> for Unfit {
+    fn from(e: Unread) -> Unfit {
+        Unfit::Unread(e)
     }
 }
 
-/// Разбор архива (B12); отказ — готовым текстом. Версии смотрятся раньше строгого разбора: у нового архива свои
-/// поля, и отказ должен назвать причину, а не поле.
-pub fn parse(bytes: &[u8]) -> Result<Archive, String> {
+/// Часть ядра (B12). Схема смотрится раньше строгого разбора: у новой копии свои поля, и отказ должен назвать причину,
+/// а не поле.
+pub fn core_part(bytes: &[u8]) -> Result<CoreBackup, Unfit> {
     #[derive(Deserialize)]
     struct Head {
-        #[serde(rename = "type")]
-        _kind: Kind,
-        version: u32,
-    }
-    #[derive(Deserialize)]
-    struct Core {
-        core: Schema,
-    }
-    #[derive(Deserialize)]
-    struct Schema {
         schema: u32,
     }
-    const NEWER: &str = "копия из более новой версии AWG Manager";
-    let head: Head = serde_json::from_slice(bytes).map_err(|e| if e.is_data() { "это не резервная копия AWG Manager".to_owned() } else { refusal(&e) })?;
-    if head.version > ARCHIVE_VERSION {
-        return Err(NEWER.to_owned());
-    }
-    match strict::<Core>(bytes)?.core.schema {
-        s if s > CORE_SCHEMA => Err(NEWER.to_owned()),
-        s if s < CORE_SCHEMA => Err("копия из версии, которую это ядро не читает".to_owned()),
-        _ => strict(bytes),
+    match strict::<Head>(bytes)?.schema {
+        s if s > CORE_SCHEMA => Err(Unfit::Version(NEWER)),
+        s if s < CORE_SCHEMA => Err(Unfit::Version("копия из версии, которую это ядро не читает")),
+        _ => Ok(strict(bytes)?),
     }
 }
 
-fn strict<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, String> {
-    serde_json::from_slice(bytes).map_err(|e| refusal(&e))
+/// Часть компонента; годится ли она установленной версии, решает `modules::verdict`.
+pub fn module_part(bytes: &[u8]) -> Result<ModulePart, Unfit> {
+    Ok(strict(bytes)?)
 }
 
-/// Место и имя незнакомого поля. Прочий текст serde повторяет значения, а в архиве ключи (B7).
-fn refusal(e: &serde_json::Error) -> String {
-    let text = e.to_string();
-    let field = text.strip_prefix("unknown field `").and_then(|t| t.split('`').next());
-    let field = field.map(|f| format!(", незнакомое поле «{}»", f.chars().take(64).collect::<String>())).unwrap_or_default();
-    format!("копия не читается: {}{field}", place(e))
-}
-
-/// Место отказа: больше от него наружу ничего не идёт.
-pub(super) fn place(e: &serde_json::Error) -> String {
-    format!("строка {}, столбец {}", e.line(), e.column())
+fn strict<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, Unread> {
+    serde_json::from_slice(bytes).map_err(|e| Unread::from(&e))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use awgm_proto::backup::Taken;
     use crate::tunnel::record::TunnelBackup;
     use serde_json::json;
 
@@ -187,119 +137,121 @@ mod tests {
         struct Printed;
         impl<T: ?Sized> NoDebug<()> for T {}
         impl<T: ?Sized + std::fmt::Debug> NoDebug<Printed> for T {}
-        let _ = <Archive as NoDebug<_>>::OK;
+        let _ = <Taken<ModulePart> as NoDebug<_>>::OK;
         let _ = <ModulePart as NoDebug<_>>::OK;
         let _ = <FileEntry as NoDebug<_>>::OK;
         let _ = <CoreBackup as NoDebug<_>>::OK;
         let _ = <TunnelBackup as NoDebug<_>>::OK;
     };
 
-    fn full() -> Value {
+    fn core() -> Value {
         let awg = json!({"qlen": 0, "jc": 0, "jmin": 0, "jmax": 0, "s1": 0, "s2": 0, "s3": 0, "s4": 0, "h1": "", "h2": "", "h3": "", "h4": ""});
         let tunnel = json!({
             "name": "a", "enabled": true, "backend": "kernel", "defaultRoute": false, "wan": "auto",
             "interface": {"privateKey": KEY, "addresses": ["10.0.0.2/32"], "mtu": 1420, "dns": [], "awg": awg},
             "peer": {"publicKey": KEY, "endpoint": "192.0.2.1:51820", "allowedIps": ["0.0.0.0/0"]}, "createdAt": 1,
         });
-        let files = json!([{"path": "/opt/etc/a", "mode": 384, "data": "QQ=="}, {"path": "/opt/etc/b", "absent": true}]);
-        let title = json!({"ru": "М", "en": "M"});
         json!({
-            "type": "awgm-backup", "version": 1, "exportedAt": 1798723800, "coreVersion": "3.0.0~beta3",
-            "core": {
-                "schema": 1, "tunnels": {"t-aaaaaa": tunnel}, "exclusive": {"routing": "shoes"},
-                "settings": {"auth": {"sessionTtlHours": 24}, "checks": {"url": "http://a/"}},
-            },
-            "modules": {
-                "shoes": {"version": "3.0.0", "schema": 3, "title": title, "data": {"schema": 3, "своё": 1}, "files": files, "filesVersion": "1.0.0-2"},
-                "firc": {"version": "3.0.0", "schema": 1, "title": title, "filesSkipped": {"code": "lock_busy", "message": "занят"}},
-            },
-            "skipped": [{"module": "x-telegram", "reason": {"code": "not_ready", "message": "причина"}}],
+            "schema": 1, "tunnels": {"t-aaaaaa": tunnel}, "exclusive": {"routing": "shoes"},
+            "settings": {"auth": {"sessionTtlHours": 24}, "checks": {"url": "http://a/"}},
         })
     }
 
-    fn refused(v: &Value) -> String {
-        parse(serde_json::to_string_pretty(v).unwrap().as_bytes()).err().expect("принят")
+    fn module() -> Value {
+        let files = json!([{"path": "/opt/etc/a", "mode": 384, "data": "QQ=="}, {"path": "/opt/etc/b", "absent": true}]);
+        json!({"version": "3.0.0", "schema": 3, "title": {"ru": "М", "en": "M"}, "data": {"schema": 3, "своё": 1}, "files": files, "filesVersion": "1.0.0-2"})
+    }
+
+    /// Разбор `v` как части `core` или компонента; отказ — как его увидит человек.
+    fn parse(of_core: bool, v: &Value) -> Result<Value, String> {
+        let text = serde_json::to_string_pretty(v).unwrap();
+        let done = if of_core { core_part(text.as_bytes()).map(serde_json::to_value) } else { module_part(text.as_bytes()).map(serde_json::to_value) };
+        done.map(Result::unwrap).map_err(|e| match e {
+            Unfit::Version(why) => why.to_owned(),
+            Unfit::Unread(e) => e.to_string(),
+        })
+    }
+
+    /// Образец с заменой по указателю.
+    fn with(of_core: bool, at: &str, f: impl FnOnce(&mut Value)) -> Value {
+        let mut v = if of_core { core() } else { module() };
+        f(v.pointer_mut(at).unwrap());
+        v
     }
 
     // Мутация: снять `rename_all` с любого типа → красный.
     #[test]
-    fn archive_roundtrip() {
-        let v = full();
-        let a = parse(v.to_string().as_bytes()).unwrap_or_else(|e| panic!("{e}"));
-        assert_eq!(serde_json::to_value(&a).unwrap(), v);
+    fn parts_roundtrip() {
+        assert_eq!(parse(true, &core()), Ok(core()));
+        assert_eq!(parse(false, &module()), Ok(module()));
+        let bare = json!({"version": "3.0.0", "schema": 1, "title": {"ru": "М", "en": "M"}, "filesSkipped": {"code": "lock_busy", "message": "занят"}});
+        assert_eq!(parse(false, &bare), Ok(bare));
+    }
+
+    // Копия беты 4; конверт того же файла читает компонент. Мутация: переименовать или сделать обязательным любое поле
+    // части → красный.
+    #[test]
+    fn beta4_parts_are_read() {
+        let file: Value = serde_json::from_str(include_str!("../../../awgm-proto/testdata/backup_beta4.json")).unwrap();
+        assert_eq!(parse(true, &file["core"]).as_ref(), Ok(&file["core"]));
+        let modules = file["modules"].as_object().unwrap();
+        assert_eq!(modules.len(), 2);
+        for (name, part) in modules {
+            assert_eq!(parse(false, part).as_ref(), Ok(part), "{name}");
+        }
     }
 
     #[test]
-    fn archive_versions_refused() {
-        // Разборщик читает только схему 1. Новая: добавь шаги подъёма в `parse`.
-        assert_eq!(CORE_SCHEMA, 1, "новая схема core.json: добавь шаги подъёма в backup::archive::parse");
-        const NOT_OURS: &str = "это не резервная копия AWG Manager";
-        const NEWER: &str = "копия из более новой версии AWG Manager";
+    fn core_schemas_refused() {
+        // Разборщик читает только схему 1. Новая: добавь шаги подъёма в `core_part`.
+        assert_eq!(CORE_SCHEMA, 1, "новая схема core.json: добавь шаги подъёма в backup::archive::core_part");
         // Незнакомое поле новой версии отказа не подменяет. Мутация: строгий разбор первым → красный.
-        for (at, value, want) in [
-            ("/type", json!("другое"), NOT_OURS),
-            ("/type", json!(MARK), NOT_OURS),
-            ("/version", json!(2), NEWER),
-            ("/core/schema", json!(2), NEWER),
-            ("/core/schema", json!(0), "копия из версии, которую это ядро не читает"),
-        ] {
-            let mut v = full();
-            v["новое"] = json!(1);
-            *v.pointer_mut(at).unwrap() = value;
-            assert_eq!(refused(&v), want, "{at}");
+        for (schema, want) in [(2, "копия из более новой версии AWG Manager"), (0, "копия из версии, которую это ядро не читает")] {
+            let v = with(true, "", |v| (v["schema"], v["новое"]) = (json!(schema), json!(1)));
+            assert_eq!(parse(true, &v).unwrap_err(), want);
         }
-        assert_eq!(refused(&json!([])), NOT_OURS);
-        assert_eq!(parse(b"{\n  \"type\": ").err().unwrap(), "копия не читается: строка 2, столбец 10");
-        assert_eq!(parse(b"").err().unwrap(), "копия не читается: строка 1, столбец 0");
+        for (text, want) in [("{\n  \"schema\": ", "строка 2, столбец 12"), ("", "строка 1, столбец 0")] {
+            let Err(Unfit::Unread(e)) = core_part(text.as_bytes()) else { panic!("{text}") };
+            assert_eq!(e.to_string(), format!("копия не читается: {want}"));
+        }
     }
 
     // B12. Мутация: снять `deny_unknown_fields` с любого уровня → красный на нём.
     #[test]
-    fn archive_unknown_field_refused_at_every_level() {
-        for at in [
-            "", "/core", "/core/tunnels/t-aaaaaa", "/core/tunnels/t-aaaaaa/interface", "/core/tunnels/t-aaaaaa/interface/awg",
-            "/core/tunnels/t-aaaaaa/peer", "/core/settings", "/core/settings/auth", "/core/settings/checks", "/modules/shoes",
-            "/modules/shoes/title", "/modules/shoes/files/0", "/modules/shoes/files/1", "/skipped/0",
-        ] {
-            let mut v = full();
-            v.pointer_mut(at).unwrap()["bogusField"] = json!(MARK);
-            let e = refused(&v);
+    fn unknown_field_refused_at_every_level() {
+        let core = ["", "/tunnels/t-aaaaaa", "/tunnels/t-aaaaaa/interface", "/tunnels/t-aaaaaa/interface/awg", "/tunnels/t-aaaaaa/peer", "/settings", "/settings/auth", "/settings/checks"];
+        let module = ["", "/title", "/files/0", "/files/1"];
+        for (of_core, at) in core.map(|a| (true, a)).into_iter().chain(module.map(|a| (false, a))) {
+            let e = parse(of_core, &with(of_core, at, |v| v["bogusField"] = json!(MARK))).unwrap_err();
             assert!(e.contains("«bogusField»") && e.contains("строка") && !e.contains(MARK), "{at}: {e}");
         }
         // Файл данных модуля — его дело. Мутация: типизировать `data` → красный.
-        let mut v = full();
-        v["modules"]["shoes"]["data"] = json!({"любое": [1, {"поле": null}]});
-        assert!(parse(v.to_string().as_bytes()).is_ok());
+        assert!(parse(false, &with(false, "/data", |v| *v = json!({"любое": [1, {"поле": null}]}))).is_ok());
     }
 
-    // B7: значения в отказ не попадают. Мутация: `refusal` отдаёт `e.to_string()` → красный.
+    // B7: значения в отказ не попадают. Мутация: `Unread` несёт `e.to_string()` → красный.
     #[test]
-    fn archive_refusal_hides_values() {
-        for (at, value) in [
-            ("/core/tunnels/t-aaaaaa/interface/mtu", json!(MARK)),
-            ("/core/tunnels/t-aaaaaa/interface/privateKey", json!(31337)),
-            ("/core/tunnels/t-aaaaaa/interface/dns", json!([MARK])),
-            ("/core/tunnels/t-aaaaaa/backend", json!(MARK)),
-            ("/core/tunnels/t-aaaaaa/wan", json!(MARK)),
-            ("/core/settings/auth/sessionTtlHours", json!(31337)),
-            ("/core/exclusive/routing", json!("S3CRET MARK")),
-            ("/modules/shoes/files/0/mode", json!(MARK)),
-            ("/modules/shoes/files/0", json!({"path": MARK})),
+    fn refusal_hides_values() {
+        for (of_core, at, value) in [
+            (true, "/tunnels/t-aaaaaa/interface/mtu", json!(MARK)),
+            (true, "/tunnels/t-aaaaaa/interface/privateKey", json!(31337)),
+            (true, "/tunnels/t-aaaaaa/interface/dns", json!([MARK])),
+            (true, "/tunnels/t-aaaaaa/backend", json!(MARK)),
+            (true, "/tunnels/t-aaaaaa/wan", json!(MARK)),
+            (true, "/settings/auth/sessionTtlHours", json!(31337)),
+            (true, "/exclusive/routing", json!("S3CRET MARK")),
+            (true, "/schema", json!(MARK)),
+            (false, "/files/0/mode", json!(MARK)),
+            (false, "/files/0", json!({"path": MARK})),
             // Мутации: `data` не разбирать здесь; снять предел прав; не смотреть версию → принят, красный.
-            ("/modules/shoes/files/0/data", json!(MARK)),
-            ("/modules/shoes/files/0/mode", json!(0o1000)),
-            ("/modules/shoes/filesVersion", json!("S3CRET\n")),
+            (false, "/files/0/data", json!(MARK)),
+            (false, "/files/0/mode", json!(0o1000)),
+            (false, "/filesVersion", json!("S3CRET\n")),
             // Мутация: `data` — `Value` → принят, красный.
-            ("/modules/shoes/data", json!(MARK)),
+            (false, "/data", json!(MARK)),
         ] {
-            let mut v = full();
-            *v.pointer_mut(at).unwrap() = value;
-            let e = refused(&v);
+            let e = parse(of_core, &with(of_core, at, |v| *v = value)).unwrap_err();
             assert!(e.starts_with("копия не читается: строка ") && !["S3CRET", "31337"].iter().any(|m| e.contains(m)), "{at}: {e}");
         }
-        // Длинное имя обрезается.
-        let mut v = full();
-        v["я".repeat(1000)] = json!(1);
-        assert!(refused(&v).chars().count() < 160);
     }
 }

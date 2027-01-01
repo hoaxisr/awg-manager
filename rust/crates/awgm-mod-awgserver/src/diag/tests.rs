@@ -3,8 +3,8 @@ use awgm_net::wgnl::PeerStat;
 use serde_json::{Value, json};
 
 use crate::fixtures::{ours, owned, server};
+use awgm_proto::clock::unix_now;
 use awgm_proto::keys;
-use crate::live::unix_now;
 use crate::testrig::{Keenetic, SERVER, settings};
 
 // B37: раздел целиком, после отказа с цитатой команды. Мутации: любое поле; `redact` не чистит имена, кавычки,

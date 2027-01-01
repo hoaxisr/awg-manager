@@ -92,7 +92,7 @@ fn finalize_registration_response(
 
     let peer_public_key = match r.config.peers.first().map(|p| p.public_key.as_str()) {
         Some(raw) if !raw.is_empty() => canonical_base64(raw, 32).ok_or_else(|| {
-            FreeVpnError::Upstream("Cloudflare API: некорректный ключ пира".to_owned())
+            FreeVpnError::Upstream("Cloudflare API: некорректный ключ сервера".to_owned())
         })?,
         _ => WARP_PEER_PUBLIC_KEY.to_owned(),
     };

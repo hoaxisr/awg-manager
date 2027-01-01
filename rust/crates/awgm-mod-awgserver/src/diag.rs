@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use std::net::IpAddr;
 use std::sync::{Mutex, MutexGuard};
 
+use awgm_proto::clock::unix_now;
 use awgm_proto::fail::Fail;
 use awgm_proto::name::OwnId;
 use awgm_proto::ndms::IfaceOut;
@@ -13,7 +14,6 @@ use axum::response::Json;
 use serde_json::{Value, json};
 
 use crate::data::{Data, Server};
-use crate::live::unix_now;
 use crate::observe::{Listed, listed, status};
 use crate::ops::St;
 use crate::subnet::server_net;

@@ -22,3 +22,12 @@ describe('subscription usage', () => {
 		expect([4 * DAY, 3 * DAY, 0].map((left) => expiryTone(u(0, null, NOW + left), NOW))).toEqual([undefined, 'warning', 'error']);
 	});
 });
+
+// Мутации: год всегда или никогда; месяц числом.
+it('the end is a day with a month in words, a year only when it is not this one', () => {
+	const at = (y: number, m: number, d: number) => new Date(y, m - 1, d, 12).getTime() / 1000;
+	const now = at(2027, 1, 10);
+	expect(expiryText(u(0, null, at(2027, 1, 31)), now)).toBe('до 31 января');
+	expect(expiryText(u(0, null, at(2028, 1, 31)), now)).toBe('до 31 января 2028');
+	expect(expiryText(u(0, null, at(2026, 12, 31)), now)).toBe('закончилась 31 декабря 2026');
+});

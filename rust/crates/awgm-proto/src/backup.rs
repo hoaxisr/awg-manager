@@ -1,6 +1,10 @@
 //! Резервная копия: внешние файлы модуля (MODULES.md §3 и §4) — поле `backup` манифеста и аргумент `backup-scope` — и
 //! ручки права `backup` (§1).
 
+mod parts;
+
+pub use parts::{CorePlan, DELETES_CHANGED, NEWER, Named, PartReply, Place, Taken, Unread, deletes_from, deletes_query, over_limit, too_large};
+
 use std::path::{Component, Path};
 
 use serde::{Deserialize, Serialize};
