@@ -15,10 +15,10 @@ pub(super) async fn list(modules: &Modules, m: &Manifest) -> Result<GuestTunnels
     GuestTunnels::parse(&b, m)
 }
 
-/// Метка на интерфейсе — модуля `module`? Отказ — с причиной; первое — судить ли по нему дальше: интерфейса, которого
+/// Интерфейс — модуля `module`? Отказ — с причиной; первое — судить ли по нему дальше: интерфейса, которого
 /// в роутере нет, ждут, а чужой своим не станет.
-pub(super) fn proven(map: &Map, module: &ModuleName, iface: &str) -> Result<(), (bool, String)> {
-    match Ndms::own_on(map, module, iface) {
+pub(super) fn proven(ndms: &Ndms, map: &Map, module: &ModuleName, iface: &str) -> Result<(), (bool, String)> {
+    match ndms.own_on(map, module, iface) {
         Ok(_) => Ok(()),
         Err(e) => Err((matches!(e, GuestError::NotOwned), guest_error(e).message().to_owned())),
     }

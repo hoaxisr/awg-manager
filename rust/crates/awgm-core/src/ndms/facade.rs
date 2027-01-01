@@ -14,7 +14,7 @@ use router_reads::*;
 use startup::*;
 
 use awgm_proto::name::{ModuleName, OwnId};
-use awgm_proto::ndms::{IfaceClass, described, owner_of};
+use awgm_proto::ndms::{BUILTIN_SERVER, IfaceClass, described, described_plain, owner_of};
 use awgm_proto::whole::Lost;
 use serde_json::Value;
 use std::collections::HashSet;
@@ -33,7 +33,9 @@ use super::ifaces::{self, Iface, Ifaces, ListHold};
 use super::save::{self, RemovalHold, SaveError, Saver};
 use super::transport::{self, Rci, RciConfig, RciError, Stage};
 use super::write::{self, Tolerate, WriteError, post_batch_checked, post_checked, tolerate_none};
+use crate::data::CoreData;
 use crate::grant::{Granted, NdmsRead, NdmsWrite};
+use crate::store::StoreHandle;
 use crate::tunnel::link;
 
 pub(crate) use guest_ops::{guest_rci, guest_write};
@@ -66,6 +68,8 @@ pub struct Ndms {
     inflight: Arc<watch::Sender<Inflight>>,
     /// В проде — `/sys/class/net`: устройства `opkgtun<N>` при выборе номера модулю.
     sysfs: Arc<PathBuf>,
+    /// `core.json`: принятые интерфейсы ([`super::adopt`]).
+    pub(super) store: StoreHandle<CoreData>,
     /// Клон внутри единицы «в полёте» `create_guest` (ревью I2): его записи закрытие приёма
     /// не отклоняет — остановка и так ждёт конца единицы.
     held: bool,
@@ -158,6 +162,8 @@ pub enum GuestError {
     /// 409 `conflict`: интерфейс с меткой этого модуля и `ownId` уже есть (повтор создания
     /// после обрыва) — его id.
     Exists(String),
+    /// 409 `conflict`: с этой записью так нельзя — она уже чья-то, клиентская или встроенная.
+    Taken(String),
     /// 403 `not_owned`: список привязан и к чужому интерфейсу — текст говорит, к какому.
     SharedList(String),
     /// 404 `not_found`: интерфейса нет в NDMS (список доступа на него не поставить).

@@ -63,5 +63,5 @@ pub const SHOW_IP_POLICY: &str = include_str!("fixtures/show_ip_policy.json");
 
 /// Запись WireGuard роутера с портом.
 pub fn record_on(id: &str, description: &str, port: u16) -> awgm_proto::ndms::WireguardOut {
-    awgm_proto::ndms::WireguardOut { id: id.into(), description: description.into(), port: Some(port), peers: 0, awg: false, server: true, own: false }
+    awgm_proto::ndms::WireguardOut { id: id.into(), description: description.into(), port: Some(port), peers: 0, awg: false, server: true, own: false, builtin: false }
 }

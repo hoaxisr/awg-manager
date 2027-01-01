@@ -9,7 +9,6 @@ use super::{Added, Ipv4Net, Line, Lists, Rule, RuleProto, Taken, default_list, s
 use crate::grant::{Granted, NdmsWrite};
 use crate::log;
 use crate::ndms::facade::{GuestError, Ndms, guest_rci, guest_write};
-use crate::ndms::ifaces;
 use crate::ndms::transport::RciError;
 use crate::ndms::write::WriteError;
 
@@ -88,7 +87,7 @@ impl Side {
     }
 
     /// Всё, что может отказать, — до первой команды.
-    fn new(dir: Dir, module: &ModuleName, iface: &str, map: &ifaces::Map, seen: &Lists, want: Vec<(Ipv4Net, Ipv4Net)>) -> Result<Side, GuestError> {
+    fn new(dir: Dir, module: &ModuleName, iface: &str, ours: &dyn Fn(&str) -> bool, seen: &Lists, want: Vec<(Ipv4Net, Ipv4Net)>) -> Result<Side, GuestError> {
         let bound = seen.bound_to(iface, dir).map_err(|msg| guest_rci(RciError::Body { op: format!("привязка списка к {iface}"), msg }))?;
         let (list, scope, unbound) = match dir {
             Dir::In => {
@@ -108,7 +107,7 @@ impl Side {
         let list = &side.list;
         // Чужой интерфейс с тем же списком (в любую сторону) получил бы наши разрешения.
         for (id, b) in &seen.bound {
-            if id.as_str() == iface || map.get(id.as_str()).is_some_and(|i| owner_of(&i.description).is_some_and(|(m, _)| m == *module)) {
+            if id.as_str() == iface || ours(id) {
                 continue;
             }
             let b = b.as_ref().map_err(|msg| guest_rci(RciError::Body { op: format!("привязка списка к {id}"), msg: msg.clone() }))?;
@@ -135,13 +134,14 @@ impl Ndms {
         let want_out = parse_set("permitOut", &set.permit_out).map_err(GuestError::Invalid)?;
         let _flight = self.creation_flight().await;
         let map = self.ifaces.confirm_all().await.map_err(guest_rci)?;
+        let ours = |id: &str| map.get(id).is_some_and(|i| self.owner(i).is_some_and(|(m, _)| m == *module));
         match map.get(iface) {
             None => return Err(GuestError::Unknown(format!("интерфейс не известен роутеру: список доступа на него не поставить ({iface})"))),
-            Some(i) if owner_of(&i.description).is_none_or(|(m, _)| m != *module) => return Err(GuestError::NotOwned),
+            Some(_) if !ours(iface) => return Err(GuestError::NotOwned),
             Some(_) => {}
         }
         let mut seen = self.acl_lists().await.map_err(guest_rci)?;
-        let sides = [Side::new(Dir::In, module, iface, &map, &seen, want)?, Side::new(Dir::Out, module, iface, &map, &seen, want_out)?];
+        let sides = [Side::new(Dir::In, module, iface, &ours, &seen, want)?, Side::new(Dir::Out, module, iface, &ours, &seen, want_out)?];
         let mut placed = [Vec::new(), Vec::new()];
         for (side, placed) in sides.iter().zip(&mut placed) {
             for (i, (r, (s, d))) in side.rules.iter().zip(&side.want).enumerate() {

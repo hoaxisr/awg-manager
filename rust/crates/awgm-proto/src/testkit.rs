@@ -36,6 +36,7 @@ pub fn iface(id: &str, kind: &str, description: &str, address: &str, mask: &str)
         kernel: None,
         global: false,
         own: false,
+        owner: None,
     }
 }
 

@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use awgm_proto::ndms::WireguardOut;
+use awgm_proto::ndms::{BUILTIN_SERVER, WireguardOut};
 
 use super::*;
 use crate::ndms::facade::guest_rci;
@@ -19,7 +19,8 @@ pub(super) async fn list(State(st): State<St>, _g: Granted<NdmsRead>) -> Result<
             .map(|(id, c)| {
                 let (port, peers, awg, server) = (c.port, c.peers, c.awg(), c.server());
                 let own = owned_conf(&st.s.ndms, &data.tunnels, map.get(&id), &c);
-                WireguardOut { id, description: c.description, port, peers, awg, server, own }
+                let builtin = c.description == BUILTIN_SERVER;
+                WireguardOut { id, description: c.description, port, peers, awg, server, own, builtin }
             })
             .collect(),
     ))

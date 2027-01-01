@@ -66,7 +66,7 @@ async fn rci_start_first_list_failure_is_not_fatal() {
 async fn rci_start_hook_install_failure_is_error_and_stops_reader() {
     let (f, d) = (fake().await, Dirs::new());
     std::fs::write(d.ndm(), b"not a dir").unwrap();
-    match within(start(d.cfg(f.addr))).await {
+    match within(start(d.cfg(f.addr), empty())).await {
         Err(StartError::Hooks(_)) => {}
         Err(e) => panic!("{e}"),
         Ok(_) => panic!("start при негодном ndm_dir"),
@@ -94,7 +94,7 @@ fn bus_answers_saves(f: &mut Fake, d: &Dirs) -> NdmsConfig {
 async fn rci_shutdown_flushes_pending_save_then_removes_spool() {
     let (mut f, d) = (fake().await, Dirs::new());
     let cfg = bus_answers_saves(&mut f, &d);
-    let r = within(start(cfg)).await.unwrap().0;
+    let r = within(start(cfg, empty())).await.unwrap().0;
     r.ndms.write(&json!({"interface":{}}), tolerate_none).await.unwrap();
     assert_eq!(f.saves(), 0, "окно склейки ещё не прошло");
     within(r.shutdown()).await.unwrap();
@@ -106,7 +106,7 @@ async fn rci_shutdown_flushes_pending_save_then_removes_spool() {
 async fn rci_shutdown_without_changes_sends_no_save() {
     let (mut f, d) = (fake().await, Dirs::new());
     let cfg = bus_answers_saves(&mut f, &d);
-    let r = within(start(cfg)).await.unwrap().0;
+    let r = within(start(cfg, empty())).await.unwrap().0;
     within(r.shutdown()).await.unwrap();
     assert_eq!(f.saves(), 0);
     assert!(!d.spool().exists());
@@ -122,7 +122,7 @@ async fn rci_shutdown_flush_bounded_with_live_hold() {
     let saver = save::spawn(rci.clone(), bus.clone(), up);
     let ifaces = ifaces::spawn(rci.clone(), d.d.join("sysfs"));
     let (reader, _hooks) = hooks::spawn_reader(d.lock()).unwrap();
-    let r = Running { ndms: Ndms::new(rci, ifaces, saver, Watchers::default(), d.d.join("sysfs")), reader, reader_end: Arc::default() };
+    let r = Running { ndms: Ndms::new(rci, ifaces, saver, Watchers::default(), d.d.join("sysfs"), empty()), reader, reader_end: Arc::default() };
     let _hold = r.ndms.saver().hold_for_removal().await;
     let t = tokio::time::Instant::now();
     let e = tokio::time::timeout(SHUTDOWN_FLUSH_BOUND * 2, r.shutdown()).await.expect("остановка зависла");

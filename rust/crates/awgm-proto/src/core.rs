@@ -17,8 +17,8 @@ use crate::env::Env;
 use crate::error::ErrorBody;
 use crate::exclusive::ExclusiveState;
 use crate::events::{Blocked, CoreEvent, Dep, Publish, Ready};
-use crate::name::ModuleName;
-use crate::ndms::{AclSet, CreateIface, CreatedIface, DescribeIface, Egress, IfaceOut, WireguardOut, WriteReply, WriteReq, FRESH};
+use crate::name::{ModuleName, OwnId};
+use crate::ndms::{AclSet, AdoptIface, CreateIface, CreatedIface, DescribeIface, Egress, IfaceOut, WireguardOut, WriteReply, WriteReq, FRESH};
 use crate::ports::{PortState, PortView, Proto};
 use crate::publications::{Label, PublicationPut, PublicationView, Route};
 use crate::sse::{Frames, Oversized};
@@ -155,6 +155,17 @@ impl Core {
 
     pub async fn ndms_delete_iface(&self, id: &str) -> Result<(), CoreError> {
         self.call(Method::DELETE, &format!("/ndms/interfaces/{}", path_arg(id)?), None::<&()>).await.map(drop)
+    }
+
+    /// Принять под управление запись Wireguard, заведённую в Keenetic. На роутере не меняется ничего.
+    pub async fn ndms_adopt_iface(&self, id: &str, own_id: &OwnId) -> Result<CreatedIface, CoreError> {
+        let body = AdoptIface { own_id: own_id.clone() };
+        self.json(Method::POST, &format!("/ndms/interfaces/{}/adopt", path_arg(id)?), Some(&body)).await
+    }
+
+    /// Вернуть принятую запись Keenetic: ядро её забывает, на роутере она остаётся.
+    pub async fn ndms_forget_iface(&self, id: &str) -> Result<(), CoreError> {
+        self.call(Method::DELETE, &format!("/ndms/interfaces/{}/adopt", path_arg(id)?), None::<&()>).await.map(drop)
     }
 
     /// NAT и политика своего интерфейса, как они стоят сейчас.

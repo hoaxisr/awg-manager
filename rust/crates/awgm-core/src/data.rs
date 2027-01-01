@@ -10,6 +10,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::module::ports::{PortClaim, PortKey};
 use crate::module::publications::Published;
+use crate::ndms::adopt;
 use crate::tunnel::guest;
 use crate::tunnel::probe::DEFAULT_URL;
 use crate::tunnel::record::Records;
@@ -40,6 +41,9 @@ pub struct CoreData {
     /// Группа взаимоисключения → модуль с правом (`module/exclusive.rs`).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub exclusive: BTreeMap<String, ModuleName>,
+    /// Принятые модулями интерфейсы (`ndms/adopt.rs`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub adopted: adopt::Records,
     /// Порт на WAN → заявка модуля (`module/ports.rs`).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub ports: BTreeMap<PortKey, PortClaim>,
@@ -53,7 +57,7 @@ pub struct CoreData {
 
 impl Default for CoreData {
     fn default() -> Self {
-        Self { schema: CORE_SCHEMA, settings: Settings::default(), listen: Listen::default(), tunnels: Records::default(), guest_tunnels: BTreeMap::new(), exclusive: BTreeMap::new(), ports: BTreeMap::new(), publications: Published::default(), restoring: BTreeSet::new() }
+        Self { schema: CORE_SCHEMA, settings: Settings::default(), listen: Listen::default(), tunnels: Records::default(), guest_tunnels: BTreeMap::new(), exclusive: BTreeMap::new(), adopted: BTreeMap::new(), ports: BTreeMap::new(), publications: Published::default(), restoring: BTreeSet::new() }
     }
 }
 

@@ -1,9 +1,5 @@
 use super::*;
-use crate::ndms::facade::{self, NdmsConfig};
-use crate::ndms::hooks::SpoolLock;
-use crate::ndms::transport::RciConfig;
-use crate::testutil::{FakeNdms, Reply, Spool, TmpDir};
-use std::sync::Arc;
+use crate::testutil::{FakeNdms, Reply, Spool, TmpDir, ndms_on_fake};
 
 const DESC: &str = "hello: порт 2053 [awgm:hello/port-tcp-2053]";
 /// Привязок у PPPoE0 нет, список в другую сторону — не наш случай.
@@ -47,17 +43,8 @@ struct Chan {
 }
 
 async fn chan(rc: &'static str, lines: &'static str) -> Chan {
-    let f = FakeNdms::start("{}").await;
-    let (d, sp) = (TmpDir::new("acl"), Spool::new());
-    let n = facade::connect(NdmsConfig {
-        rci: RciConfig { addr: f.addr(), ..RciConfig::router() },
-        bus_socket: d.join("no-bus.sock"),
-        spool: Arc::new(SpoolLock::take(sp.dir().to_owned()).unwrap()),
-        ndm_dir: d.join("ndm"),
-        sysfs: d.join("sysfs"),
-        uptime: || None,
-    });
-    let c = Chan { f, n, _d: (d, sp) };
+    let (f, n, d) = ndms_on_fake("acl").await;
+    let c = Chan { f, n, _d: d };
     c.answer(rc, lines);
     c
 }

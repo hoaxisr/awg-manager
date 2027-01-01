@@ -3,8 +3,8 @@
 use super::*;
 
 // R150: все записи настроек — с портом числом или строкой и без него; своя по метке настроек и по записи туннеля;
-// ключей, PSK и адресов в ответе нет; настройки не прочитались — отказ. Мутации: порт не читается; `server` и `own`
-// всегда одно; в ответ уходит ключ; отказ чтения — пустой список: красный.
+// ключей, PSK и адресов в ответе нет; настройки не прочитались — отказ. Мутации: порт не читается; `server`, `own` и
+// `builtin` всегда одно; в ответ уходит ключ; отказ чтения — пустой список: красный.
 #[tokio::test]
 async fn coresock_wireguard_lists_every_record() {
     let f = FakeNdms::start(KN1810).await;
@@ -19,9 +19,9 @@ async fn coresock_wireguard_lists_every_record() {
     let c = cx_on(f, None, mods()).await;
     let (status, body) = c.raw("GET", "/ndms/wireguard", Some("hello"), "").await;
     let want = json!([
-        {"id": "Wireguard0", "description": "Wireguard VPN Server", "port": 51820, "peers": 2, "awg": false, "server": true, "own": false},
-        {"id": "Wireguard2", "description": "x [awgm:hello/srv-1]", "port": 42104, "peers": 1, "awg": true, "server": false, "own": true},
-        {"id": "Wireguard9", "description": "", "peers": 0, "awg": false, "server": true, "own": false},
+        {"id": "Wireguard0", "description": "Wireguard VPN Server", "port": 51820, "peers": 2, "awg": false, "server": true, "own": false, "builtin": true},
+        {"id": "Wireguard2", "description": "x [awgm:hello/srv-1]", "port": 42104, "peers": 1, "awg": true, "server": false, "own": true, "builtin": false},
+        {"id": "Wireguard9", "description": "", "peers": 0, "awg": false, "server": true, "own": false, "builtin": false},
     ]);
     assert_eq!((status, serde_json::from_str::<Value>(&body).unwrap()), (200, want));
     for secret in [PRIV, KEY, "192.0.2.1"] {

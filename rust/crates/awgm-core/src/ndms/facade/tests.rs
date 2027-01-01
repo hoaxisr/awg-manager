@@ -1,3 +1,4 @@
+mod adopt;
 mod writes;
 mod startup;
 mod creation;
@@ -210,8 +211,13 @@ async fn map_kept(n: &Ndms, f: &Fake) {
     assert_eq!(f.gets(), before, "snapshot после своей записи спросил список");
 }
 
+/// `core.json` без единой записи.
+fn empty() -> StoreHandle<CoreData> {
+    crate::store::in_memory(CoreData::default())
+}
+
 async fn started(f: &Fake, d: &Dirs) -> Running {
-    let r = within(start(d.cfg(f.addr))).await.unwrap().0;
+    let r = within(start(d.cfg(f.addr), empty())).await.unwrap().0;
     assert_eq!(f.gets(), 1, "первый список");
     r
 }
@@ -223,7 +229,7 @@ async fn started(f: &Fake, d: &Dirs) -> Running {
 
 // --- P3, задача 5: хуки наружу, создание и снос записи (FakeNdms + Spool).
 
-use crate::testutil::{FakeNdms, Reply, Spool, hookcap};
+use crate::testutil::{FakeNdms, Reply, Spool, hookcap, ndms_cfg};
 
 struct Chan {
     f: FakeNdms,
@@ -235,18 +241,15 @@ struct Chan {
 
 /// Канал на фейке; запросы старта (первый список, резолвер) забыты.
 async fn chan_on(f: FakeNdms) -> Chan {
+    chan_with(f, empty()).await
+}
+
+async fn chan_with(f: FakeNdms, store: StoreHandle<CoreData>) -> Chan {
     let sp = Spool::new();
     let d = TmpDir::new("facade5");
     std::fs::create_dir(d.join("sysfs")).unwrap();
-    let cfg = NdmsConfig {
-        rci: RciConfig { addr: f.addr(), ..RciConfig::router() },
-        bus_socket: d.join("no-bus.sock"),
-        spool: Arc::new(SpoolLock::take(sp.dir().to_owned()).unwrap()),
-        ndm_dir: d.join("ndm"),
-        sysfs: d.join("sysfs"),
-        uptime: up,
-    };
-    let (r, hooks) = within(start(cfg)).await.unwrap();
+    let cfg = NdmsConfig { uptime: up, ..ndms_cfg(&f, &d, &sp) };
+    let (r, hooks) = within(start(cfg, store)).await.unwrap();
     f.clear();
     Chan { f, sp, _d: d, r, hooks }
 }

@@ -206,7 +206,7 @@ async fn guest_error_mapping() {
     hold.bind("127.0.0.1:0".parse().unwrap()).unwrap();
     let dead = hold.local_addr().unwrap();
     let d = Dirs::new();
-    let r = within(start(d.cfg(dead))).await.unwrap().0;
+    let r = within(start(d.cfg(dead), empty())).await.unwrap().0;
     let got = r.ndms.read_guest(&granted(), &hello(), "show/version").await;
     assert!(matches!(got, Err(GuestError::Unavailable(_))), "{dead}: {got:?}");
     drop(hold);

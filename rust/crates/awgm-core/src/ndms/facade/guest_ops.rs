@@ -64,9 +64,11 @@ impl Ndms {
         let listed = n.ifaces.confirm_all().await.map_err(guest_rci)?;
         // Повтор после обрыва: созданный прошлым запросом интерфейс модуль узнаёт из отказа,
         // а не получает второй с той же меткой.
-        if let Some(i) = listed.values().find(|i| owner_of(&i.description).is_some_and(|(m, o)| m == *module && o == *own)) {
+        if let Some(i) = listed.values().find(|i| n.owner(i).is_some_and(|(m, o)| m == *module && o == *own)) {
             return Err(GuestError::Exists(i.id.clone()));
         }
+        // Принятой под этим `ownId` записи на роутере больше нет: новый интерфейс — свой, с меткой.
+        n.forget_own(module, own).await?;
         let devs = crate::sys::netdev::names(&self.sysfs).map_err(|e| GuestError::Internal(format!("{}: {e}", self.sysfs.display())))?;
         let id = link::guest_free(class, &listed, taken, &|d| devs.iter().any(|x| x == d));
         let hooks = n.post_create(&id).await.map_err(|e| match e {
@@ -89,43 +91,51 @@ impl Ndms {
         Ok(Created { id, kernel })
     }
 
-    /// `PUT /ndms/interfaces/{id}/description`: новый текст и прежняя метка. Замок тот же, что у
-    /// снятия: запись описания в снятый интерфейс создала бы его заново.
+    /// `PUT /ndms/interfaces/{id}/description`: новый текст и прежняя метка; принятый остаётся без неё, а у
+    /// встроенного сервера описание не меняется. Замок тот же, что у снятия: запись описания в снятый интерфейс
+    /// создала бы его заново.
     pub async fn describe_guest(&self, _g: &Granted<NdmsWrite>, module: &ModuleName, id: &str, description: &str) -> Result<(), GuestError> {
         let _flight = self.creation_flight().await;
-        let own = self.own_id(module, id).await?;
-        let label = guest_label(description, module, &own)?;
+        let map = self.ifaces.confirm_all().await.map_err(guest_rci)?;
+        let own = self.own_on(&map, module, id)?;
+        let stands = map.get(id).map(|i| i.description.as_str()).unwrap_or_default();
+        let label = match stands {
+            BUILTIN_SERVER => return Err(GuestError::Taken(format!("{id} — встроенный сервер Keenetic: его описание не меняется"))),
+            _ if owner_of(stands).is_some() => guest_label(description, module, &own)?,
+            _ => described_plain(description).map_err(GuestError::Invalid)?,
+        };
         self.write(&forms::describe(id, &label), tolerate_none).await.map(drop).map_err(guest_write)
     }
 
-    /// `ownId` из метки своего интерфейса по свежей карте: нет интерфейса — `Unknown`, чужой или
-    /// без метки — `NotOwned`.
+    /// `ownId` своего интерфейса ([`Ndms::owner`]) по свежей карте: нет интерфейса — `Unknown`, чужой —
+    /// `NotOwned`.
     pub(crate) async fn own_id(&self, module: &ModuleName, id: &str) -> Result<OwnId, GuestError> {
-        Ndms::own_on(&self.ifaces.confirm_all().await.map_err(guest_rci)?, module, id)
+        self.own_on(&self.ifaces.confirm_all().await.map_err(guest_rci)?, module, id)
     }
 
     /// То же по уже прочитанной карте.
-    pub(crate) fn own_on(map: &ifaces::Map, module: &ModuleName, id: &str) -> Result<OwnId, GuestError> {
+    pub(crate) fn own_on(&self, map: &ifaces::Map, module: &ModuleName, id: &str) -> Result<OwnId, GuestError> {
         let i = map.get(id).ok_or_else(|| GuestError::Unknown(format!("интерфейса {id:?} нет")))?;
-        owner_of(&i.description).filter(|(m, _)| m == module).map(|(_, own)| own).ok_or(GuestError::NotOwned)
+        self.owner(i).filter(|(m, _)| m == module).map(|(_, own)| own).ok_or(GuestError::NotOwned)
     }
 
     /// Модуль пишет и читает конфигурацию только своих интерфейсов — с меткой
-    /// ` [awgm:<модуль>/…]` (решение владельца 21.12; как own-only у `tunnels.write`).
+    /// ` [awgm:<модуль>/…]` (решение владельца 21.12; как own-only у `tunnels.write`) или принятых.
     /// Отсутствующий — Invalid (В5: запись могла бы его создать, rci B8), чужой или без
     /// метки — NotOwned. Сначала карта как есть; отказ — только по свежему списку (rci
     /// B12): метку пишет `create_guest`, хука на смену описания нет, и карта может её не
     /// знать. Разрешение по карте без списка: снятую в веб-морде метку карта узнает со
-    /// следующим списком — принято, как и В5 по той же карте.
+    /// следующим списком — принято, как и В5 по той же карте. Принятый — только по свежему: смену ключа хуки
+    /// не приносят, а с ней права кончаются.
     async fn own_only(&self, module: &ModuleName, ids: &[String]) -> Result<(), GuestError> {
-        let foreign = |map: &ifaces::Map| {
-            ids.iter().find(|id| map.get(id.as_str()).is_none_or(|i| owner_of(&i.description).is_none_or(|(m, _)| m != *module))).cloned()
+        let foreign = |map: &ifaces::Map, owner: &dyn Fn(&Iface) -> Option<(ModuleName, OwnId)>| {
+            ids.iter().find(|id| map.get(id.as_str()).is_none_or(|i| owner(i).is_none_or(|(m, _)| m != *module))).cloned()
         };
-        if ids.is_empty() || foreign(&self.ifaces.snapshot(Duration::MAX).await.map_err(guest_rci)?).is_none() {
+        if ids.is_empty() || foreign(&self.ifaces.snapshot(Duration::MAX).await.map_err(guest_rci)?, &|i| owner_of(&i.description)).is_none() {
             return Ok(());
         }
         let map = self.ifaces.confirm_all().await.map_err(guest_rci)?;
-        match foreign(&map) {
+        match foreign(&map, &|i| self.owner(i)) {
             None => Ok(()),
             Some(id) if !map.contains_key(&id) => Err(GuestError::Invalid(format!("интерфейса {id:?} нет"))),
             Some(_) => Err(GuestError::NotOwned),
@@ -140,7 +150,8 @@ impl Ndms {
         }
     }
 
-    /// `DELETE /ndms/interfaces/{id}`: владелец — по метке в свежем списке.
+    /// `DELETE /ndms/interfaces/{id}`: владелец — по свежему списку. Вместе с интерфейсом уходит и память о
+    /// принятом.
     pub async fn remove_guest(&self, _g: &Granted<NdmsWrite>, module: &ModuleName, id: &str) -> Result<GuestRemoved, GuestError> {
         // Тот же замок, что у `create_guest` и `set_acl`: правка списка доступа не должна застать
         // интерфейс снятым (привязка списка создала бы его заново).
@@ -148,15 +159,17 @@ impl Ndms {
         let Some(i) = self.ifaces.confirm(id).await.map_err(guest_rci)? else {
             // Прошлое снятие могло оборваться на строках: повтор их доводит.
             self.acl_leftovers(module, id).await.map_err(guest_write)?;
+            self.forget_adopted(module, id).await?;
             return Ok(GuestRemoved::Absent);
         };
-        if owner_of(&i.description).is_none_or(|(m, _)| m != *module) {
+        if self.owner(&i).is_none_or(|(m, _)| m != *module) {
             return Err(GuestError::NotOwned);
         }
         let hold = self.saver.hold_for_removal().await;
         let removed = self.remove(id, &hold).await.map_err(guest_write)?;
         // Оставшиеся строки — до отпускания удержания: сохранение заказано одно на всё снятие.
         self.acl_leftovers(module, id).await.map_err(guest_write)?;
+        self.forget_adopted(module, id).await?;
         Ok(match removed {
             Removed::Gone => GuestRemoved::Gone,
             Removed::AlreadyAbsent => GuestRemoved::Absent,
@@ -167,15 +180,17 @@ impl Ndms {
     /// владелец — по метке в свежем списке, как в `remove_guest`. Процесса модуля уже нет, но
     /// начатое им создание идёт до конца и метку ставит последней — список читается после него,
     /// под замком создания. Возврат — снятые id. Отказ NDMS по одному интерфейсу остальные не
-    /// держит, возвращаются все; нет ответа или связи — дальше не идём.
+    /// держит, возвращаются все; нет ответа или связи — дальше не идём. Принятые остаются на роутере как есть:
+    /// ядро их только забывает.
     pub(crate) async fn remove_labeled(&self, module: Option<&ModuleName>) -> Result<Vec<String>, Vec<Unremoved>> {
         // Замок до конца: `set_acl`, вставший в очередь, увидит интерфейс снятым, а не привяжет список заново.
         let _flight = self.creation_flight().await;
         let map = self.ifaces.confirm_all().await.map_err(|e| vec![Unremoved { id: None, why: guest_rci(e) }])?;
         let ours = |i: &Iface| owner_of(&i.description).map(|(m, _)| m).filter(|m| module.is_none_or(|n| n == m));
         let own: Vec<(&str, ModuleName)> = map.values().filter_map(|i| Some((i.id.as_str(), ours(i)?))).collect();
+        let forgotten = async || self.forget_all_adopted(module).await.map_err(|why| Unremoved { id: None, why });
         if own.is_empty() {
-            return Ok(Vec::new());
+            return forgotten().await.map(|()| Vec::new()).map_err(|e| vec![e]);
         }
         let hold = self.saver.hold_for_removal().await;
         let (mut gone, mut left) = (Vec::new(), Vec::new());
@@ -196,6 +211,8 @@ impl Ndms {
                 }
             }
         }
+        // После интерфейсов: на полном носителе записать нечем, а их снятие этого не ждёт.
+        left.extend(forgotten().await.err());
         if left.is_empty() { Ok(gone) } else { Err(left) }
     }
 
