@@ -13,6 +13,7 @@ import { notifications } from '$lib/stores/notifications';
 import { event } from '$lib/test-utils/coreStream';
 import { sys } from '$lib/utils/backendAvailability.test-helper';
 import type { AddressHolder, FreevpnState, ScanRoute, TunnelTarget } from './api';
+import { json, request } from './fetch.test-helper';
 import { STATE_DONE, TARGETS, parseState, parseTargets } from './fixtures.test-helper';
 import type { ProtonAccount } from './protonApi';
 import { auto, check, down, status } from './rows.test-helper';
@@ -43,13 +44,10 @@ let known: typeof holders;
 let sent: [string, unknown][];
 const answers = new Map<string, () => Response>();
 
-const json = (body: unknown, code = 200) => new Response(JSON.stringify(body), { status: code });
 const refuse = (path: string, code: string, details?: unknown) => answers.set(path, () => json({ code, message: 'дословный ответ', details }, 502));
 
 async function fetchMock(url: string, init: RequestInit = {}): Promise<Response> {
-	const path = url.replace('/api/m/freevpn', '').replace(/\?.*/, '');
-	const body = init.body ? JSON.parse(String(init.body)) : undefined;
-	if (init.method !== 'GET') sent.push([path, body]);
+	const { path, body } = request(url, init, sent);
 	const reply = answers.get(path);
 	if (reply) return reply();
 	const replies: Record<string, () => unknown> = {

@@ -4,11 +4,15 @@ import { m } from '$lib/i18n';
 import { STATE_DONE, TARGETS, parseState, parseTargets } from './fixtures.test-helper';
 import { row } from './rows.test-helper';
 import { warpRows } from './rows';
+import type { FreeVpnState } from './state.svelte';
 import WarpAdvanced from './WarpAdvanced.svelte';
+import { WarpWindows } from './warpWindows.svelte';
 
+const config = parseState(STATE_DONE).config;
 function show(over = {}) {
-	const on = { onskip: vi.fn(), onvia: vi.fn(), onadd: vi.fn() };
-	return { ...on, ...render(WarpAdvanced, { props: { row: row(), skip: 'Москва (DME)', via: 'Основное подключение', busy: false, ...on, ...over } }) };
+	const windows = new WarpWindows({ reloadTunnels: vi.fn() } as unknown as FreeVpnState);
+	const onadd = vi.fn();
+	return { windows, onadd, ...render(WarpAdvanced, { props: { row: row(), config, routes: [], windows, busy: false, onadd, ...over } }) };
 }
 const value = (label: string) => screen.getByText(label).nextElementSibling?.textContent?.replace(/\s+/g, ' ').trim();
 
@@ -16,19 +20,41 @@ afterEach(cleanup);
 
 describe('WarpAdvanced', () => {
 	it('names the skipped servers and lets change them', async () => {
-		const { onskip, rerender } = show();
-		expect(value('Пропускать серверы')).toBe('Москва (DME) Изменить');
+		const { windows, rerender } = show();
+		expect(value('Пропускать серверы')).toBe('Москва (DME), Петербург (LED) Изменить');
 		await fireEvent.click(screen.getAllByRole('button', { name: 'Изменить' })[0]);
-		expect(onskip).toHaveBeenCalledTimes(1);
-		await rerender({ skip: '' });
+		expect(windows.current).toEqual({ name: 'skip', id: '' });
+		await rerender({ config: { ...config, excludeColos: [] } });
 		expect(value('Пропускать серверы')).toContain('Не пропускаем ни одного');
 	});
 
 	it('names the connection the search goes through and lets change it', async () => {
-		const { onvia } = show();
+		const { windows } = show();
 		expect(value('Искать сервер через')).toBe('Основное подключение Изменить');
 		await fireEvent.click(screen.getAllByRole('button', { name: 'Изменить' })[1]);
-		expect(onvia).toHaveBeenCalledTimes(1);
+		expect(windows.current).toEqual({ name: 'via', id: '' });
+	});
+
+	it('names the server and lets pick it by hand, but not while a run is active', async () => {
+		const { windows, rerender } = show();
+		expect(value('Сервер')).toBe('Хельсинки, 41 мс Выбрать самому');
+		const pick = () => screen.getByRole<HTMLButtonElement>('button', { name: 'Выбрать самому' });
+		await fireEvent.click(pick());
+		expect(windows.current).toEqual({ name: 'server', id: 't-plcaaa' });
+		await rerender({ busy: true });
+		expect(pick().disabled).toBe(true);
+	});
+
+	it('shows the masking and the plan without links that lead nowhere', async () => {
+		const { targets, obfuscationSources } = parseTargets(TARGETS);
+		const [mine] = warpRows(targets, [], parseState(STATE_DONE), obfuscationSources);
+		const { rerender } = show({ row: mine });
+		expect(value('Маскировка')).toBe('Своя, задана вручную');
+		expect(value('Тариф')).toBe('Бесплатный');
+		await rerender({ row: { ...mine, account: { ...mine.account!, warpPlus: true } } });
+		expect(value('Тариф')).toBe('WARP+');
+		await rerender({ row: { ...mine, masking: undefined } });
+		expect(screen.queryByText('Маскировка')).toBeNull();
 	});
 
 	it('account rows of a connection with its own account show its data', () => {
@@ -46,7 +72,7 @@ describe('WarpAdvanced', () => {
 
 	it('says nothing about an account it does not know', () => {
 		const { container } = show({ row: row({ account: null, addressV4: '' }) });
-		expect(container.textContent).not.toMatch(/Аккаунт|Адрес|Зарегистрирован/);
+		expect(container.textContent).not.toMatch(/Аккаунт|Тариф|Адрес|Зарегистрирован/);
 	});
 
 	it('adds the second connection unless a run is active or there are more already', async () => {
