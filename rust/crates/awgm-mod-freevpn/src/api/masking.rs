@@ -13,7 +13,8 @@ use super::ops::spawn_account_op;
 use super::require_ready;
 use super::scanner::publish_applied;
 use super::st::St;
-use super::swap::{SwapBy, swap_locked};
+use super::swap::{SwapBy, look, swap_locked};
+use crate::data::ModuleData;
 use crate::error::FreeVpnError;
 use crate::runtime;
 use crate::scanner::FindJunkApplyRequest;
@@ -67,12 +68,13 @@ pub(super) async fn masking_post(
 }
 
 /// Сначала туннель, потом настройки: отказ ядра их не меняет. Весь путь — под одним `op_lock`, иначе
-/// встречная правка оставила бы в настройках не то, что в туннеле.
+/// встречная правка оставила бы в настройках не то, что в туннеле. Настройки и отметка, чья маскировка, —
+/// одной записью файла.
 async fn set_masking(st: &St, id: String, masking: Masking) -> Result<AwgParams, FreeVpnError> {
     let lock = st.op_lock.lock().await;
-    let tunnel = st
-        .snapshot(&st.data())
-        .await?
+    let seen = look(st, true, false).await?;
+    let tunnel = seen
+        .snapshot
         .raw_tunnel(&id)
         .ok_or_else(|| FreeVpnError::TunnelGone(format!("туннель {id} не найден")))?;
     let (awg, picked) = match masking {
@@ -95,18 +97,17 @@ async fn set_masking(st: &St, id: String, masking: Masking) -> Result<AwgParams,
         awg: Some(awg.clone()),
         reuse_account: false,
     };
-    let Some((_, lock)) = swap_locked(st, lock, put, SwapBy::User).await? else {
+    let own = picked.is_none();
+    let save = move |d: &mut ModuleData| {
+        if own {
+            d.set_mask(&id, None);
+        }
+        d.set_awg(awg)
+    };
+    let Some((_, saved, lock)) = swap_locked(st, lock, seen, put, SwapBy::User, save).await? else {
         return Err(FreeVpnError::Upstream("смена маскировки отменена".to_owned()));
     };
-    let own = picked.is_none();
-    let saved = st
-        .update(move |d| {
-            if own {
-                d.set_mask(&id, None);
-            }
-            Ok(d.set_awg(awg))
-        })
-        .await?;
+    let saved = saved?;
     let applied = picked.and_then(|(run_id, n)| st.scanner.mark_find_junk_applied(run_id, n));
     drop(lock);
     publish_applied(st, "masking_saved", applied).await;
@@ -116,7 +117,27 @@ async fn set_masking(st: &St, id: String, masking: Masking) -> Result<AwgParams,
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::api::tests::{OWN_ID, state_with_own_tunnel};
+    use crate::api::tests::{OWN_ID, state_with_own_tunnel, written};
+
+    // B90: настройки и отметка «собрал модуль» — одной записью файла, сервер и поля туннеля — из одного чтения.
+    #[tokio::test]
+    async fn settings_and_mark_in_one_write() {
+        let (_dir, fake, st) = state_with_own_tunnel("fv-mask-one-write").await;
+        st.update(|d| {
+            d.set_mask(OWN_ID, Some("собрана модулем".to_owned()));
+            Ok(())
+        })
+        .await
+        .unwrap();
+        let seen = written(&st, |d| (d.masks.len(), d.config.awg.jc));
+        let own = Masking::Own(AwgParams { jc: 11, ..AwgParams::default() });
+        set_masking(&st, OWN_ID.to_owned(), own).await.unwrap();
+        tokio::task::yield_now().await;
+        assert_eq!(*seen.lock().unwrap(), [(0, 11)]);
+        let calls = fake.requests();
+        let put = calls.iter().position(|r| r.method == "PUT").unwrap();
+        assert_eq!(calls[..put].iter().filter(|r| r.path == "/tunnels").count(), 1);
+    }
 
     // Правка настроек, ждущая замка, встаёт после всей смены, а не между туннелем и настройками.
     #[tokio::test]

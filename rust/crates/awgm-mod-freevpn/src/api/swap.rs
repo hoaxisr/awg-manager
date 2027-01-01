@@ -6,11 +6,11 @@ use awgm_proto::tunnel::Tunnel;
 use tokio::sync::{MutexGuard, watch};
 
 use crate::autoswap;
-use crate::data::{Place, SwapRecord, exclusions_for};
+use crate::data::{ModuleData, Place, SwapRecord, exclusions_for};
 use crate::error::FreeVpnError;
 use crate::get_warp::Before;
 use crate::proton_http;
-use crate::runtime::{self, CoreWriteError};
+use crate::runtime::{self, CoreWriteError, SnapshotDir};
 use crate::warp::{ApplyRequest, ApplyResult, AwgParams, BeforeWrite, PreparedWarpSwap, WarpAccount};
 use super::unix_now;
 use super::st::St;
@@ -77,7 +77,9 @@ pub(crate) async fn warp_swap_unified(
     by: SwapBy,
 ) -> Result<Option<ApplyResult>, FreeVpnError> {
     let lock = st.op_lock.lock().await;
-    let Some((result, lock)) = swap_locked(st, lock, put, by).await? else {
+    let seen = look(st, matches!(by, SwapBy::User), put.reuse_account).await?;
+    // Отказ записи истории, места и отпечатка сменённый сервер неудачей не делает: он в журнале.
+    let Some((result, _, lock)) = swap_locked(st, lock, seen, put, by, |_| ()).await? else {
         return Ok(None);
     };
     drop(lock);
@@ -85,31 +87,44 @@ pub(crate) async fn warp_swap_unified(
     Ok(Some(result))
 }
 
-/// [`warp_swap_unified`] под уже взятым `op_lock`; замок возвращается вызвавшему: он дописывает своё,
-/// пока между правками никто не вклинился. Об итоге объявляет он же.
-pub(super) async fn swap_locked<'a>(
+/// Данные модуля и туннели ядра, по которым идёт смена.
+pub(super) struct Seen {
+    data: ModuleData,
+    pub snapshot: SnapshotDir,
+}
+
+/// Читает их под `op_lock`. Смена от пользователя (`user`) ждать поиска не станет и сводит черновики.
+pub(super) async fn look(st: &St, user: bool, reuse_account: bool) -> Result<Seen, FreeVpnError> {
+    if user {
+        ensure_not_getting_warp(st)?;
+    }
+    let mut data = st.data();
+    if reuse_account {
+        ensure_primary_key_not_scanning(st, &data)?;
+    }
+    let mut snapshot = st.snapshot(&data).await?;
+    if user {
+        reconcile_pending_if_any(st, &mut data, &mut snapshot).await?;
+    }
+    Ok(Seen { data, snapshot })
+}
+
+/// [`warp_swap_unified`] под уже взятым `op_lock`. `also` дописывает своё той же записью файла, что место
+/// и отпечаток; отдаётся её итог. Замок возвращается вызвавшему, об итоге объявляет он же.
+pub(super) async fn swap_locked<'a, T: Send + 'static>(
     st: &'a St,
     lock: MutexGuard<'a, ()>,
+    Seen { data, snapshot }: Seen,
     mut put: ApplyRequest,
     by: SwapBy,
-) -> Result<Option<(ApplyResult, MutexGuard<'a, ()>)>, FreeVpnError> {
+    also: impl FnOnce(&mut ModuleData) -> T + Send + 'static,
+) -> Result<Option<(ApplyResult, Result<T, FreeVpnError>, MutexGuard<'a, ()>)>, FreeVpnError> {
     let (get_warp_cancel, ping_ms, step, mut auto) = match by {
         SwapBy::User => (None, 0, SwapStep::First, None),
         SwapBy::GetWarp(GetWarpPut { cancel, ping_ms, step, auto }) => (Some(cancel), ping_ms, step, auto),
     };
     let key = auto.as_mut().and_then(|a| a.key.take());
     let created = step == SwapStep::Created;
-    if get_warp_cancel.is_none() {
-        ensure_not_getting_warp(st)?;
-    }
-    let mut data = st.data();
-    if put.reuse_account {
-        ensure_primary_key_not_scanning(st, &data)?;
-    }
-    let mut snapshot = st.snapshot(&data).await?;
-    if get_warp_cancel.is_none() {
-        reconcile_pending_if_any(st, &mut data, &mut snapshot).await?;
-    }
     let target_id = put.target_id.trim();
     let tun = snapshot.get_tunnel(put.mode, target_id)?;
     let raw_t = snapshot.raw_tunnel(target_id).ok_or_else(|| {
@@ -210,7 +225,6 @@ pub(super) async fn swap_locked<'a>(
         }
     };
 
-    // Сервер уже сменён: отказ записи истории, места и отпечатка не делает смену неудачной.
     let lock = match lock {
         Some(lock) => lock,
         None => st.op_lock.lock().await,
@@ -240,7 +254,11 @@ pub(super) async fn swap_locked<'a>(
     });
     // Снаружи `None` — маскировку смена не трогала.
     let opts = &prepared.swap_opts;
+    let kept = runtime::written_awg(opts)
+        .is_some_and(|awg| runtime::mask_print(&awg) == runtime::mask_print(&raw_t.interface.awg));
     let mask = match (&opts.awg, opts.protocol) {
+        // Та же, что была: чья она, смена сервера не меняет.
+        (Some(_), _) if kept => None,
         (Some(awg), protocol) => Some(runtime::generated_mask_print(awg, protocol)),
         // WireGuard — без маскировки, терять нечего.
         (None, Some(wg)) => Some(runtime::generated_mask_print(&AwgParams::default(), Some(wg))),
@@ -258,12 +276,13 @@ pub(super) async fn swap_locked<'a>(
             if let Some(mask) = mask {
                 d.set_mask(&id, mask);
             }
-            Ok(new_key.is_some_and(|key| d.settle_key(mode, &id, &key)))
+            let settled = new_key.is_some_and(|key| d.settle_key(mode, &id, &key));
+            Ok((settled, also(d)))
         })
         .await;
-    match saved {
-        Ok(true) => st.wake_retire(None),
-        Ok(false) => {}
+    match &saved {
+        Ok((true, _)) => st.wake_retire(None),
+        Ok((false, _)) => {}
         Err(e) => log::warn(format_args!(
             "история, место сервера и отпечаток маскировки туннеля {} не записаны: {e}",
             prepared.target_id
@@ -282,7 +301,7 @@ pub(super) async fn swap_locked<'a>(
         handshake: raw_t.handshake,
         reason: raw_t.reason,
     };
-    Ok(Some((prepared.finish(final_name, before), lock)))
+    Ok(Some((prepared.finish(final_name, before), saved.map(|(_, also)| also), lock)))
 }
 
 /// Возвращает туннелю сервер, маскировку и место, с которыми его застала операция (B67, B88). Не трогает

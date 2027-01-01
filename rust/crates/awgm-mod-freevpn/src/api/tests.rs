@@ -105,19 +105,28 @@ pub(crate) fn sample_account(id: &str) -> WarpAccount {
     sample_acct(id, "tok-unit", [51; 32])
 }
 
-// B69: история и место — одной записью файла. Мутация: `set_place` отдельным `update` → красный.
-#[tokio::test]
-async fn swap_and_place_in_one_write() {
-    let (_dir, _fake, st) = state_with_own_tunnel("fv-api-one-write").await;
+/// Что с этого места видно в каждой записи файла данных.
+pub(super) fn written<T: Send + 'static>(
+    st: &St,
+    view: impl Fn(&ModuleData) -> T + Send + 'static,
+) -> Arc<Mutex<Vec<T>>> {
     let mut snaps = st.store.subscribe();
     let seen = Arc::new(Mutex::new(Vec::new()));
     let seen_in = seen.clone();
     tokio::spawn(async move {
         while snaps.changed().await.is_ok() {
-            let d = snaps.borrow_and_update().clone();
-            seen_in.lock().unwrap().push((d.places.len(), d.swaps.len()));
+            let now = view(&snaps.borrow_and_update());
+            seen_in.lock().unwrap().push(now);
         }
     });
+    seen
+}
+
+// B69: история и место — одной записью файла. Мутация: `set_place` отдельным `update` → красный.
+#[tokio::test]
+async fn swap_and_place_in_one_write() {
+    let (_dir, _fake, st) = state_with_own_tunnel("fv-api-one-write").await;
+    let seen = written(&st, |d| (d.places.len(), d.swaps.len()));
     let body = json!({"action": "swap", "targetId": OWN_ID, "colo": "HEL",
                       "endpoint": "162.159.192.2:2408"});
     let _ = apply_post(State(st), Ok(Bytes::from(body.to_string()))).await.ok().unwrap();
