@@ -76,11 +76,12 @@ pub(crate) fn check_key_free(
 }
 
 /// Допустим ли узкий фолбэк сканирования ключом владельцев: ключ ничей или у ровно одного
-/// незащищённого собственного WARP-туннеля (чужие, защищённые и туннели ProtonVPN не прерываются).
+/// незащищённого собственного WARP-туннеля (чужие, принятые, защищённые и туннели ProtonVPN не прерываются).
 pub fn may_interrupt_owners(owners: &[TunnelRef]) -> bool {
     owners.is_empty()
         || (owners.len() == 1
             && owners[0].owned
+            && !owners[0].adopted
             && !owners[0].protected
             && owners[0].is_warp
             && !owners[0].is_proton)
@@ -134,12 +135,11 @@ pub fn check_address_available(candidate: &str, used_ipv4: &[String]) -> Result<
     Ok(())
 }
 
-/// Общая часть проверок цели: тот самый туннель, не защищён и создан модулем.
+/// Общая часть проверок цели: тот самый туннель, не защищён, и модуль его ведёт.
 pub(crate) fn check_target_is_ours(
     ref_tun: &TunnelRef,
     expected_mode: TargetMode,
     expected_id: &str,
-    owned: bool,
 ) -> Result<(), FreeVpnError> {
     if ref_tun.mode != expected_mode || ref_tun.id != expected_id {
         return Err(FreeVpnError::NotOwned(
@@ -151,9 +151,9 @@ pub(crate) fn check_target_is_ours(
             "туннель защищён от изменений".to_owned(),
         ));
     }
-    if !owned {
+    if !ref_tun.owned {
         return Err(FreeVpnError::NotOwned(format!(
-            "туннель {:?} не создан модулем freevpn",
+            "туннель {:?} не ведёт модуль freevpn",
             ref_tun.id
         )));
     }
@@ -164,10 +164,8 @@ pub fn check_owned_warp_target_exact(
     ref_tun: &TunnelRef,
     expected_mode: TargetMode,
     expected_id: &str,
-    owned: &[String],
 ) -> Result<(), FreeVpnError> {
-    let is_ours = owned.iter().any(|id| id == &ref_tun.id);
-    check_target_is_ours(ref_tun, expected_mode, expected_id, is_ours)?;
+    check_target_is_ours(ref_tun, expected_mode, expected_id)?;
     if ref_tun.is_proton || !ref_tun.is_warp {
         return Err(FreeVpnError::NotOwned(
             "выбранный туннель не относится к WARP".to_owned(),

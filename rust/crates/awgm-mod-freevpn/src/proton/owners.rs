@@ -101,10 +101,8 @@ pub fn check_owned_proton_target(
     ref_tun: &TunnelRef,
     expected_mode: TargetMode,
     expected_id: &str,
-    data: &ModuleData,
 ) -> Result<(), FreeVpnError> {
-    let is_ours = data.is_owned(&ref_tun.id);
-    crate::warp::check_target_is_ours(ref_tun, expected_mode, expected_id, is_ours)?;
+    crate::warp::check_target_is_ours(ref_tun, expected_mode, expected_id)?;
     if !ref_tun.is_proton {
         return Err(FreeVpnError::InvalidInput(
             "туннель не является туннелем ProtonVPN".to_owned(),

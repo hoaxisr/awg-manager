@@ -127,7 +127,7 @@ pub(crate) fn validate_account_for_conf(acct: &WarpAccount) -> Result<WarpAccoun
         WARP_PEER_PUBLIC_KEY.to_owned()
     } else {
         canonical_base64(&acct.peer_public_key, 32).ok_or_else(|| {
-            FreeVpnError::InvalidInput("некорректный публичный ключ пира WARP".to_owned())
+            FreeVpnError::InvalidInput("некорректный публичный ключ сервера WARP".to_owned())
         })?
     };
     clean.address_v4 = if acct.address_v4.trim().is_empty() {

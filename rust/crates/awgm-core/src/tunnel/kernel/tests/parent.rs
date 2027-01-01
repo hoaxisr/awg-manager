@@ -68,7 +68,7 @@ async fn tunnels_b18_kernel_not_raised_without_route_into_parent() {
             }
         }
         let r = x.start_via(4).await;
-        assert!(matches!(&r.result, Err(Reason::Kernel(m)) if m.contains("нет маршрута до endpoint")), "{case}: {:?}", r.result);
+        assert!(matches!(&r.result, Err(Reason::Kernel(m)) if m.contains("нет маршрута до сервера")), "{case}: {:?}", r.result);
         assert_eq!(r.sent.updown, None, "{case}");
         assert!(!x.lines().contains(&ip("link set up dev opkgtun3")), "{case}: {:?}", x.lines());
         assert_ne!(x.kind("opkgtun3"), DevKind::Amneziawg, "{case}");

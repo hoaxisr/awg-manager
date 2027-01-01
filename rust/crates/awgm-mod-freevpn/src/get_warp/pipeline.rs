@@ -1,5 +1,7 @@
 //! Конвейер «Получить WARP»: регистрация, перебор, выбор сервера, запись.
 
+use awgm_proto::check::CheckMethod;
+
 use super::*;
 
 pub(super) async fn run_get_warp_pipeline(
@@ -37,7 +39,7 @@ pub(super) async fn run_get_warp_pipeline(
     let mut target = if args.req.target_id.is_empty() {
         None
     } else {
-        match swap_target(&snapshot, &args.req.target_id, &data.owned) {
+        match swap_target(&snapshot, &args.req.target_id) {
             Ok(t) => Some(t),
             Err(e) => return StepOutcome::Failed(GetWarpStage::Account, e),
         }
@@ -143,7 +145,15 @@ pub(super) async fn run_get_warp_pipeline(
     args.undo.works = now_ms.is_some();
 
     let own_awg = target.as_ref().filter(|_| auto.is_some()).map(|t| t.awg.clone());
-    let mut filters = build_get_warp_filters(&args.req, &data.config.exclude_colos);
+    let mut avoid = data.config.exclude_colos.clone();
+    // Проверка принятого — пользователя: сервер в городе, который она считает провалом, пришлось бы менять
+    // снова. Город видит только проверка WARP, при другой список ядро не применяет.
+    if let Some(tunnel) = args.undo.before.as_ref().map(|b| &b.tunnel).filter(|t| runtime::is_adopted(t))
+        && tunnel.check.settings.method == CheckMethod::Warp
+    {
+        avoid.extend_from_slice(&tunnel.check.settings.exclude_colos);
+    }
+    let mut filters = build_get_warp_filters(&args.req, &avoid);
     if let Some(run) = &auto {
         filters.adaptive = run.search.masking();
         found.put_last(data.dead_servers(id));

@@ -15,6 +15,7 @@ use zeroize::Zeroize;
 use crate::address_holder::AddressHolder;
 use crate::error::FreeVpnError;
 use crate::fetch::{FetchError, FetchRoute};
+use crate::scanner::is_false;
 use crate::signature::GENERATED_PROFILES;
 use crate::tunnel_status::Status;
 
@@ -312,7 +313,11 @@ pub struct TunnelRef {
     pub peer_public_key: String,
     pub is_warp: bool,
     pub is_proton: bool,
+    /// Модуль его ведёт: создал сам либо принял.
     pub owned: bool,
+    /// Туннель пользователя, принятый модулем (B92).
+    #[serde(skip_serializing_if = "is_false")]
+    pub adopted: bool,
     pub running: bool,
     pub state: TunnelState,
     #[serde(skip_serializing_if = "Option::is_none")]

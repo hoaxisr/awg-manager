@@ -379,7 +379,7 @@ fn build_imported_account(f: ImportedFields, now_unix: i64) -> Result<WarpAccoun
         WARP_PEER_PUBLIC_KEY.to_owned()
     } else {
         canonical_base64(&f.peer_public_key, 32).ok_or_else(|| {
-            FreeVpnError::InvalidInput("некорректный PublicKey пира WARP".to_owned())
+            FreeVpnError::InvalidInput("некорректный PublicKey сервера WARP".to_owned())
         })?
     };
 

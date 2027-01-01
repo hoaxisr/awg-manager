@@ -137,7 +137,7 @@ async fn b40_recovery_pending_never_touches_foreign_right() {
             ),
         );
         let error = fx.block(|m| m.converge_on_start()).await.unwrap_err();
-        assert!(error.message.contains("другой движок shoes"), "{name}: {error:?}");
+        assert!(error.message.contains("маршрутизацией занят shoes"), "{name}: {error:?}");
         assert_eq!(fx.manager.owner(), Owner::User, "{name}");
         assert_eq!(fx.pending(), None, "{name}");
         assert!(!fx.flag(), "{name}");

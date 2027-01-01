@@ -76,10 +76,13 @@ impl Book {
 
 impl St {
     /// Пора ли операции получить туннелю новый ключ: повод набрался, а за этот обрыв ключ ещё не получали.
+    /// Принятому — никогда: регистрация, с которой его завели, у пользователя (B92).
     pub(crate) fn rekey_due(&self, id: &str) -> Option<String> {
         if self.data().renewed_keys.contains(id) {
             return None;
         }
-        self.auto().book.rekey_due(id)
+        let auto = self.auto();
+        auto.own.get(id).filter(|led| !led.adopted)?;
+        auto.book.rekey_due(id)
     }
 }

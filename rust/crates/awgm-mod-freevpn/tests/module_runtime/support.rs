@@ -52,6 +52,16 @@ pub(super) fn edit_check(t: &mut Value, body: &Value) {
     }
 }
 
+/// Запрос, которому файл данных записать нельзя: модуль отвечает `storage_error`.
+pub(super) async fn post_unsaved(h: &H, path: &str, body: &Value) {
+    let dir = h.data().parent().unwrap().to_owned();
+    let mode = |mode| std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(mode)).unwrap();
+    mode(0o500);
+    let (s, v) = h.post(path, body).await;
+    mode(0o700);
+    assert_eq!((s, v["code"].as_str()), (500, Some("freevpn.storage_error")), "{v}");
+}
+
 pub(super) fn reg_ok_json(id: &str, token: &str) -> String {
     json!({
         "id": id,

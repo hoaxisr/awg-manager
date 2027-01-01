@@ -36,10 +36,10 @@ async function show(list: ModuleRow[], over: Partial<CatalogView> = {}) {
 
 const tick = (name: string) => fireEvent.click(screen.getByRole('checkbox', { name }));
 const press = (name: string) => fireEvent.click(screen.getByRole('button', { name }));
-const asked = () => screen.queryByRole('dialog', { name: 'Заменить движок маршрутизации?' });
+const asked = () => screen.queryByRole('dialog', { name: 'Заменить компонент маршрутизации?' });
 const points = () => within(asked()!).getAllByRole('listitem').map((li) => li.textContent);
-const RULES = (name: string) => `Правила не переносятся: у нового движка их нужно задать заново. Настройки «${name}» сохранятся.`;
-const TRAFFIC = 'Пока вы не включите новый движок, трафик идёт напрямую.';
+const RULES = (name: string) => `Правила не переносятся: в новом компоненте их нужно задать заново. Настройки «${name}» сохранятся.`;
+const TRAFFIC = 'Пока вы не включите новый компонент, трафик идёт напрямую.';
 const OFF = 'Если FIRC включён через AWG Manager, он выключится. Его пакет и правила останутся на роутере.';
 
 beforeEach(() => {
@@ -73,7 +73,7 @@ it('erasing settings does not touch the replaced engine', async () => {
 	await tick('Телеграм');
 	await tick('Удалить вместе с настройками');
 	await press('Применить');
-	expect(points()).toEqual([RULES(SHOES), TRAFFIC, `Для двух движков мало места: «${SHOES}» удалится до загрузки нового.`]);
+	expect(points()).toEqual([RULES(SHOES), TRAFFIC, `Для двух компонентов маршрутизации мало места: «${SHOES}» удалится до загрузки нового.`]);
 	await press('Заменить');
 	expect(api.applySet).toHaveBeenCalledExactlyOnceWith(['firc'], [
 		{ name: 'shoes', settings: 'keep' },

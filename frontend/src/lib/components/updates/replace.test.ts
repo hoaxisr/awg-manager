@@ -68,7 +68,7 @@ describe('сторонний движок', () => {
 	});
 
 	it('names the services it does not get along with', () => {
-		expect(engineText(at(['FIRC', 'Zapret']), [], cat, 'ru')).toBe('Установлен может быть только один движок. Не работает одновременно с: FIRC, Zapret.');
+		expect(engineText(at(['FIRC', 'Zapret']), [], cat, 'ru')).toBe('Установлен может быть только один компонент маршрутизации. Не работает одновременно с: FIRC, Zapret.');
 		expect(engineText(pending(), [firc], cat, 'ru')).toBeNull();
 	});
 });

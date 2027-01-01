@@ -140,6 +140,7 @@ pub(super) fn new_tunnel(id: &str) -> TunnelRef {
         is_warp: true,
         is_proton: false,
         owned: true,
+        adopted: false,
         running: false,
         state: TunnelState::Stopped,
         reason: None,

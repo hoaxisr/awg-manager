@@ -14,6 +14,7 @@ async fn card_invalidated_on_a_tunnel_event() {
     let mut t: Value =
         serde_json::from_str(include_str!("../../awgm-proto/testdata/tunnel.json")).unwrap();
     t["id"] = json!("t-aaaaaa");
+    t["createdBy"] = json!("freevpn");
     h.fake.rule("GET", "/tunnels", 200, json!([t]));
     let data = json!({"schema": 1, "owned": ["t-aaaaaa"]});
     std::fs::write(h.data(), serde_json::to_vec(&data).unwrap()).unwrap();

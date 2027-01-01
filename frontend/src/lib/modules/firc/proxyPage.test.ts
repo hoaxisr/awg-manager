@@ -76,7 +76,6 @@ describe('источники', () => {
 			],
 			state,
 			200_000,
-			'ru',
 		);
 		expect(rows.map((r) => r.title)).toEqual(['sub.example', 'NL', 'TrustTunnel', 'new.example']);
 		expect(JSON.stringify(rows)).not.toMatch(/secret|path|u:p/i);
@@ -95,7 +94,7 @@ describe('источники', () => {
 	});
 
 	it('marks a spent or ending subscription', () => {
-		const tone = (used: number, total: number, expire: number) => usageOf({ used, total, expire }, 1000, 'ru')?.tone;
+		const tone = (used: number, total: number, expire: number) => usageOf({ used, total, expire }, 1000)?.tone;
 		expect(tone(1, 10, 0)).toBeUndefined();
 		expect(tone(10, 10, 0)).toBe('bad');
 		expect(tone(1, 0, 999)).toBe('bad');

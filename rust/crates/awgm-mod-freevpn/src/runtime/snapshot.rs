@@ -1,6 +1,7 @@
 //! Снимок туннелей и интерфейсов роутера из ядра.
 
 use super::*;
+use super::whose::{Whose, whose};
 
 /// Источник IPv4-адресов интерфейсов роутера; тест подставляет свой.
 pub type IfaceIpv4 = Arc<dyn Fn() -> io::Result<Vec<String>> + Send + Sync>;
@@ -14,8 +15,8 @@ pub fn iface_ipv4() -> io::Result<Vec<String>> {
 /// Снимок туннелей ядра, собранный свежим `GET /tunnels` (и опционально NDMS-маршрутами).
 #[derive(Debug, Clone)]
 pub struct SnapshotDir {
-    raw: Vec<Tunnel>,
-    tunnels: Vec<TunnelRef>,
+    pub(super) raw: Vec<Tunnel>,
+    pub(super) tunnels: Vec<TunnelRef>,
     sources: Vec<ObfuscationSource>,
     used_ipv4: Vec<String>,
     holders: Vec<AddressHolder>,
@@ -44,25 +45,8 @@ impl SnapshotDir {
         for t in &raw {
             let id = t.id.to_string();
             let mode = mode_of(t.backend);
-            let account = data
-                .tunnel_accounts
-                .iter()
-                .find(|ta| ta.tunnel_id == id);
-            let owned = data.is_owned(&id)
-                || t.created_by
-                    .as_ref()
-                    .is_some_and(|m| m.as_str() == crate::api::NAME);
+            let Whose { is_warp, is_proton, owned, adopted } = whose(t, data, &proton_keys);
             let local_public_key = t.public_key.clone().unwrap_or_default();
-            let is_warp = account.is_some()
-                || t.peer.public_key == WARP_PEER_PUBLIC_KEY
-                || (owned
-                    && data
-                        .account
-                        .as_ref()
-                        .is_some_and(|a| a.peer_public_key == t.peer.public_key));
-            let is_proton = !is_warp
-                && !local_public_key.is_empty()
-                && proton_keys.contains(local_public_key.trim());
             let protected = !owned && (is_warp || is_proton);
             // Для маршрутизации awgm-fetch и awgm-warpscout нужно имя интерфейса ядра (link.kernel).
             let iface = t.link.as_ref().map(|l| l.kernel.clone()).unwrap_or_default();
@@ -112,6 +96,7 @@ impl SnapshotDir {
                 is_warp,
                 is_proton,
                 owned,
+                adopted,
                 running,
                 state: t.state,
                 reason: t.reason.clone(),
@@ -365,46 +350,6 @@ impl SnapshotDir {
             &self.default_wan,
         )
     }
-
-    pub fn owned_by_core_ids(&self) -> Vec<String> {
-        self.raw
-            .iter()
-            .filter(|t| {
-                t.created_by
-                    .as_ref()
-                    .is_some_and(|m| m.as_str() == crate::api::NAME)
-            })
-            .map(|t| t.id.to_string())
-            .collect()
-    }
-
-    /// Ищет незавершённое создание туннеля WARP по `createdBy == "freevpn"`, отсутствию в
-    /// `exclude_ids` и принадлежности к WARP (`!is_proton`, `is_warp` или совпадение
-    /// `peer.publicKey` с ожидаемым пиром WARP), чтобы не захватить конкурирующий туннель ProtonVPN.
-    pub fn find_created_tunnel(
-        &self,
-        exclude_ids: &BTreeSet<String>,
-        expected_peer_pub: &str,
-    ) -> Option<TunnelRef> {
-        let peer_pub = expected_peer_pub.trim();
-        self.raw.iter().find_map(|raw| {
-            let id = raw.id.to_string();
-            let is_creator = raw
-                .created_by
-                .as_ref()
-                .is_some_and(|m| m.as_str() == crate::api::NAME);
-            if !is_creator || exclude_ids.contains(&id) {
-                return None;
-            }
-            let tun = self.tunnels.iter().find(|t| t.id == id)?;
-            if tun.is_proton {
-                return None;
-            }
-            let peer_matches = tun.is_warp
-                || (!peer_pub.is_empty() && raw.peer.public_key.trim() == peer_pub);
-            peer_matches.then(|| tun.clone())
-        })
-    }
 }
 
 pub async fn snapshot(core: &Core, data: &ModuleData) -> Result<SnapshotDir, FreeVpnError> {
@@ -460,6 +405,7 @@ pub fn created_tunnel_ref(mode: TargetMode, id: &str, name: &str) -> TunnelRef {
         is_warp: true,
         is_proton: false,
         owned: true,
+        adopted: false,
         running: false,
         state: TunnelState::Stopped,
         reason: None,

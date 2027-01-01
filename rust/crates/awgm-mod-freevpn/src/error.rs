@@ -58,6 +58,10 @@ pub enum FreeVpnError {
     #[error("{0}")]
     Conflict(String),
 
+    /// Туннелем уже управляет модуль `holder` — он уходит в `details` ответа.
+    #[error("{message}")]
+    Held { message: String, holder: String },
+
     #[error("{0}")]
     ScannerBusy(String),
 
@@ -145,7 +149,7 @@ impl FreeVpnError {
             Self::AddressInUse { .. } => "freevpn.address_in_use",
             Self::TokenRequired(_) => "freevpn.token_required",
             Self::LicenseDeviceLimit(_) => "freevpn.license_device_limit",
-            Self::Conflict(_) => "freevpn.conflict",
+            Self::Conflict(_) | Self::Held { .. } => "freevpn.conflict",
             Self::ScannerBusy(_) => "freevpn.scanner_busy",
             Self::RunIdMismatch(_) => "freevpn.run_id_mismatch",
             Self::NoWorkingAttempt(_) => "freevpn.no_working_attempt",
@@ -185,6 +189,7 @@ impl FreeVpnError {
             | Self::TokenRequired(_)
             | Self::LicenseDeviceLimit(_)
             | Self::Conflict(_)
+            | Self::Held { .. }
             | Self::ScannerBusy(_)
             | Self::RunIdMismatch(_)
             | Self::NoWorkingAttempt(_)

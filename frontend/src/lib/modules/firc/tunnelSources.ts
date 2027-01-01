@@ -35,7 +35,7 @@ function subNote(sub: SubState | undefined, saved: boolean, nowMs: number): stri
 	return `${kind}. ${when}`;
 }
 
-export function sourceRows(sources: TunnelSource[], live: TunnelLive | undefined, nowMs: number, locale: string): SourceRow[] {
+export function sourceRows(sources: TunnelSource[], live: TunnelLive | undefined, nowMs: number): SourceRow[] {
 	return sources.map((s, i) => {
 		const key = sourceKey(s, i);
 		if (s.kind === 'link') {
@@ -48,7 +48,7 @@ export function sourceRows(sources: TunnelSource[], live: TunnelLive | undefined
 			icon: 'file',
 			title: hostOf(s.url ?? '') || (s.name ?? ''),
 			note: subNote(sub, !!s.id, nowMs),
-			usage: usageOf(sub?.usage, nowMs / 1000, locale),
+			usage: usageOf(sub?.usage, nowMs / 1000),
 			bad: sub?.error ? m.m_proxy_sub_error({ why: withoutUrls(sub.error) }) : undefined,
 			refreshable: !!s.id,
 		};

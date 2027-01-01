@@ -246,6 +246,7 @@ async fn proton_scanner_interaction_target_isolation_and_shared_fetch_queue() {
             is_warp: false,
             is_proton: true,
             owned: true,
+            adopted: false,
             running: true,
             state: TunnelState::Running,
             reason: None,

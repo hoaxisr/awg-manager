@@ -156,7 +156,8 @@ pub(super) fn live_core(
     let (list_c, link_c, written_c) = (list.clone(), link.clone(), written.clone());
     let (mode_post, mode_put) = (h.core_mode.clone(), h.core_mode.clone());
     h.fake.on("POST", "/tunnels", move |r| {
-        if *mode_post.lock().unwrap() == CoreMode::Refuses {
+        // `/tunnels/{id}/adopt` — не создание.
+        if r.path != "/tunnels" || *mode_post.lock().unwrap() == CoreMode::Refuses {
             return;
         }
         let mut list = list_c.lock().unwrap();

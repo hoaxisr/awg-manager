@@ -71,16 +71,16 @@ pub async fn resolve_keeping(dns: &dyn Resolve, endpoint: &str, known: Option<Ip
 #[derive(Debug, thiserror::Error)]
 pub enum RouteError {
     /// Путь до endpoint ведёт в сам туннель: маршрут дал бы петлю.
-    #[error("маршрут до endpoint ведёт в туннель {dev}")]
+    #[error("маршрут до сервера ведёт в туннель {dev}")]
     Loop { dev: String },
     /// Тот же адрес уже ведёт другой туннель в другое устройство: `replace` перезаписал
     /// бы его строку (ключ main — префикс и метрика).
-    #[error("{ip}: маршрут до endpoint уже ведёт в {dev}")]
+    #[error("{ip}: маршрут до сервера уже ведёт в {dev}")]
     Conflict { ip: IpAddr, dev: String },
-    #[error("{0}: недопустимый адрес endpoint")]
+    #[error("{0}: недопустимый адрес сервера")]
     BadTarget(IpAddr),
     /// Ответ `ip route get` без `dev`.
-    #[error("нет пути до endpoint: {0}")]
+    #[error("нет пути до сервера: {0}")]
     NoGateway(String),
     #[error(transparent)]
     Exec(#[from] ExecError),

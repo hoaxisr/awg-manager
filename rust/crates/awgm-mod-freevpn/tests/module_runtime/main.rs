@@ -80,6 +80,7 @@ mod autoswap_slow;
 mod swap_faster;
 mod autoswap_proton;
 mod autoswap_proton_account;
+mod adopt;
 use autoswap_rekey::{Fates, NEW, OLD_KEY, deaf_module, fates, ids, key_puts, license_registrar, nudged, old_account, reg_calls, registrar, search_after_sparse};
 use autoswap_runs::{assert_mask_of_run, logged};
 use retire_recovery::delete_recorder;
@@ -89,7 +90,7 @@ use auto_support::{OLD, PARENT, assert_swapped, auto_end, auto_module, auto_row,
 use get_warp_choice::created_body;
 use get_warp_wait::{THREE, WAIT_FOREVER, WAIT_SHORT, pairs, put_bodies, swap_to, three_hits, written_endpoints};
 use live_core::{CREATE_UNKNOWN, SWAP_ID, SWAP_UNKNOWN, count, get_warp_state, gw_module, gw_module_with, install_scout_lines, install_scout_runs, live_core, own_warp_tunnel, put_answers_5xx, run_get_warp, scout_done, scout_hit, scout_reject, scout_runs, start_stuck_search, tunnel_ping, unknown_place};
-use support::{edit_check, reg_disabled_json, reg_ok_json, set_check, set_unprobed, tunnel_json};
+use support::{edit_check, post_unsaved, reg_disabled_json, reg_ok_json, set_check, set_unprobed, tunnel_json};
 
 /// Причина отказа шага туннеля, как её отдаёт ядро.
 const CORE_REFUSAL: &str = "NDMS отказал: unable to find interface";

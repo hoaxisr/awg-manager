@@ -1,5 +1,6 @@
 use super::*;
 use crate::api::{self, tests::sample_account, tests::test_state};
+use crate::autoswap::Led;
 use crate::data::{HISTORY_MAX, HISTORY_SPARE, ModuleData, SwapLog};
 use awgm_devkit::rig::ask;
 use awgm_proto::testkit::{FakeCore, assert_card};
@@ -14,6 +15,10 @@ pub(crate) fn tunnel(id: &str, name: &str, check: &str) -> Value {
     t["name"] = json!(name);
     t["check"]["state"] = json!(check);
     t
+}
+
+fn led(server: &str) -> Led {
+    Led { server: server.to_owned(), adopted: false }
 }
 
 pub(crate) async fn own(st: &St, ids: &[&str]) {
@@ -83,7 +88,7 @@ async fn card_shape() {
     let (_, v) = ask(app.clone(), "GET", CARD, "").await;
     assert_eq!(v, json!({"rows": rows}), "без туннелей WARP замены нет");
 
-    st.auto().own.insert("t-aaaaaa".into(), "162.159.192.1:2408".into());
+    st.auto().own.insert("t-aaaaaa".into(), led("162.159.192.1:2408"));
     let now = u64::try_from(unix_now()).unwrap();
     st.update(move |d| {
         let swap = |at: u64| {
@@ -96,9 +101,9 @@ async fn card_shape() {
     .await
     .unwrap();
     let swap = |ru: &str, en: &str| {
-        json!({"label": {"ru": "Замена сервера", "en": "Server change"}, "value": {"ru": ru, "en": en}})
+        json!({"label": {"ru": "Смена сервера", "en": "Server change"}, "value": {"ru": ru, "en": en}})
     };
-    rows.push(swap("Включена, замен за сутки: 1", "On, changes in 24 hours: 1"));
+    rows.push(swap("Включена, смен за сутки: 1", "On, changes in 24 hours: 1"));
     let (_, v) = ask(app.clone(), "GET", CARD, "").await;
     assert_eq!(v, json!({"rows": rows}));
 
@@ -109,7 +114,7 @@ async fn card_shape() {
     .await
     .unwrap();
     let (_, v) = ask(app, "GET", CARD, "").await;
-    assert_eq!(v["rows"][3], swap("Выключена, замен за сутки: 1", "Off, changes in 24 hours: 1"));
+    assert_eq!(v["rows"][3], swap("Выключена, смен за сутки: 1", "Off, changes in 24 hours: 1"));
 }
 
 // Мутации: ключ, токен, лицензия или адрес в строке; убрать `fit` → красный.
@@ -129,7 +134,7 @@ async fn card_carries_no_secrets() {
     })
     .await
     .unwrap();
-    st.auto().own.insert(ids[0].clone(), "162.159.192.1:2408".into());
+    st.auto().own.insert(ids[0].clone(), led("162.159.192.1:2408"));
     let (s, v) = ask(api::router(st), "GET", CARD, "").await;
     assert_eq!(s, 200, "{v}");
     let t = &tunnels[0];
@@ -139,7 +144,7 @@ async fn card_carries_no_secrets() {
     all.extend(["162.159.192.1", "172.16.0.2"]);
     assert_card(&v, &all);
     assert_eq!(v["rows"][6], json!({"label": {"ru": "Ещё", "en": "More"}, "value": "4"}));
-    assert_eq!(v["rows"][7]["label"]["ru"], "Замена сервера");
+    assert_eq!(v["rows"][7]["label"]["ru"], "Смена сервера");
 }
 
 fn swap_log(records: &[(u64, bool)]) -> SwapLog {
@@ -157,7 +162,7 @@ async fn swap_row(records: Vec<(u64, bool)>) -> Value {
     let (_dir, fake, st) = test_state("fv-card-swaps").await;
     fake.rule("GET", "/tunnels", 200, json!([tunnel("t-aaaaaa", "WARP", "ok")]));
     own(&st, &["t-aaaaaa"]).await;
-    st.auto().own.insert("t-aaaaaa".into(), "162.159.192.1:2408".into());
+    st.auto().own.insert("t-aaaaaa".into(), led("162.159.192.1:2408"));
     st.update(move |d| {
         d.swaps.insert("t-aaaaaa".into(), swap_log(&records));
         Ok(())
@@ -175,12 +180,12 @@ async fn card_swaps_of_a_day() {
     let now = u64::try_from(unix_now()).unwrap();
     let young = |n: usize| vec![(now - 60, false); n];
     let full = HISTORY_MAX + HISTORY_SPARE;
-    assert_eq!(swap_row(vec![(now - 60, false), (now - 30, true)]).await, "Включена, замен за сутки: 1");
-    assert_eq!(swap_row(young(full - 1)).await, format!("Включена, замен за сутки: {}", full - 1));
-    assert_eq!(swap_row(young(full)).await, format!("Включена, замен за сутки: {full}+"));
+    assert_eq!(swap_row(vec![(now - 60, false), (now - 30, true)]).await, "Включена, смен за сутки: 1");
+    assert_eq!(swap_row(young(full - 1)).await, format!("Включена, смен за сутки: {}", full - 1));
+    assert_eq!(swap_row(young(full)).await, format!("Включена, смен за сутки: {full}+"));
     let mut old = young(full);
     old[0].0 = now - 90_000;
-    assert_eq!(swap_row(old).await, format!("Включена, замен за сутки: {}", full - 1));
+    assert_eq!(swap_row(old).await, format!("Включена, смен за сутки: {}", full - 1));
     assert_eq!(swap_row(vec![(now + 3600, false)]).await, "Включена");
 }
 
@@ -225,7 +230,7 @@ async fn card_cuts_a_long_name() {
 async fn card_invalidated_on_change() {
     let (_dir, fake, st) = test_state("fv-card-events").await;
     own(&st, &["t-aaaaaa"]).await;
-    st.auto().own.insert("t-aaaaaa".into(), "162.159.192.1:2408".into());
+    st.auto().own.insert("t-aaaaaa".into(), led("162.159.192.1:2408"));
     publish_state(&st, "ready").await;
     for reason in ["iface_changed", "scan_finished", "find_junk_stage", "account_license", "proton_clock_ok"] {
         publish_state(&st, reason).await;
