@@ -475,13 +475,14 @@ mod tests {
         Installed { manifest: Arc::new(m), dir: PathBuf::new(), source: Source::Disk, bare: false }
     }
 
-    /// `hello` — все права; `other` — `tunnels.read` и `tunnels.write`; `ro` — только
+    /// `hello` — все права; `other` и сторонний `x-vpn` — `tunnels.read` и `tunnels.write`; `ro` — только
     /// `tunnels.read`. Все «запущены» этим процессом.
     fn mods() -> Vec<(Installed, Option<i32>)> {
         vec![
             (installed("hello", &["tunnels.read", "tunnels.write", "ndms.read", "ndms.write"], &["hello.note"], &["hello.s"]), me()),
             (installed("other", &["tunnels.read", "tunnels.write"], &[], &[]), me()),
             (installed("ro", &["tunnels.read"], &["ro.x"], &[]), me()),
+            (installed("x-vpn", &["tunnels.read", "tunnels.write"], &[], &[]), me()),
         ]
     }
 

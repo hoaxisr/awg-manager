@@ -146,6 +146,10 @@ pub fn edit(d: &mut CoreData, id: &TunnelId, e: TunnelEdit, by: Option<&ModuleNa
     if by.is_some_and(|m| !cur.run_by(m)) {
         return Err(RecordError::NotOwned(id.clone()));
     }
+    // Порт не снимается (B40): после возврата туннель остался бы пользователю с реле, которого нет.
+    if e.relay_port.is_some() && by.is_some_and(|m| cur.adopted_by() == Some(m)) {
+        return Err(RecordError::Invalid("relayPort: только у туннеля, созданного модулем".to_owned()));
+    }
     let next = edited(cur, &e)?;
     check_parent(&d.tunnels, id, &next)?;
     relay::check_port(&d.tunnels, id, &next)?;

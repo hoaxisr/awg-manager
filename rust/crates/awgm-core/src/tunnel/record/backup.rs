@@ -20,7 +20,7 @@ pub struct TunnelBackup {
     pub(super) created_at: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) created_by: Option<ModuleName>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "super::adopt::from_copy")]
     pub(super) adopted_by: Option<ModuleName>,
 }
 

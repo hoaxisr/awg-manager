@@ -60,6 +60,18 @@ async fn adopt_refuses_module_tunnel_and_other_holder() {
     assert_eq!(c.disk_json(), before);
 }
 
+// О стороннем человеку обещано «создаёт и меняет свои туннели». Мутация: `adopt` не смотрит, чей модуль → красный.
+#[tokio::test]
+async fn third_party_cannot_adopt() {
+    let c = cx_owned().await;
+    let before = c.disk_json();
+    let (s, v) = c.call("POST", &adopt_path(USERS), "x-vpn", Value::Null).await;
+    assert_eq!((s, err(&v)), (403, "forbidden"), "{v}");
+    let (s, v) = c.call("PUT", &format!("/tunnels/{USERS}"), "x-vpn", endpoint_edit("198.51.100.7:443")).await;
+    assert_eq!((s, err(&v)), (403, "not_owned"), "{v}");
+    assert_eq!(c.disk_json(), before);
+}
+
 // Мутации: `forget` без сверки держателя; ничего не снимает → красный.
 #[tokio::test]
 async fn release_returns_tunnel_to_user() {

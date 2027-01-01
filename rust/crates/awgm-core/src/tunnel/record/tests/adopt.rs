@@ -57,3 +57,32 @@ fn old_backup_restores_unadopted() {
     assert!(merge(&mut d, &plain.backup().tunnels).unwrap().edited.is_empty());
     assert_eq!(d, plain);
 }
+
+// Имя стороннего в копию вписали руками: туннель восстановлен, но не принят. Мутация: поле читается как есть → красный.
+#[test]
+fn copy_gives_nothing_to_third_party() {
+    let copy = serde_json::to_string(&one_adopted().backup().tunnels).unwrap().replace(r#""adoptedBy":"freevpn""#, r#""adoptedBy":"x-vpn""#);
+    assert!(copy.contains("x-vpn"));
+    let w: BTreeMap<TunnelId, TunnelBackup> = serde_json::from_str(&copy).unwrap();
+    for mut d in [CoreData::default(), one_adopted()] {
+        merge(&mut d, &w).unwrap();
+        assert_eq!(holders(&d), [None, None]);
+    }
+}
+
+// Порт не снимается, а туннель вернётся пользователю. Мутации: отказа нет; отказ и создателю → красный.
+#[test]
+fn adopter_does_not_set_relay_port() {
+    let relay = || TunnelEdit { relay_port: Some(20000), ..TunnelEdit::default() };
+    let native = || TunnelCreate { backend: Backend::NativeWg, ..new("tun") };
+    let mut d = CoreData::default();
+    create(&mut d, id(X), native(), None, 1).unwrap();
+    create(&mut d, id(Y), native(), Some(vpn()), 1).unwrap();
+    adopt(&mut d, &id(X), &vpn()).unwrap();
+    let before = d.clone();
+    assert!(matches!(edit(&mut d, &id(X), relay(), Some(&vpn())), Err(RecordError::Invalid(m)) if m.starts_with("relayPort")));
+    assert_eq!(d, before);
+    edit(&mut d, &id(X), TunnelEdit { name: Some("имя".into()), ..TunnelEdit::default() }, Some(&vpn())).unwrap();
+    edit(&mut d, &id(Y), relay(), Some(&vpn())).unwrap();
+    assert_eq!([X, Y].map(|i| d.tunnels.get(&id(i)).unwrap().relay_port()), [None, Some(20000)]);
+}

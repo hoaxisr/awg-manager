@@ -324,8 +324,8 @@ mod tests {
         let want = format!("{}{}", want.strip_suffix('}').unwrap(), r#","createdBy":"hello"}"#);
         assert_eq!(serde_json::to_string(&t).unwrap(), want);
         assert_eq!(serde_json::from_str::<Tunnel>(&want).unwrap(), t);
-        let t = Tunnel { adopted_by: Some("x-vpn".parse().unwrap()), ..t };
-        let want = format!("{}{}", want.strip_suffix('}').unwrap(), r#","adoptedBy":"x-vpn"}"#);
+        let t = Tunnel { adopted_by: Some("freevpn".parse().unwrap()), ..t };
+        let want = format!("{}{}", want.strip_suffix('}').unwrap(), r#","adoptedBy":"freevpn"}"#);
         assert_eq!(serde_json::to_string(&t).unwrap(), want);
         assert_eq!(serde_json::from_str::<Tunnel>(&want).unwrap(), t);
         // Порт реле (tunnels B40) — ключ `relayPort`; без него ключа нет.

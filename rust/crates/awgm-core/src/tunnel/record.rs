@@ -393,6 +393,9 @@ pub enum RecordError {
     NoConvert(String),
     #[error("туннель {0} не принадлежит модулю")]
     NotOwned(TunnelId),
+    /// Человеку о стороннем обещано, что он меняет только свои туннели.
+    #[error("принимать туннели могут только компоненты каталога")]
+    ThirdParty,
     #[error("туннель {id} уже ведёт компонент {holder}")]
     Taken { id: TunnelId, holder: ModuleName },
     #[error("relayPort {0} занят другим туннелем")]

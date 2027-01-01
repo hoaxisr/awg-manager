@@ -1,5 +1,7 @@
 //! Туннель пользователя, отданный модулю: править его может и модуль. Создатель записи от этого не меняется.
 
+use serde::Deserializer;
+
 use super::edit::record_mut;
 use super::*;
 
@@ -14,8 +16,11 @@ impl Tunnel {
     }
 }
 
-/// Отдать туннель пользователя модулю; повтор тем же модулем — успех.
+/// Отдать туннель пользователя модулю каталога; повтор тем же модулем — успех.
 pub fn adopt(d: &mut CoreData, id: &TunnelId, by: &ModuleName) -> Result<(), RecordError> {
+    if by.is_third_party() {
+        return Err(RecordError::ThirdParty);
+    }
     let t = record_mut(d, id)?;
     if let Some(holder) = t.created_by().or(t.adopted_by().filter(|m| *m != by)) {
         return Err(RecordError::Taken { id: id.clone(), holder: holder.clone() });
@@ -41,4 +46,9 @@ pub fn forget_all(d: &mut CoreData, by: &ModuleName) {
     for t in d.tunnels.0.values_mut().filter(|t| t.adopted_by() == Some(by)) {
         t.adopted_by = None;
     }
+}
+
+/// Держатель из резервной копии: стороннего, как и в [`adopt`], не бывает — туннель остаётся пользователю.
+pub(super) fn from_copy<'de, D: Deserializer<'de>>(d: D) -> Result<Option<ModuleName>, D::Error> {
+    Ok(Option::<ModuleName>::deserialize(d)?.filter(|m| !m.is_third_party()))
 }
