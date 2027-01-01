@@ -48,3 +48,12 @@ async fn interface_without_dns_uses_system_names_and_keeps_binding() {
     let (head, body) = answer(&line("lo"), &cfg).await;
     assert_eq!((head.status, body.as_slice()), (200, &b"bound"[..]));
 }
+
+/// Зона `.invalid` не существует нигде (RFC 6761). Мутация: печатать `e.kind()` → в тексте «uncategorized error».
+#[tokio::test]
+async fn unresolved_name_is_told_in_plain_words() {
+    for iface in ["", r#","interface":"lo""#] {
+        let err = refusal(&format!(r#"{{"method":"GET","url":"https://awgm.invalid/x"{iface}}}"#), &RunConfig::web()).await;
+        assert!(matches!(&err, RequestError::Network(m) if m == "имя сервера не определилось"), "{err:?}");
+    }
+}

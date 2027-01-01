@@ -35,6 +35,19 @@ pub enum NetError {
     NameNotFound,
     #[error("таймаут")]
     Timeout,
-    #[error("сеть: {0}")]
+    #[error("{}", said(.0))]
     Io(std::io::ErrorKind),
+}
+
+/// Отказы соединения видит человек: в карточке туннеля, в журнале, при загрузке.
+fn said(kind: &std::io::ErrorKind) -> String {
+    use std::io::ErrorKind as K;
+    match kind {
+        K::NetworkUnreachable | K::NetworkDown => "нет маршрута к сети".into(),
+        K::HostUnreachable => "узел недоступен".into(),
+        K::ConnectionRefused => "в соединении отказано".into(),
+        K::ConnectionReset | K::ConnectionAborted => "соединение сброшено".into(),
+        K::TimedOut => "таймаут".into(),
+        k => format!("сеть: {k}"),
+    }
 }

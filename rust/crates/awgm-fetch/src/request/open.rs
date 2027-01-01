@@ -63,6 +63,9 @@ fn safe_cert_reason(err: &rustls::CertificateError) -> &'static str {
     }
 }
 
+/// Отказ `getaddrinfo`. Его `ErrorKind` — всегда «uncategorized», поэтому причины в тексте нет.
+pub(crate) const NAME_UNKNOWN: &str = "имя сервера не определилось";
+
 pub(crate) fn map_net_err(e: NetError) -> RequestError {
     RequestError::Network(e.to_string())
 }
@@ -82,34 +85,21 @@ async fn connect_tls(
     #[cfg(not(test))]
     let test_override: Option<&(Option<String>, Vec<std::net::SocketAddr>)> = None;
 
-    let tcp = if let Some((iface_opt, servers)) = test_override {
-        let addrs = awgm_net::resolve_via_dns(host_bare, port, iface_opt.as_deref(), servers, deadline)
-            .await
-            .map_err(map_net_err)?;
-        awgm_net::connect_tcp_addrs(&addrs, iface_opt.as_deref(), deadline)
-            .await
-            .map_err(map_net_err)?
-    } else if let Some(b) = bound {
-        let addrs = if b.dns.is_empty() {
-            timeout_at(deadline, tokio::net::lookup_host((host_bare, port)))
-                .await
-                .map_err(|_| RequestError::Network("таймаут".into()))?
-                .map_err(|e| RequestError::Network(format!("dns: {}", e.kind())))?
-                .collect()
-        } else {
-            awgm_net::resolve_via_dns(host_bare, port, Some(&b.interface), &b.dns, deadline)
-                .await
-                .map_err(map_net_err)?
-        };
-        awgm_net::connect_tcp_addrs(&addrs, Some(&b.interface), deadline)
-            .await
-            .map_err(map_net_err)?
-    } else {
-        timeout_at(deadline, TcpStream::connect((host_bare, port)))
+    let (iface, servers) = match (test_override, bound) {
+        (Some((iface, servers)), _) => (iface.as_deref(), &servers[..]),
+        (None, Some(b)) => (Some(b.interface.as_str()), &b.dns[..]),
+        (None, None) => (None, &[][..]),
+    };
+    let addrs = if servers.is_empty() {
+        timeout_at(deadline, tokio::net::lookup_host((host_bare, port)))
             .await
             .map_err(|_| RequestError::Network("таймаут".into()))?
-            .map_err(|e| RequestError::Network(format!("сеть: {}", e.kind())))?
+            .map_err(|_| RequestError::Network(NAME_UNKNOWN.into()))?
+            .collect()
+    } else {
+        awgm_net::resolve_via_dns(host_bare, port, iface, servers, deadline).await.map_err(map_net_err)?
     };
+    let tcp = awgm_net::connect_tcp_addrs(&addrs, iface, deadline).await.map_err(map_net_err)?;
 
     handshake(tls_cfg, host_bare, tcp, deadline).await
 }

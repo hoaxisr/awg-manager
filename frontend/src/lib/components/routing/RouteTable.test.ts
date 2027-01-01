@@ -73,7 +73,7 @@ describe('route table', () => {
 
 	it('a dragged row lands and is told; dropped where it was, it moves nothing', async () => {
 		live();
-		dragRow(body(), 0, 1, 'before');
+		dragRow(body(), 0, 0, 'before');
 		await settled();
 		expect([order(), screen.queryByText(/Теперь/)]).toEqual([['A', 'B', 'C'], null]);
 		dragRow(body(), 0, 2, 'after');

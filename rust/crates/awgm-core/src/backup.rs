@@ -303,7 +303,7 @@ impl Run {
     fn finish(self, exported_at: u64) {
         let mut v = self.a.backup.lock();
         let parts = v.operation.take().map(|o| o.parts).unwrap_or_default();
-        let named = |p: &Part| format!("{} — {}", p.id, p.reason.as_ref().map_or("восстановлено", |r| &r.code));
+        let named = |p: &Part| format!("{} — {}", p.id, p.reason.as_ref().map_or("восстановлено", |r| &r.message));
         log::info(format_args!("восстановление из копии закончено: {}", parts.iter().map(named).collect::<Vec<_>>().join(", ")));
         v.last = Some(Last { finished_at: unix_now(), exported_at, parts });
     }

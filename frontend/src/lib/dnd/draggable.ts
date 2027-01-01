@@ -155,6 +155,12 @@ function setTarget(d: Drag, target: DropTarget | null, edge: Edge) {
 	}
 }
 
+/** awgm: между собой и соседом строка уже стоит — слот там ничего не менял бы, а соседа отодвигал из-под указателя. */
+function pastNeighbour(d: Drag, node: HTMLElement, edge: Edge): Edge {
+	if (edge === 'before') return liveNeighbour(node, 'previousElementSibling') === d.node ? 'after' : edge;
+	return liveNeighbour(node, 'nextElementSibling') === d.node ? 'before' : edge;
+}
+
 function hitTest(d: Drag) {
 	const options = d.options();
 	const candidates = dropTargets(options.scope);
@@ -187,7 +193,7 @@ function hitTest(d: Drag) {
 			return;
 		}
 		const edge = target.options.edge ?? (d.y > r.top + r.height / 2 ? 'after' : 'before');
-		setTarget(d, target, edge);
+		setTarget(d, target, target.options.edge ? edge : pastNeighbour(d, target.node, edge));
 		return;
 	}
 	if (d.target && d.slot) {
