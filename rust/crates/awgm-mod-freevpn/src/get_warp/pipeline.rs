@@ -1,5 +1,7 @@
 //! Конвейер «Получить WARP»: регистрация, перебор, выбор сервера, запись.
 
+use awgm_proto::check::CheckMethod;
+
 use super::*;
 
 pub(super) async fn run_get_warp_pipeline(
@@ -144,9 +146,12 @@ pub(super) async fn run_get_warp_pipeline(
 
     let own_awg = target.as_ref().filter(|_| auto.is_some()).map(|t| t.awg.clone());
     let mut avoid = data.config.exclude_colos.clone();
-    // Проверка принятого — пользователя: сервер в городе, который она считает провалом, пришлось бы менять снова.
-    if let Some(before) = args.undo.before.as_ref().filter(|b| runtime::is_adopted(&b.tunnel)) {
-        avoid.extend_from_slice(&before.tunnel.check.settings.exclude_colos);
+    // Проверка принятого — пользователя: сервер в городе, который она считает провалом, пришлось бы менять
+    // снова. Город видит только проверка WARP, при другой список ядро не применяет.
+    if let Some(tunnel) = args.undo.before.as_ref().map(|b| &b.tunnel).filter(|t| runtime::is_adopted(t))
+        && tunnel.check.settings.method == CheckMethod::Warp
+    {
+        avoid.extend_from_slice(&tunnel.check.settings.exclude_colos);
     }
     let mut filters = build_get_warp_filters(&args.req, &avoid);
     if let Some(run) = &auto {

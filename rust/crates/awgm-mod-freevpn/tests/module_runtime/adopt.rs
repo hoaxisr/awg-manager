@@ -419,21 +419,55 @@ async fn user_changes_masking_and_server_of_adopted() {
     assert_eq!(m.stop().await, exit::OK);
 }
 
-// Незавершённое создание узнаётся по ключу: другой туннель модуля чужой регистрации не получает. Мутация:
-// ключ не сверяется → красный.
+// Поиск обходит и города, которые бракует проверка принятого, — только проверка WARP и только без списка в
+// запросе. Мутация: не смотреть способ проверки / города принятого не добавлять → красный.
+#[tokio::test]
+async fn search_skips_cities_the_users_check_rejects() {
+    for (method, own_list, want) in [
+        ("warp", None, json!(["DME", "ARN"])),
+        ("http", None, json!(["DME"])),
+        ("icmp", None, json!(["DME"])),
+        ("warp", Some("AMS"), json!(["AMS"])),
+    ] {
+        let h = users_module(&format!("fv-adopt-city-{method}-{}", own_list.is_some()), &[], |_| true).await;
+        core_set(&h, SWAP_ID, |t| t["check"]["settings"]["method"] = json!(method));
+        edit_disk(&h, |d| d["config"]["excludeColos"] = json!(["DME"]));
+        let log = install_scout_lines(&h, &[scout_hit(THREE[0], 20, "FRA", "DE")]);
+        let m = h.started().await;
+        adopted(&h).await;
+        let mut body = json!({"targetId": SWAP_ID});
+        if let Some(city) = own_list {
+            body["excludeColos"] = json!([city]);
+        }
+        let gw = run_get_warp(&h, body).await;
+        assert_eq!(gw["stage"], "done", "{gw}");
+        assert_eq!(scout_runs(&log)[0]["exclude_colos"], want, "{method}");
+        assert_eq!(m.stop().await, exit::OK);
+    }
+}
+
+// Незавершённое создание узнаётся по ключу: другой туннель модуля чужой регистрации не получает, а свой —
+// получает, даже если сведение уже внесло его в `owned`. Мутация: ключ не сверяется / исключать и `owned` →
+// красный.
 #[tokio::test]
 async fn pending_create_is_matched_by_key() {
-    for (name, same) in [("fv-pend-other", false), ("fv-pend-same", true)] {
+    for (name, same, listed) in
+        [("fv-pend-other", false, false), ("fv-pend-same", true, false), ("fv-pend-listed", true, true)]
+    {
         let h = gw_module(name, json!([own_warp_tunnel(OLD)])).await;
         let draft = old_account();
         if same {
             core_set(&h, SWAP_ID, |t| t["publicKey"] = json!(draft.public_key));
         }
         edit_disk(&h, |d| {
-            d["pendingCreate"] = serde_json::to_value(PendingCreate { account: draft, temp_created: false }).unwrap();
+            d["pendingCreate"] = serde_json::to_value(PendingCreate { account: draft, temp_created: same }).unwrap();
+            if listed {
+                d["owned"] = json!([SWAP_ID]);
+            }
         });
         let m = h.started().await;
         let d: ModuleData = h.disk();
+        assert_eq!(d.pending_retire.len(), 0, "{name}");
         assert_eq!((d.pending_create.is_none(), d.tunnel_accounts.len()), (true, usize::from(same)), "{name}");
         assert_eq!(m.stop().await, exit::OK);
     }

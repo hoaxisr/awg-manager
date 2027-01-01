@@ -145,20 +145,16 @@ pub async fn run_with(
     code
 }
 
-/// Сводит незавершённое создание `pending_create` со снимком ядра по `createdBy` и `!owned`.
+/// Сводит незавершённое создание `pending_create` со снимком ядра по `createdBy` и ключу. В `owned` туннель
+/// уже может быть: сведение вносит его и посреди операции.
 /// Брошенный временный аккаунт переносится в `pending_retire` на диске (не стирается до `DELETE`);
 /// `true` — там появилась новая запись.
 pub(crate) fn reconcile_pending_create(d: &mut ModuleData, snapshot: &SnapshotDir) -> bool {
     let Some(pending) = d.pending_create.take() else {
         return false;
     };
-    let mut known_owned: BTreeSet<String> = d.owned.iter().cloned().collect();
-    for ta in &d.tunnel_accounts {
-        known_owned.insert(ta.tunnel_id.clone());
-    }
-    if let Some(found) =
-        snapshot.find_created_tunnel(&known_owned, &pending.account.public_key)
-    {
+    let settled = d.tunnel_accounts.iter().map(|ta| ta.tunnel_id.clone()).collect();
+    if let Some(found) = snapshot.find_created_tunnel(&settled, &pending.account.public_key) {
         d.mark_owned(found.id.clone());
         // Место сервера записать не успели. Список городов, с которым модуль туннель создал, стоит в ядре:
         // пропускаемый, которого там нет, выбрал пользователь.
@@ -207,7 +203,7 @@ pub(crate) async fn converge(st: &St) -> Result<(bool, Arc<SnapshotDir>), FreeVp
     let snapshot = st.snapshot(&data).await?;
     let alive: BTreeSet<String> = snapshot.tunnels().iter().map(|t| t.id.clone()).collect();
     let owned = snapshot.owned_ids();
-    st.auto().own = snapshot.own_auto().map(|t| (t.id.to_string(), Led::of(t))).collect();
+    st.auto().lead(snapshot.own_auto().map(|t| (t.id.to_string(), Led::of(t))).collect());
     let snapshot = Arc::new(snapshot);
     let ifaces = snapshot.ifaces();
     let moved = moved_ifaces(&st.ifaces.lock().unwrap_or_else(|e| e.into_inner()), &ifaces);

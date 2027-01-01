@@ -87,6 +87,20 @@ pub(crate) struct Auto {
     pub tx: Option<mpsc::UnboundedSender<Signal>>,
 }
 
+impl Auto {
+    /// Туннели `own` — те, что модуль ведёт теперь. Прежнее о возвращённом забывается сразу: принятый снова
+    /// начинает с чистого листа (B92).
+    pub fn lead(&mut self, own: BTreeMap<String, Led>) {
+        self.keep(|id| own.contains_key(id));
+        self.own = own;
+    }
+
+    fn keep(&mut self, led: impl Fn(&str) -> bool) {
+        self.last.retain(|id, _| led(id));
+        self.slow_at.retain(|id, _| led(id));
+    }
+}
+
 /// Одна автоподмена: каким поиском искать, каких серверов не брать и почему понадобилась.
 #[derive(Debug, Clone)]
 pub(crate) struct AutoRun {
@@ -204,8 +218,7 @@ async fn look(st: &St, sig: &Signal) -> Option<SnapshotDir> {
         auto.book.retain(alive);
         let limited = own.iter().filter(|t| snapshot.is_proton(&t.id));
         auto.book.limit(limited.map(|t| (t.id.to_string(), t.public_key.clone().unwrap_or_default())).collect());
-        auto.last.retain(|id, _| alive(id));
-        auto.slow_at.retain(|id, _| alive(id));
+        auto.keep(alive);
         for t in own {
             let id = t.id.to_string();
             let server = &t.peer.endpoint;

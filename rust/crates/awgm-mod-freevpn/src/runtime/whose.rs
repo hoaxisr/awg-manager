@@ -47,8 +47,8 @@ impl SnapshotDir {
         self.tunnels.iter().filter(|t| t.owned).map(|t| t.id.clone()).collect()
     }
 
-    /// Незавершённое создание туннеля с ключом `public_key`: модуль создал его, но в `exclude_ids` ещё не
-    /// внёс. Без ключа за него сошёл бы любой другой туннель модуля.
+    /// Незавершённое создание туннеля с ключом `public_key`: модуль создал его, но среди известных
+    /// (`exclude_ids`) его ещё нет. Без ключа за него сошёл бы любой другой туннель модуля.
     pub fn find_created_tunnel(
         &self,
         exclude_ids: &BTreeSet<String>,
