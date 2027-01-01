@@ -184,3 +184,9 @@ pub(crate) async fn test_held(w: &World, id: &'static str, ndms: &'static str, h
     let holds = holds.iter().map(|(p, order)| PolicyHold { policy: (*p).into(), name: (*p).into(), order: *order }).collect();
     w.store.update(move |d| record::set_holds(d, &id.parse().unwrap(), holds)).await.unwrap();
 }
+
+/// Удержания туннеля: политика и место.
+#[cfg(test)]
+pub(crate) fn test_holds(w: &World, id: &str) -> Vec<(String, u32)> {
+    w.store.get().tunnels.get(&id.parse().unwrap()).unwrap().holds().iter().map(|h| (h.policy.clone(), h.order)).collect()
+}

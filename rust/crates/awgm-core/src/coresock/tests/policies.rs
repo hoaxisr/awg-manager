@@ -4,14 +4,14 @@ use super::*;
 use crate::tunnel::world::test_held;
 use awgm_proto::policies::Owner;
 
-const LTE: &str = "UsbLte0";
-const WAN: &str = "PPPoE0";
-const WG: &str = "Wireguard2";
-const MAC: &str = "02:00:00:00:00:0a";
-const T: &str = "t-aaaaaa";
+pub(super) const LTE: &str = "UsbLte0";
+pub(super) const WAN: &str = "PPPoE0";
+pub(super) const WG: &str = "Wireguard2";
+pub(super) const MAC: &str = "02:00:00:00:00:0a";
+pub(super) const T: &str = "t-aaaaaa";
 
-/// Роутер с подключениями `UsbLte0`, `PPPoE0` и `Wireguard2` и политикой `Policy0` «Дети»; модуль `p` с правом `policies`.
-async fn cx_policies(permits: &[&str]) -> Cx {
+/// Роутер с подключениями `UsbLte0`, `PPPoE0` и `Wireguard2` и политикой `Policy0` «Дети»; модуль `po` с правом `policies`.
+pub(super) async fn cx_policies(permits: &[&str]) -> Cx {
     let f = FakeNdms::start(KN1810).await;
     for id in [LTE, WAN, WG] {
         f.set_iface(id, json!({"global": true}));
@@ -23,20 +23,20 @@ async fn cx_policies(permits: &[&str]) -> Cx {
     cx_on(f, None, all).await
 }
 
-fn set_policy(f: &FakeNdms, name: &str, description: &str, permits: &[&str]) {
+pub(super) fn set_policy(f: &FakeNdms, name: &str, description: &str, permits: &[&str]) {
     let list: Vec<Value> = permits.iter().map(|i| json!({"enabled": true, "interface": i})).collect();
     f.policies(|m| m.insert(name.into(), json!({"description": description, "permit": list})));
 }
 
 impl Cx {
-    async fn policy(&self, name: &str) -> awgm_proto::policies::Policy {
+    pub(super) async fn policy(&self, name: &str) -> awgm_proto::policies::Policy {
         let all = self.core("po").policies().await.unwrap();
         all.policies.into_iter().find(|p| p.name == name).unwrap()
     }
 }
 
 /// Выходы строкой: удержанный — в скобках.
-fn exits(p: &awgm_proto::policies::Policy) -> String {
+pub(super) fn exits(p: &awgm_proto::policies::Policy) -> String {
     p.exits.iter().map(|e| if e.held { format!("({})", e.interface) } else { e.interface.clone() }).collect::<Vec<_>>().join(" ")
 }
 
@@ -118,14 +118,15 @@ async fn rev_follows_people_not_tunnels() {
     edited("сегмент").await;
 }
 
-// Два удержанных соседа стоят по возрастанию мест, чужие удержания — нет, место дальше конца — конец. Мутации: без
+// Удержанные соседи стоят по возрастанию мест, чужие удержания — нет, место дальше конца — конец. Мутации: без
 // сортировки; удержание другой политики; без `min` (паника) → красный.
 #[tokio::test]
 async fn held_neighbours_stand_in_order() {
     let c = cx_policies(&[WAN]).await;
-    test_held(&c.w, T, WG, &[("Policy0", 9), ("Policy1", 0)]).await;
+    test_held(&c.w, T, WG, &[("Policy0", 1), ("Policy1", 0)]).await;
     test_held(&c.w, "t-bbbbbb", LTE, &[("Policy0", 0)]).await;
-    assert_eq!(exits(&c.policy("Policy0").await), "(UsbLte0) PPPoE0 (Wireguard2)");
+    test_held(&c.w, "t-cccccc", "Wireguard9", &[("Policy0", 9)]).await;
+    assert_eq!(exits(&c.policy("Policy0").await), "(UsbLte0) (Wireguard2) PPPoE0 (Wireguard9)");
 }
 
 // Мутация: читать без замка → список прочитан посреди удержания, красный.

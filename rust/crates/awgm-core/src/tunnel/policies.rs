@@ -2,6 +2,11 @@
 //! Чтение — под тем же замком, что удержание (`World::policy_lock`): между снятием разрешения и записью о нём туннеля
 //! не видно ни там, ни там.
 
+mod steps;
+mod write;
+
+pub use write::PolicyError;
+
 use std::hash::{DefaultHasher, Hash, Hasher};
 
 use awgm_proto::manifest::L10n;

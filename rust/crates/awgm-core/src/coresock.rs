@@ -423,6 +423,7 @@ mod tests {
     mod events;
     mod ndms;
     mod policies;
+    mod policies_write;
     mod wireguard;
     mod acl;
     mod tunnels;

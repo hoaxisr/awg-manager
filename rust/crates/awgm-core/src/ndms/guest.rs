@@ -6,6 +6,8 @@ use serde_json::Value;
 
 use super::write::walk;
 
+mod policies;
+
 /// Отказ payload'у `POST /ndms/write` — строго, на границе доверия к модулю (ревью задачи 6):
 /// NDMS принимает сокращения команд и ключей (П15), поэтому ключ — «команда», если он любое
 /// непустое начало слова без учёта регистра.
@@ -17,6 +19,7 @@ use super::write::walk;
 /// - `parse` не строкой (объект под сокращением — имя вроде политики `P`, не команда), с
 ///   символом вне белого списка `parse_char_ok` (токены не делятся надёжно).
 /// - снятие строк и списков доступа (`acl_refused`, `acl_cut`);
+/// - политики доступа и привязки устройств к ним (`policies`);
 /// - снятие привязки списка (`no` вместе с `access-group`): у `_WEBADMIN_*` оно сносит весь список
 ///   с правилами человека; привязка своего списка к своему интерфейсу разрешена.
 ///
@@ -41,6 +44,9 @@ pub fn refuse(cmds: &[Value]) -> Option<String> {
         }
         if acl_refused(c, false, "access-group") {
             return Some(GROUP_WHY.to_owned());
+        }
+        if policies::refused(c) {
+            return Some(policies::WHY.to_owned());
         }
         walk(c, &mut |o| {
             if why.is_some() {
@@ -275,6 +281,9 @@ pub fn read_allowed(path: &str) -> Result<Vec<&str>, String> {
     if group_cut(&segs) {
         return Err(GROUP_WHY.to_owned());
     }
+    if policies::line(segs.iter().copied()) {
+        return Err(policies::WHY.to_owned());
+    }
     if cmd(segs[0], "show") {
         let at = |i: usize, word: &str| segs.get(i).is_some_and(|s| cmd(s, word));
         if at(1, "interface") {
@@ -389,7 +398,6 @@ mod tests {
             // Интерфейс назван значением — косвенная команда, не обращение к нему.
             json!({"ip":{"route":{"host":"1.2.3.4","interface":"Wireguard2"}}}),
             json!({"ip":{"name-server":[{"address":"1.1.1.1","interface":"Wireguard2"}]}}),
-            json!({"ip":{"policy":{"P":{"permit":[{"interface":"ISP","global":true}]}}}}),
             json!({"interface":{"Wireguard2":{"ip":{"access-group":[{"acl":"x","in":true}]}}}}),
         ] {
             assert_eq!(refuse(std::slice::from_ref(&c)), None, "{c}");
