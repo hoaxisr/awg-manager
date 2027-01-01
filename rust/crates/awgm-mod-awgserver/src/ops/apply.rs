@@ -2,6 +2,7 @@
 //! клиентами из записи, есть — дослать разницу по свежему чтению. Поставленное человеком не снимается (кроме сетей
 //! нашего клиента), но называется; чего на роутер не поставить — тоже.
 
+use awgm_proto::clock::unix_now;
 use awgm_proto::error::Code;
 use awgm_proto::fail::Fail;
 use awgm_proto::log;
@@ -66,7 +67,7 @@ pub async fn apply(st: St, id: OwnId) -> Result<Applied, Fail> {
     let server = now.server(&id)?;
 
     // Пиры и интерфейс могут обнулить счётчики: увиденное запоминается до первой команды (B30).
-    live::read(&st, &id, live::unix_now(), None).await;
+    live::read(&st, &id, unix_now(), None).await;
     let (own, link, created) = match stands {
         Some((own, link)) => (own, link, false),
         None => create(&st, server).await?,

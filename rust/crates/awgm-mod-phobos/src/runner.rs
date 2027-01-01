@@ -9,9 +9,9 @@ use std::io::ErrorKind;
 use std::path::PathBuf;
 use std::process::Command;
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use awgm_proto::child::{self, Line, Process};
+use awgm_proto::clock::unix_now;
 use awgm_proto::core::{Core, CoreError};
 use awgm_proto::log;
 use awgm_proto::tunnel::{Tunnel, TunnelId};
@@ -323,7 +323,7 @@ impl Runner {
         let run = fleet.last_run;
         let Some(unit) = fleet.units.get_mut(id) else { return };
         // До запуска: рукопожатие прежнего процесса новым не считается (B48).
-        let since = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        let since = unix_now();
         let phase = match self.spawn(id, run, &spec) {
             Ok(process) => {
                 unit.running = Some(Running { process, run, since });

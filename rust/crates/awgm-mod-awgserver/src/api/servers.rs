@@ -3,6 +3,7 @@
 use std::fs::File;
 
 use awgm_proto::body;
+use awgm_proto::clock::unix_now;
 use awgm_proto::fail::Fail;
 use awgm_proto::name::OwnId;
 use awgm_proto::ndms::FRESH;
@@ -35,7 +36,7 @@ pub async fn list(State(st): State<St>, RawQuery(query): RawQuery) -> Json<Vec<S
     };
     let data = st.store.get();
     // По одному чтению на сервер: «на связи N из M» (B44).
-    let now = live::unix_now();
+    let now = unix_now();
     let mut rows = Vec::new();
     for s in &data.servers {
         let seen = live::read(&st, &s.id, now, None).await;
@@ -59,7 +60,7 @@ pub async fn one(State(st): State<St>, Path(id): Path<String>, RawQuery(query): 
     let list = listed(&st.core, query.as_deref() == Some(FRESH)).await;
     let host = host(&st, &list, server.endpoint_host.as_deref()).await;
     let endpoint = host.map(|h| endpoint::with_port(&h, server.port));
-    let seen = live::read(&st, &server.id, live::unix_now(), None).await;
+    let seen = live::read(&st, &server.id, unix_now(), None).await;
     let mut view = ServerView::new(&st, &data, &list, server, endpoint, seen);
     if let Some(own) = list.as_ref().ok().and_then(|list| prove(list, &data, &server.id)) {
         let settings = settings_of(&st.core, &own).await.ok();

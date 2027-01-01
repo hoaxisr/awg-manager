@@ -3,7 +3,7 @@
 
 mod parts;
 
-pub use parts::{CorePlan, NEWER, Named, PartReply, Place, Taken, Unread, too_large};
+pub use parts::{CorePlan, DELETES_CHANGED, NEWER, Named, PartReply, Place, Taken, Unread, deletes_from, deletes_query, over_limit, too_large};
 
 use std::path::{Component, Path};
 

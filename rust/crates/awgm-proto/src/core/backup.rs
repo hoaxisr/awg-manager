@@ -3,13 +3,13 @@
 use std::collections::BTreeSet;
 
 use super::*;
-use crate::backup::{BackupKind, CorePlan, Held, Hold, PartReply};
+use crate::backup::{BackupKind, CorePlan, Held, Hold, PartReply, deletes_query};
 
 const SLOT: &str = "/backup/slot";
 
 impl Core {
-    /// Занять слот операций; возврат — установленные компоненты без вызвавшего. `Transport` — слот мог остаться
-    /// занятым: [`Core::backup_release`].
+    /// Занять слот операций; возврат — установленные компоненты без вызвавшего. Отказ — слот мог остаться занятым:
+    /// [`Core::backup_release`], чужой слот он не тронет.
     pub async fn backup_hold(&self, kind: BackupKind) -> Result<Vec<ModuleName>, CoreError> {
         self.json::<Held>(Method::POST, SLOT, Some(&Hold { kind })).await.map(|h| h.modules)
     }
@@ -30,11 +30,10 @@ impl Core {
         read(PATH, &self.exchange(Method::POST, PATH, part).await?)
     }
 
-    /// `deletes` — туннели, с удалением которых согласился человек; нынешний список другой — 409, `details.deletes`.
+    /// `deletes` — туннели, с удалением которых согласился человек; список сменился — 409, `details.deletes`, и часть
+    /// туннелей к этому времени могла быть удалена.
     pub async fn backup_put_core(&self, part: Bytes, deletes: &BTreeSet<TunnelId>) -> Result<(), CoreError> {
-        let ids: Vec<_> = deletes.iter().map(TunnelId::to_string).collect();
-        let query = if ids.is_empty() { String::new() } else { format!("?deletes={}", ids.join(",")) };
-        self.exchange(Method::PUT, &format!("/backup/core{query}"), part).await.map(drop)
+        self.exchange(Method::PUT, &format!("/backup/core{}", deletes_query(deletes)), part).await.map(drop)
     }
 
     /// Ответ целиком: [`Taken`](crate::backup::Taken), часть в нём — не копией, а срезом — берёт вызвавший.

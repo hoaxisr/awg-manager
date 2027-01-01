@@ -10,6 +10,7 @@ pub mod catalog;
 pub mod check;
 #[cfg(feature = "child")]
 pub mod child;
+pub mod clock;
 pub mod core;
 pub mod env;
 pub mod error;

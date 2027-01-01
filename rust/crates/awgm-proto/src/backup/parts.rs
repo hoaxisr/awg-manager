@@ -16,10 +16,30 @@ pub const NEWER: &str = "копия из более новой версии AWG 
 
 const FIELD_MAX: usize = 64;
 
-/// Отказ: копия больше предела из-за файлов `module`.
+/// Отказ: удалить пришлось бы не то, с чем согласился человек.
+pub const DELETES_CHANGED: &str = "список туннелей, которые удалит восстановление, изменился";
+
+/// Строка запроса со списком удаляемых — для [`deletes_from`]; удалять нечего — пустая.
+pub fn deletes_query(deletes: &BTreeSet<TunnelId>) -> String {
+    let ids: Vec<_> = deletes.iter().map(TunnelId::to_string).collect();
+    if ids.is_empty() { String::new() } else { format!("?deletes={}", ids.join(",")) }
+}
+
+/// `deletes=<id>,<id>` из строки запроса; нет — удалять нечего. Отказ — готовым текстом.
+pub fn deletes_from(query: Option<&str>) -> Result<BTreeSet<TunnelId>, &'static str> {
+    let ids = query.and_then(|q| q.split('&').find_map(|p| p.strip_prefix("deletes="))).unwrap_or_default();
+    ids.split(',').filter(|s| !s.is_empty()).map(str::parse).collect::<Result<_, _>>().map_err(|_| "deletes: id туннелей через запятую")
+}
+
+/// Отказ: копия больше предела.
+pub fn over_limit() -> String {
+    format!("копия больше {} МиБ", ARCHIVE_MAX >> 20)
+}
+
+/// Он же, когда известен компонент с самой большой частью; `bytes` — её длина.
 pub fn too_large(module: &ModuleName, bytes: u64) -> String {
     let size = format!("{:.1}", bytes as f64 / f64::from(1 << 20)).replace('.', ",");
-    format!("копия больше {} МиБ: больше всего занимают настройки компонента {module}, {size} МиБ", ARCHIVE_MAX >> 20)
+    format!("{}: больше всего занимают настройки компонента {module}, {size} МиБ", over_limit())
 }
 
 /// Место в присланном куске, как его считает `serde_json`: строки — с единицы.
@@ -93,7 +113,7 @@ impl CorePlan {
 #[derive(Serialize, Deserialize)]
 #[serde(untagged, try_from = "TakenRaw<P>")]
 pub enum Taken<P> {
-    /// `bytes` — сколько занимают файлы компонента.
+    /// `bytes` — длина `part` в байтах.
     Part { part: P, bytes: u64 },
     /// В копию компонент не входит; почему.
     Skipped { skipped: ErrorBody },
@@ -156,6 +176,20 @@ mod tests {
         assert_eq!(e.to_string(), "копия не читается: строка 1, столбец 14");
         assert_eq!(serde_json::to_value(&e).unwrap(), json!({"at": {"line": 1, "column": 14}}));
         assert_eq!(of(&format!("{{\"{}\": 1}}", "я".repeat(1000))).field.unwrap().chars().count(), FIELD_MAX);
+    }
+
+    // Мутации: пустой `deletes=` в запросе; негодный id пропущен; имя параметра сверено началом → красный.
+    #[test]
+    fn deletes_in_the_query() {
+        let of = |ids: &[&str]| ids.iter().map(|t| t.parse().unwrap()).collect::<BTreeSet<TunnelId>>();
+        for (set, query) in [(of(&[]), ""), (of(&["t-aaaaaa"]), "?deletes=t-aaaaaa"), (of(&["t-bbbbbb", "t-aaaaaa"]), "?deletes=t-aaaaaa,t-bbbbbb")] {
+            assert_eq!(deletes_query(&set), query);
+            assert_eq!(deletes_from(query.strip_prefix('?')), Ok(set));
+        }
+        for (query, want) in [("deletes=", of(&[])), ("a=1&deletesx=x&deletes=,t-aaaaaa,", of(&["t-aaaaaa"]))] {
+            assert_eq!(deletes_from(Some(query)), Ok(want), "{query}");
+        }
+        assert_eq!(deletes_from(Some("deletes=t-aaaaaa,S3CRET")), Err("deletes: id туннелей через запятую"));
     }
 
     // Модуль часть не разбирает. Мутации: `Taken` без `try_from` (кусок в него не ложится); принять оба вида сразу → красный.
