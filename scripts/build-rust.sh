@@ -31,7 +31,9 @@ STABLE="${STABLE:-1.96.0}"
 MIPS_BUILD_STD=(-Z build-std=std,panic_abort -Z build-std-features=)
 # В сообщениях паник пути исходников крейтов: без замены в бинарь попал бы домашний каталог сборщика.
 REMAP_RUSTFLAGS="--remap-path-prefix=$HOME/.cargo/registry/src=crates --remap-path-prefix=$HOME/.rustup/toolchains=rust --remap-path-prefix=$ROOT=awgm"
-MIPS_SIZE_RUSTFLAGS="-C force-unwind-tables=no --cfg sha2_backend_soft=\"compact\""
+# Адрес кода постоянный: с плавающим каждое обращение к данным и функции идёт через таблицу адресов, и ядро
+# mipsel на 18 % больше (замер 01.01.2027: 5 598 936 против 4 582 180). Куча, стек и mmap рандомизируются как прежде.
+MIPS_SIZE_RUSTFLAGS="-C relocation-model=static -C force-unwind-tables=no --cfg sha2_backend_soft=\"compact\""
 
 AWGM_VERSION="$(bash "$ROOT/scripts/version.sh")"
 export AWGM_VERSION
