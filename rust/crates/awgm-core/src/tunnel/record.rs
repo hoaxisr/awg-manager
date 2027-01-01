@@ -25,7 +25,7 @@ mod relay;
 mod restore;
 mod validate;
 
-pub use adopt::{adopt, forget};
+pub use adopt::{adopt, forget, forget_all};
 pub use backup::TunnelBackup;
 pub(in crate::tunnel) use convert::{convert, converted};
 pub use restore::{Merged, doom, merge};
@@ -401,9 +401,9 @@ pub enum RecordError {
     Relayed(TunnelId),
 }
 
-/// Годная заготовка туннеля для тестов соседних модулей `tunnel/`.
+/// Годная заготовка туннеля для тестов других модулей.
 #[cfg(test)]
-pub(in crate::tunnel) fn sample(name: &str) -> TunnelCreate {
+pub(crate) fn sample(name: &str) -> TunnelCreate {
     let key = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
     TunnelCreate {
         name: name.into(),

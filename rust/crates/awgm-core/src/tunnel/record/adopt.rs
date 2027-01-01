@@ -35,3 +35,10 @@ pub fn forget(d: &mut CoreData, id: &TunnelId, by: &ModuleName) -> Result<(), Re
         }
     }
 }
+
+/// Вернуть пользователю все принятые модулем.
+pub fn forget_all(d: &mut CoreData, by: &ModuleName) {
+    for t in d.tunnels.0.values_mut().filter(|t| t.adopted_by() == Some(by)) {
+        t.adopted_by = None;
+    }
+}

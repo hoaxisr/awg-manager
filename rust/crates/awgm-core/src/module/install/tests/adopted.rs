@@ -1,8 +1,11 @@
-//! Удаление модуля, который принял серверы из Keenetic: сам сервер остаётся, судьба остального — по настройкам.
+//! Удаление модуля, который принял серверы из Keenetic и туннели пользователя: сами они остаются, судьба остального —
+//! по настройкам.
 
 use super::*;
+use crate::data::CoreData;
 use crate::grant::granted;
 use crate::ndms::adopt::{Adopted, Records};
+use crate::tunnel::record;
 use awgm_proto::ndms::{AclPair, AclSet};
 
 const KEY: &str = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAE=";
@@ -10,12 +13,20 @@ const OTHER: &str = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAI=";
 
 impl Ix {
     /// `aa` принял `Wireguard2` и `Wireguard3`, `bb` — `Wireguard4`; у каждого — по строке на вход и на выход. Ключ
-    /// `Wireguard3` потом сменили. Первой строкой списка — правило человека.
+    /// `Wireguard3` потом сменили. Первой строкой списка — правило человека. Туннели: `t-aaaaaa` принял `aa`, `t-bbbbbb` — `bb`.
     async fn adopted(&self) {
         let all = [("aa", "Wireguard2"), ("aa", "Wireguard3"), ("bb", "Wireguard4")];
         let record = |(who, id): (&str, &str)| (id.to_owned(), Adopted { module: name(who), own_id: id.to_lowercase().parse().unwrap(), public_key: KEY.into() });
         let records: Records = all.into_iter().map(record).collect();
-        self.w.store.update(move |d| { d.adopted = records; Ok::<(), ()>(()) }).await.unwrap();
+        let seed = move |d: &mut CoreData| {
+            d.adopted = records;
+            for (who, id) in [("aa", "t-aaaaaa"), ("bb", "t-bbbbbb")] {
+                record::create(d, id.parse().unwrap(), record::sample(id), None, 1)?;
+                record::adopt(d, &id.parse().unwrap(), &name(who))?;
+            }
+            Ok::<(), record::RecordError>(())
+        };
+        self.w.store.update(seed).await.unwrap();
         let mut ssh = port_line("x", 22);
         ssh["description"] = "ssh".into();
         self.f.acl(|l, _| l.push(ssh));
@@ -32,7 +43,9 @@ impl Ix {
     fn stands(&self) -> (String, String, String) {
         let lines = self.f.acl(|l, _| l.iter().map(|l| l["acl"].as_str().unwrap().to_owned()).collect::<Vec<_>>());
         let bound = self.f.acl_out(|b, _| b.iter().map(|(i, _)| i.clone()).collect::<Vec<_>>());
-        let known = self.w.store.get().adopted.keys().cloned().collect::<Vec<_>>();
+        let d = self.w.store.get();
+        let tunnels = d.tunnels.iter().filter(|(_, t)| t.adopted_by().is_some()).map(|(id, _)| id.to_string());
+        let known = d.adopted.keys().cloned().chain(tunnels).collect::<Vec<_>>();
         (lines.join(" "), bound.join(" "), known.join(" "))
     }
 
@@ -48,7 +61,7 @@ const THEIRS: &str = "_WEBADMIN_Wireguard4 AWGM_Wireguard4";
 // R150: «с сохранением настроек» принятый работает как работал, и поставленный снова модуль его узнаёт; вместе с
 // настройками уходят строки доступа модуля (список на выход привязан) и память. Сменивший ключ — уже не его: строки
 // снимаются всегда. Мутации: `purge` не щадит принятых; щадит по записи, а не по ключу; щадит и без записи;
-// `close_adopted` или `forget_all_adopted` не зовутся; зовутся и при `Keep`; список на выход не отвязан: красный.
+// `close_adopted` или `forget_all_adopted` не зовутся; зовутся и при `Keep`; туннели не возвращены (`record::forget_all`) или возвращены и чужие; список на выход не отвязан: красный.
 #[tokio::test]
 async fn uninstall_adopted_follow_settings() {
     for settings in [Settings::Keep, Settings::Delete] {
@@ -56,8 +69,8 @@ async fn uninstall_adopted_follow_settings() {
         x.adopted().await;
         assert_eq!(x.uninstall("aa", settings, false).await, None);
         let want = match settings {
-            Settings::Keep => (format!("USER {HELD} {THEIRS}"), "Wireguard2 Wireguard3 Wireguard4".to_owned(), "Wireguard2 Wireguard3 Wireguard4".to_owned()),
-            Settings::Delete => (format!("USER {THEIRS}"), "Wireguard3 Wireguard4".to_owned(), "Wireguard4".to_owned()),
+            Settings::Keep => (format!("USER {HELD} {THEIRS}"), "Wireguard2 Wireguard3 Wireguard4".to_owned(), "Wireguard2 Wireguard3 Wireguard4 t-aaaaaa t-bbbbbb".to_owned()),
+            Settings::Delete => (format!("USER {THEIRS}"), "Wireguard3 Wireguard4".to_owned(), "Wireguard4 t-bbbbbb".to_owned()),
         };
         assert_eq!(x.stands(), want);
         assert!(!x.touched(), "{:?}", x.f.posts());
@@ -77,10 +90,10 @@ async fn uninstall_adopted_refused_by_ndms() {
     assert_eq!((e.code, e.forcible), (Code::NdmsRejected, true), "{e:?}");
     assert!(e.message.contains("Wireguard2"), "{e:?}");
     assert!(x.has("data/aa.json"));
-    assert_eq!(x.stands().2, "Wireguard2 Wireguard3 Wireguard4");
+    assert_eq!(x.stands().2, "Wireguard2 Wireguard3 Wireguard4 t-aaaaaa t-bbbbbb");
     assert_eq!(x.uninstall("aa", Settings::Delete, true).await, None);
     let (lines, _, known) = x.stands();
-    assert_eq!((lines, known), (format!("USER _WEBADMIN_Wireguard2 {THEIRS}"), "Wireguard4".to_owned()));
+    assert_eq!((lines, known), (format!("USER _WEBADMIN_Wireguard2 {THEIRS}"), "Wireguard4 t-bbbbbb".to_owned()));
     x.gone().await;
     x.fin().await;
 }
