@@ -17,4 +17,15 @@ impl Tunnels {
         self.x.w.store.update(move |d| record::forget(d, &id, &by)).await?;
         Ok(())
     }
+
+    /// Сброс настроек модуля. Без права: зовёт ядро, а не модуль.
+    pub async fn forget_all_by(&self, module: &ModuleName) -> Result<(), TunnelError> {
+        let by = module.clone();
+        let forget = move |d: &mut CoreData| {
+            record::forget_all(d, &by);
+            Ok::<(), RecordError>(())
+        };
+        self.x.w.store.update(forget).await?;
+        Ok(())
+    }
 }

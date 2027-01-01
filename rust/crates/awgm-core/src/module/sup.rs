@@ -225,7 +225,7 @@ impl Owner {
                 // границы, ни поток stderr модуля — разбор шины (`tap` без границы рос бы).
                 biased;
                 // Все `Modules` брошены без `shutdown` — то же, что остановка.
-                cmd = self.rx.recv(), if !self.closing => self.on_cmd(cmd.unwrap_or(Cmd::Shutdown)),
+                cmd = self.rx.recv(), if !self.closing => self.on_cmd(cmd.unwrap_or(Cmd::Shutdown)).await,
                 w = wake(&mut self.run, &mut self.tap, &mut self.checks, &mut self.gone) => match w {
                     Wake::Run(ev) => self.on_run(ev),
                     Wake::Event(e) => self.on_event(&e),

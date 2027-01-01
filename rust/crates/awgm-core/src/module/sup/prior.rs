@@ -198,7 +198,7 @@ impl Owner {
                 Cmd::Stop(reply) if self.state() == ModuleState::Stopped => {
                     let _ = reply.send(Ok(()));
                 }
-                cmd => self.on_cmd(cmd),
+                cmd => self.on_cmd(cmd).await,
             }
         }
         self.run.is_none() && self.state() == ModuleState::Starting

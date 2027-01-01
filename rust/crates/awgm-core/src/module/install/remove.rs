@@ -67,6 +67,8 @@ pub async fn remove(ctx: &Ctx, name: &ModuleName, settings: Settings, force: boo
     // До каталога: модуль, установленный заново, не должен получить прежнее право (R018).
     ctx.exclusive.forget(name).await.map_err(|e| OpError::new(Code::Internal, e.text()))?;
     // И отметку прежнего восстановления: новый не стартовал бы.
+    // Запись идёт через очередь хранилища, и всё поставленное раньше к возврату сделано: принятие, запрошенное
+    // модулем перед концом, `forget_all_adopted` ниже в снимке увидит.
     ctx.unrestored.clear(name).await.map_err(|e| OpError::new(Code::Internal, e))?;
     if settings == Settings::Delete {
         let f = data_path(&ctx.cfg.data, name);

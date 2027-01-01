@@ -3,7 +3,7 @@
 use super::*;
 
 impl Owner {
-    pub(super) fn on_cmd(&mut self, cmd: Cmd) {
+    pub(super) async fn on_cmd(&mut self, cmd: Cmd) {
         match cmd {
             Cmd::Ready(ack) => {
                 self.on_ready();
@@ -18,7 +18,7 @@ impl Owner {
                 let _ = reply.send(r);
             }
             Cmd::Reset(reply) => {
-                let r = self.reset();
+                let r = self.reset().await;
                 let _ = reply.send(r);
             }
             Cmd::Stop(reply) => self.halt(reply),
@@ -63,8 +63,9 @@ impl Owner {
     }
 
     /// Только без процесса; файла нет — успех. Чужие файлы каталога (`amneziawg.ko`, В11) не
-    /// трогаются.
-    fn reset(&self) -> Result<(), ActionError> {
+    /// трогаются. Принятые туннели — снова пользователя: о них помнил удалённый файл. Не записано — отказ, повтор
+    /// доделает. Ждёт сам владелец: раньше ответа модуль не запустится.
+    async fn reset(&mut self) -> Result<(), ActionError> {
         if self.closing {
             return Err(ActionError::Closed);
         }
@@ -74,9 +75,11 @@ impl Owner {
         vacant(&self.lock_file()).map_err(|l| l.refusal(self.state()))?;
         let f = self.data_file();
         match std::fs::remove_file(&f) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(ActionError::Io(format!("{}: {e}", f.display()))),
-            _ => Ok(()),
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(ActionError::Io(format!("{}: {e}", f.display()))),
+            _ => {}
         }
+        let Some(t) = &self.tunnels else { return Ok(()) };
+        t.forget_all_by(self.name()).await.map_err(|e| ActionError::Io(e.to_string()))
     }
 
     /// SIGTERM процессу, через `STOP_BOUND` — SIGKILL группе и процессу. Идущая остановка не меняется.

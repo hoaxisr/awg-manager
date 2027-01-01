@@ -63,8 +63,9 @@ pub fn merge(d: &mut CoreData, want: &Want) -> Result<Merged, RecordError> {
     passes(want.iter().collect(), |(id, w)| step(d, id, w, &mut m).map_err(|e| named(&w.name, e)))?;
     for (id, w) in want {
         let t = edit::record(&d.tunnels, id)?;
-        // Значения мутаторы приводят к своему виду: адреса сетей, пробелы вокруг названия.
-        if !same(t, &kept(t, w)) {
+        // Значения мутаторы приводят к своему виду: адреса сетей, пробелы вокруг названия. Созданный модулем принятым
+        // не бывает (`adopt`).
+        if w.created_by.is_some() && w.adopted_by.is_some() || !same(t, &kept(t, w)) {
             return Err(named(&w.name, RecordError::Invalid("запись в копии изменена вручную".to_owned())));
         }
     }

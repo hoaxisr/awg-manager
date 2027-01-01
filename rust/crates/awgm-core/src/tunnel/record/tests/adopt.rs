@@ -86,3 +86,17 @@ fn adopter_does_not_set_relay_port() {
     edit(&mut d, &id(Y), relay(), Some(&vpn())).unwrap();
     assert_eq!([X, Y].map(|i| d.tunnels.get(&id(i)).unwrap().relay_port()), [None, Some(20000)]);
 }
+
+// Такую копию ядро не пишет. Мутации: проверки нет; свой текст отказа; отказ и просто принятому или созданному → красный.
+#[test]
+fn copy_created_and_adopted_is_refused() {
+    let mut was = one_adopted();
+    create(&mut was, id("t-cccccc"), new("c"), Some(vpn()), 1).unwrap();
+    let mut w = was.backup().tunnels;
+    for mut d in [CoreData::default(), was.clone()] {
+        merge(&mut d, &w).unwrap();
+    }
+    w.get_mut(&id(X)).unwrap().created_by = Some("phobos".parse().unwrap());
+    let e = merge(&mut CoreData::default(), &w).err();
+    assert!(matches!(&e, Some(RecordError::Invalid(m)) if m.ends_with(": запись в копии изменена вручную")), "{e:?}");
+}
