@@ -102,7 +102,12 @@ pub fn occupied(
 
 /// Имя интерфейса для человека: описание без метки владельца, без описания — id.
 pub fn iface_name(i: &IfaceOut) -> &str {
-    i.description.split(LABEL_OPEN).next().map(str::trim).filter(|d| !d.is_empty()).unwrap_or(&i.id)
+    Some(bare(&i.description)).filter(|d| !d.is_empty()).unwrap_or(&i.id)
+}
+
+/// Описание без метки владельца.
+pub fn bare(description: &str) -> &str {
+    description.split(LABEL_OPEN).next().unwrap_or_default().trim()
 }
 
 /// Подсеть самого интерфейса называется по нему, остальное — маршрутом.

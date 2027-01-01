@@ -1,8 +1,9 @@
 //! Подсказки формы.
 
+use awgm_proto::ndms::WireguardOut;
 use serde_json::{Value, json};
 
-use crate::fixtures::{SHOW_IP_POLICY, SHOW_IP_ROUTE, iface, ours, owned, server};
+use crate::fixtures::{SHOW_IP_POLICY, SHOW_IP_ROUTE, iface, ours, owned, record_on, server};
 use crate::testrig::Keenetic;
 
 const OPTIONS: &str = "/api/m/awgserver/options";
@@ -27,10 +28,12 @@ async fn options_b13_for_the_second_server() {
     policies["Policy7"] = json!({"description": ""});
     let statics = json!([{"network": "10.20.0.0", "mask": "255.255.255.0", "interface": "Wireguard9"}]);
     h.stand().rci.extend([("show/ip/route", json(SHOW_IP_ROUTE)), ("show/ip/policy", policies), ("ip/route", statics)]);
+    // Порт записи роутера перешагивается; записи без порта не мешают.
+    h.stand().wireguard = vec![record_on("Wireguard9", "VPN", 51821), WireguardOut { port: None, ..record_on("Wireguard4", "", 0) }];
     let m = h.started().await;
     let before = h.rig.requests().len();
     let want = json!({
-        "subnet": "10.30.0.0/24", "port": 51821, "segments": [{"id": "Bridge0", "name": "Home", "subnet": "192.168.0.0/24"}],
+        "subnet": "10.30.0.0/24", "port": 51822, "segments": [{"id": "Bridge0", "name": "Home", "subnet": "192.168.0.0/24"}],
         "policies": [{"id": "Policy0", "name": "Test"}, {"id": "Policy7", "name": "Policy7"}],
         "endpointHost": "93.184.216.34", "routerDns": "192.168.0.1", "modes": ["2.0", "3.1"]
     });
@@ -39,7 +42,11 @@ async fn options_b13_for_the_second_server() {
     // Политики не прочитались — форма есть, причина названа.
     h.stand().rci.remove("show/ip/policy");
     let (status, answer) = h.rig.call("GET", OPTIONS, "").await;
-    assert_eq!(json!([status, answer["policies"], answer["policiesReason"]["code"], answer["port"]]), json!([200, [], "not_found", 51821]));
+    assert_eq!(json!([status, answer["policies"], answer["policiesReason"]["code"], answer["port"]]), json!([200, [], "not_found", 51822]));
+    // Порты не прочитались — подсказывать нечего.
+    h.stand().refuse = vec![("GET /ndms/wireguard", 503)];
+    assert_eq!(h.rig.call("GET", OPTIONS, "").await.0, 503);
+    h.stand().refuse.clear();
     // Занятое не прочиталось — подсказывать нечего.
     h.stand().rci.remove("ip/route");
     assert_eq!(h.rig.call("GET", OPTIONS, "").await.0, 404);

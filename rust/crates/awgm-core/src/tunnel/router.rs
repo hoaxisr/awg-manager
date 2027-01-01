@@ -88,9 +88,7 @@ pub async fn list(w: &World) -> Result<Vec<View>, Error> {
     let mut out = Vec::new();
     for id in map.keys() {
         if let Ok((i, c, _)) = find(w, &confs, &map, id) {
-            // Незнакомая форма — тоже маскировка: причину скажет карточка.
-            let awg = asc::read::asc(c.asc.as_ref()).map_or(true, |p| asc::masked(&p));
-            out.push(view(w, i, c, awg).await);
+            out.push(view(w, i, c, c.awg()).await);
         }
     }
     Ok(out)

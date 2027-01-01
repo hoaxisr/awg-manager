@@ -18,7 +18,7 @@ use crate::error::ErrorBody;
 use crate::exclusive::ExclusiveState;
 use crate::events::{Blocked, CoreEvent, Dep, Publish, Ready};
 use crate::name::ModuleName;
-use crate::ndms::{AclSet, CreateIface, CreatedIface, DescribeIface, Egress, IfaceOut, WriteReply, WriteReq, FRESH};
+use crate::ndms::{AclSet, CreateIface, CreatedIface, DescribeIface, Egress, IfaceOut, WireguardOut, WriteReply, WriteReq, FRESH};
 use crate::ports::{PortState, PortView, Proto};
 use crate::publications::{Label, PublicationPut, PublicationView, Route};
 use crate::sse::{Frames, Oversized};
@@ -133,6 +133,11 @@ impl Core {
     pub async fn ndms_interfaces(&self, fresh: bool) -> Result<Vec<IfaceOut>, CoreError> {
         let path = if fresh { format!("/ndms/interfaces?{FRESH}") } else { "/ndms/interfaces".to_owned() };
         self.json(Method::GET, &path, None::<&()>).await
+    }
+
+    /// Записи Wireguard настроек роутера — все, с портами; читаются в момент запроса.
+    pub async fn ndms_wireguard(&self) -> Result<Vec<WireguardOut>, CoreError> {
+        self.json(Method::GET, "/ndms/wireguard", None::<&()>).await
     }
 
     /// `path` — путь RCI без ведущего `/`, например `show/rc/interface/Wireguard2`.

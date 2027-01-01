@@ -62,7 +62,7 @@ impl<'de> Deserializer<'de> for Lenient {
 mod tests {
     use super::*;
     use crate::exclusive::ExclusiveState;
-    use crate::ndms::{AclSet, CreatedIface, Egress, IfaceOut, WriteReply};
+    use crate::ndms::{AclSet, CreatedIface, Egress, IfaceOut, WireguardOut, WriteReply};
     use crate::ports::PortView;
     use crate::publications::PublicationView;
     use crate::tunnel::Tunnel;
@@ -100,6 +100,8 @@ mod tests {
         reads_grown::<Vec<PublicationView>>(&json!([{"name": "cloud", "state": "applied", "routes": [route]}]));
         let iface = json!({"id": "PPPoE0", "type": "PPPoE", "description": "", "state": "up", "linkUp": true, "conf": "running", "address": "", "mask": "", "kernel": null, "global": false, "own": false});
         reads_grown::<Vec<IfaceOut>>(&json!([iface]));
+        let wg = json!({"id": "Wireguard0", "description": "", "port": 51820, "peers": 1, "awg": false, "server": true, "own": false});
+        reads_grown::<Vec<WireguardOut>>(&json!([wg]));
         let kept = json!({"replies": [{"any": {"thing": 1}}]});
         assert_eq!(serde_json::to_value(from_slice::<WriteReply>(kept.to_string().as_bytes()).unwrap()).unwrap(), kept, "сырое тело — как есть");
     }
