@@ -11,7 +11,6 @@ import { dialogText, fakeServer, openWindow, press, settle, type Server } from '
 vi.mock('$lib/api/events', () => import('$lib/test-utils/coreStream'));
 
 const ADOPT = 'Менять сервер автоматически';
-const RELEASE = 'Не менять сервер автоматически';
 
 let server: Server;
 const [own] = parseTargets(TARGETS).targets;
@@ -149,9 +148,9 @@ describe('принятое подключение', () => {
 		setup();
 		const [row] = warpRows([adopted()], [], server.state, []);
 		await openWindow('release', row.id, [row]);
-		expect(dialogText()).toContain('Сервер останется нынешним');
+		expect(dialogText()).toContain('Туннель продолжит работать с нынешним сервером');
 		expect(server.sent).toEqual([]);
-		await press('Не менять');
+		await press('Убрать');
 		await settle();
 		expect(posted()).toEqual([['/adopt', { tunnelId: 't-file', enabled: false }]]);
 		expect(screen.queryByRole('dialog')).toBeNull();
