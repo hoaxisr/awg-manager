@@ -60,6 +60,9 @@ impl Manager {
             self.add_time_servers();
         }
         let iface = self.interface();
+        if let Ok(iface) = &iface {
+            self.follow_policy(&iface.id);
+        }
         self.run_engine(iface);
         // Without a shoes that answers, the routes follow the model at once:
         // they reject (Q17). With one, when it has taken the configuration. A
@@ -236,17 +239,7 @@ impl Manager {
     fn add_time_servers(&mut self) {
         let added = self.block(ntp::add(&self.core, &self.store));
         self.ntp_due = added.as_ref().is_err_and(ntp::unanswered);
-        let error = added.err().map(|e| LastError {
-            code: "shoes.ndms",
-            message: format!("the time servers were not added: {e}"),
-            rule_list: None,
-        });
-        if let Some(e) = &error
-            && self.ntp_error != error
-        {
-            log::warn(&e.message);
-        }
-        self.ntp_error = error;
+        self.ntp_error = beside(&self.ntp_error, "shoes.ndms", "the time servers were not added", added);
     }
 
     /// Without the right (B68). Routing is off whatever comes of it: what stays

@@ -30,7 +30,7 @@ use net::merged;
 use unrouted::{Reason, UNROUTED_SHOWN, Why};
 
 pub use exit::{Exit, IfaceId};
-pub use model::{GroupKindModel, Invalid, ListFormat, Member, Model, RuleSetModel, TargetModel};
+pub use model::{GroupKindModel, Invalid, ListFormat, Member, Model, Place, RuleSetModel, TargetModel};
 pub use net::Net;
 pub use proxy::{HeaderModel, PickModel, Profile, ProxyModel, SourceModel, Subscription};
 pub use proxy_check::{NODE_LIMIT, UsedIn, check_proxy, check_subscription, taken, used_in};
@@ -102,7 +102,7 @@ impl Data {
             if let Member::Proxy(id) = member
                 && !self.proxies.iter().any(|p| p.id == id)
             {
-                return Err(Invalid::at(place, format!("there is no proxy {id:?}")));
+                return Err(Invalid::at(place.to_string(), format!("there is no proxy {id:?}")));
             }
         }
         Ok(())

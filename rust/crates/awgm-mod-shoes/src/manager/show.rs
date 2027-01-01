@@ -19,7 +19,8 @@ impl Manager {
         };
         // What routing works without is said when there is nothing worse.
         let ready = running && self.answered;
-        let last_error = last_error.or(self.ntp_error.as_ref().filter(|_| ready));
+        let beside = self.policy.error.as_ref().or(self.ntp_error.as_ref());
+        let last_error = last_error.or(beside.filter(|_| ready));
         let snapshot = Snapshot {
             running,
             starting: self.starting,

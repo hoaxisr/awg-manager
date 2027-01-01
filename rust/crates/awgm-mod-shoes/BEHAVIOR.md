@@ -142,9 +142,9 @@ tunnel interfaces that already exist, and never passes through the module itself
   clients into the TUN, so they arrive as `172.18.0.1` (Q26). Inside the
   destination, names, suffixes, addresses and rule sets are alternatives. A
   suffix covers the name itself. The last rule is the module's own: what no rule
-  matches goes direct, and the model does not choose it (2026-12-30): a site
-  outside the rules gets its real address and never reaches the TUN (B16), so a
-  choice there acted only on what the other rules had already brought in. A rule that
+  matches goes direct (2026-12-30), for a site outside the rules gets its real
+  address and never reaches the TUN (B16). Only with `policy.enabled`, when whole
+  devices come in, does it lead to `policy.rest` (B99). A rule that
   looks at addresses does not make shoes resolve the name (`no_resolve`):
   sing-box does not either, and in shoes a failed lookup drops the flow. The one
   rule the module adds itself is B32.
@@ -432,7 +432,8 @@ tunnel interfaces that already exist, and never passes through the module itself
 
 - **B41 - Data file.** Source: `MODULES.md` §5, Q2. Schema 3: `model`, which
   has `rules`, `groups`, `ruleSets` (remote lists, B35), `rewrites`,
-  `dnsServers`, `fakeIp`, `suppressHttps` and `ruleCacheDir` (B56),
+  `dnsServers`, `fakeIp`, `suppressHttps`, `ruleCacheDir` (B56) and `policy`
+  (B99; a file without it has the switch off and `rest` direct),
   `proxies` (B72), `owned` (the interface, the routes and the time servers, B50,
   B51, B68) and `choices` (the selectors, B34). A group and a rule set may have a `title`, the name the user reads: 1-64
   characters, none of them a control one, and no key when there is none; the
@@ -474,9 +475,9 @@ tunnel interfaces that already exist, and never passes through the module itself
 
   | Refused | `field` |
   |---|---|
-  | an unknown group | `rules[i].target` |
-  | an unknown proxy | `rules[i].target`, `groups[i].members` |
-  | an unknown tunnel, a connection of the router that cannot be used (B90) | `rules[i].target`, `groups[i].members`, `ruleSets[i].via` |
+  | an unknown group | `rules[i].target`, `policy.rest` |
+  | an unknown proxy | `rules[i].target`, `policy.rest`, `groups[i].members` |
+  | an unknown tunnel, a connection of the router that cannot be used (B90) | `rules[i].target`, `policy.rest`, `groups[i].members`, `ruleSets[i].via` |
   | a rule without a condition | `rules[i]` |
   | a wrong value or an unknown rule set in a condition | `rules[i].domains`, `.domainSuffixes`, `.ipCidrs`, `.sources`, `.ruleSets` |
   | a group without members, a member twice, a wrong or taken tag | `groups[i]`, of two with one tag the later |
@@ -503,7 +504,8 @@ tunnel interfaces that already exist, and never passes through the module itself
   409 and the right is not taken, and so does a router without `iptables` (B98); else, after B55, `POST /exclusive`, 409 (`details.holder`
   or `details.lock`) and 500 are passed on; then the engine is started. A start
   that fails keeps the right, and the state shows why. Disable: take the DNS
-  rules off (B94), stop shoes, remove the routes and the interface, then `DELETE
+  rules off (B94), stop shoes, remove the routes and the interface (with
+  `policy.enabled` the interface stays, B99), then `DELETE
   /exclusive`. When the removal fails the right is not given back and the answer
   is 502; when it is that of the DNS rules, which lead to shoes, shoes runs on; when `DELETE
   /exclusive` fails the core's answer is passed on. After a disable that did not
@@ -543,7 +545,8 @@ tunnel interfaces that already exist, and never passes through the module itself
   model saved later could not be sent, because the core gave no tunnels for
   instance, it tells that, and what becomes of an older one meanwhile does not
   replace it. With a shoes that serves the wanted model it has `shoes.ndms` for
-  time servers that are still to be added (B68). Routes have an error of their own
+  time servers that are still to be added (B68) and, before it,
+  `shoes.policy_failed` (B99). Routes have an error of their own
   whatever the model (B61).
 
 - **B46 - A configuration that failed is not sent again by itself.** Source: B12,
@@ -813,7 +816,7 @@ tunnel interfaces that already exist, and never passes through the module itself
   changed outside its own directories is undone:
 
   - first the chain `AWGM_SHOES_DNS` with every way into it, and the hook of B96;
-  - the routes it added, then every interface that carries its label and the
+  - the routes it added, that of B99 too, then every interface that carries its label and the
     one in `owned`; `owned` is cleared;
   - the time servers in `owned` (B68), whatever became of the interface;
   - in `shoes-rules` beside the data file, all that shoes put there, and the
@@ -1281,7 +1284,8 @@ tunnel interfaces that already exist, and never passes through the module itself
   does not know, or a connection of the router that B90 leaves out, is refused
   (`details.field` `uplink`), one that is stored and gone
   since holds no edit up, as in B42. A proxy in use (B72) is not removed: 409
-  `shoes.proxy_in_use` with `details.rules` (indices) and `details.groups` (tags),
+  `shoes.proxy_in_use` with `details.rules` (indices), `details.groups` (tags) and
+  `details.rest` (B99),
   asked in the mutator that removes, so that a model written
   meanwhile is seen. Every change is checked whole (B72) in its mutator, then
   published as `shoes.proxies` and converged as a saved model is.
@@ -1568,6 +1572,40 @@ tunnel interfaces that already exist, and never passes through the module itself
   device behind an access policy with a DNS profile loses that profile while the rules stand; the page says so, in the
   words of the FIRC page.
 
+- **B99 - The interface can be allowed in an access policy.** Source: Q23; forms and behaviour: KN-1810, 5.02.C.2,
+  2027-01-01. `policy` of the model is `{"enabled": bool, "rest": target}`. With the switch on the interface gets `ip
+  global` with the priority 1 and an IPv4 default route with the comment `awgm shoes`. The router then offers it in its
+  access policies, and a device of a policy that allows only it is sent through shoes whole: by the same rules, and by
+  `rest` where none matches. The default route of the router itself stays where it is. The module writes to no policy.
+  - **Compared, not repeated.** At every reason to converge (B45) with the switch on the module reads
+    `show/rc/interface/<id>` and `ip/route` and writes only what is missing; another priority counts as missing, another
+    comment too. With the switch off it looks once for each run and interface.
+  - **Taking off.** The route first. The router answers its removal with `file exists` although it is gone, so that is
+    tolerated and the table read again; a route that still stands is the failure. Then `ip global`, which makes the router
+    forget the interface in every policy of the user.
+  - **So a disable keeps the interface**, with both lines, while the switch is on: a loss of the right too. The static
+    routes go as ever (B64), `owned.tun` stays. The router then has no way out for a device of such a policy and it has no
+    internet, unless the policy allows another connection. Switching off with the module disabled removes the interface.
+    The removal of the module takes all of it (B57). An interface in `owned` that is somebody else's is dropped from the
+    record as without the switch (B50).
+  - **`rest`** is checked as the target of a rule (B42), switch on or off, and a proxy it names is in use (`usedIn.rest`,
+    B74). Its tunnel is given to shoes and can be unavailable (B47) only while the switch is on. Names get synthetic
+    addresses from rules only (B16).
+  - **No `reject`**: without a shoes the default route is not there and the policy ends in a blackhole; on 5.01 `reject`
+    acted always. **No IPv6**: where the provider gives none, such a route would become the default of the whole router. In the
+    policy IPv6 ends in the blackhole.
+  - **Failure**: `lastError` is `shoes.policy_failed` while shoes serves and nothing worse is there; the next reason to
+    converge tries again.
+  - Not tried on a router: a LAN device in the policy, and the loss of the main connection (then the default route of the
+    router can be the TUN; shoes refuses such a dial, Q24).
+
+- **B100 - DNS of the devices of a policy.** Source: B92, read from the rules. Each policy has an `ndnproxy` of its own, to
+  which the firmware redirects by the mark. The chain of B92 is the first line of `PREROUTING` and its rules name only the
+  protocol, the address and the port, neither a mark nor an interface, so a query of such a device to the router's address
+  comes to the module before the firmware's redirect. What no rule names is answered by the main resolver of the router
+  (B93), not by that of the policy. A query to another resolver enters the TUN with the rest of the device's traffic and
+  shoes answers it (`dns_hijack`).
+
 ## Start, stop, removal
 
 - Start: B39, B45. The run directory is tmpfs; the configuration is written anew
@@ -1577,8 +1615,8 @@ tunnel interfaces that already exist, and never passes through the module itself
   The interface, the routes and the right stay; the
   next start converges. Meanwhile the routes lead to a device that is gone and
   reject what they match (B63).
-- Disable and loss of the right: the DNS rules (B94), shoes, routes, then the interface (B44), then the time
-  servers (B68).
+- Disable and loss of the right: the DNS rules (B94), shoes, routes, then the interface (B44), which stays with
+  `policy.enabled` (B99), then the time servers (B68).
 - Removal of the module: B57.
 - Exit codes: B39. When the core is gone shoes is stopped before the exit.
 
@@ -1935,8 +1973,8 @@ Resources: `shoes.state`, `shoes.model`, `shoes.card` (B70), `shoes.proxies` (B7
   (2026-12-23, maintainer): (a), 2000 stays (B62). Measured by the maintainer on
   a KN-1810: 2251 routes took about 45 s to write; 25000 would take about
   8 minutes and swell the router's configuration. The warning about a list over
-  the limit has to be noticeable. For larger lists a mode through an access
-  policy, as in 2.x, comes later; it is not built.
+  the limit has to be noticeable. For larger lists there is the mode through an
+  access policy (2027-01-01, B99), which needs no route for any list.
 
 - **Q24 - What shoes dials direct can come back to it.** B51 says when and what
   was measured; written addresses have the loop as routes of lists do. Measured

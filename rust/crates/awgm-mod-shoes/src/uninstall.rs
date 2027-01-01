@@ -14,7 +14,7 @@ use awgm_store::StoreHandle;
 
 use crate::data::{self, Data, Model, Owned, RULE_CACHE_DIR};
 use crate::dnsredirect::Netfilter;
-use crate::{ntp, rulelist, tun};
+use crate::{ntp, policy, rulelist, tun};
 
 /// Exit code of a cleanup that left something behind.
 pub(crate) const LEFT: u8 = 1;
@@ -164,6 +164,10 @@ async fn network(core: &Core, owned: &Owned, store: Option<&StoreHandle<Data>>) 
         let removed = match known_routes(core, id, recorded).await {
             Ok(all) => remove_routes(core, store, id, &all).await,
             Err(e) => Err(e),
+        };
+        let removed = match removed {
+            Ok(()) => policy::unroute(core, id).await,
+            failed => failed,
         };
         // An interface removed under a rejecting route leaves the refusal in
         // the kernel until a reboot (F758): it stays, with its routes.

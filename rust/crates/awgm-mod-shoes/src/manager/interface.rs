@@ -54,10 +54,12 @@ impl Manager {
         Ok(())
     }
 
-    /// Removes the routes and the interface.
+    /// Removes the routes and the interface. An interface the user can have in an
+    /// access policy stays: the router would forget it there (B99).
     pub(super) fn teardown(&mut self) -> Result<(), CoreError> {
         let found = self.block(tun::find(&self.core))?;
         let owned = self.store.get().owned.clone();
+        let stays = self.store.get().model.policy.enabled;
         // The recorded one too: the core's list can lag behind.
         let mut ids: BTreeSet<String> = found.into_iter().map(|i| i.id).collect();
         if let Some(tun) = &owned.tun
@@ -74,13 +76,17 @@ impl Manager {
             let all = self.block(known_routes(&self.core, id, recorded))?;
             let removed = remove_routes(&self.core, Some(&self.store), id, &all);
             self.block(removed)?;
+            if !stays {
+                self.block(crate::policy::unroute(&self.core, id))?;
+            }
         }
-        for id in &ids {
+        for id in ids.iter().filter(|_| !stays) {
             self.block(self.core.ndms_drop_iface(id))?;
         }
         if owned.tun.is_some() || !owned.routes.is_empty() {
+            let kept = owned.tun.filter(|tun| stays && ids.contains(tun));
             self.record(|o| {
-                o.tun = None;
+                o.tun = kept;
                 o.routes.clear();
             })?;
         }
@@ -88,6 +94,7 @@ impl Manager {
             .map_err(|e| CoreError::Transport(format!("the hook of the DNS rules stays: {e}")))?;
         self.iface = None;
         self.configured = None;
+        self.policy = Policy::default();
         self.routes = Routes {
             queued: self.routes.queued,
             ..Routes::default()

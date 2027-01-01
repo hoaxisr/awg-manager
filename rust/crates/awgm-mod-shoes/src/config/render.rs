@@ -118,8 +118,8 @@ pub(crate) fn render_placed(config: &EngineConfig) -> Result<String, Refused> {
             }
         }
     }
-    // What no rule matches goes as usual (B15).
-    policy(&mut rules, "{any_destination: true}", &Target::Direct, &known)?;
+    // What no rule matches (B15).
+    policy(&mut rules, "{any_destination: true}", &config.rest, &known).map_err(at("policy.rest"))?;
 
     let run_dir = config.controller.socket.parent().unwrap_or(Path::new("/"));
     let dns = dns(&config.dns, run_dir)?;

@@ -102,17 +102,24 @@ pub struct UsedIn {
     pub rules: Vec<usize>,
     /// Groups by tag.
     pub groups: Vec<String>,
+    /// What no rule matches, for the devices of a policy (B99), on or off.
+    pub rest: bool,
 }
 
 /// What holds the proxy `id`. For a removal ask it in the mutator that removes:
 /// a model that names the proxy may be on its way.
 pub fn used_in(model: &Model, id: &str) -> UsedIn {
-    let target = |target: &TargetModel| matches!(target, TargetModel::Proxy(p) if p == id);
-    let member = |member: &Member| matches!(member, Member::Proxy(p) if p == id);
-    let rules = model.rules.iter().enumerate();
-    let groups = model.groups.iter();
-    UsedIn {
-        rules: rules.filter(|(_, r)| target(&r.target)).map(|(index, _)| index).collect(),
-        groups: groups.filter(|g| g.members.iter().any(member)).map(|g| g.tag.clone()).collect(),
+    let mut used = UsedIn::default();
+    for (place, member) in model.named() {
+        if !matches!(member, Member::Proxy(p) if p == id) {
+            continue;
+        }
+        match place {
+            Place::Rule(index) => used.rules.push(index),
+            Place::Rest => used.rest = true,
+            Place::Group(index) => used.groups.push(model.groups[index].tag.clone()),
+            Place::RuleSet(_) => {}
+        }
     }
+    used
 }

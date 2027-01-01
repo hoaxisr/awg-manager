@@ -23,6 +23,52 @@ pub struct Model {
     /// to the directory of the data file, or `null`, the default, for none.
     #[serde(default)]
     pub rule_cache_dir: Option<String>,
+    #[serde(default)]
+    pub policy: PolicyModel,
+}
+
+/// Whether the router may choose the interface in an access policy (B99).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PolicyModel {
+    pub enabled: bool,
+    /// Where goes what no rule matches. Kept while `enabled` is off, and used only
+    /// while it is on.
+    pub rest: TargetModel,
+}
+
+impl Default for PolicyModel {
+    fn default() -> PolicyModel {
+        PolicyModel { enabled: false, rest: TargetModel::Direct }
+    }
+}
+
+impl PolicyModel {
+    /// Where shoes sends what no rule matches (B15).
+    pub(super) fn target(&self) -> &TargetModel {
+        if self.enabled { &self.rest } else { &TargetModel::Direct }
+    }
+}
+
+/// A place of a model that names something, written as the API has it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Place {
+    Rule(usize),
+    /// [`PolicyModel::rest`].
+    Rest,
+    Group(usize),
+    RuleSet(usize),
+}
+
+impl std::fmt::Display for Place {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Place::Rule(index) => write!(f, "rules[{index}].target"),
+            Place::Rest => f.write_str("policy.rest"),
+            Place::Group(index) => write!(f, "groups[{index}].members"),
+            Place::RuleSet(index) => write!(f, "ruleSets[{index}].via"),
+        }
+    }
 }
 
 impl Default for Model {
@@ -47,6 +93,7 @@ impl Default for Model {
             },
             suppress_https: false,
             rule_cache_dir: None,
+            policy: PolicyModel::default(),
         }
     }
 }
@@ -318,27 +365,33 @@ impl Model {
 
     /// Every tunnel, connection of the router and proxy the model names, with the
     /// places that name it.
-    pub fn named(&self) -> Vec<(String, Member)> {
+    pub fn named(&self) -> Vec<(Place, Member)> {
         let mut named = Vec::new();
-        let targets = self.rules.iter().enumerate();
-        let targets = targets.map(|(index, rule)| (format!("rules[{index}].target"), &rule.target));
-        for (place, target) in targets {
+        let rules = self.rules.iter().enumerate();
+        let rules = rules.map(|(index, rule)| (Place::Rule(index), &rule.target));
+        for (place, target) in rules.chain([(Place::Rest, &self.policy.rest)]) {
             named.extend(target.member().map(|member| (place, member)));
         }
         for (index, group) in self.groups.iter().enumerate() {
-            let place = || format!("groups[{index}].members");
-            named.extend(group.members.iter().map(|member| (place(), member.clone())));
+            named.extend(group.members.iter().map(|member| (Place::Group(index), member.clone())));
         }
         for (index, set) in self.rule_sets.iter().enumerate() {
-            let via = set.via.iter();
-            named.extend(via.map(|exit| (format!("ruleSets[{index}].via"), exit.clone().into())));
+            named.extend(set.via.iter().map(|exit| (Place::RuleSet(index), exit.clone().into())));
         }
         named
     }
 
-    /// Every tunnel and connection of the router the model names.
-    pub fn exits(&self) -> BTreeSet<Exit> {
+    /// Every tunnel and connection of the router the model names, those a switched
+    /// off `policy` keeps for later too.
+    pub fn named_exits(&self) -> BTreeSet<Exit> {
         self.named().into_iter().filter_map(|(_, member)| member.exit()).collect()
+    }
+
+    /// Those of [`Self::named_exits`] shoes is told of.
+    pub fn exits(&self) -> BTreeSet<Exit> {
+        let used = |place| place != Place::Rest || self.policy.enabled;
+        let named = self.named().into_iter().filter(|(place, _)| used(*place));
+        named.filter_map(|(_, member)| member.exit()).collect()
     }
 
     /// The member each selector uses (B34): the one the user chose while the

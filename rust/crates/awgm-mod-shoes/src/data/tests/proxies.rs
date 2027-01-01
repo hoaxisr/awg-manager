@@ -68,7 +68,7 @@ fn b73_the_answer_has_no_secret() {
                 node("s2", "ss", "ss", json!({"unsupported": "bad_link"}))
             ],
             "nodeOrder": [],
-            "usedIn": {"rules": [0], "groups": []}
+            "usedIn": {"rules": [0], "groups": [], "rest": false}
         })
     );
     for secret in SECRETS {

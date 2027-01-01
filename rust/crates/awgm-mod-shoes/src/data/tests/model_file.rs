@@ -11,7 +11,7 @@ fn b41_the_default_file() {
             "rules": [], "groups": [], "ruleSets": [], "rewrites": [],
             "dnsServers": ["https://1.1.1.1/dns-query", "https://8.8.8.8/dns-query"],
             "fakeIp": {"enabled": true, "ipv4Range": "198.18.0.0/15", "ipv6Range": "fc00::/18"},
-            "suppressHttps": false, "ruleCacheDir": null}})
+            "suppressHttps": false, "ruleCacheDir": null, "policy": {"enabled": false, "rest": "direct"}}})
     );
 }
 
@@ -91,6 +91,7 @@ fn b41_unknown_fields_are_refused() {
         "/model/rules/0",
         "/model/groups/0",
         "/model/ruleSets/0",
+        "/model/policy",
     ] {
         let mut changed = file.clone();
         changed.pointer_mut(place).expect(place)["colour"] = json!(1);
