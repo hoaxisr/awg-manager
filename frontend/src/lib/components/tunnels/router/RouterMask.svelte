@@ -7,6 +7,7 @@
 	import { notifications } from '$lib/stores/notifications';
 	import { confAsc } from '$lib/utils/confAsc';
 	import { readConfFile } from '$lib/utils/confFile';
+	import { capitalize } from '$lib/utils/format';
 	import { m } from '$lib/i18n';
 
 	interface Props {
@@ -37,7 +38,7 @@
 	<AscField
 		id={key}
 		name={key}
-		label={key[0].toUpperCase() + key.slice(1)}
+		label={capitalize(key)}
 		{number}
 		value={form[key]}
 		oninput={(v) => ((form[key] as string | number) = v)}

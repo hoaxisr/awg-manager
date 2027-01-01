@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import { LoadError, LoadingSpinner, PageContainer, PageHeader } from '$lib/components/layout';
-	import { ComponentSetModal, ComponentsSection, ComponentsState } from '$lib/components/updates';
+	import { ComponentSetModal, ComponentsSection, ComponentsState, CoreSection } from '$lib/components/updates';
 	import { hasHanded, takeHanded } from '$lib/components/updates/thirdPartyUpload.svelte';
 	import { m } from '$lib/i18n';
 
@@ -21,6 +21,8 @@
 
 <PageContainer width="full">
 	<PageHeader description={m.components_page_desc()} />
+
+	<CoreSection />
 
 	{#if components.catalog}
 		<ComponentsSection state={components} onpick={() => (picking = true)} />

@@ -4,6 +4,7 @@
 	import { IconButton, NdwIcon } from '$lib/components/ui';
 	import NotificationCenter from './NotificationCenter.svelte';
 	import SaveStatus from './SaveStatus.svelte';
+	import UpdateIndicator from './UpdateIndicator.svelte';
 	import { m } from '$lib/i18n';
 
 	interface Props {
@@ -35,6 +36,7 @@
 	{#if authenticated}
 		<div class="tools">
 			<SaveStatus />
+			<UpdateIndicator />
 			<NotificationCenter {authenticated} />
 			<span class="gear" class:open={drawerOpen}>
 				<IconButton ariaLabel={m.header_panel()} onclick={onOpenDrawer}>
@@ -137,6 +139,13 @@
 
 		.tools {
 			gap: 0;
+		}
+	}
+
+	/* 320px: со значком обновления надпись иначе обрезается. */
+	@media (max-width: 359px) {
+		.brand {
+			font-size: 16px;
 		}
 	}
 </style>

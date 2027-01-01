@@ -10,6 +10,7 @@
 	import { coreAuth, type AuthMethod } from '$lib/stores/coreAuth';
 	import { createPersistedStore } from '$lib/stores/persisted';
 	import { failure } from '$lib/utils/failure';
+	import { capitalize } from '$lib/utils/format';
 
 	interface Props {
 		/** Эта страница открыта и без входа (соглашение). */
@@ -79,8 +80,7 @@
 			if (e.code === 'too_many_attempts' && typeof seconds === 'number') return m.core_login_too_many_attempts({ seconds });
 			return (texts[`${e.code}/${e.details?.reason}`] ?? texts[e.code])?.() ?? e.message;
 		}
-		const { reason } = failure(e);
-		return reason[0].toUpperCase() + reason.slice(1);
+		return capitalize(failure(e).reason);
 	}
 
 	async function submit(e: SubmitEvent) {

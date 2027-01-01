@@ -185,6 +185,8 @@ function explain(e: OpError, title: (name: string) => string, about: About): Pic
 			return { text: m.components_fail_no_space(), hint: numbers + advice };
 		}
 		case 'download_failed':
+			// `via` ядро кладёт, только когда не пустил сам туннель загрузок.
+			if (typeof d.via === 'string') return { text: m.components_fail_download(), hint: m.components_fail_download_via() };
 			return { text: m.components_fail_download(), hint: about === 'third' ? m.components_fail_download_hint_third() : m.components_fail_download_hint() };
 		case 'hash_mismatch':
 			return { text: m.components_fail_archive(), hint: m.components_fail_archive_hint() };

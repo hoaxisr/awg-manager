@@ -170,7 +170,14 @@ describe('failures', () => {
 	});
 
 	it('download and archive failures have their advice', () => {
-		expect(one({ code: 'download_failed', message: 'x' })).toMatchObject({ text: 'архив не скачался', hint: 'Проверьте интернет на роутере и повторите.' });
+		expect(one({ code: 'download_failed', message: 'x' })).toMatchObject({
+			text: 'архив не скачался',
+			hint: 'Проверьте интернет на роутере и повторите. Если сервер обновлений недоступен, выберите туннель в «Скачивать через».',
+		});
+		expect(one({ code: 'download_failed', message: 'x', details: { via: 't-aaaaaa' } })).toMatchObject({
+			text: 'архив не скачался',
+			hint: 'Туннель, выбранный в «Скачивать через», не работает.',
+		});
 		for (const [code, text] of [
 			['hash_mismatch', 'архив повреждён'],
 			['bad_archive', 'архив не подходит'],

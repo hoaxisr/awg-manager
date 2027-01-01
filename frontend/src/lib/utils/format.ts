@@ -130,3 +130,6 @@ export function formatRelativeTime(timestamp: string | Date, now = Date.now()): 
 export function glueUnits(s: string): string {
     return s.replace(/(\d) (?=\S)/g, '$1\u00a0').replace(/([↓↑]) /g, '$1\u00a0');
 }
+
+/** Причина из ядра начинается со строчной: самостоятельной фразе нужна заглавная. */
+export const capitalize = (s: string): string => s.charAt(0).toUpperCase() + s.slice(1);
