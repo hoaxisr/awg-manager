@@ -341,7 +341,7 @@ fn scanner_failed_run_reports_code_and_text() {
         assert!(scan.finish(scan_id, code, Some("  движок упал\n".to_owned()), false, 7));
         let mut fj = FindJunkCoordinator::new();
         let fj_id = fj.begin_preparing(&junk, 1);
-        assert!(fj.activate_prepared(fj_id, String::new()));
+        assert!(fj.activate_prepared(fj_id, String::new(), 0));
         assert!(fj.finish(fj_id, code, Some("  движок упал\n".to_owned()), false, 7));
 
         for (name, stage, error_code, error) in [

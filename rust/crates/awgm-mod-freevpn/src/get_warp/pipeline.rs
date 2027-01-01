@@ -118,6 +118,7 @@ pub(super) async fn run_get_warp_pipeline(
             Some(&mut args.cancel_rx),
             unix_now(),
             "получение WARP",
+            true,
         )
         .await
     };
