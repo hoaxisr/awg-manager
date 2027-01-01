@@ -31,6 +31,7 @@ use super::conf;
 use super::reason::Reason;
 use super::record::{self, Backend, Probe, RecordError, Tunnel, TunnelId, WanRef};
 use super::route;
+use super::supervisor::TunnelError;
 use super::wan::{WanChange, WanModel, WanWait};
 use super::window::{HookVerdict, Settled, Window};
 use super::world::{Report, Sent, World};
@@ -50,6 +51,7 @@ mod step;
 mod start;
 mod running;
 mod apply;
+mod convert;
 mod external;
 mod retry;
 mod reapply;
@@ -97,6 +99,8 @@ pub(in crate::tunnel) enum Event {
     /// Стоп и старт включённого; намерение прежнее.
     Restart,
     Delete(oneshot::Sender<Result<(), Reason>>),
+    /// Перевести с модуля ядра на средства Keenetic.
+    Convert(oneshot::Sender<Result<(), TunnelError>>),
     /// Тестовая точка синхронизации: ответ — все события до неё разобраны.
     #[cfg(test)]
     Probe(oneshot::Sender<()>),
@@ -106,6 +110,8 @@ pub(in crate::tunnel) enum Event {
 pub(in crate::tunnel) enum Notice {
     /// Туннель поднят: он сам или, в конце своего окна, сверка со списком.
     Up(TunnelId),
+    /// Туннель переведён на другой интерфейс и ещё не поднят.
+    Fell(TunnelId),
     /// Туннель снял свой маршрут до сервера.
     RouteFreed(TunnelId),
     /// Наблюдаемое туннеля могло смениться (П2): память задачи изменилась, задача начала
@@ -204,35 +210,7 @@ pub(in crate::tunnel) fn spawn(
     let (events, rx) = mpsc::unbounded_channel();
     let (mem_tx, mem) = watch::channel(Mem::default());
     let load = Arc::new(Load { n: AtomicUsize::new(0), notify: notify.clone(), id: id.clone() });
-    let task = Task {
-        checker: Checker::new(id.clone()),
-        prober: None,
-        probed: mpsc::channel(1),
-        checked: None,
-        server_changed: false,
-        id,
-        w,
-        wan,
-        notify,
-        mem: mem_tx,
-        load: load.clone(),
-        window: Window::default(),
-        settle_at: None,
-        settle_by_hooks: false,
-        on_cmd: None,
-        before_repair: None,
-        rev: 0,
-        refusal: None,
-        restarting: false,
-        routed: false,
-        unseen: None,
-        applied: None,
-        fallen: BTreeSet::new(),
-        bound: None,
-        prebound: false,
-        nudge: false,
-        resolved: None,
-    };
+    let task = Task::new(id, w, wan, notify, mem_tx, load.clone());
     let abort = tokio::spawn(task.run(rx)).abort_handle();
     TaskHandle { events, load, mem, abort }
 }
@@ -296,6 +274,47 @@ struct Task {
     fallen: BTreeSet<TunnelId>,
 }
 
+impl Task {
+    fn new(
+        id: TunnelId,
+        w: World,
+        wan: Arc<std::sync::Mutex<WanModel>>,
+        notify: mpsc::UnboundedSender<Notice>,
+        mem: watch::Sender<Mem>,
+        load: Arc<Load>,
+    ) -> Task {
+        Task {
+            checker: Checker::new(id.clone()),
+            prober: None,
+            probed: mpsc::channel(1),
+            checked: None,
+            server_changed: false,
+            id,
+            w,
+            wan,
+            notify,
+            mem,
+            load,
+            window: Window::default(),
+            settle_at: None,
+            settle_by_hooks: false,
+            on_cmd: None,
+            before_repair: None,
+            rev: 0,
+            refusal: None,
+            restarting: false,
+            routed: false,
+            unseen: None,
+            applied: None,
+            fallen: BTreeSet::new(),
+            bound: None,
+            prebound: false,
+            nudge: false,
+            resolved: None,
+        }
+    }
+}
+
 /// Куда ведёт маршрут до endpoint: WAN (где маршрут ставим мы — его устройство и адрес) или родитель.
 struct Target {
     wan_id: Option<String>,
@@ -357,6 +376,8 @@ mod tests {
     mod hold_parent;
     mod relay;
     mod v6_wan;
+    mod addresses;
+    mod convert;
 
     use harness::*;
     use super::*;

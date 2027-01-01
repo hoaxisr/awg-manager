@@ -39,6 +39,7 @@ mod check_url;
 mod commands;
 mod dispatch;
 mod boot;
+mod convert;
 mod restore;
 
 use boot::run;
@@ -193,6 +194,7 @@ mod tests {
     mod router_tunnels;
     mod no_nativewg;
     mod restore;
+    mod convert;
 
     use harness::*;
     use super::*;

@@ -142,3 +142,45 @@ fn merge_toggles_after_edit() {
     assert_eq!(m.edited.iter().map(|(i, _)| i.clone()).collect::<Vec<_>>(), [id(Y)]);
     assert!(d.backup().tunnels == w);
 }
+
+/// Пара `Y` через `X`; названные — переведены на средства Keenetic.
+fn family(native: &[&str]) -> CoreData {
+    let mut d = with(&[X]);
+    create(&mut d, id(Y), child("ребёнок", X), None, 1).unwrap();
+    for i in native {
+        let t = converted(&d.tunnels, &id(i), Some(&crate::ndms::firmware::Release::kn1810())).unwrap();
+        d.tunnels.0.insert(id(i), t);
+    }
+    d
+}
+
+// Копию сняли до перевода (B52): туннель остаётся средствами Keenetic, прочее — из копии. Обратное — как раньше:
+// заводится заново. Мутации: вид — из копии → удалён, красный; `default_route` из копии → отказ, красный; ребёнок
+// остаётся, хотя родитель вернулся на модуль ядра → отказ, красный.
+#[test]
+fn copy_taken_before_convert_keeps_native() {
+    let w = backup(&family(&[]), |w| {
+        let t = of(w, X);
+        (t.name, t.default_route, t.enabled) = ("из копии".into(), true, true);
+    });
+    for native in [&[X] as &[&str], &[X, Y]] {
+        let mut d = family(native);
+        assert_eq!(doomed(&d, &w), Ok(vec![]), "{native:?}");
+        let m = merge(&mut d, &w).unwrap();
+        assert_eq!(m.edited.len(), 1, "{native:?}");
+        let t = d.tunnels.get(&id(X)).unwrap();
+        assert_eq!((t.name(), t.backend(), t.default_route(), t.enabled()), ("из копии", Backend::NativeWg, false, true));
+        assert_eq!(d.tunnels.get(&id(Y)).unwrap().backend(), if native.len() > 1 { Backend::NativeWg } else { Backend::Kernel });
+        let before = d.clone();
+        assert!(merge(&mut d, &w).unwrap().edited.is_empty() && d == before, "{native:?}");
+    }
+    // Ребёнок в копии — через туннель, которого сейчас нет: тот заведётся на модуле ядра.
+    let w = backup(&family(&[]), |_| {});
+    let mut d = with(&[Y]);
+    let t = converted(&d.tunnels, &id(Y), Some(&crate::ndms::firmware::Release::kn1810())).unwrap();
+    d.tunnels.0.insert(id(Y), t);
+    assert_eq!(doomed(&d, &w), Ok(vec![Y.to_owned()]));
+    // Копия — средствами Keenetic, сейчас — модуль ядра.
+    let w = backup(&family(&[X, Y]), |_| {});
+    assert_eq!(doomed(&family(&[]), &w), Ok(vec![Y.to_owned(), X.to_owned()]));
+}

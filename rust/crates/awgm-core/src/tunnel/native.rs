@@ -22,11 +22,14 @@ use crate::ndms::ifaces::Iface;
 use crate::ndms::write::{WriteError, tolerate_none};
 use awgm_net::wgnl::Family;
 
+mod addresses;
 mod edit;
 mod relay;
 
+pub use addresses::put_extra;
 pub use edit::{bind, reapply};
 pub use relay::{reroute, server_ip};
+use addresses::{addresses, sync_extra};
 use edit::Pass;
 use edit::edit_steps;
 use edit::retarget_steps;
@@ -196,9 +199,28 @@ async fn ensure_steps(op: &mut Op<'_>, ep: Option<SocketAddr>, resume: bool, app
         // туннель без обфускации (Q6).
         return Err(Reason::Unsupported("nativewg — с прошивки 5.02.A.11".into()));
     }
+    let (l, own) = import_record(op, t, ep).await?;
+    // Запись сменили, пока шёл импорт: на роутере — импортированная.
+    let config = t.config();
+    let linked = move |d: &mut _, id: &_| {
+        record::set_link(d, id, Some(l))?;
+        record::set_working(d, id, Some(config))
+    };
+    if let Err(e) = op.save(linked).await {
+        discard(op, own.id()).await;
+        return Err(e);
+    }
+    *applied = Some(t.clone());
+    Ok(())
+}
+
+/// Новая запись прошивки по `t`, выключенная, с меткой и настройками; `link` пишет вызывающий. `ep` — как у
+/// `ensure_steps`. Отказ своей записи не оставляет.
+pub(super) async fn import_record(op: &mut Op<'_>, t: &Tunnel, ep: Option<SocketAddr>) -> Result<(Link, OwnedIface), Reason> {
+    let w = op.w;
     // Привязывать не к чему (у родителя ещё нет записи) — не заводим и своей: включённая в веб-морде, она пошла
     // бы мимо него. Заведёт старт.
-    let via = via_of(&snap, t)?;
+    let via = via_of(&w.store.get(), t)?;
     let ep = match ep {
         Some(ep) => Some(ep),
         None => route::resolve_endpoint(&*w.dns, &t.peer_endpoint()).await.ok(),
@@ -226,19 +248,7 @@ async fn ensure_steps(op: &mut Op<'_>, ep: Option<SocketAddr>, resume: bool, app
         discard(op, &name).await;
         return Err(e);
     }
-    let l = Link::from_system(Backend::NativeWg, name.clone(), created.kernel().to_owned());
-    // Запись сменили, пока шёл импорт: на роутере — импортированная.
-    let config = t.config();
-    let linked = move |d: &mut _, id: &_| {
-        record::set_link(d, id, Some(l))?;
-        record::set_working(d, id, Some(config))
-    };
-    if let Err(e) = op.save(linked).await {
-        discard(op, &name).await;
-        return Err(e);
-    }
-    *applied = Some(t.clone());
-    Ok(())
+    Ok((Link::from_system(Backend::NativeWg, name, created.kernel().to_owned()), own::created(&created, "Wireguard")))
 }
 
 /// Настройки, которых нет в `.conf`, по подтверждённому имени. `down` — страховка: импорт
@@ -281,7 +291,7 @@ fn import_failed(op: &Op<'_>, e: CreateError) -> Reason {
 
 /// Снос записи, созданной этой попыткой (с удержанием сохранения, rci B9). `link` ещё не
 /// записан — чистить в хранилище нечего.
-async fn discard(op: &Op<'_>, name: &str) {
+pub(super) async fn discard(op: &Op<'_>, name: &str) {
     let hold = op.w.ndms.saver().hold_for_removal().await;
     op.mark();
     if let Err(e) = op.w.ndms.remove(name, &hold).await {
@@ -362,14 +372,6 @@ async fn start_steps(op: &mut Op<'_>, via: Option<&str>, wan: Option<WanDev<'_>>
     Ok(Started::Up(Some(ep)))
 }
 
-/// Первый IPv4 и первый IPv6 записи.
-fn addresses(own: &OwnedIface, t: &Tunnel) -> Vec<Value> {
-    let a = &t.interface().addresses;
-    let v4 = a.iter().find_map(|a| kernel::v4(a)).map(|(a, m)| own.address(a, m));
-    let v6 = a.iter().find_map(|a| a.split_once('/')?.0.parse().ok()).map(|a| own.ipv6_address(a));
-    v4.into_iter().chain(v6).collect()
-}
-
 async fn stop_steps(op: &mut Op<'_>, listed: Option<&BTreeMap<String, Iface>>) -> Result<(), Reason> {
     let snap = op.w.store.get();
     // Записи нет — серверы имён ушли вместе с ней; набор — забыть.
@@ -434,6 +436,7 @@ mod tests {
     mod start;
     mod stop;
     mod edit;
+    mod addresses;
     mod adopt;
     mod endpoint;
 

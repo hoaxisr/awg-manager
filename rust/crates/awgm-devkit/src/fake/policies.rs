@@ -20,6 +20,13 @@ impl FakeState {
         if self.policies.is_empty() { json!([]) } else { Value::Object(self.policies.clone()) }
     }
 
+    /// Снесённый интерфейс роутер убирает и из политик (стенд 01.01.2027).
+    pub(crate) fn policies_of_gone(&mut self, id: &str) {
+        for list in self.policies.values_mut().filter_map(|v| v["permit"].as_array_mut()) {
+            list.retain(|e| e["interface"] != id);
+        }
+    }
+
     /// Команда `ip policy <имя>`; `None` — команда не о них. Несуществующую политику любая
     /// команда СОЗДАЁТ, с записью `no` на каждый global-интерфейс.
     pub(crate) fn policy_cmd(&mut self, cmd: &Value) -> Option<Value> {

@@ -8,13 +8,8 @@ use super::record::PolicyHold;
 use crate::ndms::policy::Policy;
 use crate::ndms::write::escape;
 
-fn permitted(p: &Policy, l: &link::Link) -> bool {
-    p.permits.iter().any(|i| i == l.ndms())
-}
-
-/// Каким политику знает человек; описания может не быть.
-fn title(p: &Policy) -> &str {
-    if p.description.is_empty() { &p.name } else { &p.description }
+pub(super) fn permitted(p: &Policy, ndms: &str) -> bool {
+    p.permits.iter().any(|i| i == ndms)
 }
 
 impl Task {
@@ -23,7 +18,7 @@ impl Task {
         let Some(l) = t.link().filter(|_| t.check().hold) else { return };
         let _turn = self.w.policy_lock.lock().await;
         let Some(list) = self.policies().await else { return };
-        let allowed: Vec<&Policy> = list.iter().filter(|p| p.standard() && permitted(p, l)).collect();
+        let allowed: Vec<&Policy> = list.iter().filter(|p| p.standard() && permitted(p, l.ndms())).collect();
         if allowed.is_empty() {
             return;
         }
@@ -36,7 +31,7 @@ impl Task {
             let at = p.permits.iter().take_while(|i| *i != l.ndms()).count() as u32;
             // Место — в полном списке: удержанные соседи, стоявшие не ниже, вернутся перед ним.
             let order = self.others(p).into_iter().fold(at, |n, o| n + u32::from(o <= n));
-            let h = PolicyHold { policy: p.name.clone(), name: title(p).to_owned(), order };
+            let h = PolicyHold { policy: p.name.clone(), name: p.title().to_owned(), order };
             match holds.iter_mut().find(|x| x.policy == h.policy) {
                 Some(x) => *x = h,
                 None => holds.push(h),
@@ -47,7 +42,7 @@ impl Task {
             return;
         }
         for p in allowed {
-            let name = escape(title(p));
+            let name = escape(p.title());
             match self.w.ndms.write_unsaved(&own.policy_deny(&p.name), tolerate_none).await {
                 Ok(_) => crate::log::info(format_args!("туннель {}: исключён из политики «{name}» до восстановления связи", self.id)),
                 Err(e) => crate::log::warn(format_args!("туннель {}: не исключён из политики «{name}»: {e}", self.id)),
@@ -82,7 +77,7 @@ impl Task {
         let Some(t) = held() else { return };
         let (Some(l), Some(list)) = (t.link(), self.policies().await) else { return };
         let live = t.holds().iter().filter_map(|h| Some((h, list.iter().find(|p| p.name == h.policy)?)));
-        let (standing, absent): (Vec<_>, Vec<_>) = live.partition(|(_, p)| permitted(p, l));
+        let (standing, absent): (Vec<_>, Vec<_>) = live.partition(|(_, p)| permitted(p, l.ndms()));
         // Стоит и то, что вернули мы, не дождавшись ответа, а снятие тем временем мог сохранить кто-то другой.
         let mut save = !standing.is_empty();
         let mut left = Vec::new();
@@ -93,7 +88,7 @@ impl Task {
                         let before = self.others(p).into_iter().filter(|o| *o < h.order).count();
                         // Дальше конца списка роутер не ставит вовсе.
                         let order = (h.order as usize).saturating_sub(before).min(p.permits.len());
-                        let name = escape(title(p));
+                        let name = escape(p.title());
                         match self.w.ndms.write_unsaved(&own.policy_permit(&p.name, order), tolerate_none).await {
                             Ok(_) => {
                                 save = true;
@@ -138,7 +133,7 @@ impl Task {
     /// его запись: снятие не прошло или роутер перезагрузили.
     fn others(&self, p: &Policy) -> Vec<u32> {
         let snap = self.w.store.get();
-        let held = snap.tunnels.iter().filter(|(id, t)| **id != self.id && t.link().is_some_and(|l| !permitted(p, l)));
+        let held = snap.tunnels.iter().filter(|(id, t)| **id != self.id && t.link().is_some_and(|l| !permitted(p, l.ndms())));
         let mut at: Vec<u32> = held.flat_map(|(_, t)| t.holds()).filter(|h| h.policy == p.name).map(|h| h.order).collect();
         at.sort_unstable();
         at

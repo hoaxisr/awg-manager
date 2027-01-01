@@ -83,6 +83,9 @@ impl Task {
             let flow = self.handle(ev, &t).await;
             if counted && flow.is_continue() {
                 self.keep_parent(risen).await;
+                if risen && t.backend() == Backend::NativeWg {
+                    native::put_extra(&self.w, &self.id).await;
+                }
             }
             self.route_freed(&t);
             let drained = counted && self.load.leave();
@@ -132,6 +135,16 @@ impl Task {
                     return ControlFlow::Break(());
                 }
             }
+            Event::Convert(reply) => {
+                let r = self.convert(t).await;
+                let done = r.is_ok();
+                let _ = reply.send(r);
+                if done
+                    && let Some(t) = self.w.store.get().tunnels.get(&self.id).filter(|t| t.enabled()).cloned()
+                {
+                    self.step(&Event::Enable, &t).await;
+                }
+            }
             Event::Suspend(reply) => {
                 // Ревью I2: повтор — только `KmodLoaded`/`Enable` (таблица); хуки собственной
                 // остановки шага не дают.
@@ -173,6 +186,7 @@ impl Task {
                     self.conf_hook(h, t);
                 }
                 if matches!(ev, Event::Boot) {
+                    self.sweep(t).await;
                     match t.backend() {
                         Backend::Kernel => self.boot_fallen(t).await,
                         Backend::NativeWg => self.read_binding(t).await,

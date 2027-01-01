@@ -125,7 +125,7 @@ impl FakeState {
         merge(e, patch);
     }
 
-    /// `up`, `no`, `description` и пиры — всё, что фейк применяет к списку. Только для принятых команд;
+    /// `up`, `no`, `description`, `ip global auto` и пиры — всё, что фейк применяет к списку. Только для принятых команд;
     /// отвергнутая заводит лишь пира (`peer_cmd`). `Some` — ответ NDMS вместо обычного.
     pub(super) fn apply(&mut self, cmd: &Value, reply: &Reply) -> Option<Value> {
         let mut reply = reply;
@@ -153,6 +153,9 @@ impl FakeState {
                 let conf = if up { "running" } else { "disabled" };
                 self.set_iface(id, &json!({"state": if up { "up" } else { "down" }, "summary": {"layer": {"conf": conf}}, "conf-layer": conf}));
             }
+            if v["ip"]["global"]["auto"] == true {
+                self.set_iface(id, &json!({"global": true}));
+            }
             if let Some(d) = v["description"].as_str() {
                 self.set_iface(id, &json!({"description": d}));
             }
@@ -166,6 +169,7 @@ impl FakeState {
         if let Some(k) = self.key_of(id) {
             self.list.remove(&k);
         }
+        self.policies_of_gone(id);
         self.peers_of_gone(id);
     }
 
@@ -466,6 +470,12 @@ impl FakeNdms {
     /// ответ клиент получает уже после действий `f`. Без `on_created` такая форма — `Ok`.
     pub fn on_created(&self, f: impl Fn(&str) + Send + Sync + 'static) {
         self.st.lock().unwrap().on_created = Some(Arc::new(f));
+    }
+
+    /// Запись списка, как её отдаст роутер.
+    pub fn iface(&self, id: &str) -> Option<Value> {
+        let st = self.st.lock().unwrap();
+        st.key_of(id).and_then(|k| st.list.get(&k).cloned())
     }
 
     pub fn drop_iface(&self, id: &str) {

@@ -10,6 +10,9 @@ use awgm_proto::asc::{I_MAX, check_awg, i_bytes, split_tags, write_awg};
 use super::record::{self, Backend, Tunnel};
 use crate::ndms::firmware::Release;
 
+/// Почему nativewg нельзя на этой прошивке.
+pub(in crate::tunnel) const NEEDS_ASC3: &str = "nativewg — только на KeeneticOS 5.02.A.11 и новее (ASC 3.x)";
+
 /// IPv6-endpoint NDMS в импорте отвергает целиком: такой адрес выставит старт.
 pub const NDMS_ENDPOINT_PLACEHOLDER: &str = "127.0.0.1:1";
 
@@ -29,6 +32,11 @@ pub fn setconf(t: &Tunnel, endpoint: Option<SocketAddr>) -> String {
     b
 }
 
+/// Keepalive, который принимает NDMS: от диапазона — нижняя граница.
+pub(in crate::tunnel) fn keepalive_floor(k: &str) -> &str {
+    k.split_once('-').map_or(k, |(lo, _)| lo)
+}
+
 /// `.conf` для импорта NDMS. Разрезка тегов и нижняя граница keepalive — только здесь:
 /// запись остаётся как есть, выгрузка отдаёт то, что дал пользователь.
 pub fn import(t: &Tunnel, endpoint: SocketAddr) -> String {
@@ -36,13 +44,19 @@ pub fn import(t: &Tunnel, endpoint: SocketAddr) -> String {
     let mut b = format!("[Interface]\nPrivateKey = {}\n", i.private_key);
     // Без `DNS`: импорт поставил бы серверы имён мимо `dns_set` — их ставит старт и снимает
     // стоп (ревью N10), у выключенной записи их быть не должно.
-    b += &format!("Address = {}\nMTU = {}\n", i.addresses.join(", "), i.mtu);
+    b += &format!("Address = {}\nMTU = {}\n", split_addresses(t).0.join(", "), i.mtu);
     write_awg(&mut b, &i.awg, split_tags);
     // Диапазон строгий парсер NDMS отвергает вместе с файлом; нижняя граница ≥ 1 (record).
     // Без ключа NDMS ставит 15 (стенд 5.02.C.2) — выключенный пишем явным 0.
-    let keepalive = t.peer().persistent_keepalive.as_deref().map_or("0", |k| k.split_once('-').map_or(k, |(lo, _)| lo));
+    let keepalive = t.peer().persistent_keepalive.as_deref().map_or("0", keepalive_floor);
     write_peer(&mut b, t, Some(endpoint), keepalive);
     b
+}
+
+/// Адреса, которые держит запись прошивки — первый IPv4 и первый IPv6, — и остальные (R149).
+pub fn split_addresses(t: &Tunnel) -> (Vec<&str>, Vec<&str>) {
+    let mut seen = [false; 2];
+    t.interface().addresses.iter().map(String::as_str).partition(|a| !std::mem::replace(&mut seen[usize::from(a.contains(':'))], true))
 }
 
 /// `.conf` для пользователя: запись дословно, как её дали. Внутри закрытые ключи — отдаётся только
@@ -66,7 +80,7 @@ pub fn export(t: &Tunnel) -> String {
 /// знают).
 pub fn check(t: &Tunnel, release: Option<&Release>) -> Result<(), String> {
     if t.backend() == Backend::NativeWg && !release.is_some_and(Release::supports_nativewg) {
-        return Err("nativewg — только на KeeneticOS 5.02.A.11 и новее (ASC 3.x); выберите kernel".into());
+        return Err(format!("{NEEDS_ASC3}; выберите kernel"));
     }
     check_values(t)
 }

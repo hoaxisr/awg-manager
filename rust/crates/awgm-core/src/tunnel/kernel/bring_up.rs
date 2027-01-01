@@ -88,7 +88,7 @@ pub(super) async fn bring_up(
         StartMode::Adopt => "syncconf",
     };
     syncconf(op, t, k, verb, ep).await?;
-    replace_addresses(op, t, k).await?;
+    replace_addresses(op, &t.interface().addresses, k).await?;
     // Через родителя (B18) путь — раньше подъёма: без него сервер ушёл бы по маршруту по умолчанию, мимо
     // родителя, а рукопожатие поднятое устройство шлёт и само. Не встал — туннель не поднимается.
     if let Some(p) = parent {
@@ -112,9 +112,9 @@ async fn syncconf(op: &Op<'_>, t: &Tunnel, k: &str, verb: &str, ep: SocketAddr) 
 }
 
 /// `replace`, не `add`: хук NDMS кладёт адрес сам (B5).
-async fn replace_addresses(op: &Op<'_>, t: &Tunnel, k: &str) -> Result<(), Reason> {
-    for a in &t.interface().addresses {
-        op.ip(&["address", "replace", a, "dev", k]).await?;
+pub(in crate::tunnel) async fn replace_addresses(op: &Op<'_>, addresses: &[impl AsRef<str>], k: &str) -> Result<(), Reason> {
+    for a in addresses {
+        op.ip(&["address", "replace", a.as_ref(), "dev", k]).await?;
     }
     Ok(())
 }
@@ -131,10 +131,10 @@ pub(super) async fn adopt_running(
     let sync = syncconf(op, t, k, "syncconf", ep);
     if let Some(p) = parent {
         into_parent(op, ep.ip(), p, sync).await?;
-        return replace_addresses(op, t, k).await;
+        return replace_addresses(op, &t.interface().addresses, k).await;
     }
     sync.await?;
-    replace_addresses(op, t, k).await?;
+    replace_addresses(op, &t.interface().addresses, k).await?;
     through_wan(op, ep.ip(), wan, k).await
 }
 

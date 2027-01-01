@@ -13,6 +13,10 @@ impl Task {
             return;
         }
         let t = was.as_ref().unwrap_or(t);
+        // После перезагрузки роутера его подняла прошивка, раньше ядра.
+        if matches!(ev, Event::Boot) && t.backend() == Backend::NativeWg {
+            native::put_extra(&self.w, &self.id).await;
+        }
         if t.relay_port().is_some() {
             return self.relayed(ev, t, map).await;
         }

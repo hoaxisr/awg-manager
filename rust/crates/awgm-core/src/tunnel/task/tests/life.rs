@@ -144,7 +144,7 @@ async fn tunnels_i2_link_none_stop_and_delete_release_own() {
             assert_eq!(x.delete().await, Ok(()));
         }
         assert_eq!(x.lines(), [del.as_str()], "disable={disable}");
-        let gone = if disable { vec![] } else { vec![json!({"parse": "interface OpkgTun3 no ip global"}), remove_b("OpkgTun3")] };
+        let gone = if disable { vec![] } else { vec![remove_b("OpkgTun3")] };
         assert_eq!(x.posts(), gone);
         assert!(x.t().endpoint_route().is_none() && x.t().dns_set().is_empty());
         // Другой туннель к тому же IP через другое устройство — без `Conflict`.
