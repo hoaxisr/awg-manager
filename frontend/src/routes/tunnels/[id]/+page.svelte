@@ -101,7 +101,12 @@
 	$effect(() => {
 		const t = tunnel;
 		if (!t) return;
-		untrack(() => (shownId === t.id ? mergeForm(form!, base!, formOf(t)) : seed(t)));
+		untrack(() => {
+			if (shownId !== t.id) return seed(t);
+			mergeForm(form!, base!, formOf(t));
+			// У средств Keenetic настройки нет: правка, сделанная до перевода, уехать не должна.
+			if (t.backend === 'nativewg') form!.defaultRoute = base!.defaultRoute;
+		});
 	});
 
 	// Туннеля может не быть только в старом снимке списка (его только что создали).
@@ -199,7 +204,7 @@
 			onSave={() => void save()}
 		/>
 
-		<TunnelStatusPanel {tunnel} ondeleted={deleted} />
+		<TunnelStatusPanel {tunnel} {info} ondeleted={deleted} />
 		{#if phobos && tunnel.enabled && component.current !== 'unknown'}
 			<PhobosTrouble component={component.current} state={phobosData} {row} onsetkey={() => (activeTab = 'obfuscation')} />
 		{/if}

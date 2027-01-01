@@ -246,6 +246,18 @@ describe('карточка туннеля', () => {
 		expect(sentBody()).toEqual({ name: 'Дом' });
 	});
 
+	it('перевод туннеля: правка «среди выходов», сделанная до него, не уезжает', async () => {
+		set([tunnel({ defaultRoute: false })]);
+		render(Page);
+		await tab('Маршруты');
+		await fireEvent.click(screen.getByRole('checkbox', { name: m.tunnel_card_default_route() }));
+		await tab('Основное');
+		await type('Название туннеля', 'Дом');
+		set([tunnel({ backend: 'nativewg', defaultRoute: false })]);
+		await save();
+		expect(sentBody()).toEqual({ name: 'Дом' });
+	});
+
 	it('отказ ядра — текстом у полосы сохранения, ввод остаётся', async () => {
 		h.edit.mockRejectedValue(new ApiError('invalid_body', 'неверное значение: endpoint host:port', 400));
 		render(Page);
@@ -334,7 +346,7 @@ describe('карточка туннеля', () => {
 	});
 
 	// Мутации: не смотреть на тип родителя / прятать все туннели / не отсеивать потомков.
-	it('NativeWG: идёт только через NativeWG, маршрут по умолчанию не переключить', async () => {
+	it('NativeWG: идёт только через NativeWG, переключателя маршрута по умолчанию нет', async () => {
 		const nativewg = (over: Partial<Tunnel>) => tunnel({ backend: 'nativewg', defaultRoute: false, ...over });
 		set([
 			nativewg({}),
@@ -348,7 +360,7 @@ describe('карточка туннеля', () => {
 		await fireEvent.click(screen.getByLabelText('Через что подключаться к серверу'));
 		const options = screen.getAllByRole('option').map((o) => o.textContent!.trim());
 		expect(options).toEqual(['Автоматически', 'Провайдер (ISP)', 'Модем (UsbLte0) — нет подключения', 'WARP']);
-		expect(screen.getByRole<HTMLInputElement>('checkbox', { name: 'Показывать среди интернет-выходов роутера' }).disabled).toBe(true);
+		expect(screen.queryByRole('checkbox', { name: 'Показывать среди интернет-выходов роутера' })).toBeNull();
 		expect(screen.getByText(m.tunnel_card_default_route_nativewg())).toBeTruthy();
 		await fireEvent.click(screen.getByRole('option', { name: 'WARP' }));
 		await save();

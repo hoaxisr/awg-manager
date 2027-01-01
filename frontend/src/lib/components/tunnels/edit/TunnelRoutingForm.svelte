@@ -51,16 +51,18 @@
 
 	<section class="kv-section">
 		<h2 class="kv-title">{m.tunnel_detail_section_default_route()}</h2>
-		<div class="kv-fields">
-			<Toggle
-				checked={form.defaultRoute}
-				onchange={(on) => (form.defaultRoute = on)}
-				disabled={native}
-				label={m.tunnel_card_default_route()}
-				help={m.tunnel_card_default_route_help()}
-				spinner="none"
-			/>
-		</div>
-		{#if native}<p class="kv-desc">{m.tunnel_card_default_route_nativewg()}</p>{/if}
+		{#if native}
+			<p class="kv-desc">{m.tunnel_card_default_route_nativewg()}</p>
+		{:else}
+			<div class="kv-fields">
+				<Toggle
+					checked={form.defaultRoute}
+					onchange={(on) => (form.defaultRoute = on)}
+					label={m.tunnel_card_default_route()}
+					help={m.tunnel_card_default_route_help()}
+					spinner="none"
+				/>
+			</div>
+		{/if}
 	</section>
 </div>

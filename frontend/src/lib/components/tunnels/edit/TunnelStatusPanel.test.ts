@@ -5,6 +5,7 @@ import type { Tunnel } from '$lib/api/tunnels';
 
 const h = vi.hoisted(() => ({ remove: vi.fn(), restart: vi.fn(), error: vi.fn(), success: vi.fn() }));
 vi.mock('$lib/api/tunnels', () => ({ remove: h.remove, restart: h.restart }));
+vi.mock('$lib/stores/tunnels', () => ({ tunnels: {} }));
 vi.mock('$lib/api/events', () => import('$lib/test-utils/coreStream'));
 vi.mock('$lib/utils/setTunnelEnabled', () => ({ setTunnelEnabled: vi.fn() }));
 vi.mock('$lib/stores/notifications', () => ({ notifications: { success: h.success, error: h.error } }));
@@ -44,14 +45,14 @@ describe('TunnelStatusPanel', () => {
 		expect(value('На связи')).toMatch(/^1 .*02:00:0\d$/);
 		expect(value('Задержка')).toContain('42');
 		expect(value('Принято / передано')).toMatch(/^2.* \/ 1/);
-		expect(actions()).toEqual(['Проверить связь', 'Найти неисправность', 'Измерить скорость', 'Скачать .conf с ключами', 'Перезапустить', 'Удалить']);
+		expect(actions()).toEqual(['Проверить связь', 'Найти неисправность', 'Измерить скорость', 'Скачать .conf с ключами', 'Перезапустить', 'Перевести на средства Keenetic', 'Удалить']);
 	});
 
 	it('выключен: ни времени, ни задержки, ни перезапуска', () => {
 		show({ enabled: false, state: 'stopped', link: null });
 		expect(value('На связи')).toBeNull();
 		expect(value('Задержка')).toBeNull();
-		expect(actions()).toEqual(['Найти неисправность', 'Скачать .conf с ключами', 'Удалить']);
+		expect(actions()).toEqual(['Найти неисправность', 'Скачать .conf с ключами', 'Перевести на средства Keenetic', 'Удалить']);
 	});
 
 	it('удержание — строкой под состоянием, вместе с «не применено»; нет удержания — нет строки', () => {
