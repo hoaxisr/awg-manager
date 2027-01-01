@@ -4,7 +4,7 @@
 	import { onMount } from 'svelte';
 	import { LoadError } from '$lib/components/layout';
 	import { TrafficChart } from '$lib/components/ui';
-	import { counters, current, endOf, peaks, split, total, traffic } from '$lib/stores/traffic.svelte';
+	import { counters, current, endOf, peaks, split, total, traffic, tunnelRow } from '$lib/stores/traffic.svelte';
 	import { moduleTunnels } from '$lib/stores/moduleTunnels';
 	import { tunnels } from '$lib/stores/tunnels';
 	import { formatBitRate, formatBytes, formatHourMinute } from '$lib/utils/format';
@@ -16,14 +16,14 @@
 
 	onMount(() => traffic.watch());
 
-	const own = $derived([...($tunnels.data ?? []), ...($moduleTunnels.data ?? [])].filter((t) => t.enabled));
+	const own = $derived([...($tunnels.data ?? []), ...($moduleTunnels.data ?? [])].filter((t) => t.enabled).map(tunnelRow));
 	const data = $derived(traffic.data);
 	const proxies = $derived(data?.proxies ?? []);
 	const sum = $derived(trafficSum(own, proxies));
 	const ids = $derived(sum.ids);
 	const parts = $derived(
 		[
-			{ name: m.overview_title_tunnels(), ids: own.map((t) => t.id) },
+			{ name: m.overview_title_tunnels(), ids: split(own).lines.map((t) => t.id) },
 			{ name: m.overview_title_proxies(), ids: split(proxies).lines.map((p) => p.id) },
 		].filter((p) => p.ids.length > 0),
 	);
@@ -63,8 +63,8 @@
 				</li>
 			{/each}
 		</ul>
-		{#if sum.note}<p class="note">{sum.note}</p>{/if}
 	{/if}
+	{#if sum.note}<p class="note">{sum.note}</p>{/if}
 	<div class="kv-links"><a class="kv-link" href="/traffic">{m.nav_item_traffic()}</a></div>
 {/if}
 

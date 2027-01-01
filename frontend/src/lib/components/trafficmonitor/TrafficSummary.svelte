@@ -44,7 +44,7 @@
 					<span>{share(t)}</span>
 					<small>↓&nbsp;{text(t.rx)} &nbsp;↑&nbsp;{text(t.tx)}</small>
 					{#each t.inside ?? [] as p (p.id)}
-						<small class="inside">{m.traffic_inside()} <a class="kv-link" href={p.href}>{p.name}</a><br />↓&nbsp;{text(p.rx)} &nbsp;↑&nbsp;{text(p.tx)}</small>
+						<small class="inside">{p.proxy ? m.traffic_inside() : m.traffic_inside_tunnel()} <a class="kv-link" href={p.href}>{p.name}</a><br />↓&nbsp;{text(p.rx)} &nbsp;↑&nbsp;{text(p.tx)}</small>
 					{/each}
 				{:else}
 					<small>{m.traffic_none_row()}</small>
