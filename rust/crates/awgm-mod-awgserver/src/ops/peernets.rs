@@ -211,6 +211,13 @@ impl Client<'_> {
 
 /// Что стоит у пира в `allow-ips`, кроме IPv6 и `0.0.0.0/0` ([`Stood::allow`]).
 pub fn allow_ips(peer: &Value) -> Result<BTreeSet<Net>, Fail> {
+    let mut allow = nets_on(peer)?;
+    allow.retain(|n| n.address.is_ipv4() && n.prefix > 0);
+    Ok(allow)
+}
+
+/// Всё, что стоит у пира в `allow-ips`.
+pub fn nets_on(peer: &Value) -> Result<BTreeSet<Net>, Fail> {
     let mut allow = BTreeSet::new();
     let nets = if peer["allow-ips"].is_null() { &[] } else { configured(&peer["allow-ips"]) };
     for net in nets {
@@ -219,7 +226,6 @@ pub fn allow_ips(peer: &Value) -> Result<BTreeSet<Net>, Fail> {
         let net = Net::with_mask(address, mask).or_else(|| Net::parse(&format!("{address}/{mask}")));
         allow.insert(net.ok_or_else(unreadable)?);
     }
-    allow.retain(|n| n.address.is_ipv4() && n.prefix > 0);
     Ok(allow)
 }
 

@@ -15,7 +15,7 @@ use crate::owned::entry;
 pub enum State {
     Running,
     Stopped,
-    /// На роутере нет: интерфейса записи нет или метка не наша.
+    /// На роутере нет: интерфейса записи нет или он не наш.
     Missing,
     /// Не совпадает с записью: последняя правка не дошла (B5).
     Mismatch,
@@ -68,7 +68,7 @@ mod tests {
         assert_eq!(state(&[ours.clone()], true), State::Mismatch);
         ours.conf = "disabled".into();
         assert_eq!(state(&[ours.clone()], false), State::Stopped);
-        ours.description = "Дом".into();
+        ours.owner = None;
         assert_eq!(state(&[ours], false), State::Missing);
         assert_eq!(state(&[], true), State::Missing);
     }

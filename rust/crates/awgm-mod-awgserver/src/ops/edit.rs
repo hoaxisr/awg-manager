@@ -13,13 +13,14 @@ use serde::Deserialize;
 use serde_json::json;
 
 use crate::{acl, check, policy};
-use crate::data::{Data, Mode, Nat, Server, same};
+use crate::data::{Awg, Data, Mode, Nat, Server, same};
 use crate::forms::{self, Stands};
 use crate::nat;
 use crate::occupied::{self, Editing};
 use crate::ops::create::asc_applied;
 use crate::ops::peernets::ACL;
 use crate::ops::{St, Trail, at, proved, without_secrets};
+use crate::owned::is_builtin;
 use crate::subnet::{free_of, is_host, server_net};
 
 /// Все правимые поля; необязательного нет — значит, оно снято.
@@ -141,7 +142,8 @@ async fn tell(st: &St, data: &Data, old: &Server, new: &Server, trail: &mut Trai
         exits = trail.nat(st, id, &shift).await?;
     }
     trail.policy(core, policy).await?;
-    if old.name != new.name {
+    // Имя встроенного живёт только в панели (B33).
+    if old.name != new.name && !is_builtin(&list, &own) {
         trail.note("name", core.ndms_describe_iface(own.id(), &new.name).await)?;
     }
     let was = Stands::of(old);
@@ -170,7 +172,11 @@ fn access(old: &Server, new: &Server, list: &[IfaceOut]) -> Result<Option<AclSet
 
 /// Режим не правится, а адреса клиентов остаются в подсети (B15, B16).
 fn fits(old: &Server, new: &Server) -> Result<(), Fail> {
-    if !masked(&new.asc) || has_awg3(&new.asc) != matches!(new.mode, Mode::V31) {
+    let (awg, v31) = match new.mode {
+        Mode::Wireguard => (false, false),
+        Mode::Awg(awg) => (true, matches!(awg, Awg::V31)),
+    };
+    if masked(&new.asc) != awg || has_awg3(&new.asc) != v31 {
         return Err(Fail::common(Code::InvalidBody, "параметры маскировки не того режима, что у сервера: режим не меняется").at_field("asc"));
     }
     if (old.address, old.prefix) == (new.address, new.prefix) {

@@ -18,7 +18,7 @@ use awgm_proto::tunnel::AwgParams;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::data::{Data, Peer, Server, Signature, same};
+use crate::data::{Data, Mode, Peer, Server, Signature, no_masking, same};
 use crate::occupied::{self, Editing};
 use crate::ops::discard::reached;
 use crate::ops::peernets::{ACL, Broken, Client, Stood, label, peer_on, unroute};
@@ -73,8 +73,12 @@ fn name(text: &str) -> Result<String, Fail> {
     Ok(name.to_owned())
 }
 
-/// I1–I5 уходят в `.conf` дословно: без переводов строк, с верными тегами и не длиннее предела (B22).
-fn signature(s: Signature) -> Result<Signature, Fail> {
+/// I1–I5 уходят в `.conf` дословно: без переводов строк, с верными тегами и не длиннее предела (B22). Серверу без
+/// маскировки сигнатура не нужна.
+fn signature(server: &Server, s: Signature) -> Result<Signature, Fail> {
+    if matches!(server.mode, Mode::Wireguard) {
+        return Err(no_masking().at_field("signature"));
+    }
     if [&s.i1, &s.i2, &s.i3, &s.i4, &s.i5].iter().any(|i| i.chars().any(char::is_control)) {
         return Err(bad("signature", "сигнатура: управляющие символы запрещены"));
     }
@@ -118,7 +122,7 @@ pub async fn add(st: St, id: OwnId, new: NewPeer) -> Result<String, Fail> {
     };
     let (name, dns, allowed_ips) = (name(&new.name)?, check::ips(&new.dns)?, allowed(&new.allowed_ips)?);
     let nets = peernets::parse(&new.remote_subnets)?;
-    let signature = new.signature.map(signature).transpose()?;
+    let signature = new.signature.map(|s| signature(server, s)).transpose()?;
     let mut random = File::open("/dev/urandom").map_err(no_random)?;
     let (private, public) = keys::pair(&mut random).map_err(no_random)?;
     let psk = keys::secret(&mut random).map_err(no_random)?;
@@ -199,7 +203,7 @@ pub async fn edit(st: St, id: OwnId, pid: String, patch: Patch) -> Result<(), Fa
         new.allowed_ips = allowed(list)?;
     }
     if let Some(s) = patch.signature {
-        new.signature = s.map(signature).transpose()?;
+        new.signature = s.map(|s| signature(server, s)).transpose()?;
     }
     new.enabled = patch.enabled.unwrap_or(old.enabled);
     let nets = patch.remote_subnets.as_deref().map(peernets::parse).transpose()?;

@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use awgm_net::wgnl::{Family, HANDSHAKE_FRESH, PeerStat, WgError, WgRead};
+use awgm_net::wgnl::{Family, HANDSHAKE_FRESH, Keys, PeerStat, WgError, WgKeys};
 use awgm_proto::keys::key_bytes;
 use awgm_proto::log;
 use awgm_proto::name::OwnId;
@@ -36,7 +36,7 @@ pub type Stats = BTreeMap<String, Stat>;
 pub type Last = BTreeMap<String, (bool, Option<u64>)>;
 
 pub struct Live {
-    wg: Arc<dyn WgRead>,
+    wg: Arc<dyn WgKeys>,
     /// Замок держится и на чтении: ответ, применённый позже более свежего, сошёл бы за обнуление.
     traffic: Mutex<BTreeMap<(OwnId, String), Traffic>>,
     /// Для тех, кто сам не читает: карточка и диагностика.
@@ -44,8 +44,15 @@ pub struct Live {
 }
 
 impl Live {
-    pub fn new(wg: Arc<dyn WgRead>) -> Live {
+    pub fn new(wg: Arc<dyn WgKeys>) -> Live {
         Live { wg, traffic: Mutex::default(), last: Mutex::default() }
+    }
+
+    /// Закрытый ключ сервера и PSK клиентов: настройки роутера их не отдают. `None` — не прочитаны.
+    pub async fn keys(&self, dev: &str) -> Option<Keys> {
+        let (wg, name) = (self.wg.clone(), dev.to_owned());
+        let read = tokio::task::spawn_blocking(move || wg.keys(Family::Wireguard, &name)).await.ok()?;
+        read.inspect_err(|e| log::warn(format_args!("{dev}: ключи не прочитаны: {e}"))).ok()
     }
 
     /// `None` — чтений не было, последнее не удалось или интерфейса не было.

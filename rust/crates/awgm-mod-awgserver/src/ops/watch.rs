@@ -97,9 +97,10 @@ impl Due {
     }
 }
 
-/// Выходы сервера бывает нужно править: режим хочет каждого или за модулем числятся поставленные раньше.
+/// Выходы сервера бывает нужно править: режим хочет каждого или за модулем числятся поставленные раньше. Принятому
+/// (B33) — только после них: `ip static` человека сам модуль не дополняет.
 fn cares(data: &Data, server: &Server) -> bool {
-    server.nat == Nat::InternetOnly || data.owned.get(&server.id).is_some_and(|o| !o.static_nat.is_empty())
+    server.nat == Nat::InternetOnly && !data.is_adopted(&server.id) || data.owned.get(&server.id).is_some_and(|o| !o.static_nat.is_empty())
 }
 
 /// Сделать отложенное. `None` — делать было нечего, `false` — роутер молчал, остаток ждёт события. Зовётся в свою

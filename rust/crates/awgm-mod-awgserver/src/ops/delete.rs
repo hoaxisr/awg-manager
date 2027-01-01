@@ -5,7 +5,6 @@ use awgm_proto::fail::Fail;
 use awgm_proto::log;
 use awgm_proto::name::OwnId;
 
-use crate::data::Data;
 use crate::ops::discard::{interfaces_of, strip};
 use crate::ops::{St, at};
 use crate::owned::OwnedIface;
@@ -17,14 +16,7 @@ pub async fn delete(st: St, id: OwnId) -> Result<(), Fail> {
     for own in &interfaces_of(&st.core, &data, &list, &id).await? {
         remove(&st, &id, own).await?;
     }
-    let gone = id.clone();
-    st.record(move |data: &mut Data| {
-        data.servers.retain(|s| s.id != gone);
-        data.owned.remove(&gone);
-        data.mismatched.remove(&gone);
-    })
-    .await?;
-    st.marks().remove(&id);
+    st.forget(&id).await?;
     log::info(format_args!("сервер «{name}» ({id}) удалён"));
     st.changed("deleted").await;
     Ok(())

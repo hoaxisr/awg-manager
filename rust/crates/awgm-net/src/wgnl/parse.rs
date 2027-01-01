@@ -26,8 +26,10 @@ pub(super) const CTRL_ATTR_FAMILY_NAME: u16 = 2;
 pub(super) const WG_GENL_VERSION: u8 = 1;
 pub(super) const WG_CMD_GET_DEVICE: u8 = 0;
 pub(super) const WGDEVICE_A_IFNAME: u16 = 2;
+pub(super) const WGDEVICE_A_PRIVATE_KEY: u16 = 3;
 pub(super) const WGDEVICE_A_PEERS: u16 = 8;
 pub(super) const WGPEER_A_PUBLIC_KEY: u16 = 1;
+pub(super) const WGPEER_A_PRESHARED_KEY: u16 = 2;
 pub(super) const WGPEER_A_ENDPOINT: u16 = 4;
 pub(super) const WGPEER_A_LAST_HANDSHAKE_TIME: u16 = 6;
 pub(super) const WGPEER_A_RX_BYTES: u16 = 7;
@@ -94,7 +96,7 @@ fn next_msg<'a>(buf: &mut &'a [u8], o: Order) -> Result<(u16, u16, &'a [u8]), Wg
 }
 
 /// Следующий атрибут из `buf`: (тип без флагов, значение).
-fn next_attr<'a>(buf: &mut &'a [u8], o: Order) -> Result<(u16, &'a [u8]), WgError> {
+pub(super) fn next_attr<'a>(buf: &mut &'a [u8], o: Order) -> Result<(u16, &'a [u8]), WgError> {
     let h: [u8; 4] = head(buf, "заголовок атрибута")?;
     let len = o.u16([h[0], h[1]]) as usize;
     if len < 4 || len > buf.len() {
@@ -175,7 +177,7 @@ fn allowed_ip(mut buf: &[u8], o: Order) -> Result<Option<(IpAddr, u8)>, WgError>
     Ok(ip.zip(cidr))
 }
 
-fn exact<const N: usize>(v: &[u8], what: &'static str) -> Result<[u8; N], WgError> {
+pub(super) fn exact<const N: usize>(v: &[u8], what: &'static str) -> Result<[u8; N], WgError> {
     v.try_into().map_err(|_| WgError::Malformed(what))
 }
 
@@ -201,6 +203,22 @@ fn endpoint(v: &[u8], o: Order) -> Option<SocketAddr> {
 
 pub(super) fn parse_dump_in(msgs: &[u8], o: Order) -> Result<Vec<PeerStat>, WgError> {
     let mut parts: Vec<Part> = Vec::new();
+    device_attrs(msgs, o, |ty, mut peers| {
+        while ty == WGDEVICE_A_PEERS && !peers.is_empty() {
+            let p = parse_peer(next_attr(&mut peers, o)?.1, o)?;
+            match parts.last_mut() {
+                // Пир не влез в сообщение: ядро продолжает его в следующем с тем же ключом.
+                Some(last) if last.key == p.key => last.merge(p),
+                _ => parts.push(p),
+            }
+        }
+        Ok(())
+    })?;
+    Ok(parts.into_iter().map(Part::finish).collect())
+}
+
+/// Атрибуты устройства из всех сообщений дампа по порядку; дамп не полон — отказ.
+pub(super) fn device_attrs(msgs: &[u8], o: Order, mut each: impl FnMut(u16, &[u8]) -> Result<(), WgError>) -> Result<(), WgError> {
     let mut buf = msgs;
     while !buf.is_empty() {
         let (ty, flags, body) = next_msg(&mut buf, o)?;
@@ -211,26 +229,13 @@ pub(super) fn parse_dump_in(msgs: &[u8], o: Order) -> Result<Vec<PeerStat>, WgEr
         match ty {
             NLMSG_NOOP => {}
             NLMSG_ERROR => errno(body, o)?,
-            NLMSG_DONE => {
-                errno(body, o)?;
-                return Ok(parts.into_iter().map(Part::finish).collect());
-            }
+            NLMSG_DONE => return errno(body, o),
             t if t < NLMSG_MIN_TYPE => return Err(WgError::Malformed("тип сообщения")),
             _ => {
                 let mut attrs = genl_attrs(body)?;
                 while !attrs.is_empty() {
-                    let (ty, mut peers) = next_attr(&mut attrs, o)?;
-                    if ty != WGDEVICE_A_PEERS {
-                        continue;
-                    }
-                    while !peers.is_empty() {
-                        let p = parse_peer(next_attr(&mut peers, o)?.1, o)?;
-                        match parts.last_mut() {
-                            // Пир не влез в сообщение: ядро продолжает его в следующем с тем же ключом.
-                            Some(last) if last.key == p.key => last.merge(p),
-                            _ => parts.push(p),
-                        }
-                    }
+                    let (ty, v) = next_attr(&mut attrs, o)?;
+                    each(ty, v)?;
                 }
             }
         }

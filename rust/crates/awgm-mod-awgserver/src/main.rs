@@ -23,6 +23,7 @@ mod owned;
 mod peernets;
 mod policy;
 mod presets;
+mod seen;
 mod subnet;
 #[cfg(test)]
 mod testrig;

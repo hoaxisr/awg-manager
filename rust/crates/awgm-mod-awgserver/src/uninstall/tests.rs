@@ -81,7 +81,7 @@ async fn uninstall_l5_a_refusal_does_not_stop_the_others() {
     let h = two("stale").await;
     let known = h.stand().ifaces.clone();
     // Ядро знает список без наших меток, а роутер не отвечает.
-    h.stand().stale = Some(known.into_iter().map(|mut i| { i.description = String::new(); i }).collect());
+    h.stand().stale = Some(known.into_iter().map(|mut i| { i.owner = None; i }).collect());
     assert_eq!(hook(&h).await, FAILED);
     assert_eq!(h.writes(), Vec::<String>::new());
     assert_eq!(errors().len(), 2);

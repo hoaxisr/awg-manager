@@ -145,7 +145,7 @@ async fn watch_b5_an_unanswered_static_is_read_back() {
         assert_eq!(m.stop().await, exit::OK);
     }
     let h = stand("foreign", "internet-only").await;
-    h.stand().ifaces[0].description = "VPN".into();
+    h.stand().ifaces[0].owner = None;
     h.stand().ifaces.push(exit_iface("LTE0"));
     let m = h.started().await;
     assert_eq!((h.writes(), h.rig.count("GET /ndms/interfaces/Wireguard2/egress")), (vec![], 0));

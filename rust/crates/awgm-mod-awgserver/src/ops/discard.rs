@@ -11,7 +11,7 @@ use crate::data::Data;
 use crate::forms;
 use crate::ops::at;
 use crate::ops::peernets::{Broken, ours, unroute};
-use crate::owned::{OwnedIface, labeled, server_of};
+use crate::owned::{OwnedIface, of_server, server_of};
 
 /// Отказ NDMS на команду о выходе, который с роутера исчез.
 pub const NO_EXIT: &str = "unknown interface";
@@ -27,17 +27,17 @@ pub async fn unbind(core: &Core, iface: &OwnedIface, bound: &Egress) -> Result<b
     Ok(true)
 }
 
-/// Интерфейсы сервера — по метке, а не по записи: номер в ней бывает с другого роутера (L7). Меток нет — команд о
+/// Интерфейсы сервера — по владельцу, а не по записи: номер в ней бывает с другого роутера (L7). Нет их — команд о
 /// нём не будет; `Err` — роутер этого не подтвердил.
 pub async fn interfaces_of(core: &Core, data: &Data, list: &[IfaceOut], id: &OwnId) -> Result<Vec<OwnedIface>, Fail> {
-    let ours = labeled(list, id);
+    let ours = of_server(list, id);
     if ours.is_empty() {
         is_gone(core, data, list, id).await?;
     }
     Ok(ours)
 }
 
-/// Меток сервера в списке нет. Молчащий роутер список не освежает: ядро отдаёт известный ему, без новых меток.
+/// Интерфейсов сервера в списке нет. Молчащий роутер список не освежает: ядро отдаёт известный ему, без новых.
 /// Поэтому об интерфейсе из записи спрашиваем отдельно: `egress` отвечает только по свежему.
 async fn is_gone(core: &Core, data: &Data, list: &[IfaceOut], id: &OwnId) -> Result<(), Fail> {
     let Some(owned) = data.owned.get(id) else { return Ok(()) };
@@ -49,7 +49,7 @@ async fn is_gone(core: &Core, data: &Data, list: &[IfaceOut], id: &OwnId) -> Res
     match core.ndms_egress(ndms).await {
         Err(e) if e.is(Code::NotFound) => Ok(()),
         Err(e) if e.is(Code::NotOwned) => {
-            log::warn(format_args!("{ndms}: метки сервера {id} нет, интерфейс не тронут — если это он, удалите его в веб-интерфейсе Keenetic"));
+            log::warn(format_args!("{ndms} уже не сервера {id}, интерфейс не тронут — если это он, удалите его в веб-интерфейсе Keenetic"));
             Ok(())
         }
         Err(e) => Err(at("egress", e)),

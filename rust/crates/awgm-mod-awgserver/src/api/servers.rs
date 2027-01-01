@@ -18,11 +18,12 @@ use serde::Serialize;
 use crate::api::server_id;
 use crate::api::view::{ServerRow, ServerView};
 use crate::observe::{Listed, listed};
-use crate::ops::{St, apply, create, delete, edit, no_random, toggle};
+use crate::data::{Mode, no_masking};
+use crate::ops::{St, adopt, apply, create, delete, edit, no_random, toggle};
 use crate::ops::apply::Applied;
 use crate::ops::peernets::settings_of;
 use crate::owned::prove;
-use crate::{acl, ascgen, endpoint, live};
+use crate::{acl, ascgen, endpoint, live, seen};
 
 pub async fn list(State(st): State<St>, RawQuery(query): RawQuery) -> Json<Vec<ServerRow>> {
     // Серверов нет — роутер не спрашивается: ответ от него не зависит.
@@ -62,6 +63,9 @@ pub async fn one(State(st): State<St>, Path(id): Path<String>, RawQuery(query): 
     let mut view = ServerView::new(&st, &data, &list, server, endpoint, seen);
     if let Some(own) = list.as_ref().ok().and_then(|list| prove(list, &data, &server.id)) {
         let settings = settings_of(&st.core, &own).await.ok();
+        // Чего модуль не берёт, то и есть отличие: его причина — вместо разницы.
+        let drift = settings.as_ref().filter(|_| data.is_adopted(&server.id)).map(seen::read);
+        view.drift = drift.map(|now| now.map_or_else(|e| vec![e.1.message], |now| seen::drift(server, &now)));
         view.foreign_acl = settings.map(|s| acl::foreign(&own, &s));
     }
     Ok(Json(view))
@@ -69,7 +73,7 @@ pub async fn one(State(st): State<St>, Path(id): Path<String>, RawQuery(query): 
 
 #[derive(Serialize)]
 pub struct Created {
-    id: OwnId,
+    pub id: OwnId,
 }
 
 pub async fn create(State(st): State<St>, body: Result<Bytes, BytesRejection>) -> Result<(StatusCode, Json<Created>), Fail> {
@@ -93,7 +97,7 @@ pub async fn apply(State(st): State<St>, Path(id): Path<String>) -> Result<Json<
 /// Новая маскировка того же режима (B11) — только ответом. Ключ защиты заголовков в нём есть: человек просил новые
 /// значения, и другого пути отдать их в `PUT` нет (B7).
 pub async fn masking(State(st): State<St>, Path(id): Path<String>) -> Result<([(HeaderName, &'static str); 1], Json<AwgParams>), Fail> {
-    let mode = st.store.get().server(&server_id(&id)?)?.mode;
+    let Mode::Awg(mode) = st.store.get().server(&server_id(&id)?)?.mode else { return Err(no_masking()) };
     let new = File::open("/dev/urandom").and_then(|mut random| ascgen::generate(mode, &mut random)).map_err(no_random)?;
     Ok(([(CACHE_CONTROL, "no-store")], Json(new)))
 }
@@ -101,6 +105,20 @@ pub async fn masking(State(st): State<St>, Path(id): Path<String>) -> Result<([(
 pub async fn delete(State(st): State<St>, Path(id): Path<String>) -> Result<StatusCode, Fail> {
     let id = server_id(&id)?;
     st.alone_on(&id, delete::delete(st.clone(), id.clone())).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Правки, сделанные в Keenetic, — в запись (B33).
+pub async fn take(State(st): State<St>, Path(id): Path<String>) -> Result<StatusCode, Fail> {
+    let id = server_id(&id)?;
+    st.alone_on(&id, adopt::take(st.clone(), id.clone())).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Вернуть Keenetic (B33).
+pub async fn release(State(st): State<St>, Path(id): Path<String>) -> Result<StatusCode, Fail> {
+    let id = server_id(&id)?;
+    st.alone_on(&id, adopt::release(st.clone(), id.clone())).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
