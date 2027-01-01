@@ -1,0 +1,20 @@
+{
+  "name": "policies",
+  "title": {"ru": "Политики доступа", "en": "Access policies"},
+  "description": {"ru": "Через какие подключения и в каком порядке устройства выходят в интернет", "en": "Which connections, and in what order, devices use to reach the internet"},
+  "bin": "awgm-mod-policies",
+  "executors": [],
+  "requires": {"modules": [], "kmod": false},
+  "group": "rules",
+  "capabilities": ["policies", "ndms.read"],
+  "resources": ["policies.state"],
+  "streams": [],
+  "public": [],
+  "reads": ["firc.policies"],
+  "menu": [
+    {"section": "rules", "id": "policies", "href": "/policies",
+     "label": {"ru": "Политики доступа", "en": "Access policies"}, "order": 300}
+  ],
+  "ui": {"routes": ["/policies"]},
+  "schema": 1
+}
