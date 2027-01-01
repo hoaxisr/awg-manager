@@ -374,7 +374,7 @@ async fn fail_without_wan_not_counted() {
 pub(super) fn parent_check(cause: Option<CheckCause>) -> TunnelCheck {
     let last = CheckProbe { at: 1, ok: cause.is_none(), latency_ms: None, colo: String::new(), loc: String::new(), cause, error: String::new() };
     let state = if cause.is_none() { CheckState::Ok } else { CheckState::Failing };
-    TunnelCheck { settings: CheckSettings::default(), state, fails: 0, failing_since: None, target: String::new(), last: Some(last), holds: vec![] }
+    TunnelCheck { settings: CheckSettings::default(), state, fails: 0, slow: false, failing_since: None, target: String::new(), last: Some(last), holds: vec![] }
 }
 
 // П4. Мутации: у родителя смотреть только на интерфейс → `failed` в первом случае; родитель здоров без

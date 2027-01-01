@@ -449,6 +449,7 @@ async fn lifecycle(
             CoreEvent::TunnelCheck { id, state, .. } => st.signal(match state {
                 CheckEvent::Failed => Signal::Failed(id.to_string()),
                 CheckEvent::Recovered => Signal::Recovered(id.to_string()),
+                CheckEvent::Slow => Signal::Sync,
             }),
             CoreEvent::Viewers { present } => {
                 st.set_viewers(present);

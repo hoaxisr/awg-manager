@@ -82,7 +82,7 @@ mod tests {
 
     /// Намерение о туннеле: все поля.
     fn intent() -> Value {
-        let check = json!({"enabled": true, "method": "http", "target": "http://a/", "intervalSec": 60, "failThreshold": 3, "excludeColos": ["DME"], "hold": true});
+        let check = json!({"enabled": true, "method": "http", "target": "http://a/", "intervalSec": 60, "failThreshold": 3, "excludeColos": ["DME"], "hold": true, "maxLatencyMs": 150});
         json!({
             "name": "Финляндия", "enabled": true, "backend": "nativewg", "defaultRoute": false, "wan": {"iface": "PPPoE0"},
             "interface": interface(KEY), "peer": peer(), "relayPort": 20000, "check": check, "createdAt": 1798000000, "createdBy": "freevpn",

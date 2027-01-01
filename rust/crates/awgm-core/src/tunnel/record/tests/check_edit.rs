@@ -55,6 +55,15 @@ fn check_edit_keeps_absent_fields() {
     set_check(&mut d, r#"{"method":"http","target":" example.com/x "}"#).unwrap();
     want = CheckSettings { method: CheckMethod::Http, target: "example.com/x".into(), ..want };
     assert_eq!(got(&d), want);
+    set_check(&mut d, r#"{"maxLatencyMs":150}"#).unwrap();
+    want.max_latency_ms = Some(150);
+    assert_eq!(got(&d), want);
+    set_check(&mut d, r#"{"intervalSec":40}"#).unwrap();
+    want.interval_sec = 40;
+    assert_eq!(got(&d), want);
+    set_check(&mut d, r#"{"maxLatencyMs":null}"#).unwrap();
+    want.max_latency_ms = None;
+    assert_eq!(got(&d), want);
     // Правка без блока его не трогает.
     edit(&mut d, &id("t-aaaaaa"), TunnelEdit { name: Some("y".into()), ..TunnelEdit::default() }, None).unwrap();
     assert_eq!(got(&d), want);
@@ -72,6 +81,8 @@ fn check_edit_rejects_bad_values() {
         r#"{"intervalSec":3601}"#,
         r#"{"failThreshold":0}"#,
         r#"{"failThreshold":11}"#,
+        r#"{"maxLatencyMs":49}"#,
+        r#"{"maxLatencyMs":2001}"#,
         r#"{"target":"https://example.com/"}"#,
         r#"{"target":"HTTPS://example.com/"}"#,
         r#"{"target":"ftp://example.com/"}"#,
@@ -100,6 +111,8 @@ fn check_edit_rejects_bad_values() {
         r#"{"intervalSec":10,"failThreshold":1}"#,
         r#"{"intervalSec":3600,"failThreshold":10,"excludeColos":["A","ABCDEF7"]}"#,
         r#"{"target":"http://Example.com:8080/x?y=1"}"#,
+        r#"{"maxLatencyMs":50}"#,
+        r#"{"maxLatencyMs":2000}"#,
         r#"{"target":"8.8.8.8"}"#,
         r#"{"target":"192.0.2.1:80/x"}"#,
         &long(2048),

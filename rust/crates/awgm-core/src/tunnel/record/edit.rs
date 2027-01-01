@@ -113,7 +113,7 @@ pub fn edited(t: &Tunnel, e: &TunnelEdit) -> Result<Tunnel, RecordError> {
 
 /// Настройки проверки с правкой: нет поля — прежнее значение.
 pub(in crate::tunnel) fn checked(s: CheckSettings, e: &CheckEdit) -> CheckSettings {
-    let CheckSettings { enabled, method, target, interval_sec, fail_threshold, exclude_colos, hold } = s;
+    let CheckSettings { enabled, method, target, interval_sec, fail_threshold, exclude_colos, hold, max_latency_ms } = s;
     let CheckEdit {
         enabled: e_enabled,
         method: e_method,
@@ -122,6 +122,7 @@ pub(in crate::tunnel) fn checked(s: CheckSettings, e: &CheckEdit) -> CheckSettin
         fail_threshold: e_fail_threshold,
         exclude_colos: e_exclude_colos,
         hold: e_hold,
+        max_latency_ms: e_max_latency_ms,
     } = e;
     CheckSettings {
         enabled: e_enabled.unwrap_or(enabled),
@@ -131,6 +132,7 @@ pub(in crate::tunnel) fn checked(s: CheckSettings, e: &CheckEdit) -> CheckSettin
         fail_threshold: e_fail_threshold.unwrap_or(fail_threshold),
         exclude_colos: e_exclude_colos.clone().unwrap_or(exclude_colos),
         hold: e_hold.unwrap_or(hold),
+        max_latency_ms: e_max_latency_ms.unwrap_or(max_latency_ms),
     }
 }
 

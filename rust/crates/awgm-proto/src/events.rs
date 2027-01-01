@@ -32,7 +32,7 @@ pub enum CoreEvent {
     ModuleChanged { name: ModuleName, state: ModuleState },
     #[serde(rename = "viewers")]
     Viewers { present: bool },
-    /// Порог провалов проверки туннеля либо связь вернулась (pingcheck B17). О туннеле модуля — только ему. При
+    /// Порог провалов проверки туннеля, связь вернулась либо серия медленных ответов (pingcheck B17). О туннеле модуля — только ему. При
     /// переподключении не повторяется: текущее — `check.state` в `GET /tunnels/{id}`, у туннеля модуля — `GET
     /// /tunnels/{id}/check`. `cause` — у `failed`; `at` — время пробы, секунды Unix.
     #[serde(rename = "tunnel.check")]
@@ -175,6 +175,7 @@ mod tests {
             ),
             (CoreEvent::Viewers { present: true }, "viewers", json!({"present":true})),
             (CoreEvent::TunnelCheck { id: "t-abcdef".parse().unwrap(), state: CheckEvent::Recovered, cause: None, at: None }, "tunnel.check", json!({"id":"t-abcdef","state":"recovered"})),
+            (CoreEvent::TunnelCheck { id: "t-abcdef".parse().unwrap(), state: CheckEvent::Slow, cause: None, at: Some(5) }, "tunnel.check", json!({"id":"t-abcdef","state":"slow","at":5})),
             (
                 CoreEvent::TunnelCheck { id: "x-foo:de-1".parse().unwrap(), state: CheckEvent::Failed, cause: Some(CheckCause::NoLink), at: Some(1797800000) },
                 "tunnel.check",

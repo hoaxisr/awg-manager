@@ -4,10 +4,10 @@ use axum::body::Bytes;
 use axum::extract::rejection::BytesRejection;
 use axum::http::StatusCode;
 use serde::de::DeserializeOwned;
-use serde::{Deserialize, Deserializer};
 
 use crate::error::Code;
 use crate::fail::Fail;
+pub use crate::lenient::present;
 
 pub fn raw(b: Result<Bytes, BytesRejection>) -> Result<Bytes, Fail> {
     b.map_err(|e| match e.status() {
@@ -31,18 +31,13 @@ pub fn secret<T: DeserializeOwned>(b: Result<Bytes, BytesRejection>) -> Result<T
         .map_err(|_| Fail::common(Code::InvalidBody, "тело запроса не разобрано: не JSON, незнакомое поле или значение не того типа"))
 }
 
-/// `deserialize_with` поля частичной правки, которое `null` стирает: `Some(None)` — прислан `null`,
-/// `None` (с `default`) — не прислано.
-pub fn present<'de, T: Deserialize<'de>, D: Deserializer<'de>>(from: D) -> Result<Option<Option<T>>, D::Error> {
-    Option::deserialize(from).map(Some)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use axum::body::Body;
     use axum::extract::{FromRequest, Request};
     use hyper::body::Frame;
+    use serde::Deserialize;
     use std::pin::Pin;
     use std::task::{Context, Poll};
 

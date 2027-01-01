@@ -21,6 +21,10 @@ pub struct Checker {
     /// Провалов и успехов подряд.
     fails: u32,
     oks: u32,
+    /// Ответов подряд дольше `maxLatencyMs`.
+    slows: u32,
+    /// Была их серия, а быстрого ответа после неё — нет. Туннель работает: `state` этого не знает.
+    slow: bool,
     /// Последним модулям ушло `failed`. Сброс этого не касается: новый сервер отвечает — `recovered`.
     announced: bool,
     /// Сервер сменён, а засчитанной пробы ещё не было.
@@ -40,7 +44,7 @@ pub struct Step {
     pub action: Option<CheckEvent>,
     pub state_changed: bool,
     /// В `down` ответ пробы сменился: первая удача, провал после неё, другая причина провала. Состояние то же, но
-    /// о связи через туннель известно другое.
+    /// о связи через туннель известно другое. Либо сменился признак `slow`.
     pub turned: bool,
 }
 
@@ -61,6 +65,8 @@ impl Checker {
             state: CheckState::Paused,
             fails: 0,
             oks: 0,
+            slows: 0,
+            slow: false,
             announced: false,
             changed: false,
             paused: false,
@@ -114,17 +120,17 @@ impl Checker {
     fn clear(&mut self, state: CheckState) {
         self.generation += 1;
         self.state = state;
-        (self.fails, self.oks, self.failing_since) = (0, 0, None);
+        (self.fails, self.oks, self.slows, self.slow, self.failing_since) = (0, 0, 0, false, None);
     }
 
     /// Итог пробы поколения `generation`. `path_ok` — путь до сервера здоров (WAN есть, родитель отвечает): иначе
     /// `no_link` не засчитывается (П4). `skipped_place` и `not_warp` — всегда: ответ пришёл, путь работал. `None` —
     /// чужое поколение либо пауза уже записана.
-    pub fn result(&mut self, generation: u64, o: Outcome, path_ok: bool, at: u64, threshold: u32) -> Option<Step> {
+    pub fn result(&mut self, generation: u64, o: Outcome, path_ok: bool, at: u64, s: &CheckSettings) -> Option<Step> {
         if generation != self.generation {
             return None;
         }
-        let was = self.state;
+        let (was, was_slow, threshold) = (self.state, self.slow, s.fail_threshold);
         let mut action = None;
         let transition = if o.cause == Some(CheckCause::NoLink) && !path_ok {
             if was == CheckState::Paused {
@@ -132,15 +138,16 @@ impl Checker {
             }
             // Пробы идут дальше: поколение прежнее, конец паузы покажет следующая.
             (self.state, self.fails, self.oks, self.failing_since) = (CheckState::Paused, 0, 0, None);
+            (self.slows, self.slow) = (0, false);
             self.paused = true;
             Some(Transition::Paused)
         } else {
-            action = if o.ok { self.succeeded() } else { self.failed(threshold) };
+            action = if o.ok { self.succeeded().or_else(|| self.timed(o.latency_ms, s)) } else { self.failed(threshold) };
             let resumed = std::mem::take(&mut self.paused);
             match action {
                 Some(CheckEvent::Failed) => Some(Transition::Failed),
                 Some(CheckEvent::Recovered) => Some(Transition::Recovered),
-                None => resumed.then_some(Transition::Resumed),
+                Some(CheckEvent::Slow) | None => resumed.then_some(Transition::Resumed),
             }
         };
         let Outcome { ok, latency_ms, colo, loc, cause, error, date: _ } = o;
@@ -151,7 +158,7 @@ impl Checker {
         let server_changed = transition != Some(Transition::Paused) && std::mem::take(&mut self.changed);
         let (n, id, fails) = (0, self.id.clone(), self.fails);
         let entry = LogEntry { n, id, at, ok, latency_ms, colo, loc, cause, error, fails, threshold, transition, server_changed };
-        let turned = new && was == CheckState::Down && self.state == CheckState::Down;
+        let turned = self.slow != was_slow || new && was == CheckState::Down && self.state == CheckState::Down;
         Some(Step { entry, action, state_changed: self.state != was, turned })
     }
 
@@ -170,13 +177,29 @@ impl Checker {
         std::mem::take(&mut self.announced).then_some(CheckEvent::Recovered)
     }
 
+    /// Удача работающего туннеля: дольше ли предела. Серия — каждые `failThreshold`, как у провалов.
+    fn timed(&mut self, latency_ms: Option<u32>, s: &CheckSettings) -> Option<CheckEvent> {
+        if self.state == CheckState::Down {
+            return None;
+        }
+        if !s.max_latency_ms.is_some_and(|max| latency_ms.is_some_and(|ms| ms > max)) {
+            (self.slows, self.slow) = (0, false);
+            return None;
+        }
+        self.slows = self.slows.saturating_add(1);
+        let series = self.slows.is_multiple_of(s.fail_threshold);
+        self.slow |= series;
+        series.then_some(CheckEvent::Slow)
+    }
+
     fn failed(&mut self, threshold: u32) -> Option<CheckEvent> {
-        self.oks = 0;
+        (self.oks, self.slows) = (0, 0);
         self.fails = self.fails.saturating_add(1);
         self.failing_since.get_or_insert_with(Instant::now);
         // Каждые `threshold` провалов — снова: лечение повторяет новая серия, а не таймер (B13).
         if self.fails.is_multiple_of(threshold) {
             self.state = CheckState::Down;
+            self.slow = false;
             self.announced = true;
             return Some(CheckEvent::Failed);
         }
@@ -209,6 +232,7 @@ impl Checker {
         TunnelCheck {
             state: if s.enabled { self.state } else { CheckState::Off },
             fails: self.fails,
+            slow: self.slow,
             failing_since: self.failing_since.map(|t| now.saturating_sub(t.elapsed().as_secs())),
             last: self.last.clone(),
             ..idle(s, common)
@@ -222,6 +246,7 @@ pub fn idle(s: &CheckSettings, common: &str) -> TunnelCheck {
         settings: s.clone(),
         state: if s.enabled { CheckState::Paused } else { CheckState::Off },
         fails: 0,
+        slow: false,
         failing_since: None,
         target: effective_target(s, common),
         last: None,
@@ -237,7 +262,17 @@ mod tests {
     use crate::tunnel::record::TunnelId;
     use std::time::Duration;
 
-    const T: u32 = 3;
+    /// Порог — 3, предел задержки — 150 мс.
+    const T: &CheckSettings = &CheckSettings {
+        enabled: true,
+        method: CheckMethod::Http,
+        target: String::new(),
+        interval_sec: 45,
+        fail_threshold: 3,
+        exclude_colos: Vec::new(),
+        hold: false,
+        max_latency_ms: Some(150),
+    };
 
     fn checker() -> Checker {
         Checker::new(TunnelId::from_u30(0))
@@ -255,12 +290,13 @@ mod tests {
         Outcome { ok, latency_ms: ok.then_some(40), colo: "HEL".into(), loc: "FI".into(), cause, error: String::new(), date: None }
     }
 
-    /// Итоги подряд (`+` успех, `-` провал) → действия каждого шага (`F`, `R`, `.`).
+    /// Итоги подряд (`+` успех, `~` он же за 151 мс, `-` провал) → действия каждого шага (`F`, `R`, `S`, `.`).
     fn feed(c: &mut Checker, g: u64, s: &str) -> String {
         s.chars()
-            .map(|r| match c.result(g, outcome(r == '+'), true, 100, T).unwrap().action {
+            .map(|r| match c.result(g, if r == '~' { Outcome { latency_ms: Some(151), ..outcome(true) } } else { outcome(r == '+') }, true, 100, T).unwrap().action {
                 Some(CheckEvent::Failed) => 'F',
                 Some(CheckEvent::Recovered) => 'R',
+                Some(CheckEvent::Slow) => 'S',
                 None => '.',
             })
             .collect()
@@ -293,6 +329,43 @@ mod tests {
         assert_eq!(feed(&mut c, g, "+"), "R");
         assert_eq!(c.state, CheckState::Ok);
         assert_eq!(feed(&mut c, g, "+"), ".");
+    }
+
+    // Медленный туннель работает. Мутации: `>=` предела; `>=` порога; провал не обрывает серию; серия роняет `state`;
+    // провалы на пороге не снимают признак; смена сервера — тоже → красный.
+    #[test]
+    fn slow_series_marks_but_never_fails() {
+        let (mut c, g) = started();
+        assert_eq!(feed(&mut c, g, "~~~~~~~"), "..S..S.");
+        assert_eq!((c.state, c.fails, c.slow), (CheckState::Ok, 0, true));
+        assert_eq!(feed(&mut c, g, "+~~-~~"), "......");
+        assert_eq!((c.state, c.slow), (CheckState::Ok, false));
+        assert_eq!(feed(&mut c, g, "~---"), "S..F");
+        assert_eq!((c.state, c.slow), (CheckState::Down, false));
+        // Пока связь не вернулась, задержка не в счёт; предел — ещё не медленно.
+        assert_eq!(feed(&mut c, g, "~~~~~"), ".R..S");
+        let g = c.reset(true);
+        assert!(!c.slow);
+        let at_limit = || Outcome { latency_ms: Some(150), ..outcome(true) };
+        assert!((0..4).all(|_| c.result(g, at_limit(), true, 100, T).unwrap().action.is_none()));
+        // Предела нет — и медленных нет.
+        let free = CheckSettings { max_latency_ms: None, ..T.clone() };
+        let long = || Outcome { latency_ms: Some(1900), ..outcome(true) };
+        assert!((0..4).all(|_| c.result(g, long(), true, 100, &free).unwrap().action.is_none()));
+    }
+
+    // Панель и модуль узнают о признаке и о его снятии. Мутация: `turned` без `slow`; `view` без `slow` → красный.
+    #[test]
+    fn slow_change_is_told() {
+        let (mut c, g) = started();
+        feed(&mut c, g, "~~");
+        let slow = || Outcome { latency_ms: Some(240), ..outcome(true) };
+        let s = c.result(g, slow(), true, 100, T).unwrap();
+        assert_eq!((s.turned, s.state_changed, s.entry.transition, c.view(T, DEFAULT_URL, 100).slow), (true, false, None, true));
+        let Some(CoreEvent::TunnelCheck { state: CheckEvent::Slow, cause: None, at: Some(100), .. }) = s.event() else { panic!("{s:?}") };
+        assert!(!c.result(g, slow(), true, 100, T).unwrap().turned);
+        assert!(c.result(g, outcome(true), true, 100, T).unwrap().turned);
+        assert!(!c.view(T, DEFAULT_URL, 100).slow);
     }
 
     // П8. Мутация: `announced` стирается в `reset` → красный.

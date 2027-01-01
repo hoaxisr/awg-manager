@@ -36,6 +36,7 @@ const MTU: std::ops::RangeInclusive<u16> = 576..=1500;
 /// Проверка туннеля (pingcheck B6): период, с, — длиннее срока пробы; порог; число пропускаемых городов.
 const CHECK_INTERVAL: std::ops::RangeInclusive<u32> = 10..=3600;
 const CHECK_THRESHOLD: std::ops::RangeInclusive<u32> = 1..=10;
+const CHECK_LATENCY: std::ops::RangeInclusive<u32> = 50..=2000;
 const COLOS_MAX: usize = 64;
 /// Адрес хранится в записи и дважды повторяется в каждом ответе туннеля.
 pub(in crate::tunnel) const CHECK_TARGET_MAX: usize = 2048;

@@ -139,7 +139,7 @@ impl From<TunnelBackup> for TunnelEdit {
 }
 
 fn all(c: CheckSettings) -> CheckEdit {
-    let CheckSettings { enabled, method, target, interval_sec, fail_threshold, exclude_colos, hold } = c;
+    let CheckSettings { enabled, method, target, interval_sec, fail_threshold, exclude_colos, hold, max_latency_ms } = c;
     CheckEdit {
         enabled: Some(enabled),
         method: Some(method),
@@ -148,5 +148,6 @@ fn all(c: CheckSettings) -> CheckEdit {
         fail_threshold: Some(fail_threshold),
         exclude_colos: Some(exclude_colos),
         hold: Some(hold),
+        max_latency_ms: Some(max_latency_ms),
     }
 }

@@ -36,7 +36,7 @@ fn merge_edits_in_place() {
         let t = of(w, X);
         (t.name, t.peer.endpoint, t.peer.preshared_key) = ("новое".into(), "198.51.100.7:51820".into(), None);
         (t.interface.private_key, t.default_route, t.wan) = (KEY_C.into(), true, WanRef::Iface("НетТакого0".into()));
-        (t.check.interval_sec, t.check.hold, t.created_at) = (60, true, 5);
+        (t.check.interval_sec, t.check.hold, t.check.max_latency_ms, t.created_at) = (60, true, Some(150), 5);
     });
     assert_eq!(doomed(&d, &w), Ok(vec![]));
     let m = merge(&mut d, &w).unwrap();

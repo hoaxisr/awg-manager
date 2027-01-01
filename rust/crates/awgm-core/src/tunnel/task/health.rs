@@ -62,7 +62,7 @@ impl Task {
         let path_ok = o.cause != Some(CheckCause::NoLink) || self.path_ok().await;
         let Some(t) = self.still_checked() else { return };
         let before = self.checker.clone();
-        let Some(step) = self.checker.result(generation, o, path_ok, crate::unix_now(), t.check().fail_threshold) else { return };
+        let Some(step) = self.checker.result(generation, o, path_ok, crate::unix_now(), t.check()) else { return };
         if step.action == Some(CheckEvent::Failed) {
             self.hold(&t).await;
             if step.entry.cause == Some(CheckCause::NoLink) && self.still_checked().is_some() {
