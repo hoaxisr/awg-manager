@@ -182,7 +182,7 @@ impl Checker {
         if self.state == CheckState::Down {
             return None;
         }
-        if !s.max_latency_ms.is_some_and(|max| latency_ms.is_some_and(|ms| ms > max)) {
+        if s.max_latency_ms.is_none_or(|max| latency_ms.is_none_or(|ms| ms <= max)) {
             (self.slows, self.slow) = (0, false);
             return None;
         }
