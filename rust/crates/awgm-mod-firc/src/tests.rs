@@ -231,7 +231,7 @@ fn firc_b39_manifest_is_valid_and_minimal() {
     assert_eq!(m.resources, [RESOURCE_STATUS, RESOURCE_DATA]);
     assert!(m.streams.is_empty());
     assert!(m.public.is_empty());
-    assert_eq!(m.shares, ["firc.groups"]);
+    assert_eq!(m.shares, ["firc.groups", "firc.policies"]);
     let menu: Vec<_> = m.menu.iter().map(|i| (i.id.to_string(), i.href.to_string(), i.order)).collect();
     assert_eq!(menu, [("engine".into(), "/engine/firc".into(), 10), ("proxy".into(), "/engine/firc/proxy".into(), 200)]);
     assert_eq!(m.ui.routes.iter().map(ToString::to_string).collect::<Vec<_>>(), ["/engine/firc"]);

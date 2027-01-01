@@ -1,4 +1,4 @@
-//! Открытое соседям: что из ответа `fircd` уходит читающему (`firc.groups`).
+//! Открытое соседям: что из ответа `fircd` уходит читающему (`firc.groups`, `firc.policies`).
 
 use super::*;
 
@@ -65,4 +65,18 @@ async fn groups_refusals() {
     let down = Proxy::new(dir.join("firc.sock")).groups().await.err().unwrap();
     let (status, _, body) = read_json(down).await;
     assert_eq!((status.as_u16(), body["code"].as_str()), (502, Some("firc.upstream_unavailable")));
+}
+
+// Мутации: `mac:` и адрес уходят; `deny` забыт; повтор; группа без списков — отказ.
+#[tokio::test]
+async fn policies_named_by_groups() {
+    let of = |allow: Value, deny: Value| json!({"id": "1", "name": "SECRET", "enable": false, "devices": {"allow": allow, "deny": deny}});
+    let body = json!({"groups": [
+        of(json!(["policy:Дети и гости", "mac:SECRET", "192.168.1.5"]), json!(null)),
+        of(json!([]), json!(["policy:Policy1", "policy:Дети и гости"])),
+        {"id": "2"}, {"id": "3", "devices": null},
+    ]});
+    let x = fx("policies", move |_| Response::new(Body::from(body.to_string()))).await;
+    let got = Proxy::new(x.sock.clone()).policies().await.ok().unwrap();
+    assert_eq!(serde_json::to_value(got).unwrap(), json!({"policies": ["Policy1", "Дети и гости"]}));
 }

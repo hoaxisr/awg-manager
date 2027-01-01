@@ -11,6 +11,7 @@
 mod ask;
 mod daemon_error;
 mod groups;
+mod policies;
 mod meter;
 mod route;
 #[cfg(test)]
