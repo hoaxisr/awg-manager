@@ -66,6 +66,19 @@ describe('WarpAdvanced', () => {
 		expect(screen.queryByText('Маскировка')).toBeNull();
 	});
 
+	it('offers to stop changing the server only for an added tunnel, which has no account rows', async () => {
+		const { targets } = parseTargets(TARGETS);
+		const [mine] = warpRows([{ ...targets[0], adopted: true }], [], parseState(STATE_DONE), []);
+		const { windows, rerender } = show({ row: mine });
+		expect(screen.queryByText('Тариф')).toBeNull();
+		expect(screen.queryByRole('button', { name: 'Ввести ключ WARP+' })).toBeNull();
+		expect(screen.queryByText('Зарегистрирован')).toBeNull();
+		await fireEvent.click(screen.getByRole('button', { name: 'Не менять сервер автоматически' }));
+		expect(windows.current).toEqual({ name: 'release', id: mine.id });
+		await rerender({ row: row() });
+		expect(screen.queryByRole('button', { name: 'Не менять сервер автоматически' })).toBeNull();
+	});
+
 	it('account rows of a connection with its own account show its data', () => {
 		const state = parseState(STATE_DONE);
 		const { targets } = parseTargets(TARGETS);

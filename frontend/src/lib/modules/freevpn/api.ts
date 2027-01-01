@@ -216,6 +216,8 @@ export interface TunnelTarget {
 	isWarp: boolean;
 	isProton: boolean;
 	owned: boolean;
+	/** Туннель пользователя, принятый для автоматической смены сервера. */
+	adopted?: boolean;
 	state: TunnelState;
 	status: TunnelStatus;
 	reason?: string;

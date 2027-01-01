@@ -1,4 +1,5 @@
 export { TunnelControls } from './controls.svelte';
+export { default as ForeignWarp } from './ForeignWarp.svelte';
 export { errorReason } from './errors';
 export { protonRows } from './proton';
 export { ProtonControls } from './proton.svelte';

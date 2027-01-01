@@ -43,6 +43,11 @@
 	{#if row.masking}{@render line(m.m_freevpn_mask(), maskingText(row.masking), m.common_edit(), () => windows.show('masking', row.id), busy)}{/if}
 	{@render line(m.m_freevpn_skip(), skipLabel(config.excludeColos, locale.current) || m.m_freevpn_skip_none(), m.common_edit(), () => windows.show('skip'))}
 	{@render line(m.m_freevpn_via(), scanViaLabel(config.scanInterface, routes), m.common_edit(), () => windows.show('via'))}
+	{#if row.adopted}
+		<div class="kv-links">
+			<Button variant="link" disabled={busy} onclick={() => windows.show('release', row.id)}>{m.m_freevpn_release()}</Button>
+		</div>
+	{/if}
 </div>
 
 {#if plan || row.addressV4}
