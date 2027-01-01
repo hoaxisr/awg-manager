@@ -6,6 +6,7 @@ import type { CardTone } from '$lib/api/card';
 import type { L10n } from '$lib/api/coreModules';
 import type { CheckCause, CheckSettings, Tunnel, TunnelState } from '$lib/api/tunnels';
 import type { ProtonAccount } from './protonApi';
+import type { FindJunkStatus } from './maskingApi';
 import type { Hit, ScanStatus } from './scanApi';
 
 export { getCheckLog } from '$lib/api/tunnels';
@@ -119,6 +120,8 @@ export interface FreevpnState {
 	scannerAvailable: boolean;
 	/** Последний ручной поиск сервера. */
 	scanner: ScanStatus;
+	/** Последний подбор маскировки. */
+	findJunk: FindJunkStatus;
 	/** Только операция пользователя; автоматическая смена — в `autoswap`. */
 	getWarp: GetWarpStatus;
 	/** По строке на каждый свой туннель WARP и ProtonVPN. */
@@ -222,6 +225,7 @@ export interface TunnelTarget {
 /** Нынешняя маскировка туннеля: смена сервера заменяет её. */
 export interface TunnelMasking {
 	id: string;
+	name: string;
 	/** Её подобрал модуль, и с тех пор она не менялась: у пользователя своего в ней нет. */
 	generated: boolean;
 	awg: AwgParams;

@@ -1687,6 +1687,7 @@
 	"m_freevpn_mask_none": "Без маскировки под протокол",
 	"m_freevpn_mask_generated": "{kind}, подобрана автоматически",
 	"m_freevpn_mask_manual": "{kind}, задана вручную",
+	"m_freevpn_mask_auto": "Подобрана автоматически",
 	"m_freevpn_pick_self": "Выбрать самому",
 	"m_freevpn_pick_title": "Выбор сервера",
 	"m_freevpn_pick_searching": "Ищем серверы…",
@@ -1728,6 +1729,89 @@
 				"countPlural=few": "{cities} не показываем: они в «Пропускать серверы».",
 				"countPlural=many": "{cities} не показываем: они в «Пропускать серверы».",
 				"countPlural=other": "{cities} не показываем: они в «Пропускать серверы»."
+			}
+		}
+	],
+	"m_freevpn_mask_quic_long": "QUIC, как обычные сайты",
+	"m_freevpn_mask_desc": "На что похоже начало соединения со стороны. Действует для этого подключения и для новых.",
+	"m_freevpn_mask_search": "Подобрать заново",
+	"m_freevpn_mask_take": "Взять из другого туннеля",
+	"m_freevpn_mask_take_from": "Туннель",
+	"m_freevpn_mask_take_pick": "Выберите туннель",
+	"m_freevpn_mask_like": "Похоже на",
+	"m_freevpn_mask_junk": "Лишние пакеты в начале",
+	"m_freevpn_mask_count": "Сколько",
+	"m_freevpn_mask_count_hint": "Меньше 7 провайдер обычно не пропускает.",
+	"m_freevpn_mask_size_from": "Размер от, байт",
+	"m_freevpn_mask_size_to": "до, байт",
+	"m_freevpn_mask_awg3": "Настройки AmneziaWG 3.x",
+	"m_freevpn_mask_trailers_hint": "Добавляет пакетам случайный хвост. Cloudflare может такие пакеты отбрасывать, тогда связи не будет.",
+	"m_freevpn_junk_title": "Подбор маскировки",
+	"m_freevpn_junk_desc": "Пробуем разные варианты на серверах WARP и смотрим, сколько ответит.",
+	"m_freevpn_junk_preparing": "Готовим подбор…",
+	"m_freevpn_junk_progress": "Вариант {attempt} из {max}",
+	"m_freevpn_junk_answered": "Сколько серверов ответило:",
+	"m_freevpn_junk_packets": "Лишних пакетов {jc}, по {jmin}–{jmax} байт",
+	"m_freevpn_junk_score": "{working} из {total}",
+	"m_freevpn_junk_silent": "Не отвечают",
+	"m_freevpn_junk_best": "Лучший отмечен сам, можно выбрать другой.",
+	"m_freevpn_junk_none": "Ни на одном варианте серверы не ответили.",
+	"m_freevpn_junk_stopped": "Подбор остановлен, ни один вариант не проверен до конца.",
+	"m_freevpn_junk_again": "Подобрать ещё раз",
+	"m_freevpn_junk_no_key": "Свободного ключа нет, а подбор ключом этого подключения прервал бы связь. Выберите сервер сами («Выбрать самому») или повторите позже.",
+	"m_freevpn_license_enter": "Ввести ключ WARP+",
+	"m_freevpn_license_title": "Ключ WARP+",
+	"m_freevpn_license_desc": "Ключ из приложения 1.1.1.1. Аккаунт останется тем же, подключение не прервётся.",
+	"m_freevpn_license_key": "Ключ",
+	"m_freevpn_license_hint": "Один ключ работает не больше чем на пяти устройствах.",
+	"m_freevpn_account_kept_hint": "Заменить или удалить аккаунт можно, когда им не пользуется ни одно подключение.",
+	"m_freevpn_account_own": "У меня уже есть аккаунт",
+	"m_freevpn_account_kept": "Аккаунт уже есть, новое подключение возьмёт его.",
+	"m_freevpn_account_replace": "Заменить новым",
+	"m_freevpn_account_import": "Загрузить из файла",
+	"m_freevpn_account_replace_title": "Заменить аккаунт новым?",
+	"m_freevpn_account_replace_message": "Роутер зарегистрирует новый аккаунт. Прежний и его ключ WARP+ пропадут.",
+	"m_freevpn_account_delete_title": "Удалить аккаунт?",
+	"m_freevpn_account_delete_message": "Аккаунт и его ключ WARP+ пропадут. Для нового подключения роутер получит другой.",
+	"m_freevpn_account_held": "Аккаунтом пользуется: {names}. Сначала удалите это подключение.",
+	"m_freevpn_import_title": "Загрузить аккаунт",
+	"m_freevpn_import_replaces": "Нынешний аккаунт заменится.",
+	"m_freevpn_import_desc": "Перетащите сюда wgcf-account.toml, .conf или .json — или выберите файл.",
+	"m_freevpn_import_pick": "Выбрать файл",
+	"m_freevpn_import_drop": "Отпустите файл",
+	"m_freevpn_import_no_token": "В .conf нет токена аккаунта. С таким файлом подключение работает, но ключ WARP+ ввести нельзя.",
+	"m_freevpn_import_bad": "Это не файл аккаунта WARP.",
+	"m_freevpn_junk_desc_count": [
+		{
+			"declarations": [
+				"input count",
+				"local countPlural = count: plural"
+			],
+			"selectors": [
+				"countPlural"
+			],
+			"match": {
+				"countPlural=one": "Пробуем разные варианты на {count} сервере WARP и смотрим, ответит ли.",
+				"countPlural=few": "Пробуем разные варианты на {count} серверах WARP и смотрим, сколько ответит.",
+				"countPlural=many": "Пробуем разные варианты на {count} серверах WARP и смотрим, сколько ответит.",
+				"countPlural=other": "Пробуем разные варианты на {count} серверах WARP и смотрим, сколько ответит."
+			}
+		}
+	],
+	"m_freevpn_junk_done": [
+		{
+			"declarations": [
+				"input count",
+				"local countPlural = count: plural"
+			],
+			"selectors": [
+				"countPlural"
+			],
+			"match": {
+				"countPlural=one": "Готово, проверили {count} вариант.",
+				"countPlural=few": "Готово, проверили {count} варианта.",
+				"countPlural=many": "Готово, проверили {count} вариантов.",
+				"countPlural=other": "Готово, проверено вариантов: {count}."
 			}
 		}
 	],

@@ -1650,9 +1650,10 @@
 	"m_freevpn_group_cloudflare": "Cloudflare account",
 	"m_freevpn_mask": "Obfuscation",
 	"m_freevpn_mask_custom": "Custom",
-	"m_freevpn_mask_none": "Not disguised as a protocol",
+	"m_freevpn_mask_none": "No protocol obfuscation",
 	"m_freevpn_mask_generated": "{kind}, picked automatically",
 	"m_freevpn_mask_manual": "{kind}, set by hand",
+	"m_freevpn_mask_auto": "Matched automatically",
 	"m_freevpn_pick_self": "Choose myself",
 	"m_freevpn_pick_title": "Choose a server",
 	"m_freevpn_pick_searching": "Looking for servers…",
@@ -1690,6 +1691,85 @@
 			"match": {
 				"countPlural=one": "{cities} is not shown: it is in “Skip servers”.",
 				"countPlural=other": "{cities} are not shown: they are in “Skip servers”."
+			}
+		}
+	],
+	"m_freevpn_mask_quic_long": "QUIC, like ordinary websites",
+	"m_freevpn_mask_desc": "What the start of the connection looks like from outside. Applies to this connection and to new ones.",
+	"m_freevpn_mask_search": "Pick again",
+	"m_freevpn_mask_take": "Take from another tunnel",
+	"m_freevpn_mask_take_from": "Tunnel",
+	"m_freevpn_mask_take_pick": "Choose a tunnel",
+	"m_freevpn_mask_like": "Looks like",
+	"m_freevpn_mask_junk": "Extra packets at the start",
+	"m_freevpn_mask_count": "How many",
+	"m_freevpn_mask_count_hint": "Providers usually block fewer than 7.",
+	"m_freevpn_mask_size_from": "Size from, bytes",
+	"m_freevpn_mask_size_to": "to, bytes",
+	"m_freevpn_mask_awg3": "AmneziaWG 3.x settings",
+	"m_freevpn_mask_trailers_hint": "Adds a random tail to packets. Cloudflare may drop such packets, and then there is no connection.",
+	"m_freevpn_junk_title": "Obfuscation matching",
+	"m_freevpn_junk_desc": "We try different variants on WARP servers and see how many answer.",
+	"m_freevpn_junk_preparing": "Preparing…",
+	"m_freevpn_junk_progress": "Variant {attempt} of {max}",
+	"m_freevpn_junk_answered": "Servers that answered:",
+	"m_freevpn_junk_packets": "{jc} extra packets, {jmin}–{jmax} bytes each",
+	"m_freevpn_junk_score": "{working} of {total}",
+	"m_freevpn_junk_silent": "No answer",
+	"m_freevpn_junk_best": "The best one is already selected; you can choose another.",
+	"m_freevpn_junk_none": "No server answered with any variant.",
+	"m_freevpn_junk_stopped": "Stopped before any variant was fully checked.",
+	"m_freevpn_junk_again": "Try again",
+	"m_freevpn_junk_no_key": "There is no spare key, and picking with this connection’s key would interrupt it. Choose a server yourself (“Choose myself”) or try again later.",
+	"m_freevpn_license_enter": "Enter a WARP+ key",
+	"m_freevpn_license_title": "WARP+ key",
+	"m_freevpn_license_desc": "The key from the 1.1.1.1 app. The account stays the same and the connection is not interrupted.",
+	"m_freevpn_license_key": "Key",
+	"m_freevpn_license_hint": "One key works on no more than five devices.",
+	"m_freevpn_account_kept_hint": "The account can be replaced or deleted when no connection uses it.",
+	"m_freevpn_account_own": "I already have an account",
+	"m_freevpn_account_kept": "There is an account already; a new connection will use it.",
+	"m_freevpn_account_replace": "Replace with a new one",
+	"m_freevpn_account_import": "Load from a file",
+	"m_freevpn_account_replace_title": "Replace the account with a new one?",
+	"m_freevpn_account_replace_message": "The router will register a new account. The old one and its WARP+ key will be gone.",
+	"m_freevpn_account_delete_title": "Delete the account?",
+	"m_freevpn_account_delete_message": "The account and its WARP+ key will be gone. The router will get another one for a new connection.",
+	"m_freevpn_account_held": "The account is used by: {names}. Delete that connection first.",
+	"m_freevpn_import_title": "Load an account",
+	"m_freevpn_import_replaces": "The current account will be replaced.",
+	"m_freevpn_import_desc": "Drop wgcf-account.toml, .conf or .json here, or choose a file.",
+	"m_freevpn_import_pick": "Choose a file",
+	"m_freevpn_import_drop": "Drop the file",
+	"m_freevpn_import_no_token": "A .conf has no account token. The connection works with it, but a WARP+ key cannot be entered.",
+	"m_freevpn_import_bad": "This is not a WARP account file.",
+	"m_freevpn_junk_desc_count": [
+		{
+			"declarations": [
+				"input count",
+				"local countPlural = count: plural"
+			],
+			"selectors": [
+				"countPlural"
+			],
+			"match": {
+				"countPlural=one": "We try different variants on {count} WARP server and see whether it answers.",
+				"countPlural=other": "We try different variants on {count} WARP servers and see how many answer."
+			}
+		}
+	],
+	"m_freevpn_junk_done": [
+		{
+			"declarations": [
+				"input count",
+				"local countPlural = count: plural"
+			],
+			"selectors": [
+				"countPlural"
+			],
+			"match": {
+				"countPlural=one": "Done, checked {count} variant.",
+				"countPlural=other": "Done, checked {count} variants."
 			}
 		}
 	],
