@@ -1614,10 +1614,11 @@ tunnel interfaces that already exist, and never passes through the module itself
     policy IPv6 ends in the blackhole.
   - **Failure**: `lastError` is `shoes.policy_failed` while shoes serves and nothing worse is there; the next reason to
     converge tries again.
-  - Not tried on a router: a LAN device in the policy, and the loss of the main connection (then the default route of the
-    router can be the TUN; shoes refuses such a dial, Q24).
+  - Tried on a KN-1810 with a client of an AmneziaWG server in the policy, 2027-01-01: rules, `rest`, a killed shoes, a
+    disable, the switch, the removal. Not tried: a device of the home network, and the loss of the main connection (then the
+    default route of the router can be the TUN; shoes refuses such a dial, Q24).
 
-- **B100 - DNS of the devices of a policy.** Source: B92, read from the rules. Each policy has an `ndnproxy` of its own, to
+- **B100 - DNS of the devices of a policy.** Source: B92; KN-1810, 2027-01-01. Each policy has an `ndnproxy` of its own, to
   which the firmware redirects by the mark. The chain of B92 is the first line of `PREROUTING` and its rules name only the
   protocol, the address and the port, neither a mark nor an interface, so a query of such a device to the router's address
   comes to the module before the firmware's redirect. What no rule names is answered by the main resolver of the router
