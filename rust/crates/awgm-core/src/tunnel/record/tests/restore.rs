@@ -17,7 +17,7 @@ fn of<'a>(w: &'a mut BTreeMap<TunnelId, TunnelBackup>, i: &str) -> &'a mut Tunne
 }
 
 fn doomed(d: &CoreData, w: &BTreeMap<TunnelId, TunnelBackup>) -> Result<Vec<String>, RecordError> {
-    Ok(doom(&mut d.clone(), w)?.into_iter().map(|(id, _)| id.to_string()).collect())
+    Ok(doom(&mut d.clone(), w)?.into_iter().map(|n| n.id.to_string()).collect())
 }
 
 fn refused(d: &CoreData, w: &BTreeMap<TunnelId, TunnelBackup>) -> String {

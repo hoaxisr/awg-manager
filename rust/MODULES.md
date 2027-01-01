@@ -411,8 +411,8 @@ let view = core.put_publication(&"cloud".parse()?, &routes).await?; // соке�
 | `GET /backup/core` | 200 — часть ядра |
 | `POST /backup/core/check`, тело — часть ядра | 200 `{"tunnels":3,"deletes":[{"id","name"}],"restarts":[{"id","name"}]}` — сколько туннелей в копии, какие будут удалены и у каких прервётся связь |
 | `PUT /backup/core?deletes=<id>,<id>`, тело — часть ядра | 204. `deletes` — список из проверки, с которым согласился человек; удалять нечего — без него |
-| `GET /backup/modules/{имя}` | 200 `{"part":{…},"bytes":N}`, `bytes` — размер файлов компонента, или `{"skipped":{"code","message","details"?}}` — в копию он не входит |
-| `POST /backup/modules/{имя}/check`, тело — часть компонента | 200 `{"state":"restored"}` или `{"state":"skipped","reason":{…}}` — подходит ли часть установленной версии |
+| `GET /backup/modules/{имя}` | 200 `{"part":{…},"bytes":N}`, `bytes` — длина `part` в байтах, или `{"skipped":{"code","message","details"?}}` — в копию он не входит |
+| `POST /backup/modules/{имя}/check`, тело — часть компонента | 200 `{"state":"restored"}` или `{"state":"skipped","reason":{…}}` — подходит ли часть установленной версии и её состоянию; `backup-scope` (§4) спрашивает только `PUT` |
 | `PUT /backup/modules/{имя}`, тело — часть компонента | 200 `{"state":"restored","reason"?}`, `{"state":"skipped","reason":{…}}` или `{"state":"failed","reason":{…}}` |
 
 - Слот один на всё ядро: пока он занят, компоненты не ставятся, не обновляются и не удаляются, ядро себя не обновляет. Поэтому и список `modules` не меняется.
@@ -425,12 +425,12 @@ let view = core.put_publication(&"cloud".parse()?, &routes).await?; // соке�
 - Сначала `PUT /backup/core`, потом компоненты: их файлы ссылаются на туннели копии, а право группы (`exclusive`) компонент получает, только если его держателем назвала часть ядра, восстановленная в этом же слоте.
 - Сам вызвавший в копию не входит: его имя в пути — 404. Не установлен — 404 у `GET`, `skipped` с `not_installed` у остальных.
 - У `GET` и `PUT` компонента с внешними файлами ядро его останавливает, а потом запускает, если он работал. Обрыв соединения начатого не бросает.
-- Коды отказов. Ключей и прочих значений из копии нет ни в одном, только названия туннелей и пути файлов:
+- Коды отказов. Ключей и прочих значений из копии нет ни в одном: только названия туннелей, пути файлов и имя незнакомого поля. В `out_of_scope` — ещё слова самого компонента, то есть то, что напечатал его `backup-scope` (§4):
   - 400 `invalid_body` — часть не читается: `details.at` `{"line","column"}` — место в присланном куске, `details.field` — незнакомое поле, если дело в нём. Без `details` — часть от другой версии ядра, негодная запись туннеля или негодный `deletes`;
-  - 409 `conflict` — слот не у вызвавшего; `details.deletes` — удалить пришлось бы не то, что названо в `deletes`, здесь нынешний список; `details.module` — компонент не остановился; `details.module` и `details.bytes` — файлы одного компонента больше 4 МиБ;
+  - 409 `conflict` — слот не у вызвавшего; `details.deletes` — удалить пришлось бы не то, что названо в `deletes`, здесь нынешний список (если туннель появился, пока удалялись другие, удалённое остаётся удалённым, а повтор с новым списком доводит до конца); `details.module` — компонент не остановился; `details.module` и `details.bytes` — часть одного компонента больше 4 МиБ; `bytes` — не меньше чем столько;
   - 413 `body_too_large`; 503 `unavailable` — ядро останавливается, часть не начата;
   - 500 `internal` у `PUT /backup/core` — туннель не удалён или настройки не записаны. Сделанное остаётся; повтор с новым списком доводит до конца.
-- Причины в `skipped` и `reason`: `not_installed`, `not_ready`, `out_of_scope`, `newer_schema` (`details.have`, `details.need`), `lock_busy`, `not_regular_file`, `file_too_large`, `too_many_files`, `unlisted_path` (`details.path`), `stop_failed`, `write_failed`, `interrupted` — файлы записаны не все, компонент не запустится до повтора, `engine_not_enabled` — восстановлен, но право группы не взято.
+- Причины в `skipped` и `reason`: `not_installed`, `not_ready`, `out_of_scope`, `newer_schema` (`details.have`, `details.need`), `lock_busy`, `not_regular_file`, `file_too_large`, `too_many_files`, `unlisted_path` (`details.path`), `stop_failed`, `write_failed`, `interrupted` — внешние файлы записаны не все, компонент не запустится, пока его не восстановят копией с этими файлами (у `skipped` — в этой копии их нет), `engine_not_enabled` — восстановлен, но право группы не взято.
 
 ### Чтение у соседа
 

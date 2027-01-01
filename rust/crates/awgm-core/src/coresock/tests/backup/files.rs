@@ -149,8 +149,9 @@ async fn part_refused_as_a_whole() {
             let p = outer(&m.b.d, "zz").join(format!("d/{i}"));
             if i < files { std::fs::write(p, vec![0; 1 << 20]).unwrap() } else { std::fs::remove_file(p).unwrap() }
         }
-        let bytes = if data == 0 { 5 << 20 } else { (5 << 20) + 8 };
-        assert_eq!(refused().await.1, json!({"module": "zz", "bytes": bytes}));
+        let (details, sum) = (refused().await.1, if data == 0 { 5 << 20 } else { data + 2 * (1usize << 20).div_ceil(3) * 4 });
+        // Сверх содержимого — только имена полей.
+        assert!(details["module"] == "zz" && (sum..sum + 400).contains(&(details["bytes"].as_u64().unwrap() as usize)), "{details}");
     }
     m.started("zz").await;
     m.fin().await;
@@ -262,13 +263,33 @@ async fn interrupted_restore_keeps_the_module_down() {
     std::fs::remove_dir(m.at("data/aa.json.part")).unwrap();
     let mut bare = v.clone();
     bare["modules"]["aa"].as_object_mut().unwrap().remove("files");
-    failed(&m.restored(&bare).await.0);
+    let no_files = why("aa", "skipped", "interrupted", "внешних файлов компонента в этой копии нет: нужна копия с ними");
+    // `check` обещает то же, что сделает работа.
+    let (_, mut shown) = m.b.ask("POST", "/backup/modules/aa/check", &bare["modules"]["aa"]).await;
+    shown["id"] = json!("aa");
+    assert_eq!((&shown, &m.restored(&bare).await.0[..]), (&no_files, &[no_files.clone()][..]));
     assert_eq!((m.restoring().len(), m.pid("aa"), m.log("aa").iter().filter(|l| l.starts_with("UP")).count()), (1, None, 2));
 
     lock(0o700);
     assert_eq!(m.restored(&v).await.0, [done("aa", "restored")]);
     m.started("aa").await;
     assert_eq!((m.restoring(), m.external("lock", "b")), (vec![], None));
+    m.fin().await;
+}
+
+// Установленная версия внешних файлов не называет: снять отметку нечем. Мутация: смотреть только часть → красный.
+#[tokio::test]
+async fn mark_of_a_module_without_files_stays() {
+    let m = fx(&["plain"]).await;
+    m.b.a.backup.unrestored().set(&"plain".parse().unwrap()).await.unwrap();
+    m.b.hold(BackupKind::Restore);
+    let mut p = part(1, json!({"v": 2}));
+    p["files"] = json!([]);
+    for (method, path) in [("POST", "/backup/modules/plain/check"), ("PUT", "/backup/modules/plain")] {
+        let (s, v) = m.b.ask(method, path, &p).await;
+        assert_eq!((s, &v["state"], &v["reason"]["code"]), (200, &json!("skipped"), &json!("interrupted")), "{method}");
+    }
+    assert_eq!((m.data("plain"), m.restoring()), (json!({"v": 1}), vec!["plain".to_owned()]));
     m.fin().await;
 }
 

@@ -88,7 +88,7 @@ async fn core_put_needs_slot() {
     all("backup", (503, "unavailable"), "ядро останавливается").await;
 }
 
-// B12. Мутации: `check` пишет; `PUT` не сверяет `deletes` → красный.
+// B12. Мутации: `check` пишет; `PUT` не сверяет `deletes`; негодная запись — 500 → красный.
 #[tokio::test]
 async fn core_check_and_refusals_change_nothing() {
     let c = cx_backup().await;
@@ -109,7 +109,13 @@ async fn core_check_and_refusals_change_nothing() {
         assert_eq!(r.1["details"], json!({"deletes": deletes}));
         refused(r, (409, "conflict"));
     }
-    refused(c.call("PUT", &format!("{CORE}?deletes=x"), "backup", v).await, (400, "invalid_body"));
+    refused(c.call("PUT", &format!("{CORE}?deletes=x"), "backup", v.clone()).await, (400, "invalid_body"));
+    let mut odd = v;
+    odd["tunnels"]["t-bbbbbb"]["interface"]["mtu"] = json!(9000);
+    for (method, path) in [("POST", CHECK.to_owned()), ("PUT", format!("{CORE}?deletes={id}"))] {
+        let text = refused(c.call(method, &path, "backup", odd.clone()).await, (400, "invalid_body"));
+        assert!(text.contains("«Новый»: mtu"), "{text}");
+    }
     assert_eq!(c.disk(), before);
 }
 

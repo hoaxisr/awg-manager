@@ -3,12 +3,13 @@
 
 use awgm_proto::backup::{ARCHIVE_MAX, CorePlan, PartReply, Taken, too_large};
 use axum::http::Uri;
+use axum::http::header::CONTENT_TYPE;
 use serde_json::json;
 
 use super::*;
 use crate::auth::access::detached;
 use crate::backup::Held;
-use crate::backup::archive::{ModulePart, Unfit, core_part, module_part};
+use crate::backup::archive::{Unfit, core_part, module_part};
 use crate::backup::modules;
 use crate::backup::reason::{Undone, Untaken};
 use crate::bus::Resource;
@@ -17,6 +18,7 @@ use crate::http::{action_error, param};
 use crate::log;
 use crate::module::ActionError;
 use crate::ndms::write::escape;
+use crate::tunnel::supervisor::RestoreError;
 
 type Part = Raw<ARCHIVE_MAX>;
 
@@ -48,17 +50,13 @@ fn other(c: &Caller, name: &str) -> Result<ModuleName, ApiError> {
     name.parse().ok().filter(|n| *n != c.name).ok_or_else(|| absent(name))
 }
 
-fn plan(a: &App, want: &CoreBackup) -> Result<CorePlan, ApiError> {
-    a.tunnels.restore_plan(want).map_err(|e| ApiError::new(Code::InvalidBody, e.to_string()))
-}
-
 async fn core(State(st): State<St>, c: Caller, _g: Granted<Right>) -> Result<Json<CoreBackup>, ApiError> {
     held(&st, &c)?;
     Ok(Json(st.s.store.get().backup()))
 }
 
 async fn core_check(State(st): State<St>, _g: Granted<Right>, Raw(b): Part) -> Result<Json<CorePlan>, ApiError> {
-    plan(app(&st)?, &core_part(&b)?).map(Json)
+    Ok(Json(app(&st)?.tunnels.restore_plan(&core_part(&b)?).map_err(RestoreError::from)?))
 }
 
 /// `deletes` — id через запятую: с их удалением человек согласился.
@@ -67,10 +65,7 @@ async fn core_put(State(st): State<St>, c: Caller, _g: Granted<Right>, uri: Uri,
     let ids = param(&uri, "deletes").unwrap_or_default().split(',').filter(|s| !s.is_empty());
     let deletes = ids.map(str::parse).collect::<Result<_, _>>().map_err(|_| ApiError::new(Code::InvalidBody, "deletes: id туннелей через запятую"))?;
     let want = core_part(&b)?;
-    let now = plan(&a, &want)?;
-    if now.doomed() != deletes {
-        return Err(ApiError::new(Code::Conflict, "список туннелей, которые удалит восстановление, изменился").with_details(json!({ "deletes": now.deletes })));
-    }
+    drop(b);
     detached(async move {
         let rights = want.exclusive.clone();
         let done = a.tunnels.restore(want, deletes).await;
@@ -79,7 +74,7 @@ async fn core_put(State(st): State<St>, c: Caller, _g: Granted<Right>, uri: Uri,
                 slot.set_rights(rights);
                 log::info("восстановление из копии: туннели и настройки восстановлены");
             }
-            Err(why) => log::error(format_args!("восстановление из копии: туннели и настройки: {}", escape(why))),
+            Err(why) => log::error(format_args!("восстановление из копии: туннели и настройки: {}", escape(&why.to_string()))),
         }
         // И при отказе: часть туннелей уже могла уйти.
         a.access.reload_ttl();
@@ -88,12 +83,11 @@ async fn core_put(State(st): State<St>, c: Caller, _g: Granted<Right>, uri: Uri,
         }
         done
     })
-    .await
-    .map(|()| StatusCode::NO_CONTENT)
-    .map_err(|why| ApiError::new(Code::Internal, why))
+    .await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
-async fn module(State(st): State<St>, c: Caller, _g: Granted<Right>, UrlPath(s): UrlPath<String>) -> Result<Json<Taken<ModulePart>>, ApiError> {
+async fn module(State(st): State<St>, c: Caller, _g: Granted<Right>, UrlPath(s): UrlPath<String>) -> Result<Response, ApiError> {
     let ((a, slot), name) = (held(&st, &c)?, other(&c, &s)?);
     let at = modules::installed(&a.modules).into_iter().find(|(m, _)| m.name == name).ok_or_else(|| absent(&s))?;
     let taken = detached(async move {
@@ -102,8 +96,8 @@ async fn module(State(st): State<St>, c: Caller, _g: Granted<Right>, UrlPath(s):
     });
     let conflict = |text, details| Err(ApiError::new(Code::Conflict, text).with_details(details));
     match taken.await {
-        Ok((part, bytes)) => Ok(Json(Taken::Part { part, bytes })),
-        Err(Untaken::Skipped(skipped)) => Ok(Json(Taken::Skipped { skipped })),
+        Ok(body) => Ok(([(CONTENT_TYPE, "application/json")], body).into_response()),
+        Err(Untaken::Skipped(skipped)) => Ok(Json(Taken::<()>::Skipped { skipped }).into_response()),
         Err(Untaken::TooLarge(bytes)) => conflict(too_large(&name, bytes), json!({ "module": name, "bytes": bytes })),
         Err(Untaken::Stuck(why)) => conflict(format!("компонент {name} не остановился: {why}"), json!({ "module": name })),
         Err(Untaken::Closed) => Err(closed()),
@@ -112,12 +106,13 @@ async fn module(State(st): State<St>, c: Caller, _g: Granted<Right>, UrlPath(s):
 
 async fn module_check(State(st): State<St>, c: Caller, _g: Granted<Right>, UrlPath(s): UrlPath<String>, Raw(b): Part) -> Result<Json<PartReply>, ApiError> {
     let (a, name, part) = (app(&st)?, other(&c, &s)?, module_part(&b)?);
-    let fits = modules::verdict(&modules::installed(&a.modules), &name, &part).map(|_| ());
+    let fits = modules::verdict(&modules::installed(&a.modules), a.backup.unrestored(), &name, &part).map(|_| ());
     Ok(Json(fits.map_or_else(|reason| PartReply::Skipped { reason }, |()| PartReply::Restored { reason: None })))
 }
 
 async fn module_put(State(st): State<St>, c: Caller, _g: Granted<Right>, UrlPath(s): UrlPath<String>, Raw(b): Part) -> Result<Json<PartReply>, ApiError> {
     let ((a, slot), name, part) = (held(&st, &c)?, other(&c, &s)?, module_part(&b)?);
+    drop(b);
     detached(async move {
         let reply = match modules::restore(&a, &name, part, &slot.rights()).await {
             Ok(reason) => PartReply::Restored { reason },
@@ -138,6 +133,17 @@ fn told(name: &ModuleName, r: &PartReply) {
         PartReply::Restored { reason: Some(why) } => log::info(line(" восстановлен", why)),
         PartReply::Skipped { reason } => log::info(line(" пропущен", reason)),
         PartReply::Failed { reason } => log::error(line("", reason)),
+    }
+}
+
+impl From<RestoreError> for ApiError {
+    fn from(e: RestoreError) -> ApiError {
+        let text = e.to_string();
+        match e {
+            RestoreError::Invalid(_) => ApiError::new(Code::InvalidBody, text),
+            RestoreError::Changed(deletes) => ApiError::new(Code::Conflict, text).with_details(json!({ "deletes": deletes })),
+            RestoreError::Failed(_) => ApiError::new(Code::Internal, text),
+        }
     }
 }
 

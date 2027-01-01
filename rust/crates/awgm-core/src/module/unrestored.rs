@@ -16,7 +16,7 @@ pub struct Unrestored {
 }
 
 pub(super) fn reason() -> Reason {
-    Reason::new(ReasonCode::RestoreIncomplete, "восстановление настроек не закончено: повторите его на странице „Резервное копирование“")
+    Reason::new(ReasonCode::RestoreIncomplete, "восстановление настроек не закончено: повторите его в компоненте „Резервное копирование“ (установите, если его нет) или удалите этот компонент")
 }
 
 impl Registry {

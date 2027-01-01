@@ -3,6 +3,7 @@
 use super::*;
 use crate::module::{Broken, test_module};
 use awgm_devkit::pipe_line;
+use awgm_proto::backup::ARCHIVE_MAX;
 use awgm_proto::manifest::{Exclusive as Group, Foreign};
 use std::collections::BTreeMap;
 use std::fs::File;
@@ -158,7 +159,7 @@ async fn export_names_modules_left_out() {
     let v = m.archive(|_| {}).await;
     let left = |n: &str, code: &str, why: &str| json!({"module": n, "reason": {"code": code, "message": why}});
     let want = json!([
-        left("aa", "not_ready", "файл настроек не читается: строка 1, столбец 0"),
+        left("aa", "not_ready", "файл настроек не читается: строка 1, столбец 1"),
         left("bb", "not_ready", "файл настроек не читается: строка 2, столбец 5"),
         left("dd", "not_ready", "файлы компонента повреждены: x"),
         left("x-ee", "not_ready", "нужна версия компонента для контракта 1"),
@@ -169,19 +170,33 @@ async fn export_names_modules_left_out() {
     m.fin().await;
 }
 
-// Q7. Мутации: без проверки размера до чтения → файл разобран; `bytes` — не размер файла → красный.
+// Q7. Предел — у части, как её примет `PUT`; отступов файла в ней нет. Мутации: мерить файл → отступы дают отказ;
+// предел без имён и скобок; `bytes` — не размер части; большой файл разбирать до конца → красный.
 #[tokio::test]
 async fn part_alone_over_limit_is_409() {
-    let m = mx(&["aa", "bb"], |_| {}, Vec::new()).await;
+    let m = mx(&["aa"], |_| {}, Vec::new()).await;
     m.b.hold(BackupKind::Backup);
-    // Негодный, но в память он и не читается.
-    m.put("aa", &format!("{{{}", " ".repeat(5 << 20)));
-    m.put("bb", &json!({"a": "x".repeat(3 << 20)}).to_string());
-    let text = "копия больше 4 МиБ: больше всего занимают настройки компонента aa, 5,0 МиБ";
-    let want = json!({"code": "conflict", "message": text, "details": {"module": "aa", "bytes": (5 << 20) + 1}});
-    assert_eq!(m.b.ask("GET", "/backup/modules/aa", &Value::Null).await, (409, want));
-    let (s, v) = m.b.ask("GET", "/backup/modules/bb", &Value::Null).await;
-    assert_eq!((s, &v["bytes"]), (200, &json!((3 << 20) + 8)));
+    let sized = async |n: usize| {
+        m.put("aa", &format!("{{{}\"a\": \"{}\"}}", "\n ".repeat(3 << 20), "x".repeat(n)));
+        m.b.ask("GET", "/backup/modules/aa", &Value::Null).await
+    };
+    let fits = async |n: usize, want: usize| {
+        let (s, v) = sized(n).await;
+        assert_eq!((s, &v["bytes"], v["part"].to_string().len()), (200, &json!(want), want));
+        v["part"].clone()
+    };
+    let bare = sized(0).await.1["bytes"].as_u64().unwrap() as usize;
+    fits(0, bare).await;
+    let part = fits(ARCHIVE_MAX - bare, ARCHIVE_MAX).await;
+    assert_eq!(m.b.ask("POST", "/backup/modules/aa/check", &part).await, (200, json!({"state": "restored"})));
+    let over = |bytes: usize| {
+        let text = "копия больше 4 МиБ: больше всего занимают настройки компонента aa, 4,0 МиБ";
+        (409, json!({"code": "conflict", "message": text, "details": {"module": "aa", "bytes": bytes}}))
+    };
+    assert_eq!(sized(ARCHIVE_MAX - bare + 1).await, over(ARCHIVE_MAX + 1));
+    // Негодный, но до разбора конца не доходит: в память больше предела не идёт.
+    m.put("aa", &format!("{{\"a\": \"{} \" {}", "x".repeat(ARCHIVE_MAX), "y".repeat(9)));
+    assert_eq!(m.b.ask("GET", "/backup/modules/aa", &Value::Null).await, over(ARCHIVE_MAX + 17));
     m.fin().await;
 }
 
@@ -252,7 +267,7 @@ async fn restore_replaces_data_of_a_stopped_module() {
 }
 
 // Q2, B12, B18. `check` и работа отвечают одно. Мутации: писать файл неустановленного; `>=` вместо `>` в схемах;
-// не смотреть `data.schema` или `schema` части; без `compatible` → красный.
+// не смотреть `data.schema` или `schema` части; без `compatible`; `check` восстанавливает → красный.
 #[tokio::test]
 async fn restore_skips_what_does_not_fit() {
     let old = |d: &std::path::Path| {
@@ -284,11 +299,13 @@ async fn restore_skips_what_does_not_fit() {
         why("ff", "skipped", "not_installed", "компонент не установлен"),
         why("oo", "skipped", "not_ready", "эта версия компонента не для этого ядра"),
     ];
+    let pid = m.pid("cc");
     for p in &want {
         let n = p["id"].as_str().unwrap();
         let (s, mut r) = m.b.ask("POST", &format!("/backup/modules/{n}/check"), &v["modules"][n]).await;
         r["id"] = json!(n);
         assert_eq!((s, &r), (200, p));
+        assert_eq!((m.file("cc").exists(), m.pid("cc"), m.log("cc").len()), (false, pid, 1));
     }
     assert_eq!(m.restored(&v).await.0, want);
     m.started("cc").await;

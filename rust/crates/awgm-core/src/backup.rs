@@ -2,6 +2,7 @@
 //! порядок частей — у компонента `backup`, ручки — `coresock::backup`.
 
 pub(crate) mod archive;
+mod data;
 mod files;
 pub(crate) mod modules;
 pub(crate) mod reason;

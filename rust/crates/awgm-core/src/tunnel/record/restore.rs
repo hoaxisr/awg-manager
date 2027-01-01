@@ -3,6 +3,8 @@
 
 use std::borrow::Cow;
 
+use awgm_proto::backup::Named;
+
 use super::*;
 use crate::tunnel::conf;
 
@@ -18,16 +20,15 @@ pub struct Merged {
     pub toggled: Vec<(TunnelId, bool)>,
 }
 
-/// Удалить туннели не из архива и те, кого правка к архивному не приводит; возврат — ID и названия, дети раньше
-/// родителей. Остаётся ребёнок удаляемого — `HasChildren`.
+/// Удалить туннели не из архива и те, кого правка к архивному не приводит; возврат — дети раньше родителей. Остаётся ребёнок удаляемого — `HasChildren`.
 // ponytail: и тот, кого архив уводит к другому родителю: сначала его уводит человек.
-pub fn doom(d: &mut CoreData, want: &Want) -> Result<Vec<(TunnelId, String)>, RecordError> {
+pub fn doom(d: &mut CoreData, want: &Want) -> Result<Vec<Named>, RecordError> {
     let stays = |id: &TunnelId, t: &Tunnel, w: &TunnelBackup| editable(t, &kept(t, w)) && (t.backend == w.backend || native(&d.tunnels, want, id, d.tunnels.len()));
     let gone = d.tunnels.iter().filter(|(id, t)| !want.get(*id).is_some_and(|w| stays(id, t, w)));
-    let gone: Vec<_> = gone.map(|(id, t)| (id.clone(), t.name.clone())).collect();
+    let gone: Vec<_> = gone.map(|(id, t)| Named { id: id.clone(), name: t.name.clone() }).collect();
     let mut done = Vec::with_capacity(gone.len());
     passes(gone, |x| {
-        remove(d, &x.0)?;
+        remove(d, &x.id)?;
         done.push(x.clone());
         Ok(())
     })?;
