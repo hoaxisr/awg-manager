@@ -55,7 +55,7 @@ rust/
                              executor; page `/engine/shoes`: state, tabs for rules, groups (with icons),
                              lists with ready sets, settings
   crates/awgm-mod-awgserver/  AmneziaWG server on the router: servers, clients with networks behind them, access,
-                         restore; page `/servers/wireguard`
+                         restore, taking over a server created in Keenetic; page `/servers/wireguard`
   crates/awgm-mod-phobos/  PhobosWG tunnels: downloads the wg-obfuscator engine, import and processes; no page
 frontend/src/routes/(m-<name>)/, frontend/src/lib/modules/<name>/   module pages (MODULES.md §6)
 scripts/build-rust.sh    cross build (repository root)

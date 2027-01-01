@@ -19,9 +19,9 @@ pub fn foreign(ndms: &Ndms, records: &Records, i: &Iface) -> bool {
     i.kind == IfaceClass::Wireguard.as_str() && !owned(ndms, records, i)
 }
 
-/// Интерфейс заведён панелью: он туннеля ядра (и создаваемого сейчас), модуля или FIRC.
+/// Интерфейс заведён панелью: он туннеля ядра (и создаваемого сейчас), модуля (и принятый им) или FIRC.
 pub fn owned(ndms: &Ndms, records: &Records, i: &Iface) -> bool {
-    labelled(&i.description) || of_fircd(i) || link::taken_by_tunnels(records, &i.id) || ndms.imported(&i.id)
+    labelled(&i.description) || ndms.owner(i).is_some() || of_fircd(i) || link::taken_by_tunnels(records, &i.id) || ndms.imported(&i.id)
 }
 
 /// Интерфейсы FIRC заводит сам fircd, без метки ядра: описание `firc:<id>`, дальше конец или пробел.

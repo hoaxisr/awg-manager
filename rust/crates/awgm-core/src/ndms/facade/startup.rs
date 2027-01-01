@@ -29,12 +29,12 @@ pub struct Running {
 
 /// Канал без хуков (`cleanup`): ни читателя spool, ни скриптов. Карта интерфейсов обновляется только
 /// списком — снос идёт по свежему.
-pub fn connect(cfg: NdmsConfig) -> Ndms {
+pub fn connect(cfg: NdmsConfig, store: StoreHandle<CoreData>) -> Ndms {
     let rci = transport::spawn(cfg.rci);
     let bus = bus::spawn(cfg.bus_socket);
     let saver = save::spawn(rci.clone(), bus, cfg.uptime);
     let ifaces = ifaces::spawn(rci.clone(), cfg.sysfs.clone());
-    Ndms::new(rci, ifaces, saver, Watchers::default(), cfg.sysfs)
+    Ndms::new(rci, ifaces, saver, Watchers::default(), cfg.sysfs, store)
 }
 
 /// Порядок (rci B13): читатель spool → насос хуков в карту → первый полный список →
@@ -48,10 +48,10 @@ pub fn connect(cfg: NdmsConfig) -> Ndms {
 /// Контракт потребителя: приёмник читает отдельная задача, которая сама не ждёт вызовов
 /// NDMS (`create`, `hold_lists`, `snapshot`…) — их она передаёт другим задачам. Медленный
 /// читатель останавливает и карту: насос, ждущий место в приёмнике, хуки не применяет.
-pub async fn start(cfg: NdmsConfig) -> Result<(Running, mpsc::Receiver<Hook>), StartError> {
+pub async fn start(cfg: NdmsConfig, store: StoreHandle<CoreData>) -> Result<(Running, mpsc::Receiver<Hook>), StartError> {
     let (spool, ndm_dir) = (cfg.spool.clone(), cfg.ndm_dir.clone());
     let spool_file = spool.spool_dir().join(hooks::SPOOL_FILE);
-    let ndms = connect(cfg);
+    let ndms = connect(cfg, store);
     // Каталог и файл spool — tmpfs, не флеш: синхронно.
     let (reader, mut rx) = hooks::spawn_reader(spool).map_err(StartError::Spool)?;
     let (out_tx, out_rx) = mpsc::channel(hooks::HOOKS_CAP);
@@ -113,7 +113,7 @@ pub async fn start(cfg: NdmsConfig) -> Result<(Running, mpsc::Receiver<Hook>), S
 }
 
 impl Ndms {
-    pub(super) fn new(rci: Rci, ifaces: Ifaces, saver: Saver, watchers: Watchers, sysfs: PathBuf) -> Ndms {
+    pub(super) fn new(rci: Rci, ifaces: Ifaces, saver: Saver, watchers: Watchers, sysfs: PathBuf, store: StoreHandle<CoreData>) -> Ndms {
         Ndms {
             rci,
             ifaces,
@@ -122,6 +122,7 @@ impl Ndms {
             flight: Arc::default(),
             inflight: Arc::new(watch::channel(Inflight::default()).0),
             sysfs: Arc::new(sysfs),
+            store,
             held: false,
         }
     }

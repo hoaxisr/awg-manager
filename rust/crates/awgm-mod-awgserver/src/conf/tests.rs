@@ -29,6 +29,17 @@ fn conf_b20_whole_text() {
     );
 }
 
+// B33. Мутация: маскировка или сигнатура пишутся без оглядки на режим → красный.
+#[test]
+fn conf_b33_plain_wireguard_has_no_masking() {
+    let text = conf(|s| {
+        s.mode = Mode::Wireguard;
+        s.peers[0].signature = Some(Signature { profile: "x".into(), i1: "<b 0x01>".into(), i2: String::new(), i3: String::new(), i4: String::new(), i5: String::new() });
+    })
+    .text;
+    assert!(text.contains("\nMTU = 1376\n\n[Peer]\n"), "{text}");
+}
+
 // Мутации: ULA всегда или никогда; пустые `AllowedIPs` не дополняются: красный.
 #[test]
 fn conf_b20_ipv6_address_and_default_allowed_ips() {

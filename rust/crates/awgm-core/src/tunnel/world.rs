@@ -108,7 +108,8 @@ pub(crate) async fn test_world(
         sysfs: sysfs.clone(),
         uptime: || Some(100.0),
     };
-    let (running, hooks) = facade::start(cfg).await.unwrap();
+    let store = crate::store::load::<CoreData>(dir.join("core.json"), crate::data::CORE_SCHEMA, |m| crate::log::warn(m)).unwrap();
+    let (running, hooks) = facade::start(cfg, store.clone()).await.unwrap();
     // Брошенный приёмник хуков насос пропускает — карта ведётся дальше.
     drop(hooks);
     let ndms = running.ndms.clone();
@@ -117,7 +118,6 @@ pub(crate) async fn test_world(
         let _running = running;
         std::future::pending::<()>().await
     });
-    let store = crate::store::load::<CoreData>(dir.join("core.json"), crate::data::CORE_SCHEMA, |m| crate::log::warn(m)).unwrap();
     let rec = Arc::new(crate::sys::exec::Recorder::default().with_sysfs(&sysfs));
     let dns = Arc::new(super::route::FakeResolve::default());
     let wg = Arc::new(awgm_net::wgnl::FakeWg::default());

@@ -46,7 +46,7 @@ async fn cleanup_with(data_dir: &Path, root: &Path, cfg: NdmsConfig, runner: Arc
     let exclusive = Exclusive::new(store.clone(), bus.clone(), root.to_owned(), reg.clone());
     let (ndm, ndmc, fw) = (cfg.ndm_dir.clone(), cfg.rci.ndmc.clone(), cfg.rci.firmware);
     // Без хуков: события здесь никто не ждёт, а отказ spool или скриптов отменил бы удаление.
-    let ndms = facade::connect(cfg);
+    let ndms = facade::connect(cfg, store.clone());
     // Снятие длится минутами; отложенное до конца сохранение — одно, и только снятого.
     let hold = ndms.saver().hold_for_edit().await;
     let paths = Paths { run: under(root, RUN_DIR), data: data_dir.join("modules"), fetch: fetch_bin()? };

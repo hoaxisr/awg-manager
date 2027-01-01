@@ -348,7 +348,7 @@ pub(crate) async fn serve_with(
     notify::send(Notice::Locked { port });
     let (sysfs, ndm) = (cfg.sysfs.clone(), cfg.ndm_dir.clone());
     let started = tokio::select! {
-        r = facade::start(cfg) => r.map_err(|e| e.to_string()),
+        r = facade::start(cfg, env.store.clone()) => r.map_err(|e| e.to_string()),
         () = &mut stop => {
             log::info("остановка во время старта канала NDMS: старт брошен");
             return http.stop_logged(Instant::now() + HTTP_DRAIN_BOUND, &what).await;

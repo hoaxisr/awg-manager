@@ -4,7 +4,7 @@ use std::io::{self, Read};
 
 use awgm_proto::tunnel::AwgParams;
 
-use crate::data::Mode;
+use crate::data::Awg;
 use crate::keys;
 
 /// Число из `low..=high`; смещение от остатка на таких диапазонах неразличимо.
@@ -14,7 +14,7 @@ fn pick(random: &mut impl Read, low: u32, high: u32) -> io::Result<u32> {
     Ok(low + u32::from_le_bytes(b) % (high - low + 1))
 }
 
-pub fn generate(mode: Mode, random: &mut impl Read) -> io::Result<AwgParams> {
+pub fn generate(mode: Awg, random: &mut impl Read) -> io::Result<AwgParams> {
     let mut p = AwgParams {
         // Фильтр провайдера пропускает рукопожатие после семи и более пакетов (2.22.2).
         jc: pick(random, 8, 10)?,
@@ -26,7 +26,7 @@ pub fn generate(mode: Mode, random: &mut impl Read) -> io::Result<AwgParams> {
         ..AwgParams::default()
     };
     match mode {
-        Mode::V2 => {
+        Awg::V2 => {
             p.s3 = pick(random, 8, 24)?;
             p.s4 = pick(random, 6, 18)?;
             // Четыре отрезка в разных четвертях u32: не пересекаются по построению.
@@ -36,7 +36,7 @@ pub fn generate(mode: Mode, random: &mut impl Read) -> io::Result<AwgParams> {
                 *header = format!("{start}-{}", start + pick(random, 100_000, 500_000)?);
             }
         }
-        Mode::V31 => {
+        Awg::V31 => {
             // Nonce защиты заголовков — из первых 12 байт паддинга: каждый S ≥ 12; сам заголовок
             // шифруется, поэтому H — 1…4 (стенд 5.02.B.1).
             p.s3 = pick(random, 12, 24)?;
@@ -79,18 +79,18 @@ mod tests {
     #[test]
     fn ascgen_b11_stays_in_limits_on_1000_seeds() {
         for seed in 1..=1000u64 {
-            for mode in [Mode::V2, Mode::V31] {
+            for mode in [Awg::V2, Awg::V31] {
                 let p = generate(mode, &mut Seed(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15))).expect("случайность есть");
                 check_awg(&p).unwrap_or_else(|e| panic!("зерно {seed}: {e}"));
                 assert!((8..=10).contains(&p.jc) && (64..=128).contains(&p.jmin) && (256..=512).contains(&p.jmax), "{seed}");
                 assert!((15..=32).contains(&p.s1) && (15..=32).contains(&p.s2) && p.s1 + 56 != p.s2, "{seed}");
                 match mode {
-                    Mode::V2 => {
+                    Awg::V2 => {
                         assert!((8..=24).contains(&p.s3) && (6..=18).contains(&p.s4) && !has_awg3(&p), "{seed}");
                         let h = [&p.h1, &p.h2, &p.h3, &p.h4].map(|h| range(h));
                         assert!(h.iter().all(|(a, b)| a < b) && h.windows(2).all(|w| w[0].1 < w[1].0), "{seed}: {h:?}");
                     }
-                    Mode::V31 => {
+                    Awg::V31 => {
                         assert!([p.s1, p.s2, p.s3, p.s4].iter().all(|s| *s >= 12) && p.s3 <= 24 && p.s4 <= 18, "{seed}");
                         assert_eq!((&*p.h1, &*p.h2, &*p.h3, &*p.h4), ("1", "2", "3", "4"));
                         assert!(awgm_proto::keys::is_key(&p.header_protection_key) && p.random_trailers, "{seed}");
@@ -103,6 +103,6 @@ mod tests {
     // Мутация: ошибка источника проглочена (нули вместо случайности) → красный.
     #[test]
     fn ascgen_b11_refuses_without_randomness() {
-        assert!(generate(Mode::V2, &mut [0u8; 8].as_slice()).is_err());
+        assert!(generate(Awg::V2, &mut [0u8; 8].as_slice()).is_err());
     }
 }

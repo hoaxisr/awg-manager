@@ -1,6 +1,7 @@
 //! Сервер `core.sock` для модулей (MODULES.md §1–2): опознание по `Awgm-Module` и pid
 //! соединения (`SO_PEERCRED`), права из манифеста (`Granted`), ручки туннелей, событий и NDMS.
 
+mod adopt;
 mod describe;
 mod egress;
 mod ifaces;
@@ -111,6 +112,7 @@ pub fn router(s: CoreSock) -> Router {
         .route("/tunnels/{id}/check", get(tunnels::check))
         .route("/ndms/interfaces", get(ifaces::list).post(iface_create))
         .route("/ndms/interfaces/{id}", delete(iface_remove))
+        .route("/ndms/interfaces/{id}/adopt", post(adopt::post).delete(adopt::delete))
         .route("/ndms/interfaces/{id}/acl", put(iface_acl))
         .route("/ndms/interfaces/{id}/description", put(describe::put))
         .route("/ndms/interfaces/{id}/egress", get(egress::get))
@@ -192,6 +194,7 @@ pub(crate) fn guest_error(e: GuestError) -> ApiError {
         GuestError::Internal(m) => ApiError::new(Code::Internal, m),
         GuestError::SharedList(m) => ApiError::new(Code::NotOwned, m),
         GuestError::Unknown(m) => ApiError::new(Code::NotFound, m),
+        GuestError::Taken(m) => ApiError::new(Code::Conflict, m),
         GuestError::Exists(id) => ApiError::new(Code::Conflict, format!("интерфейс с этим ownId уже есть: {id}"))
             .with_details(serde_json::json!({ "id": id })),
     }
@@ -412,6 +415,7 @@ async fn iface_acl(State(st): State<St>, c: Caller, g: Granted<NdmsWrite>, UrlPa
 
 #[cfg(test)]
 mod tests {
+    mod adopt;
     mod basics;
     mod ports;
     mod events;

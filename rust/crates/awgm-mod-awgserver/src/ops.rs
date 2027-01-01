@@ -23,8 +23,8 @@ use crate::data::{Data, Tried};
 use crate::diag::Memo;
 use crate::live::Live;
 use crate::nat::Shift;
-use crate::owned::orphans;
 
+pub mod adopt;
 pub mod apply;
 pub mod create;
 pub mod delete;
@@ -35,7 +35,7 @@ pub mod peers;
 pub mod toggle;
 pub mod watch;
 
-use crate::owned::{OwnedIface, prove};
+use crate::owned::{OwnedIface, orphans, prove, strays};
 use discard::{NO_EXIT, discard, reached, unanswered};
 use peernets::Broken;
 
@@ -81,13 +81,24 @@ impl St {
         self.alone(async move { change.await.inspect_err(|fail| st.note(&id, fail)) }).await
     }
 
-    /// Снять сирот (B27); `false` — снятие не дошло: роутер молчал.
+    /// Снять сирот (B27) и забыть принятое без записи (B33); `false` — снятие не дошло: роутер молчал.
     async fn sweep(&self, list: &[IfaceOut]) -> bool {
         let mut done = true;
+        for id in strays(list, &self.store.get()) {
+            done &= adopt::disown(&self.core, id).await;
+        }
         for iface in orphans(list, &self.store.get()) {
             done &= !discard(&self.core, &iface).await.is_err_and(|e| unanswered(&e));
         }
         done
+    }
+
+    /// Записи о сервере больше нет.
+    async fn forget(&self, server: &OwnId) -> Result<(), Fail> {
+        let gone = server.clone();
+        self.record(move |data| data.forget(&gone)).await?;
+        self.marks().remove(server);
+        Ok(())
     }
 
     pub fn is_mismatched(&self, server: &OwnId) -> bool {
@@ -136,6 +147,7 @@ impl St {
         self.mismatched.lock().expect("отметки целы")
     }
 
+    /// Правка файла данных.
     async fn record(&self, change: impl FnOnce(&mut Data) + Send + 'static) -> Result<(), Fail> {
         let done = self.store.update(|data| {
             change(data);

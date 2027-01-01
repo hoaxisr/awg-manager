@@ -17,7 +17,7 @@ fn rci_b16_iface_bytes_from_sysfs() {
 // B16: чтение netlink само процессов не запускает.
 #[test]
 fn rci_b16_wgnl_runs_no_processes() {
-    for code in [include_str!("../mod.rs"), include_str!("../sock.rs"), include_str!("../parse.rs")] {
+    for code in [include_str!("../mod.rs"), include_str!("../sock.rs"), include_str!("../parse.rs"), include_str!("../keys.rs")] {
         assert!(!code.contains("process::"), "wgnl запускает процессы");
     }
 }

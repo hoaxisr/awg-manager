@@ -105,31 +105,13 @@ impl Ndms {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ndms::facade::{self, NdmsConfig};
-    use crate::ndms::hooks::SpoolLock;
-    use crate::ndms::transport::RciConfig;
-    use crate::testutil::{FakeNdms, Reply, Spool, TmpDir};
-    use std::sync::Arc;
+    use crate::testutil::{Reply, ndms_on_fake};
 
     fn label() -> Label {
         "cloud".parse().unwrap()
     }
 
     const TO: SocketAddrV4 = SocketAddrV4::new(std::net::Ipv4Addr::LOCALHOST, 9009);
-
-    async fn chan() -> (FakeNdms, Ndms, (TmpDir, Spool)) {
-        let f = FakeNdms::start("{}").await;
-        let (d, sp) = (TmpDir::new("httpproxy"), Spool::new());
-        let n = facade::connect(NdmsConfig {
-            rci: RciConfig { addr: f.addr(), ..RciConfig::router() },
-            bus_socket: d.join("no-bus.sock"),
-            spool: Arc::new(SpoolLock::take(sp.dir().to_owned()).unwrap()),
-            ndm_dir: d.join("ndm"),
-            sysfs: d.join("sysfs"),
-            uptime: || None,
-        });
-        (f, n, (d, sp))
-    }
 
     // Мутации: без `preserve-host`; `auth: true` → красный.
     #[test]
@@ -190,7 +172,7 @@ mod tests {
     // Мутации: 404 как ошибка; имя без `domain` → красный.
     #[tokio::test]
     async fn keendns_name_from_show_ndns() {
-        let (f, n, _d) = chan().await;
+        let (f, n, _d) = ndms_on_fake("httpproxy").await;
         // Форма `show/ndns` — `keendns_test.go`; `access: direct` — `KeenDNSAccessDirect`.
         let answer = |r| {
             f.clear_rules();
@@ -213,7 +195,7 @@ mod tests {
     // Мутации: `tolerate_none`; терпеть любой отказ → красный.
     #[tokio::test]
     async fn httpproxy_unpublish_absent_is_done() {
-        let (f, n, _d) = chan().await;
+        let (f, n, _d) = ndms_on_fake("httpproxy").await;
         n.proxy_unpublish(&label()).await.unwrap();
         assert_eq!(f.posts().iter().filter(|p| !awgm_devkit::is_save(p)).count(), 1);
         for refusal in ["boom", "no such command: proxy"] {
@@ -226,7 +208,7 @@ mod tests {
     // Мутации: `proxy_publish` не шлёт команду; `ssl` всегда false → красный.
     #[tokio::test]
     async fn httpproxy_channel_reads_what_it_writes() {
-        let (f, n, _d) = chan().await;
+        let (f, n, _d) = ndms_on_fake("httpproxy").await;
         assert_eq!(n.proxy_records().await.unwrap(), (vec![], false));
         n.proxy_publish(&label(), TO).await.unwrap();
         let (list, _) = n.proxy_records().await.unwrap();

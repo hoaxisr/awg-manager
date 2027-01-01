@@ -77,6 +77,13 @@ pub struct CreatedIface {
     pub kernel: String,
 }
 
+/// Тело `POST /ndms/interfaces/{id}/adopt`: чем запись станет у модуля. Ответ — [`CreatedIface`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct AdoptIface {
+    pub own_id: OwnId,
+}
+
 /// Тело `PUT /ndms/interfaces/{id}/description`: текст без метки — метку ядро сохраняет свою.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -141,6 +148,10 @@ pub struct IfaceOut {
     /// Интерфейс заведён панелью: туннель ядра, модуль или FIRC. Остальные настроил человек в роутере.
     #[serde(default)]
     pub own: bool,
+    /// `ownId`, если интерфейс — спросившего модуля: по метке или принятый. Владельца судить по нему, а не по описанию:
+    /// у принятого метки нет.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<OwnId>,
 }
 
 /// Элемент `GET /ndms/wireguard` — запись Wireguard настроек роутера, чья бы она ни была. Ключей, PSK и адресов
@@ -157,9 +168,15 @@ pub struct WireguardOut {
     pub awg: bool,
     /// Принимает подключения: адреса сервера нет ни у одного пира.
     pub server: bool,
-    /// Заведена панелью, как [`IfaceOut::own`].
+    /// Заведена панелью или принята под управление, как [`IfaceOut::own`].
     pub own: bool,
+    /// Встроенный VPN-сервер прошивки.
+    #[serde(default)]
+    pub builtin: bool,
 }
+
+/// Описание, по которому прошивка узнаёт свой встроенный VPN-сервер. Другого признака нет, поэтому менять его нельзя.
+pub const BUILTIN_SERVER: &str = "Wireguard VPN Server";
 
 /// Число в настройках роутера: прошивка отдаёт его и числом, и строкой.
 pub fn number(v: &Value) -> Option<u16> {
@@ -188,10 +205,27 @@ pub fn labeled(description: &str, module: &ModuleName, own: &OwnId) -> Option<St
 /// Описание интерфейса модуля от его текста: без управляющих символов и своей метки (метку
 /// и строку журнала в тексте не подделать), с меткой — не длиннее `DESCRIPTION_MAX`. Отказ — текст.
 pub fn described(description: &str, module: &ModuleName, own: &OwnId) -> Result<String, String> {
+    unforged(description)?;
+    labeled(description, module, own).ok_or_else(|| format!("описание с меткой длиннее {DESCRIPTION_MAX} байт"))
+}
+
+/// То же для принятого интерфейса: он остаётся без метки и встроенным сервером не становится.
+pub fn described_plain(description: &str) -> Result<String, String> {
+    unforged(description)?;
+    if description == BUILTIN_SERVER {
+        return Err(format!("описание «{BUILTIN_SERVER}» — у встроенного сервера"));
+    }
+    if description.len() > DESCRIPTION_MAX {
+        return Err(format!("описание длиннее {DESCRIPTION_MAX} байт"));
+    }
+    Ok(description.to_owned())
+}
+
+fn unforged(description: &str) -> Result<(), String> {
     if description.contains(LABEL_OPEN) || description.chars().any(char::is_control) {
         return Err("описание: управляющие символы и «[awgm:» запрещены".to_owned());
     }
-    labeled(description, module, own).ok_or_else(|| format!("описание с меткой длиннее {DESCRIPTION_MAX} байт"))
+    Ok(())
 }
 
 /// Владелец интерфейса модуля по описанию. Метка — только в самом конце и только в форме
@@ -252,6 +286,11 @@ mod tests {
             assert!(described(bad, &hello, &srv).unwrap_err().contains("запрещены"), "{bad:?}");
         }
         assert!(described(&"x".repeat(DESCRIPTION_MAX), &hello, &srv).unwrap_err().contains("длиннее"));
+        // Без метки — те же запреты. Мутация: `described_plain` без `unforged` или без сравнения с встроенным → красный.
+        assert_eq!(described_plain("Дом"), Ok("Дом".to_owned()));
+        for bad in ["a\nb", "x [awgm:hello/srv-2]", BUILTIN_SERVER, &"x".repeat(DESCRIPTION_MAX + 1)] {
+            assert!(described_plain(bad).is_err(), "{bad:?}");
+        }
     }
 
     // Q14: дефис в имени разбора метки не сдвигает. Мутация: имя до `-` вместо `/` → красный.
@@ -277,7 +316,7 @@ mod tests {
         for (c, s) in [(IfaceClass::Wireguard, "Wireguard"), (IfaceClass::Proxy, "Proxy"), (IfaceClass::OpkgTun, "OpkgTun")] {
             assert_eq!((c.as_str(), serde_json::to_value(c).unwrap()), (s, json!(s)));
         }
-        let o = IfaceOut {
+        let mut o = IfaceOut {
             id: "Wireguard2".into(),
             r#type: "Wireguard".into(),
             description: String::new(),
@@ -289,10 +328,12 @@ mod tests {
             kernel: None,
             global: false,
             own: true,
+            owner: None,
         };
-        assert_eq!(
-            serde_json::to_value(&o).unwrap(),
-            json!({"id":"Wireguard2","type":"Wireguard","description":"","state":"up","linkUp":true,"conf":"running","address":"","mask":"","kernel":null,"global":false,"own":true})
-        );
+        let mut want = json!({"id":"Wireguard2","type":"Wireguard","description":"","state":"up","linkUp":true,"conf":"running","address":"","mask":"","kernel":null,"global":false,"own":true});
+        assert_eq!(serde_json::to_value(&o).unwrap(), want);
+        o.owner = Some(own("srv-1"));
+        want["owner"] = json!("srv-1");
+        assert_eq!(serde_json::to_value(&o).unwrap(), want);
     }
 }

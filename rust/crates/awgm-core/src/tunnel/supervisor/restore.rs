@@ -64,11 +64,12 @@ impl Tunnels {
 
     async fn merge(&self, want: CoreBackup) -> Result<(), TunnelError> {
         self.x.open()?;
-        let CoreBackup { schema: _, tunnels, settings, exclusive: _, guest_checks } = want;
+        let CoreBackup { schema: _, tunnels, settings, exclusive: _, guest_checks, adopted } = want;
         let (tx, rx) = oneshot::channel();
         let write = move |d: &mut CoreData| {
             let _ = tx.send(record::merge(d, &tunnels)?);
             d.settings.restore(settings);
+            d.adopted.extend(adopted);
             guest::record::restore(d, &guest_checks)?;
             Ok(())
         };

@@ -11,6 +11,7 @@ use axum::routing::{get, post, put};
 use crate::ops::St;
 use crate::{card, diag};
 
+mod foreign;
 mod live;
 mod options;
 mod peer_options;
@@ -27,6 +28,10 @@ pub fn router(st: St) -> Router {
         .route("/api/m/awgserver/servers/{id}/start", post(servers::start))
         .route("/api/m/awgserver/servers/{id}/stop", post(servers::stop))
         .route("/api/m/awgserver/servers/{id}/apply", post(servers::apply))
+        .route("/api/m/awgserver/servers/{id}/take", post(servers::take))
+        .route("/api/m/awgserver/servers/{id}/release", post(servers::release))
+        .route("/api/m/awgserver/foreign", get(foreign::list))
+        .route("/api/m/awgserver/adopt", post(foreign::take_over))
         .route("/api/m/awgserver/servers/{id}/asc/generate", post(servers::masking))
         .route("/api/m/awgserver/servers/{id}/peer-options", get(peer_options::get))
         .route("/api/m/awgserver/servers/{id}/peers", post(peers::add))

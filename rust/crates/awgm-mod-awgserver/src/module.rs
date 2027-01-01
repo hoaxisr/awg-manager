@@ -6,7 +6,7 @@ use std::convert::Infallible;
 use std::future::Future;
 use std::sync::Arc;
 
-use awgm_net::wgnl::WgRead;
+use awgm_net::wgnl::WgKeys;
 use awgm_proto::core::Events;
 use awgm_proto::env::Env;
 use awgm_proto::events::CoreEvent;
@@ -21,7 +21,7 @@ use crate::{api, data};
 pub const NAME: &str = "awgserver";
 
 /// Модуль от чтения окружения до выхода; результат — код выхода.
-pub async fn run(get: impl Fn(&str) -> Option<String>, stop: impl Future<Output = ()>, wg: Arc<dyn WgRead>) -> u8 {
+pub async fn run(get: impl Fn(&str) -> Option<String>, stop: impl Future<Output = ()>, wg: Arc<dyn WgKeys>) -> u8 {
     let load = |env: &Env| awgm_store::load(env.data_file.clone(), data::SCHEMA, |w| log::warn(w));
     let turn = Arc::default();
     let last = Arc::clone(&turn);

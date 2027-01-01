@@ -13,13 +13,13 @@ use awgm_proto::ndms::{CreateIface, CreatedIface, IfaceClass};
 use awgm_proto::tunnel::TunnelLink;
 use serde::Deserialize;
 
-use crate::data::{Data, Mode, Nat, Owned, Server};
+use crate::data::{Awg, Data, Mode, Nat, Owned, Server};
 use crate::forms::Stands;
 use crate::occupied::{self, Editing};
 use crate::ops::discard::{discard, uncertain};
 use crate::ops::peernets::settings_of;
 use crate::ops::{St, at, no_random, without_secrets, write};
-use crate::owned::{OwnedIface, labeled, orphans};
+use crate::owned::{OwnedIface, of_server, orphans};
 use crate::{ascgen, check, forms, keys};
 
 const MTU: u16 = 1376;
@@ -28,7 +28,7 @@ const MTU: u16 = 1376;
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct NewServer {
     name: String,
-    mode: Mode,
+    mode: Awg,
     address: Ipv4Addr,
     prefix: u8,
     port: u16,
@@ -53,7 +53,7 @@ impl NewServer {
         Ok(Server {
             id: new_id(data, random)?,
             name: self.name.trim().to_owned(),
-            mode: self.mode,
+            mode: Mode::Awg(self.mode),
             address: self.address,
             prefix: self.prefix,
             port: self.port,
@@ -72,7 +72,7 @@ impl NewServer {
     }
 }
 
-fn new_id(data: &Data, random: &mut impl Read) -> Result<OwnId, Fail> {
+pub fn new_id(data: &Data, random: &mut impl Read) -> Result<OwnId, Fail> {
     let taken = |id: &str| data.servers.iter().any(|s| s.id.to_string() == id);
     Ok(keys::id("s", random, taken).map_err(no_random)?.parse().expect("буквы и цифры"))
 }
@@ -102,7 +102,7 @@ pub async fn create(st: St, new: NewServer) -> Result<OwnId, Fail> {
     let own = OwnedIface::created(&made);
     let done = async {
         configure(core, &own, &server).await?;
-        record(&st, server, made).await
+        record(&st, server, made, false).await
     };
     if let Err(mut e) = done.await {
         if discard(core, &own).await.is_err() {
@@ -122,7 +122,7 @@ pub const MAYBE_LEFT: &str = ". Интерфейс мог остаться: пр
 /// скажем человеку.
 async fn not_made(core: &Core, id: &OwnId, refusal: CoreError) -> Fail {
     let maybe = uncertain(&refusal);
-    let left = labeled(&core.ndms_interfaces(true).await.unwrap_or_default(), id);
+    let left = of_server(&core.ndms_interfaces(true).await.unwrap_or_default(), id);
     let mut fail = at("interface", refusal);
     for own in &left {
         if discard(core, own).await.is_err() {
@@ -149,21 +149,24 @@ async fn configure(core: &Core, own: &OwnedIface, s: &Server) -> Result<(), Fail
     write(core, "settings", forms::settings(own, &Stands::default(), s)).await.map_err(|e| without_secrets(e, &secrets))?;
     write(core, "nat", vec![forms::nat(own)]).await?;
     write(core, "up", vec![forms::up(own, true)]).await?;
-    let hint = if matches!(s.mode, Mode::V31) { ". Выберите режим 2.0: прошивка могла не знать параметров 3.1" } else { "" };
+    let hint = if matches!(s.mode, Mode::Awg(Awg::V31)) { ". Выберите режим 2.0: прошивка могла не знать параметров 3.1" } else { "" };
     asc_applied(core, own, s, hint).await.map_err(|e| e.at_field("mode"))
 }
 
 /// Сверка маскировки (B12): прошивка принимает непонятое ею молча, и сервер без обфускации выглядел бы
-/// настоящим. `hint` — совет к отказу.
+/// настоящим. Серверу без маскировки сверять нечего. `hint` — совет к отказу.
 pub async fn asc_applied(core: &Core, own: &OwnedIface, s: &Server, hint: &str) -> Result<(), Fail> {
+    if matches!(s.mode, Mode::Wireguard) {
+        return Ok(());
+    }
     let not = |why: &str| at("asc", Fail::module(502, "awgserver.asc_not_applied", format!("роутер не применил параметры AmneziaWG: {why}")));
     let settings = settings_of(core, own).await.map_err(|e| not(&e.1.message))?;
     let stands = read::asc(settings.pointer("/wireguard/asc")).map_err(|e| not(&format!("{e}{hint}")))?;
     if Some(stands) == Stands::of(s).asc { Ok(()) } else { Err(not(&format!("в настройках стоят другие{hint}"))) }
 }
 
-async fn record(st: &St, server: Server, made: CreatedIface) -> Result<(), Fail> {
-    let owned = Owned { link: TunnelLink { ndms: made.id, kernel: made.kernel }, static_nat: Vec::new() };
+pub async fn record(st: &St, server: Server, made: CreatedIface, adopted: bool) -> Result<(), Fail> {
+    let owned = Owned { link: TunnelLink { ndms: made.id, kernel: made.kernel }, static_nat: Vec::new(), adopted };
     st.record(move |data| {
         data.owned.insert(server.id.clone(), owned);
         data.servers.push(server);

@@ -31,6 +31,17 @@ impl Data {
     pub fn server(&self, id: &OwnId) -> Result<&Server, Fail> {
         self.servers.iter().find(|s| s.id == *id).ok_or_else(|| Fail::common(Code::NotFound, format!("сервера {id} нет")))
     }
+
+    pub fn is_adopted(&self, id: &OwnId) -> bool {
+        self.owned.get(id).is_some_and(|o| o.adopted)
+    }
+
+    /// Сервера и всего, что о нём помнилось, больше нет.
+    pub fn forget(&mut self, id: &OwnId) {
+        self.servers.retain(|s| s.id != *id);
+        self.owned.remove(id);
+        self.mismatched.remove(id);
+    }
 }
 
 /// Записи совпадают целиком; у типов с ключами нет `PartialEq` и `Debug`.
@@ -79,11 +90,26 @@ impl Server {
 }
 
 #[derive(Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Mode {
+    /// Обычный WireGuard: только у принятых (B33).
+    Wireguard,
+    #[serde(untagged)]
+    Awg(Awg),
+}
+
+/// Режим с маскировкой: других модуль не заводит (B11).
+#[derive(Clone, Copy, Serialize, Deserialize)]
+pub enum Awg {
     #[serde(rename = "2.0")]
     V2,
     #[serde(rename = "3.1")]
     V31,
+}
+
+/// Отказ ручек маскировки серверу без неё.
+pub fn no_masking() -> Fail {
+    Fail::module(409, "awgserver.no_masking", "сервер без маскировки: это обычный WireGuard")
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -133,6 +159,9 @@ pub struct Owned {
     /// Выходы, на которые static NAT поставил или вот-вот поставит модуль (B23): записаны раньше команды, уходят
     /// после подтверждённого снятия.
     pub static_nat: Vec<String>,
+    /// Принят из Keenetic (B33): метки на интерфейсе нет, заводил его человек.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub adopted: bool,
 }
 
 /// Что модуль ставил на роутер правкой, которая до записи не дошла: своё от поставленного человеком отличает

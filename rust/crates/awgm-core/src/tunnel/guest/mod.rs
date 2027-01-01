@@ -195,7 +195,7 @@ impl Guests {
         }
         let judge = |t: &GuestTunnel| {
             let (i, map) = (t.interface.as_ref()?, map.as_ref().ok()?);
-            let (own, why) = match read::proven(map, &name, i) {
+            let (own, why) = match read::proven(&self.0.w.ndms, map, &name, i) {
                 Ok(()) => return Some(true),
                 Err((foreign, why)) => (foreign.then_some(false), why),
             };

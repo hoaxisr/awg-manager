@@ -19,6 +19,8 @@ pub struct Iface {
     /// Маска `address` из списка; хуки её не несут.
     pub mask: String,
     pub security_level: String,
+    /// Открытый ключ записи Wireguard из списка; хуки его не несут. Пусто — нет или не прочитан.
+    pub public_key: String,
     /// `ip global`: выход в интернет.
     pub global: bool,
     pub priority: i64,
@@ -48,6 +50,7 @@ impl Iface {
             address: String::new(),
             mask: String::new(),
             security_level: String::new(),
+            public_key: String::new(),
             global: false,
             priority: 0,
             temperature: None,

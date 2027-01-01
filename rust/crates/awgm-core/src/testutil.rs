@@ -13,7 +13,7 @@ use axum::body::Body;
 use axum::extract::{ConnectInfo, Request};
 use axum::response::Response;
 use http_body_util::BodyExt;
-use serde_json::Value;
+use serde_json::{Value, json};
 use tokio::sync::mpsc;
 use tokio::sync::mpsc::UnboundedReceiver;
 use tower::ServiceExt;
@@ -28,7 +28,9 @@ use crate::module::disk::empty_catalog;
 use crate::module::exclusive::Exclusive;
 use crate::module::install::{self, Installer};
 use crate::module::{Boot, Installed, Modules, Paths, Registry};
-use crate::ndms::hooks::{HOOKS_CAP, Hook, HookKind};
+use crate::ndms::facade::{self, Ndms, NdmsConfig};
+use crate::ndms::hooks::{HOOKS_CAP, Hook, HookKind, SpoolLock};
+use crate::ndms::transport::RciConfig;
 use crate::sys::sampler::Sampler;
 use crate::tunnel::guest::Guests;
 use crate::tunnel::supervisor::{self, Tunnels};
@@ -362,6 +364,44 @@ fn parse_hook(s: &str) -> Option<Hook> {
         level: q("level")?,
         address: q("address")?,
     })
+}
+
+/// Запись Wireguard на роутере: id, описание, открытый ключ и адрес сервера у её пира (пусто — запись сама сервер).
+pub(crate) type WgRow = (&'static str, &'static str, &'static str, &'static str);
+
+/// Записи `rows` — в списке и в настройках роутера; имя устройства `nwg<N>`. Возврат — эти имена.
+pub(crate) fn wireguard_rows(f: &FakeNdms, rows: &[WgRow]) -> Vec<String> {
+    let mut rc = serde_json::Map::new();
+    let mut names = Vec::new();
+    for (id, description, key, server) in rows {
+        let kernel = id.replace("Wireguard", "nwg");
+        f.set_iface(id, json!({"type": "Wireguard", "description": description, "wireguard": {"public-key": key}}));
+        f.rule(&format!(r#""name":"{id}""#), Reply::Raw(json!({"show": {"interface": {"system-name": kernel}}}).to_string().leak()));
+        rc.insert(id.to_string(), json!({"description": description, "wireguard": {"peer": [{"key": "K", "endpoint": {"address": server}}]}}));
+        names.push(kernel);
+    }
+    f.get_rule("/rci/show/rc/interface/", Reply::Raw(Value::Object(rc).to_string().leak()));
+    names
+}
+
+/// Настройки фасада NDMS над фейком: каталоги — в `d`, шины и времени работы роутера нет.
+pub(crate) fn ndms_cfg(f: &FakeNdms, d: &TmpDir, sp: &Spool) -> NdmsConfig {
+    NdmsConfig {
+        rci: RciConfig { addr: f.addr(), ..RciConfig::router() },
+        bus_socket: d.join("no-bus.sock"),
+        spool: Arc::new(SpoolLock::take(sp.dir().to_owned()).unwrap()),
+        ndm_dir: d.join("ndm"),
+        sysfs: d.join("sysfs"),
+        uptime: || None,
+    }
+}
+
+/// Фасад над фейком с пустыми настройками ядра; каталоги живут, пока жив третий элемент.
+pub(crate) async fn ndms_on_fake(tag: &str) -> (FakeNdms, Ndms, (TmpDir, Spool)) {
+    let f = FakeNdms::start("{}").await;
+    let (d, sp) = (TmpDir::new(tag), Spool::new());
+    let n = facade::connect(ndms_cfg(&f, &d, &sp), crate::store::in_memory(crate::data::CoreData::default()));
+    (f, n, (d, sp))
 }
 
 #[cfg(test)]

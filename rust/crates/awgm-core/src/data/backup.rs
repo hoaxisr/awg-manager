@@ -16,6 +16,9 @@ pub struct CoreBackup {
     /// Проверка связи туннелей модулей; в архивах до неё поля нет.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty", rename = "guestChecks")]
     pub guest_checks: GuestChecks,
+    /// Принятые интерфейсы: без них серверы из копии не свои и на том же роутере. На другом не совпадёт ключ.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub adopted: adopt::Records,
 }
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
@@ -34,7 +37,7 @@ pub struct AuthBackup {
 
 impl CoreData {
     pub fn backup(&self) -> CoreBackup {
-        let CoreData { schema, settings, listen: _, tunnels, guest_tunnels, exclusive, ports: _, publications: _, restoring: _ } = self;
+        let CoreData { schema, settings, listen: _, tunnels, guest_tunnels, exclusive, adopted, ports: _, publications: _, restoring: _ } = self;
         CoreBackup {
             schema: *schema,
             tunnels: tunnels.iter().map(|(id, t)| (id.clone(), t.backup())).collect(),
@@ -42,6 +45,7 @@ impl CoreData {
             exclusive: exclusive.clone(),
             // Название и вид скажет сам модуль.
             guest_checks: guest_tunnels.iter().map(|(id, r)| (id.clone(), r.check.clone())).collect(),
+            adopted: adopted.clone(),
         }
     }
 }
@@ -89,6 +93,10 @@ mod tests {
         })
     }
 
+    fn adopted() -> Value {
+        json!({"Wireguard0": {"module": "x-servers", "ownId": "s-1", "publicKey": KEY}})
+    }
+
     /// `core.json` со всеми разделами.
     fn full() -> CoreData {
         let mut t = intent();
@@ -106,6 +114,7 @@ mod tests {
             "tunnels": {"t-aaaaaa": t},
             "guestTunnels": {"x-foo:de-1": {"name": "Берлин", "kind": "WDTT", "check": intent()["check"]}},
             "exclusive": {"routing": "shoes"},
+            "adopted": adopted(),
             "ports": {"tcp/2053": {"module": "shoes", "on": ["PPPoE0"], "closed": []}},
             "restoring": ["awgserver"],
             "publications": {"owned": ["cloud"], "claims": {"cloud": {"shoes": [{"pathPrefix": "/", "target": {"port": 8080}}]}}},
@@ -119,14 +128,17 @@ mod tests {
     fn backup_is_intent_only() {
         let mut v = serde_json::to_value(full().backup()).unwrap();
         let settings = json!({"auth": {"sessionTtlHours": 48}, "checks": {"url": "http://b/"}});
-        assert_eq!(v, json!({"schema": CORE_SCHEMA, "tunnels": {"t-aaaaaa": intent()}, "settings": settings, "exclusive": {"routing": "shoes"}, "guestChecks": {"x-foo:de-1": intent()["check"]}}));
+        assert_eq!(v, json!({"schema": CORE_SCHEMA, "tunnels": {"t-aaaaaa": intent()}, "settings": settings, "exclusive": {"routing": "shoes"}, "guestChecks": {"x-foo:de-1": intent()["check"]}, "adopted": adopted()}));
         for hidden in [OLD, "cafebabe", "Wireguard3", "Policy0", "Bridge1", "2053", "cloud", "Берлин", "awgserver", "t-bbbbbb"] {
             assert!(!v.to_string().contains(hidden), "{hidden}");
         }
         assert!(serde_json::from_value::<CoreBackup>(v.clone()).unwrap() == full().backup());
-        // Архив до этого поля. Мутация: без `default` → красный.
-        v.as_object_mut().unwrap().remove("guestChecks");
-        assert!(serde_json::from_value::<CoreBackup>(v).unwrap().guest_checks.is_empty());
+        // Архив до этих полей. Мутация: без `default` → красный.
+        for late in ["guestChecks", "adopted"] {
+            v.as_object_mut().unwrap().remove(late);
+        }
+        let old = serde_json::from_value::<CoreBackup>(v).unwrap();
+        assert!(old.guest_checks.is_empty() && old.adopted.is_empty());
     }
 
     // Мутации: снять `deserialize_with` → `0` принят, красный; `restore` трогает хэш ключа API или туннель загрузок → красный.

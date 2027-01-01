@@ -39,6 +39,7 @@ pub(super) fn parse_list(v: &Value, at: Instant) -> Result<BTreeMap<String, Ifac
             address: s(e, "address"),
             mask: s(e, "mask"),
             security_level: s(e, "security-level"),
+            public_key: s(&e["wireguard"], "public-key"),
             global: e.get("global").and_then(Value::as_bool).unwrap_or_default(),
             priority: e.get("priority").and_then(Value::as_i64).unwrap_or_default(),
             temperature: e.get("temperature").and_then(Value::as_i64).and_then(|t| t.try_into().ok()).filter(|&t| t != 0),

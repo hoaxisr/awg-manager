@@ -31,7 +31,7 @@ use crate::bus::{Bus, Event, Resource};
 use crate::data::CoreData;
 use crate::grant::{self, Granted};
 use crate::log;
-use crate::ndms::acl::{Added, EDITED, Ipv4Net, Line, Lists, Rule, RuleProto, Taken, acl_edited, same_owner};
+use crate::ndms::acl::{Added, EDITED, Ipv4Net, Line, Lists, Rule, RuleProto, Taken, acl_edited, acl_on, same_owner};
 use crate::ndms::facade::{GuestError, Ndms, Unremoved, guest_rci, guest_write};
 use crate::ndms::write::{WriteError, escape};
 use crate::store::{Changed, StoreHandle};

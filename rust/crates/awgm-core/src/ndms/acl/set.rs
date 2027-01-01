@@ -9,7 +9,6 @@ use super::{Added, Ipv4Net, Line, Lists, Rule, RuleProto, Taken, default_list, s
 use crate::grant::{Granted, NdmsWrite};
 use crate::log;
 use crate::ndms::facade::{GuestError, Ndms, guest_rci, guest_write};
-use crate::ndms::ifaces;
 use crate::ndms::transport::RciError;
 use crate::ndms::write::WriteError;
 
@@ -57,6 +56,11 @@ fn acl_parts(own: &OwnId) -> Option<(&str, &str)> {
     [Dir::In, Dir::Out].iter().any(|d| d.tag() == tag).then(|| rest.split_once('-'))?
 }
 
+/// Метка — строки доступа интерфейса `iface`.
+pub fn acl_on(own: &OwnId, iface: &str) -> bool {
+    acl_parts(own).is_some_and(|(i, _)| i == iface_part(iface))
+}
+
 /// Строка цела: `ip`, и адреса в ней те, из которых посчитана метка.
 fn acl_intact(own: &OwnId, r: &Rule) -> bool {
     r.proto == RuleProto::Ip && acl_parts(own).is_some_and(|(_, p)| p == pair_part(r.src, r.dst))
@@ -88,7 +92,7 @@ impl Side {
     }
 
     /// Всё, что может отказать, — до первой команды.
-    fn new(dir: Dir, module: &ModuleName, iface: &str, map: &ifaces::Map, seen: &Lists, want: Vec<(Ipv4Net, Ipv4Net)>) -> Result<Side, GuestError> {
+    fn new(dir: Dir, module: &ModuleName, iface: &str, ours: &dyn Fn(&str) -> bool, seen: &Lists, want: Vec<(Ipv4Net, Ipv4Net)>) -> Result<Side, GuestError> {
         let bound = seen.bound_to(iface, dir).map_err(|msg| guest_rci(RciError::Body { op: format!("привязка списка к {iface}"), msg }))?;
         let (list, scope, unbound) = match dir {
             Dir::In => {
@@ -108,7 +112,7 @@ impl Side {
         let list = &side.list;
         // Чужой интерфейс с тем же списком (в любую сторону) получил бы наши разрешения.
         for (id, b) in &seen.bound {
-            if id.as_str() == iface || map.get(id.as_str()).is_some_and(|i| owner_of(&i.description).is_some_and(|(m, _)| m == *module)) {
+            if id.as_str() == iface || ours(id) {
                 continue;
             }
             let b = b.as_ref().map_err(|msg| guest_rci(RciError::Body { op: format!("привязка списка к {id}"), msg: msg.clone() }))?;
@@ -135,13 +139,14 @@ impl Ndms {
         let want_out = parse_set("permitOut", &set.permit_out).map_err(GuestError::Invalid)?;
         let _flight = self.creation_flight().await;
         let map = self.ifaces.confirm_all().await.map_err(guest_rci)?;
+        let ours = |id: &str| map.get(id).is_some_and(|i| self.owner(i).is_some_and(|(m, _)| m == *module));
         match map.get(iface) {
             None => return Err(GuestError::Unknown(format!("интерфейс не известен роутеру: список доступа на него не поставить ({iface})"))),
-            Some(i) if owner_of(&i.description).is_none_or(|(m, _)| m != *module) => return Err(GuestError::NotOwned),
+            Some(_) if !ours(iface) => return Err(GuestError::NotOwned),
             Some(_) => {}
         }
         let mut seen = self.acl_lists().await.map_err(guest_rci)?;
-        let sides = [Side::new(Dir::In, module, iface, &map, &seen, want)?, Side::new(Dir::Out, module, iface, &map, &seen, want_out)?];
+        let sides = [Side::new(Dir::In, module, iface, &ours, &seen, want)?, Side::new(Dir::Out, module, iface, &ours, &seen, want_out)?];
         let mut placed = [Vec::new(), Vec::new()];
         for (side, placed) in sides.iter().zip(&mut placed) {
             for (i, (r, (s, d))) in side.rules.iter().zip(&side.want).enumerate() {
@@ -162,14 +167,29 @@ impl Ndms {
             self.acl_drop(side.dir, module, iface, &seen.lines, &side.list, &side.rules).await.map_err(guest_write)?;
         }
         if sides[1].want.is_empty() {
-            let out = out_list(iface);
-            let bound = seen.bound_to(iface, Dir::Out).is_ok_and(|b| b.contains(&out));
-            if bound || seen.heads.contains_key(&out) || seen.lines.iter().any(|(a, _)| *a == out) {
-                self.acl_out_clear(module, iface, bound).await.map_err(guest_write)?;
-            }
+            self.acl_out_close(module, iface, &seen).await.map_err(guest_write)?;
         }
         let [permit, permit_out] = placed;
         Ok(AclSet { permit, permit_out })
+    }
+
+    /// Снять со стоящего интерфейса все строки модуля и его список на выход, отвязав; чужое остаётся.
+    pub(in crate::ndms) async fn acl_close(&self, module: &ModuleName, iface: &str) -> Result<(), WriteError> {
+        let seen = self.acl_lists().await?;
+        for dir in [Dir::In, Dir::Out] {
+            self.acl_drop(dir, module, iface, &seen.lines, "", &[]).await?;
+        }
+        self.acl_out_close(module, iface, &seen).await
+    }
+
+    /// Свой список на выход, в котором строк больше не будет; `seen` — чтение до снятия строк.
+    async fn acl_out_close(&self, module: &ModuleName, iface: &str, seen: &Lists) -> Result<(), WriteError> {
+        let out = out_list(iface);
+        let bound = seen.bound_to(iface, Dir::Out).is_ok_and(|b| b.contains(&out));
+        if bound || seen.heads.contains_key(&out) || seen.lines.iter().any(|(a, _)| *a == out) {
+            self.acl_out_clear(module, iface, bound).await?;
+        }
+        Ok(())
     }
 
     /// Строки и свой список на выход снятого интерфейса, которые прошивка оставила: иначе новый интерфейс с тем
@@ -192,10 +212,9 @@ impl Ndms {
     /// `keep` в списке `list`; изменённые человеком оставляет с W. Только по одной: ни `index`, ни списка
     /// целиком (на роутере так уходит и правило SSH владельца).
     async fn acl_drop(&self, dir: Dir, module: &ModuleName, iface: &str, lines: &[(String, Line)], list: &str, keep: &[Rule]) -> Result<(), WriteError> {
-        let mine = iface_part(iface);
         for (acl, l) in lines {
             let Some((m, own)) = owner_of(l.description()) else { continue };
-            if m != *module || !own.as_str().starts_with(dir.tag()) || acl_parts(&own).is_none_or(|(i, _)| i != mine) {
+            if m != *module || !own.as_str().starts_with(dir.tag()) || !acl_on(&own, iface) {
                 continue;
             }
             if let Line::Known(r) = l

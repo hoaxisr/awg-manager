@@ -232,9 +232,15 @@ impl Stand {
         let path = r.path.strip_prefix("/ndms/").unwrap();
         match r.method.as_str() {
             "GET" if path == "interfaces" => (200, json!(self.stale.as_ref().unwrap_or(&self.ifaces))),
-            "GET" if path == "wireguard" => (200, json!(self.wireguard)),
+            "GET" if path == "wireguard" => {
+                let ours = |id: &str| self.ifaces.iter().any(|i| i.id == id && server_of(i).is_some());
+                let all = self.wireguard.iter().map(|w| WireguardOut { own: w.own || ours(&w.id), ..w.clone() });
+                (200, json!(all.collect::<Vec<_>>()))
+            }
             "GET" if path.ends_with("/egress") => self.bound(path.trim_start_matches("interfaces/").trim_end_matches("/egress")),
+            _ if path.ends_with("/adopt") => self.adopt(r, path.trim_start_matches("interfaces/").trim_end_matches("/adopt")),
             "GET" => match path.strip_prefix("rci/show/rc/interface/") {
+                Some(id) if self.ifaces.iter().any(|i| i.id == id && server_of(i).is_none()) => (403, json!({"code": "not_owned", "message": id})),
                 Some(id) => (200, self.settings(id)),
                 None => self.rci.get(path.strip_prefix("rci/").unwrap()).map_or((404, json!({"code": "not_found", "message": "нет"})), |v| (200, v.clone())),
             },
@@ -255,8 +261,8 @@ impl Stand {
                 }
                 let id = path.strip_prefix("interfaces/").unwrap().strip_suffix("/description").unwrap();
                 let iface = self.ifaces.iter_mut().find(|i| i.id == id).unwrap();
-                let label = iface.description.split_once(" [").unwrap().1;
-                iface.description = format!("{} [{label}", r.body["description"].as_str().unwrap());
+                let label = iface.description.split_once(" [").map(|(_, label)| format!(" [{label}")).unwrap_or_default();
+                iface.description = format!("{}{label}", r.body["description"].as_str().unwrap());
                 (204, Value::Null)
             }
             _ if path == "interfaces" => self.create(&r.body),
@@ -268,6 +274,22 @@ impl Stand {
                 (200, json!({"replies": replies}))
             }
         }
+    }
+
+    /// Ядро помнит принятое само: на роутере ничего не меняется.
+    fn adopt(&mut self, r: &Recorded, id: &str) -> (u16, Value) {
+        let Some(iface) = self.ifaces.iter_mut().find(|i| i.id == id) else {
+            return if r.method == "DELETE" { (204, Value::Null) } else { (404, json!({"code": "not_found", "message": id})) };
+        };
+        if r.method == "DELETE" {
+            iface.owner = iface.owner.take().filter(|_| iface.description.contains(" [awgm:"));
+            return (204, Value::Null);
+        }
+        if iface.owner.is_some() {
+            return (409, json!({"code": "conflict", "message": id}));
+        }
+        iface.owner = Some(r.body["ownId"].as_str().unwrap().parse().unwrap());
+        (200, json!({"id": id, "kernel": "nwg9"}))
     }
 
     /// Терпимый отказ приходит ответом на свою команду.

@@ -10,7 +10,7 @@ use axum::response::Json;
 use serde::Serialize;
 
 use crate::{acl, policy};
-use crate::data::Mode;
+use crate::data::Awg;
 use crate::endpoint::{lan, resolve, wan};
 use crate::occupied::{Editing, iface_name, occupied};
 use crate::ops::St;
@@ -36,7 +36,7 @@ pub struct Options {
     #[serde(skip_serializing_if = "Option::is_none")]
     router_dns: Option<Ipv4Addr>,
     /// Оба всегда: по версии прошивки модуль не судит, неподдержанный режим отвергнет сверка (B12).
-    modes: [Mode; 2],
+    modes: [Awg; 2],
 }
 
 #[derive(Serialize)]
@@ -67,7 +67,7 @@ pub async fn get(State(st): State<St>) -> Result<Json<Options>, Fail> {
         policies_reason,
         endpoint_host,
         router_dns: lan(&list),
-        modes: [Mode::V2, Mode::V31],
+        modes: [Awg::V2, Awg::V31],
     }))
 }
 

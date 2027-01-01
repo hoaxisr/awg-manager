@@ -7,7 +7,7 @@ use awgm_proto::asc::{write_awg, write_peer};
 use awgm_proto::fail::Fail;
 use awgm_proto::tunnel::AwgParams;
 
-use crate::data::{Peer, Server};
+use crate::data::{Mode, Peer, Server};
 use crate::endpoint::with_port;
 
 pub struct Conf {
@@ -49,11 +49,13 @@ pub fn client(server: &Server, peer: &Peer, host: &str, lan: Option<Ipv4Addr>) -
         text += &format!("DNS = {dns}\n");
     }
     text += &format!("MTU = {}\n", server.mtu);
-    // Маскировка сервера, сигнатура — клиента.
-    let mut awg: AwgParams = server.asc.clone();
-    [awg.i1, awg.i2, awg.i3, awg.i4, awg.i5] =
-        peer.signature.as_ref().map_or_else(Default::default, |s| [&s.i1, &s.i2, &s.i3, &s.i4, &s.i5].map(Clone::clone));
-    write_awg(&mut text, &awg, str::to_owned);
+    // Маскировка сервера, сигнатура — клиента; обычному WireGuard — ни той ни другой (B33).
+    if let Mode::Awg(_) = server.mode {
+        let mut awg: AwgParams = server.asc.clone();
+        [awg.i1, awg.i2, awg.i3, awg.i4, awg.i5] =
+            peer.signature.as_ref().map_or_else(Default::default, |s| [&s.i1, &s.i2, &s.i3, &s.i4, &s.i5].map(Clone::clone));
+        write_awg(&mut text, &awg, str::to_owned);
+    }
     let endpoint = with_port(host, server.port);
     write_peer(&mut text, &server.public_key, peer.preshared_key.as_deref(), &peer.allowed_ips, Some(endpoint), "25");
     Ok(Conf { text, no_dns: dns.is_empty() })

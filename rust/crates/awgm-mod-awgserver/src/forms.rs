@@ -21,7 +21,7 @@ pub struct Stands {
     private: bool,
     pub port: Option<u16>,
     pub address: Option<(Ipv4Addr, Ipv4Addr)>,
-    mtu: Option<u16>,
+    pub mtu: Option<u16>,
     key: bool,
     /// В виде, в каком маскировку отдают настройки роутера.
     pub asc: Option<AwgParams>,

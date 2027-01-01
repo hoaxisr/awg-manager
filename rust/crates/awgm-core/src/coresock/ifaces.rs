@@ -10,7 +10,7 @@ use crate::ndms::facade::guest_rci;
 use crate::tunnel::own::foreign::owned;
 
 /// `?fresh=true` — свежий список: `global`, описание и уровень хуки не несут.
-pub(super) async fn list(State(st): State<St>, _g: Granted<NdmsRead>, RawQuery(query): RawQuery) -> Result<Json<Vec<IfaceOut>>, ApiError> {
+pub(super) async fn list(State(st): State<St>, c: Caller, _g: Granted<NdmsRead>, RawQuery(query): RawQuery) -> Result<Json<Vec<IfaceOut>>, ApiError> {
     let ifaces = st.s.ndms.ifaces();
     let map = match query.as_deref() {
         Some(FRESH) => ifaces.seen().await,
@@ -32,6 +32,7 @@ pub(super) async fn list(State(st): State<St>, _g: Granted<NdmsRead>, RawQuery(q
                 kernel: ifaces.kernel_name(i),
                 global: i.global,
                 own: owned(&st.s.ndms, &data.tunnels, i),
+                owner: st.s.ndms.owner(i).filter(|(m, _)| *m == c.name).map(|(_, own)| own),
             })
             .collect(),
     ))

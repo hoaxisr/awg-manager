@@ -21,7 +21,7 @@ use crate::ops::create::{MAYBE_LEFT, asc_applied};
 use crate::ops::discard::{discard, uncertain};
 use crate::ops::peernets::{ACL, Routes, allow_ips, allowed, label, ours, peers_in, readdress, reroute, routes_via, settings_of};
 use crate::ops::{St, Trail, at, without_secrets};
-use crate::owned::{OwnedIface, entry, labeled};
+use crate::owned::{OwnedIface, entry, is_builtin, of_server};
 use crate::subnet::free_of;
 use crate::{acl, check, live, nat, peernets, policy};
 
@@ -54,7 +54,7 @@ pub async fn apply(st: St, id: OwnId) -> Result<Applied, Fail> {
     let list = core.ndms_interfaces(true).await?;
     let mut said = Applied::default();
     let stands = standing(&list, &data, &id)?;
-    // Номер из записи без метки сервера мог занять чужой: своим он не считается.
+    // Номер из записи мог занять чужой: своим он не считается.
     let mut now = Data::clone(&data);
     match &stands {
         Some((_, link)) => own_link(&mut now, &id, link.clone()),
@@ -77,10 +77,10 @@ pub async fn apply(st: St, id: OwnId) -> Result<Applied, Fail> {
         begin(&st, &now, &id, &link, created).await?;
         let placed = now.owned.get(&id).map(|o| o.static_nat.clone()).unwrap_or_default();
         let static_nat = job.bring(placed).await?;
-        let (id, server) = (id.clone(), server.clone());
+        let (id, server, adopted) = (id.clone(), server.clone(), now.is_adopted(&id));
         let recorded = st.record(move |data| {
             data.mismatched.remove(&id);
-            data.owned.insert(id, Owned { link, static_nat });
+            data.owned.insert(id, Owned { link, static_nat, adopted });
             data.servers.iter_mut().filter(|s| s.id == server.id).for_each(|s| *s = server.clone());
         });
         recorded.await
@@ -107,9 +107,9 @@ pub async fn apply(st: St, id: OwnId) -> Result<Applied, Fail> {
     Ok(said)
 }
 
-/// Интерфейс сервера на роутере: из записи, иначе любой с его меткой (запись с другого роутера, L7).
+/// Интерфейс сервера на роутере: из записи, иначе любой его (запись с другого роутера, L7).
 fn standing(list: &[IfaceOut], data: &Data, id: &OwnId) -> Result<Option<(OwnedIface, TunnelLink)>, Fail> {
-    let all = labeled(list, id);
+    let all = of_server(list, id);
     let named = entry(list, data, id).map(|i| i.id.as_str());
     let own = all.iter().position(|own| named.is_none_or(|n| own.id() == n));
     let Some(own) = own.and_then(|at| all.into_iter().nth(at)) else { return Ok(None) };
@@ -124,7 +124,7 @@ fn standing(list: &[IfaceOut], data: &Data, id: &OwnId) -> Result<Option<(OwnedI
 
 /// Раньше команд: чей это интерфейс и что он не доведён — иначе после обрыва своё не отличить от чужого.
 async fn begin(st: &St, now: &Data, id: &OwnId, link: &TunnelLink, created: bool) -> Result<(), Fail> {
-    let owned = now.owned.get(id).cloned().unwrap_or_else(|| Owned { link: link.clone(), static_nat: Vec::new() });
+    let owned = now.owned.get(id).cloned().unwrap_or_else(|| Owned { link: link.clone(), static_nat: Vec::new(), adopted: false });
     let tried = Tried { made: true, ..Tried::default() };
     if created {
         st.marks().insert(id.clone(), tried.clone());
@@ -158,7 +158,7 @@ async fn forget(st: &St, id: &OwnId, before: Option<Owned>) {
 fn own_link(data: &mut Data, id: &OwnId, link: TunnelLink) {
     match data.owned.get_mut(id) {
         Some(owned) => owned.link = link,
-        None => drop(data.owned.insert(id.clone(), Owned { link, static_nat: Vec::new() })),
+        None => drop(data.owned.insert(id.clone(), Owned { link, static_nat: Vec::new(), adopted: false })),
     }
 }
 
@@ -248,7 +248,8 @@ impl Job<'_> {
         if stands.asc != Stands::of(s).asc {
             asc_applied(core, own, s, "").await?;
         }
-        if self.list.iter().any(|i| i.id == own.id() && iface_name(i) != s.name) {
+        // Имя встроенного живёт только в панели (B33).
+        if !is_builtin(self.list, own) && self.list.iter().any(|i| i.id == own.id() && iface_name(i) != s.name) {
             trail.note("name", core.ndms_describe_iface(own.id(), &s.name).await)?;
         }
         trail.write(core, "peer", peers).await.map_err(hidden)?;

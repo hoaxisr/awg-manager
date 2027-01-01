@@ -6,6 +6,7 @@
 //! порт и адрес в `sockaddr_in*` — сетевой порядок. Разбор берёт порядок параметром
 //! (`Order`), чтобы тесты на x86 проверяли и big-endian.
 
+mod keys;
 mod parse;
 mod sock;
 
@@ -13,6 +14,8 @@ use std::io;
 use std::net::{IpAddr, SocketAddr};
 use std::path::Path;
 
+pub use keys::{Keys, PeerKeys, WgKeys};
+use keys::parse_keys;
 use parse::*;
 use sock::*;
 
@@ -70,13 +73,25 @@ pub trait WgRead: Send + Sync {
 /// Id семейства тоже не кэшируется: после перезагрузки модуля amneziawg он другой.
 pub struct Netlink;
 
-impl WgRead for Netlink {
-    fn peers(&self, family: Family, dev: &str) -> Result<Vec<PeerStat>, WgError> {
+impl Netlink {
+    fn dump(&self, family: Family, dev: &str) -> Result<Vec<u8>, WgError> {
         let s = Sock::open()?;
         s.send(&request(GENL_ID_CTRL, NLM_F_REQUEST, CTRL_CMD_GETFAMILY, CTRL_ATTR_FAMILY_NAME, family.name())?)?;
         let id = parse_family(&s.recv()?, HOST)?;
         s.send(&request(id, NLM_F_REQUEST | NLM_F_DUMP, WG_CMD_GET_DEVICE, WGDEVICE_A_IFNAME, dev)?)?;
-        parse_dump(&s.recv_dump()?)
+        s.recv_dump()
+    }
+}
+
+impl WgRead for Netlink {
+    fn peers(&self, family: Family, dev: &str) -> Result<Vec<PeerStat>, WgError> {
+        parse_dump(&self.dump(family, dev)?)
+    }
+}
+
+impl WgKeys for Netlink {
+    fn keys(&self, family: Family, dev: &str) -> Result<Keys, WgError> {
+        parse_keys(&self.dump(family, dev)?, HOST)
     }
 }
 
@@ -92,6 +107,7 @@ pub fn iface_bytes(sysfs: &Path, dev: &str) -> Option<(u64, u64)> {
 #[derive(Default)]
 pub struct FakeWg {
     devs: std::sync::Mutex<std::collections::HashMap<String, Vec<PeerStat>>>,
+    keys: std::sync::Mutex<std::collections::HashMap<String, Keys>>,
     reads: std::sync::atomic::AtomicUsize,
     broken: std::sync::atomic::AtomicBool,
 }
@@ -100,6 +116,10 @@ pub struct FakeWg {
 impl FakeWg {
     pub fn set(&self, dev: &str, peers: Vec<PeerStat>) {
         self.devs.lock().unwrap().insert(dev.to_owned(), peers);
+    }
+
+    pub fn set_keys(&self, dev: &str, keys: Keys) {
+        self.keys.lock().unwrap().insert(dev.to_owned(), keys);
     }
 
     /// Сколько раз читали.
@@ -124,11 +144,19 @@ impl WgRead for FakeWg {
     }
 }
 
+#[cfg(any(test, feature = "testkit"))]
+impl WgKeys for FakeWg {
+    fn keys(&self, _family: Family, dev: &str) -> Result<Keys, WgError> {
+        self.keys.lock().unwrap().get(dev).cloned().ok_or(WgError::NoDevice)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     mod harness;
     mod dump;
+    mod keys;
     mod system;
 
     use std::net::Ipv6Addr;

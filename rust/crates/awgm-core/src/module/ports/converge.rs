@@ -57,11 +57,14 @@ impl Inner {
     }
 
     /// Строки — по метке, есть на них заявка или нет; заявка уходит, когда её строк не осталось.
-    /// Отказ по одной строке остальные не держит; нет ответа или связи — дальше не идём.
+    /// Отказ по одной строке остальные не держит; нет ответа или связи — дальше не идём. Строки доступа принятых
+    /// серверов остаются, пока ядро их помнит: «с сохранением настроек» сервер работает как работал.
     pub(super) async fn purge(&self, st: &mut States, of: Option<&ModuleName>) -> Result<(), Vec<Unremoved>> {
         let mine = |m: &ModuleName| of.is_none_or(|n| n == m);
         let lines = self.ndms.acl_lines().await.map_err(|e| vec![Unremoved { id: None, why: guest_rci(e) }])?;
-        let ours: Vec<_> = lines.iter().filter_map(|l| owner_of(l.1.description()).filter(|(m, _)| mine(m)).map(|(m, own)| (l, m, own))).collect();
+        let adopted = self.ndms.adopted_now().await.map_err(|e| vec![Unremoved { id: None, why: guest_rci(e) }])?;
+        let kept = |m: &ModuleName, own: &OwnId| adopted.iter().any(|(by, id)| by == m && acl_on(own, id));
+        let ours: Vec<_> = lines.iter().filter_map(|l| owner_of(l.1.description()).filter(|(m, own)| mine(m) && !kept(m, own)).map(|(m, own)| (l, m, own))).collect();
         let (mut left, mut stay) = (Vec::new(), BTreeSet::new());
         let mut it = ours.iter();
         for (l, m, own) in it.by_ref() {

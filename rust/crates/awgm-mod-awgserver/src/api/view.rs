@@ -57,6 +57,12 @@ pub struct ServerView {
     /// Списки доступа, привязанные к интерфейсу человеком (B24); нет — не прочитались.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub foreign_acl: Option<Vec<String>>,
+    /// Принят из Keenetic (B33).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    adopted: bool,
+    /// Чем принятый в Keenetic отличается от записи; пусто — ничем, нет поля — не принят или не прочитан.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub drift: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     link: Option<TunnelLink>,
     #[serde(flatten)]
@@ -139,6 +145,8 @@ impl ServerView {
             clients_access: s.clients_access,
             policy: s.policy.clone(),
             foreign_acl: None,
+            adopted: data.is_adopted(&s.id),
+            drift: None,
             link: data.owned.get(&s.id).map(|o| o.link.clone()),
             status: status(list, data, &s.id, st.is_mismatched(&s.id)),
             endpoint,
