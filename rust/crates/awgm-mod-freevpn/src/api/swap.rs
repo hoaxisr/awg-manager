@@ -44,6 +44,8 @@ pub(crate) struct GetWarpPut {
 pub(crate) struct AutoPut {
     pub cause: Option<CheckCause>,
     pub moved_to: Option<String>,
+    /// Задержка, мс, из-за которой сервер искали (B87).
+    pub slow: Option<u32>,
     /// Отпечаток маскировки, с которой операция туннель застала или которую поставила сама. Другую
     /// поставил человек.
     pub mask: String,
@@ -138,10 +140,11 @@ pub(crate) async fn warp_swap_unified(
         let _core_write = proton.as_ref().map(|_| st.proton_rt.begin_core_write()).transpose()?;
 
         if get_warp_cancel.as_ref().is_some_and(|c| *c.borrow())
-            || auto.is_some()
-                && !(autoswap::wanted(&data, &snapshot, &raw_t, step != SwapStep::First)
+            || auto.as_ref().is_some_and(|a| {
+                !(autoswap::wanted(&data, &snapshot, &raw_t, step != SwapStep::First, a.slow.is_some())
                     && key.as_ref().is_none_or(|k| raw_t.public_key.as_ref() == Some(&k.old))
                     && st.auto().book.placing(target_id, old, &prepared.target_endpoint))
+            })
         {
             return Ok(None);
         }
@@ -205,6 +208,7 @@ pub(crate) async fn warp_swap_unified(
             at: now,
             auto: auto.is_some(),
             cause: auto.as_ref().and_then(|a| a.cause),
+            slow_ms: auto.as_ref().and_then(|a| a.slow),
             moved_to: auto.and_then(|a| a.moved_to),
             old_endpoint: raw_t.peer.endpoint.clone(),
             new_endpoint: prepared.target_endpoint.clone(),
@@ -267,19 +271,20 @@ pub(crate) async fn warp_swap_unified(
     Ok(Some(result))
 }
 
-/// Возвращает туннелю сервер, маскировку и место, с которыми его застала автоподмена (B67). Не трогает
+/// Возвращает туннелю сервер, маскировку и место, с которыми его застала операция (B67, B88). Не трогает
 /// его, если сервер `from`, который она поставила, сменил человек либо туннель выключен или удалён.
 /// Маскировка возвращается, только если нынешняя (отпечаток `mask`) — от операции, а не от человека.
 /// `moved` — прежний сервер работал; иначе он нужен, только пока правка так и не применена.
 /// `endpoint` этого не говорит: сервер уже новый, но маршрут к нему не встал — а в `endpoint` ещё прежний.
 /// Туннелю ProtonVPN сменили ключ — прежний сервер ему уже не нужен: тот от другой учётной записи.
+/// `true` — прежний сервер снова в записи туннеля.
 pub(crate) async fn return_server(
     st: &St,
     before: &Before,
     from: &str,
     mask: &str,
     moved: bool,
-) -> Result<(), FreeVpnError> {
+) -> Result<bool, FreeVpnError> {
     // До чтения: перевод на новый ключ между чтением и записью иначе не заметить.
     let _core_write = before.proton.then(|| st.proton_rt.begin_core_write()).transpose()?;
     let snapshot = st.snapshot(&st.data()).await?;
@@ -287,7 +292,7 @@ pub(crate) async fn return_server(
     let same_key = |t: &Tunnel| !before.proton || t.public_key == before.tunnel.public_key;
     let needed = |t: &Tunnel| (moved || t.stale) && same_key(t);
     let Some(now) = now.filter(|t| t.enabled && t.peer.endpoint == from && needed(t)) else {
-        return Ok(());
+        return Ok(false);
     };
     let own_mask = runtime::mask_print(&now.interface.awg) == mask;
     let body = serde_json::to_value(runtime::build_return_body(now, &before.tunnel, own_mask))
@@ -310,7 +315,7 @@ pub(crate) async fn return_server(
     let (place, mask) = (before.place.clone(), before.mask.clone().filter(|_| own_mask));
     st.update(move |d| {
         d.undo_swap(&id, &from, place, mask);
-        Ok(())
+        Ok(true)
     })
     .await
 }

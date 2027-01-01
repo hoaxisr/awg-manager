@@ -46,6 +46,16 @@ pub(super) fn goes_down(h: &H, id: &str) {
     check_event(h, id, CheckEvent::Failed);
 }
 
+/// Туннель работает, но отвечает медленно: признак и событие, как у ядра.
+pub(super) fn goes_slow(h: &H, id: &str) {
+    core_set(h, id, |t| {
+        set_check(t, "ok", None);
+        t["check"]["slow"] = json!(true);
+        t["check"]["last"]["latencyMs"] = json!(240);
+    });
+    check_event(h, id, CheckEvent::Slow);
+}
+
 pub(super) fn changed(h: &H, id: &str) {
     h.fake.emit(CoreEvent::TunnelChanged { id: id.parse().unwrap() });
 }

@@ -69,7 +69,7 @@ impl ScannerRuntime {
             max_candidates: run.search.candidates(),
             ..GetWarpRequest::default()
         };
-        let auto = AutoTask { run, before: None, written: None, mask: String::new(), done };
+        let auto = AutoTask { run, done };
         self.launch_get_warp(st, req, api::salt_now(), now_unix, Some(auto)).await?;
         Ok(end)
     }
@@ -151,6 +151,7 @@ impl ScannerRuntime {
                 salt,
                 cancel_rx,
                 auto,
+                undo: Undo::default(),
             };
             let handle = tokio::spawn(async move {
                 execute_get_warp_task(task_args, started_rx).await;

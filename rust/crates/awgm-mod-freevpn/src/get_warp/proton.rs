@@ -15,11 +15,11 @@ pub(super) async fn run_proton_swap(args: &mut GetWarpTaskArgs, scrubber: &Secre
         Err(e) => return StepOutcome::Failed(stage, e),
     };
     let found = snapshot.tunnels().iter().find(|t| t.id == id);
-    let Some((tun, task)) = found.zip(args.auto.as_mut()) else {
+    let Some((tun, task)) = found.zip(args.auto.as_ref()) else {
         return StepOutcome::Failed(stage, FreeVpnError::TunnelGone(format!("туннель {id} не найден")));
     };
     if let Some(tunnel) = snapshot.raw_tunnel(&id) {
-        task.remember(&data, tunnel);
+        args.undo.remember(&data, tunnel, true);
     }
     let tried = &task.run.tried;
     let mut next = match proton_http::next_servers(&data, tun, tried, st.proton_rt.now_unix()) {

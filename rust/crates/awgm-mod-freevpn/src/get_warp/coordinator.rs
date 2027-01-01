@@ -147,6 +147,13 @@ impl GetWarpCoordinator {
         true
     }
 
+    /// Туннелю возвращён прежний сервер: записанного операцией у него больше нет.
+    pub fn clear_written(&mut self, run_id: u64) {
+        if self.status.run_id == run_id {
+            self.status.result = None;
+        }
+    }
+
     pub fn finish_done(&mut self, run_id: u64, result: ApplyResult, now_unix: i64) -> bool {
         if !self.status.running || self.status.run_id != run_id {
             return false;

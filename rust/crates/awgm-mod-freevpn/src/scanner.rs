@@ -40,7 +40,7 @@ mod request;
 mod coordinator;
 mod find_junk;
 pub use mask::{MaskRun, MaskSearch, adaptive_candidate, adaptive_profiles_for, generate_find_junk_candidate};
-pub(crate) use request::validate_scan_common_inputs;
+pub(crate) use request::{PING_IP, validate_scan_common_inputs};
 pub use request::{ResolvedScanRoute, ScanAccountPlan, ScanBuildContext, ScanRequest, ScanStage, ScanStatus, build_scan_params_for_route, plan_auto_scan_account, plan_scan_account_for_route, resolve_scan_route};
 pub use coordinator::{ScanCoordinator, adaptive_budget_ms};
 pub use find_junk::{FindJunkApplyRequest, FindJunkCoordinator, FindJunkRequest, FindJunkStatus, JunkAttempt, better_junk_attempt, build_sample_endpoints, find_junk_deadline_ms, is_usable_junk_attempt, merge_preserved_awg3, normalize_find_junk_request};

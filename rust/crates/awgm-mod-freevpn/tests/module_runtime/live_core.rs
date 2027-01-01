@@ -86,7 +86,7 @@ pub(super) async fn gw_module_with(
     tunnels: Value,
     answers: impl Fn(&str) -> bool + Send + Sync + 'static,
 ) -> H {
-    let h = H::new(name).await;
+    let mut h = H::new(name).await;
     // Серверы туннелей поставил модуль, площадки у них неизвестны.
     let places = tunnels
         .as_array()
@@ -106,7 +106,18 @@ pub(super) async fn gw_module_with(
     };
     h.seed(&init);
     live_core(&h, "t-gwnew2", tunnels, answers);
+    // Нынешний сервер очень медленный: любая находка быстрее (B88).
+    h.pinger = tunnel_ping(Some(10_000));
     h
+}
+
+/// Замер задержки нынешнего сервера: через интерфейс туннеля и до того же узла, что у поиска; `None` — молчит.
+pub(super) fn tunnel_ping(ms: Option<u32>) -> awgm_mod_freevpn::proton_http::Pinger {
+    Arc::new(move |ips, iface, _| {
+        let node = std::net::Ipv4Addr::new(1, 1, 1, 1);
+        assert_eq!((ips, iface.as_deref()), (vec![node], Some("opkgtun3")));
+        Box::pin(async move { Ok(ms.map(|ms| (node, ms)).into_iter().collect()) })
+    })
 }
 
 /// Ядро с туннелями: принятая запись видна в следующем `GET /tunnels`, созданный получает `new_id`.

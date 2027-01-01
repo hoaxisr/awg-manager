@@ -50,6 +50,8 @@ pub enum Ended {
     /// иначе регистрация повторялась бы с каждой серией провалов.
     #[serde(rename = "failed")]
     NoKey,
+    /// Сервер работает, а заметно быстрее не нашлось (B88): оставлен он.
+    NotFaster,
     Cancelled,
     /// Отказ процесса поиска или ядра — о серверах он ничего не говорит.
     Failed,
@@ -61,7 +63,7 @@ pub(super) struct Episode {
     /// Пустых поисков.
     pub(super) empty: u32,
     /// Поставленных серверов, которые не заработали.
-    bad_swaps: u32,
+    pub(super) bad_swaps: u32,
     /// Серий с последнего поиска — для редкого.
     skipped: u32,
     /// Последний из `servers` поставлен автоподменой, итога ещё нет.
@@ -80,10 +82,12 @@ pub(super) struct Episode {
     /// Был повод начать счёт заново ([`Book::renew`]): следующая серия провалов — первая.
     pub(super) renewed: bool,
     pub(super) trial: KeyTrial,
+    /// Обрыва нет: сервер ищется или поставлен из-за задержки, мс (B87).
+    pub(super) slow: Option<u32>,
 }
 
 impl Episode {
-    fn at(server: &str) -> Self {
+    pub(super) fn at(server: &str) -> Self {
         Self { servers: vec![server.to_owned()], ..Self::default() }
     }
 
@@ -125,7 +129,7 @@ struct Active {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Book {
     pub(super) episodes: BTreeMap<String, Episode>,
-    queue: VecDeque<String>,
+    pub(super) queue: VecDeque<String>,
     active: Option<Active>,
     /// Туннели с пределом попыток и их ключи ([`Book::limit`]).
     pub(super) limited: BTreeMap<String, String>,
@@ -206,15 +210,21 @@ impl Book {
     }
 
     /// Серия провалов туннеля с сервером `server`; ответ — итог прежней подмены, если он ждал. Уже ищется
-    /// или ждёт очереди — не считается.
+    /// или ждёт очереди — не считается. Поиск сервера быстрее ему уступает.
     pub fn failed(&mut self, id: &str, server: &str) -> Option<Verdict> {
+        if self.is_seeking_faster(id) {
+            self.forget(id);
+        }
         if self.is_busy(id) {
             return None;
         }
         let limited = self.limited.contains_key(id);
         let ep = self.episodes.entry(id.to_owned()).or_insert_with(|| Episode::at(server));
         let verdict = std::mem::take(&mut ep.awaiting).then_some(Verdict::NotWorking);
-        if verdict.is_some() {
+        if ep.slow.is_some() {
+            // Сервер поставлен из-за задержки: обрыв с него только начинается.
+            *ep = Episode::at(server);
+        } else if verdict.is_some() {
             ep.bad_swaps += 1;
         }
         ep.start_over();
@@ -280,6 +290,11 @@ impl Book {
         let Some(ep) = self.episodes.get_mut(id) else {
             return;
         };
+        // Обрыва не было. Ждёт ли итога поставленный сервер, скажет история (`awaits`).
+        if ep.slow.is_some() {
+            self.episodes.remove(id);
+            return;
+        }
         for server in ep.servers.clone().iter().skip(1) {
             ep.remember(server);
         }
@@ -292,14 +307,15 @@ impl Book {
                 ep.empty += 1;
                 ep.skipped = 0;
             }
-            Ended::Swapped | Ended::Cancelled | Ended::Failed => {}
+            Ended::Swapped | Ended::NotFaster | Ended::Cancelled | Ended::Failed => {}
         }
     }
 
     /// Сервер `endpoint` поставлен автоподменой и ждёт итога. Говорит об этом история смен: операция
-    /// могла не успеть — запись дошла уже после отмены, либо модуль перезапущен.
-    pub fn awaits(&mut self, id: &str, endpoint: &str) {
-        let ep = self.episodes.entry(id.to_owned()).or_insert_with(|| Episode::at(endpoint));
+    /// могла не успеть — запись дошла уже после отмены, либо модуль перезапущен. `slow` — поставлен из-за
+    /// задержки.
+    pub fn awaits(&mut self, id: &str, endpoint: &str, slow: Option<u32>) {
+        let ep = self.episodes.entry(id.to_owned()).or_insert_with(|| Episode { slow, ..Episode::at(endpoint) });
         ep.awaiting = true;
         ep.remember(endpoint);
     }

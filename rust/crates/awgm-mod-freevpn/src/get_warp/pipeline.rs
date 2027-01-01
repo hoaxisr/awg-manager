@@ -43,10 +43,8 @@ pub(super) async fn run_get_warp_pipeline(
         }
     };
     let id = &args.req.target_id;
-    if let Some(task) = &mut args.auto
-        && let Some(tunnel) = snapshot.raw_tunnel(id)
-    {
-        task.remember(&data, tunnel);
+    if let Some(tunnel) = snapshot.raw_tunnel(id) {
+        args.undo.remember(&data, tunnel, false);
     }
     let resolved_route = match scan_route::resolve(&snapshot, &args.req.ifname, &data.config.scan_interface)
     {
@@ -87,9 +85,17 @@ pub(super) async fn run_get_warp_pipeline(
         let target_id = &args.req.target_id;
         let plan = plan_auto_scan_account(&data, snapshot.tunnels(), outer_warp.as_ref(), target_id);
         // Связь есть, а ключа, кроме туннельного, нет: такой поиск её рвёт, и за обрыв он один (B68).
-        let link = has_link(run.cause);
-        let key = args.auto.as_ref().and_then(|t| t.before.as_ref()?.tunnel.public_key.clone());
+        let link = has_link(run.cause) || run.slow.is_some();
+        let key = args.undo.before.as_ref().and_then(|b| b.tunnel.public_key.clone());
         plan.and_then(|(acct, own)| {
+            if own && run.slow.is_some() {
+                return Err(FreeVpnError::KeyInUse {
+                    message: "свободного ключа нет, а сервер быстрее ключом самого туннеля не ищем: \
+                              такой поиск рвёт рабочую связь"
+                        .to_owned(),
+                    tunnels: Vec::new(),
+                });
+            }
             st.auto().book.search_key(target_id, key.as_deref().unwrap_or_default(), !own && !link);
             if st.auto().book.key_turn(target_id, own, link) {
                 return Ok(Some(acct));
@@ -129,6 +135,11 @@ pub(super) async fn run_get_warp_pipeline(
 
     // ── Стадия 2: поиск рабочего сервера (без пропускаемых площадок и нынешнего сервера) ──
     publish_stage(&runtime, &st, run_id, GetWarpStage::Search).await;
+    let now_ms = match faster::current_ms(args).await {
+        Ok(ms) => ms,
+        Err(e) => return StepOutcome::Failed(GetWarpStage::Search, e),
+    };
+    args.undo.works = now_ms.is_some();
 
     let own_awg = target.as_ref().filter(|_| auto.is_some()).map(|t| t.awg.clone());
     let mut filters = build_get_warp_filters(&args.req, &data.config.exclude_colos);
@@ -277,7 +288,7 @@ pub(super) async fn run_get_warp_pipeline(
     if *args.cancel_rx.borrow() {
         return StepOutcome::Cancelled;
     }
-    let hits = found.winner().hits.clone();
+    let mut hits = found.winner().hits.clone();
     if hits.is_empty() {
         let failed_stage = if ran_masking {
             GetWarpStage::Masking
@@ -288,6 +299,12 @@ pub(super) async fn run_get_warp_pipeline(
             failed_stage,
             FreeVpnError::NoWorkingAttempt("подходящий сервер WARP не найден".to_owned()),
         );
+    }
+    if let Some(now) = now_ms {
+        hits = match faster::only_faster(hits, now) {
+            Ok(hits) => hits,
+            Err(e) => return StepOutcome::Failed(GetWarpStage::Search, e),
+        };
     }
 
     // Маскировку, которую нашёл подбор, получает и туннель. Найденная автоподменой — только он:

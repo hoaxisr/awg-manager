@@ -7,6 +7,7 @@ use awgm_proto::log;
 use awgm_proto::tunnel::{Tunnel, TunnelState, WanRef};
 use serde::Serialize;
 use tokio::sync::{mpsc, oneshot};
+use tokio::time::Instant;
 
 use crate::api::St;
 use crate::data::{ModuleData, Verdict};
@@ -17,6 +18,7 @@ use crate::scanner_exec::unix_now;
 mod book;
 mod limit;
 mod rekey;
+mod slow;
 pub use book::{Book, Ended, Search};
 pub(crate) use limit::TRIES_MAX;
 pub(crate) use rekey::has_link;
@@ -32,6 +34,8 @@ pub(crate) enum Signal {
     Failed(String),
     /// Туннель снова отвечает (`tunnel.check`, `recovered`).
     Recovered(String),
+    /// Туннель работает, но серия его ответов медленнее предела (`tunnel.check`, `slow`).
+    Slow(String),
     Changed,
     /// Старт либо переподключение к `/events`: события могли пройти мимо.
     Sync,
@@ -45,6 +49,9 @@ pub(crate) struct LastAttempt {
     pub at: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cause: Option<CheckCause>,
+    /// Сервер искался из-за задержки, мс: туннель работает (B87).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub slow_ms: Option<u32>,
     #[serde(rename = "result")]
     pub ended: Ended,
     pub error_code: String,
@@ -59,6 +66,8 @@ pub(crate) struct Auto {
     pub own: BTreeMap<String, String>,
     /// Списки городов, которые ядро не приняло; `true` — отвергло, а не промолчало: повторять незачем.
     pub refused: BTreeMap<String, (Vec<String>, bool)>,
+    /// Когда туннелю последний раз искали сервер быстрее.
+    slow_at: BTreeMap<String, Instant>,
     /// Последнее чтение туннелей не удалось, и об этом сказано.
     unread: bool,
     pub tx: Option<mpsc::UnboundedSender<Signal>>,
@@ -72,6 +81,8 @@ pub(crate) struct AutoRun {
     pub cause: Option<CheckCause>,
     /// Город, куда сервер переехал, — при `SkippedPlace`.
     pub moved_to: Option<String>,
+    /// Туннель работает, но отвечает медленно: задержка, мс (B87).
+    pub slow: Option<u32>,
     /// Туннель ProtonVPN: серверы — из списка учётной записи.
     pub proton: bool,
 }
@@ -92,6 +103,7 @@ impl AutoEnd {
         let ended = match e {
             FreeVpnError::NoWorkingAttempt(_) | FreeVpnError::NotConnected(_) => Ended::Empty,
             FreeVpnError::KeyNotRenewed(_) => Ended::NoKey,
+            FreeVpnError::NoFaster(_) | FreeVpnError::PingFailed(_) => Ended::NotFaster,
             // Сервер, может быть, сменён: скажет проверка.
             FreeVpnError::OutcomeUnknown(_) => Ended::Swapped,
             // Поиском занят пользователь.
@@ -106,14 +118,15 @@ impl AutoEnd {
 /// последней пробой — первая удача из двух: сервер отвечает, менять его незачем. Дальше первой записи
 /// (`placed`) проверка говорит уже о новом сервере, и её состояние не спрашивается. Дело в дороге — не нужна
 /// никогда; у ProtonVPN — и когда сервер отвечает, а не нравится проверке, которую выбрал человек.
-pub(crate) fn wanted(d: &ModuleData, s: &SnapshotDir, t: &Tunnel, placed: bool) -> bool {
+/// `slow` — операция ищет сервер быстрее (B87): нужна, пока туннель отвечает медленно.
+pub(crate) fn wanted(d: &ModuleData, s: &SnapshotDir, t: &Tunnel, placed: bool, slow: bool) -> bool {
     let last = t.check.last.as_ref();
     let down = t.check.state == CheckState::Down
         && last.is_none_or(|l| !(l.ok || has_link(l.cause) && s.is_proton(&t.id)));
     t.enabled
         && !d.autoswap_off.contains(&t.id.to_string())
         && limit::path_ok(s, t)
-        && (placed || down)
+        && (placed || if slow { t.check.slow } else { down })
 }
 
 /// Подменяет серверы по одному туннелю; кончается вместе с `Auto::tx`.
@@ -125,10 +138,11 @@ pub(crate) async fn run_worker(st: St, mut rx: mpsc::UnboundedReceiver<Signal>) 
             let Some((id, search, tried)) = next else {
                 break;
             };
+            let slow = st.auto().book.slow_ms(&id).is_some();
             // Пока туннель ждал очереди, его проверка могла встать на паузу: упал WAN, сменили сервер.
             let now = seen.as_ref().and_then(|s| {
                 let t = s.own_auto().find(|t| t.id.to_string() == id)?;
-                wanted(&st.data(), s, t, false).then(|| (t, s.is_proton(&t.id)))
+                wanted(&st.data(), s, t, false, slow).then(|| (t, s.is_proton(&t.id)))
             });
             if let Some((now, proton)) = now {
                 swap(&st, &mut rx, &id, search, tried, now, proton).await;
@@ -177,6 +191,7 @@ async fn look(st: &St, sig: &Signal) -> Option<SnapshotDir> {
         let limited = own.iter().filter(|t| snapshot.is_proton(&t.id));
         auto.book.limit(limited.map(|t| (t.id.to_string(), t.public_key.clone().unwrap_or_default())).collect());
         auto.last.retain(|id, _| alive(id));
+        auto.slow_at.retain(|id, _| alive(id));
         for t in own {
             let id = t.id.to_string();
             let server = &t.peer.endpoint;
@@ -195,7 +210,8 @@ async fn look(st: &St, sig: &Signal) -> Option<SnapshotDir> {
             if limit::path_down(&snapshot, t) {
                 auto.book.renew(&id);
             }
-            let awaits = data.awaits_verdict_of(&id, server);
+            let awaited = data.awaiting_swap(&id, server);
+            let awaits = awaited.is_some();
             let off = !t.enabled || data.autoswap_off.contains(&id) || state == CheckState::Off;
             let back = matches!((state, sig), (CheckState::Ok, _))
                 || matches!((state, sig), (CheckState::Failing, Signal::Recovered(s)) if *s == id);
@@ -218,11 +234,14 @@ async fn look(st: &St, sig: &Signal) -> Option<SnapshotDir> {
                     }
                 }
             } else {
-                let fresh = !auto.book.has_episode(&id);
-                if awaits {
-                    auto.book.awaits(&id, server);
+                let fresh = !auto.book.has_episode(&id) || auto.book.slow_ms(&id).is_some();
+                if let Some(swap) = awaited {
+                    auto.book.awaits(&id, server, swap.slow_ms);
                 }
-                match (state, sig) {
+                // Удачные пробы поиску сервера быстрее не помеха: его кончает быстрый ответ.
+                let seeking = t.check.slow && auto.book.is_seeking_faster(&id);
+                let verdict = match (state, sig) {
+                    _ if back && seeking => None,
                     _ if back => auto.book.recovered(&id),
                     (CheckState::Down, Signal::Failed(s)) if *s == id => {
                         if rekey::is_deaf(t) {
@@ -232,7 +251,11 @@ async fn look(st: &St, sig: &Signal) -> Option<SnapshotDir> {
                     }
                     (CheckState::Down, Signal::Sync) if fresh => auto.book.failed(&id, server),
                     _ => None,
+                };
+                if matches!(sig, Signal::Slow(s) if *s == id) && !snapshot.is_proton(&t.id) {
+                    auto.slow_series(t);
                 }
+                verdict
             };
             verdicts.extend(verdict.map(|v| (id, server.clone(), v)));
         }
@@ -277,14 +300,21 @@ async fn swap(
     now: &Tunnel,
     proton: bool,
 ) {
-    let last = now.check.last.as_ref();
+    let slow = st.auto().book.slow_ms(id);
+    // У медленного туннеля связь есть: неудачная проба посреди серии поводом не была.
+    let last = now.check.last.as_ref().filter(|_| slow.is_none());
     let cause = last.and_then(|l| l.cause);
     let moved_to = last
         .filter(|l| l.cause == Some(CheckCause::SkippedPlace) && !l.colo.is_empty())
         .map(|l| l.colo.clone());
-    let run = AutoRun { search, tried, cause, moved_to, proton };
+    let run = AutoRun { search, tried, cause, moved_to, slow, proton };
     let end = match st.scanner.start_auto_swap(st.clone(), id, run, unix_now()).await {
-        Ok(done) => watch_over(st, rx, id, done).await,
+        Ok(done) => {
+            if slow.is_some() {
+                st.auto().slow_started(id);
+            }
+            watch_over(st, rx, id, done, slow.is_some()).await
+        }
         Err(e) => {
             if st.auto().book.is_news(id, e.code()) {
                 log::warn(format_args!("автоподмена сервера туннеля {id} не началась: {e}"));
@@ -300,6 +330,7 @@ async fn swap(
             let last = LastAttempt {
                 at: unix_now() as u64,
                 cause,
+                slow_ms: slow,
                 ended: end.ended,
                 error_code: end.error_code,
             };
@@ -316,6 +347,7 @@ async fn watch_over(
     rx: &mut mpsc::UnboundedReceiver<Signal>,
     id: &str,
     mut done: oneshot::Receiver<AutoEnd>,
+    slow: bool,
 ) -> AutoEnd {
     let mut open = true;
     loop {
@@ -338,7 +370,7 @@ async fn watch_over(
                 let still = active
                     && snapshot
                         .own_auto()
-                        .any(|t| t.id.to_string() == id && wanted(&data, &snapshot, t, placed));
+                        .any(|t| t.id.to_string() == id && wanted(&data, &snapshot, t, placed, slow));
                 if !still {
                     st.scanner.stop_auto().await;
                 }

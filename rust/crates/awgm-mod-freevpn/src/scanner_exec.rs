@@ -29,7 +29,7 @@ use crate::autoswap::{AutoEnd, AutoRun};
 use crate::data::ModuleData;
 use crate::error::FreeVpnError;
 use crate::get_warp::{
-    AutoTask, GetWarpCoordinator, GetWarpRequest, GetWarpStatus, GetWarpTaskArgs, execute_get_warp_task,
+    AutoTask, GetWarpCoordinator, GetWarpRequest, GetWarpStatus, GetWarpTaskArgs, Undo, execute_get_warp_task,
     validate_get_warp_request,
 };
 use crate::runtime::SnapshotDir;

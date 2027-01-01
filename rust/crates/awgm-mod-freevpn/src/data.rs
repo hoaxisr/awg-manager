@@ -330,6 +330,7 @@ mod tests {
             at: u64::from(n),
             auto: false,
             cause: None,
+            slow_ms: None,
             moved_to: None,
             old_endpoint: String::new(),
             new_endpoint: format!("s{n}"),

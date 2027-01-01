@@ -56,24 +56,31 @@ impl Drop for SecretScrubber {
 /// Операция автоподмены: чем искать и кому сказать итог.
 pub(crate) struct AutoTask {
     pub run: AutoRun,
-    /// Туннель, каким он был до операции: ему может вернуться прежний сервер (B67).
+    pub done: oneshot::Sender<AutoEnd>,
+}
+
+/// Чем отменить смену сервера (B67, B88).
+#[derive(Default)]
+pub(crate) struct Undo {
+    /// Туннель, каким он был до операции: ему может вернуться прежний сервер.
     pub before: Option<Before>,
     /// Последний сервер, который операция поставила.
     pub written: Option<String>,
     /// Отпечаток маскировки туннеля: до операции, а потом — той, что поставила она.
     pub mask: String,
-    pub done: oneshot::Sender<AutoEnd>,
+    /// Прежний сервер работал, и искали быстрее него.
+    pub works: bool,
 }
 
-impl AutoTask {
-    /// Запоминает туннель, каким его застала операция.
-    pub(super) fn remember(&mut self, data: &ModuleData, tunnel: Tunnel) {
+impl Undo {
+    /// Запоминает туннель, каким его застала операция; `proton` — туннель ProtonVPN.
+    pub(super) fn remember(&mut self, data: &ModuleData, tunnel: Tunnel, proton: bool) {
         let id = tunnel.id.to_string();
         self.mask = runtime::mask_print(&tunnel.interface.awg);
         self.before = Some(Before {
             place: data.place_of(&id, &tunnel.peer.endpoint).cloned(),
             mask: data.masks.get(&id).cloned(),
-            proton: self.run.proton,
+            proton,
             tunnel,
         });
     }
@@ -99,6 +106,7 @@ pub(crate) struct GetWarpTaskArgs {
     pub salt: u64,
     pub cancel_rx: watch::Receiver<bool>,
     pub auto: Option<AutoTask>,
+    pub undo: Undo,
 }
 
 pub(super) enum StepOutcome {
@@ -149,7 +157,9 @@ pub(crate) async fn execute_get_warp_task(
             } else {
                 ("операция «Получить WARP»", true)
             };
-            if news {
+            if matches!(err, FreeVpnError::NoFaster(_)) {
+                log::info(format_args!("туннель {}: {safe_msg}", args.req.target_id));
+            } else if news {
                 log::warn(format_args!("{what} завершилась ошибкой на этапе «{stage}»: {safe_msg}"));
             }
             let won = found.winner();
@@ -214,20 +224,20 @@ pub(super) async fn publish_stage(runtime: &ScannerRuntime, st: &St, run_id: u64
     }
 }
 
-/// Сервер «переехал», но работал, а найденные туннелю не ответили: связь важнее города — туннелю
-/// возвращается прежний, а исход операции остаётся. Так же, если ядро записанный сервер не применило:
-/// проверка у ждущей правки молчит, и новой серии провалов не было бы, пока запись не станет прежней.
+/// Сервер «переехал» либо искали быстрее него, но он работал, а найденные туннелю не ответили: связь важнее
+/// города и задержки — туннелю возвращается прежний, а исход операции остаётся. Так же, если записанный
+/// автоподменой сервер ядро не применило: проверка у ждущей правки молчит, и новой серии провалов не было бы,
+/// пока запись не станет прежней.
 /// Отменённая операция возвращает его, только если автоподмену выключили: иначе туннель починит
 /// следующая серия провалов.
 async fn bring_back(args: &mut GetWarpTaskArgs, outcome: StepOutcome) -> StepOutcome {
-    let Some(task) = &mut args.auto else {
-        return outcome;
-    };
-    let moved = task.run.cause == Some(CheckCause::SkippedPlace);
-    if !(moved || matches!(outcome, StepOutcome::Failed(_, FreeVpnError::TunnelError(_)))) {
+    let moved = args.undo.works
+        || args.auto.as_ref().is_some_and(|task| task.run.cause == Some(CheckCause::SkippedPlace));
+    let stuck = args.auto.is_some() && matches!(outcome, StepOutcome::Failed(_, FreeVpnError::TunnelError(_)));
+    if !(moved || stuck) {
         return outcome;
     }
-    let (Some(before), Some(from)) = (task.before.take(), task.written.take()) else {
+    let (Some(before), Some(from)) = (args.undo.before.take(), args.undo.written.take()) else {
         return outcome;
     };
     let cancelled = match &outcome {
@@ -244,14 +254,16 @@ async fn bring_back(args: &mut GetWarpTaskArgs, outcome: StepOutcome) -> StepOut
             true
         }
     };
-    let mask = std::mem::take(&mut task.mask);
+    let mask = std::mem::take(&mut args.undo.mask);
     let guard = args.runtime.mark_create_in_flight();
     let (tx, rx) = oneshot::channel();
-    let st = args.st.clone();
+    let (st, runtime, run_id) = (args.st.clone(), args.runtime.clone(), args.run_id);
     args.runtime.spawn_bg_task(async move {
         let _guard = guard;
-        if let Err(e) = api::return_server(&st, &before, &from, &mask, moved).await {
-            log::warn(format_args!("прежний сервер туннеля {} не возвращён: {e}", before.tunnel.id));
+        match api::return_server(&st, &before, &from, &mask, moved).await {
+            Ok(true) => runtime.update_get_warp(|gw| gw.clear_written(run_id)),
+            Ok(false) => {}
+            Err(e) => log::warn(format_args!("прежний сервер туннеля {} не возвращён: {e}", before.tunnel.id)),
         }
         let _ = tx.send(());
     });

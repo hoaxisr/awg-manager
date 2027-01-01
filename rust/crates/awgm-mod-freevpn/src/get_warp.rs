@@ -51,13 +51,14 @@ mod pipeline;
 mod place;
 mod proton;
 mod stages;
+mod faster;
 use stages::{Connection, await_connection, create_warp_tunnel_stage, register_primary_account_cancellable, run_get_warp_scan_step, write_tunnel_stage};
 use task::{SecretScrubber, StepOutcome, publish_stage, save_picked_mask, swap_target};
 use pipeline::run_get_warp_pipeline;
 use place::{Found, place_found};
 use proton::run_proton_swap;
 pub use coordinator::GetWarpCoordinator;
-pub(crate) use task::{AutoTask, Before, GetWarpTaskArgs, execute_get_warp_task};
+pub(crate) use task::{AutoTask, Before, GetWarpTaskArgs, Undo, execute_get_warp_task};
 
 /// Общее число логических стадий операции «Получить WARP».
 pub const GET_WARP_TOTAL_STEPS: u32 = 4;

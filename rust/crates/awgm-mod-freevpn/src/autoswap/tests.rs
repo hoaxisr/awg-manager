@@ -2,6 +2,7 @@ use super::*;
 
 mod limit;
 mod rekey;
+mod slow;
 
 const A: &str = "t-a";
 const B: &str = "t-b";
@@ -305,11 +306,11 @@ fn server_that_did_not_land() {
 #[test]
 fn awaits_without_an_operation() {
     let mut b = Book::default();
-    b.awaits(A, "s");
-    b.awaits(A, "s");
+    b.awaits(A, "s", None);
+    b.awaits(A, "s", None);
     assert_eq!(b.failed(A, S), Some(Verdict::NotWorking));
     assert_eq!(b.start_next(), Some((A.to_owned(), Search::Fast, vec!["s".to_owned()])));
-    b.awaits(B, "s");
+    b.awaits(B, "s", None);
     assert_eq!(b.recovered(B), Some(Verdict::Works));
 }
 
