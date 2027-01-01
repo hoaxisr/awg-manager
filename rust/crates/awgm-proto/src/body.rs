@@ -9,9 +9,15 @@ use crate::error::Code;
 use crate::fail::Fail;
 pub use crate::lenient::present;
 
+/// Предел axum по умолчанию.
 pub fn raw(b: Result<Bytes, BytesRejection>) -> Result<Bytes, Fail> {
+    raw_with(b, "тело запроса длиннее 2 МиБ")
+}
+
+/// [`raw`] для ручки со своим пределом (`DefaultBodyLimit`); `too_long` — текст отказа о нём.
+pub fn raw_with(b: Result<Bytes, BytesRejection>, too_long: &str) -> Result<Bytes, Fail> {
     b.map_err(|e| match e.status() {
-        StatusCode::PAYLOAD_TOO_LARGE => Fail::common(Code::BodyTooLarge, "тело запроса длиннее 2 МиБ"),
+        StatusCode::PAYLOAD_TOO_LARGE => Fail::common(Code::BodyTooLarge, too_long),
         _ => Fail::common(Code::InvalidBody, e.body_text()),
     })
 }

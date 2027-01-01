@@ -1,4 +1,6 @@
-//! `/backup/*` на `core.sock`: слот операций для компонента резервного копирования.
+//! `/backup/*` на `core.sock`: слот операций для компонента резервного копирования и части копии.
+
+mod parts;
 
 use awgm_proto::backup::{Held, Hold};
 
@@ -8,7 +10,7 @@ use crate::grant::Backup as Right;
 use crate::http::refused;
 
 pub(super) fn routes() -> Router<St> {
-    Router::new().route("/backup/slot", post(hold).delete(free))
+    Router::new().route("/backup/slot", post(hold).delete(free)).merge(parts::routes())
 }
 
 async fn hold(State(st): State<St>, c: Caller, _g: Granted<Right>, Raw(b): Raw) -> Result<Json<Held>, ApiError> {

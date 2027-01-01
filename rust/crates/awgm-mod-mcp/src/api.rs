@@ -4,11 +4,11 @@
 use std::convert::Infallible;
 use std::fs::File;
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use awgm_mod_mcp::data::{Data, KeyNotFound};
 use awgm_mod_mcp::keys::{self, KeyOut, LastUsed};
 use awgm_proto::body;
+use awgm_proto::clock::unix_now;
 use awgm_proto::core::Core;
 use awgm_proto::error::Code;
 use awgm_proto::fail::Fail;
@@ -127,10 +127,8 @@ struct Created<'a> {
 async fn key_create(State(st): State<St>, b: Result<Bytes, BytesRejection>) -> Result<Response, Fail> {
     let KeyIn { name, read_only } = body::json(b)?;
     let name = keys::name(&name).map_err(invalid_name)?;
-    // Часы до 1970 года — ноль, а не отказ.
-    let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
     let (key, token) =
-        File::open("/dev/urandom").and_then(|mut rand| keys::mint(name, read_only, now, &mut rand)).map_err(|e| {
+        File::open("/dev/urandom").and_then(|mut rand| keys::mint(name, read_only, unix_now(), &mut rand)).map_err(|e| {
             log::error(format_args!("ключ не выпущен: /dev/urandom: {e}"));
             Fail::common(Code::Internal, "ключ не выпущен")
         })?;

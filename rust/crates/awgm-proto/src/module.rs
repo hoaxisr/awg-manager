@@ -21,7 +21,7 @@ pub struct Module {
 
 impl Module {
     /// Окружение → `data` → сокет: ядро ждёт сокет и увидит его, только когда данные годны. Отказ
-    /// любого шага — строка `E` и код 78. Модулю без файла данных `data` — `|_| Ok::<_, Infallible>(())`.
+    /// любого шага — строка `E` и код 78. Без файла данных `data` — `|_| Ok::<_, Infallible>(())` или [`run_bare`].
     pub fn open<D, E: Display>(
         name: &str,
         get: impl Fn(&str) -> Option<String>,
@@ -60,6 +60,16 @@ pub async fn run<D, E: Display, L: Future<Output = Result<Infallible, u8>>>(
     let code = until(stop, life).await;
     server.close().await;
     code
+}
+
+/// [`run`] модулю без файла данных.
+pub async fn run_bare<L: Future<Output = Result<Infallible, u8>>>(
+    name: &str,
+    get: impl Fn(&str) -> Option<String>,
+    stop: impl Future<Output = ()>,
+    parts: impl FnOnce(Core) -> (axum::Router, L),
+) -> u8 {
+    run(name, get, stop, |_| Ok::<_, Infallible>(()), |core, ()| parts(core)).await
 }
 
 /// Код выхода: 0 по `stop`, иначе — отказ `life`; сама она иначе не кончается.

@@ -1,0 +1,11 @@
+{
+  "type": "awgm-backup", "version": 1, "exportedAt": 1798723800, "coreVersion": "3.0.0~beta3",
+  "core": {"schema": 1, "tunnels": {"t-aaaaaa": {"name": "a", "interface": {"privateKey": "S3CRET-MARK"}}},
+    "exclusive": {"routing": "shoes"}, "settings": {"auth": {"sessionTtlHours": 24}}},
+  "modules": {
+    "shoes": {"version": "3.0.0", "schema": 3, "title": {"ru": "М", "en": "M"}, "data": {"ключ":   "S3CRET-MARK"},
+      "files": [{"path": "/opt/etc/a", "mode": 384, "data": "QQ=="}], "filesVersion": "1.0.0-2"},
+    "firc": {"version": "3.0.0", "schema": 1, "title": {"ru": "Ф", "en": "F"}, "filesSkipped": {"code": "lock_busy", "message": "занят"}}
+  },
+  "skipped": [{"module": "x-telegram", "reason": {"code": "not_ready", "message": "причина"}}]
+}

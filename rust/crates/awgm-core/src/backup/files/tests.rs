@@ -45,6 +45,11 @@ impl Rx {
         Files::hold(&self.0, d).unwrap_or_else(|e| panic!("{}", e.message))
     }
 
+    /// Отказ — причиной пропуска.
+    fn read(&self, d: &BackupDecl) -> Result<Vec<FileEntry>, Reason> {
+        self.files(d).read().map_err(|e| if let Untaken::Skipped(why) = e { why } else { panic!("не пропуск") })
+    }
+
     /// Всё под `/opt`: путь, права и содержимое.
     fn all(&self) -> Vec<String> {
         fn walk(d: &Path, root: &Path, to: &mut Vec<String>) {
@@ -89,38 +94,38 @@ fn read_takes_only_regular_files() {
     x.put("/opt/etc/m/d/x.awgm-part", SECRET, 0o600);
     let of = |path: &str, mode, text: &str| FileEntry::Data { path: path.into(), mode, data: text.into() };
     let want = [of(A, 0o600, "старое"), absent(B), of("/opt/etc/m/d/.order", 0o755, "12345678"), of("/opt/etc/m/d/x", 0o600, "")];
-    assert!(x.files(&d).read().unwrap_or_else(|e| panic!("{}", e.message)) == want);
+    assert!(x.read(&d).unwrap_or_else(|e| panic!("{}", e.message)) == want);
 
     // Каталог из `dirs`: лишний, большой, не файл, негодное имя, симлинк вместо каталога.
     let n = "/opt/etc/m/d/z";
     x.put(n, "", 0o600);
-    assert_eq!(why(x.files(&d).read()), is("too_many_files", "/opt/etc/m/d"));
+    assert_eq!(why(x.read(&d)), is("too_many_files", "/opt/etc/m/d"));
     std::fs::remove_file(x.at("/opt/etc/m/d/x")).unwrap();
     x.put(n, "123456789", 0o600);
-    assert_eq!(why(x.files(&d).read()), is("file_too_large", n));
+    assert_eq!(why(x.read(&d)), is("file_too_large", n));
     std::fs::remove_file(x.at(n)).unwrap();
     std::fs::create_dir(x.at(n)).unwrap();
-    assert_eq!(why(x.files(&d).read()), is("not_regular_file", n));
+    assert_eq!(why(x.read(&d)), is("not_regular_file", n));
     std::fs::rename(x.at(n), x.at("/opt/etc/m/d/z\n")).unwrap();
-    assert_eq!(why(x.files(&d).read()).0, "unlisted_path");
+    assert_eq!(why(x.read(&d)).0, "unlisted_path");
     x.put("/opt/etc/m/secret", SECRET, 0o600);
     symlink(x.at("/opt/etc/m/d"), x.at("/opt/etc/m/none")).unwrap();
     std::fs::remove_dir(x.at("/opt/etc/m/d/z\n")).unwrap();
-    assert_eq!(why(x.files(&d).read()), is("not_regular_file", "/opt/etc/m/none"));
+    assert_eq!(why(x.read(&d)), is("not_regular_file", "/opt/etc/m/none"));
 
     // Файл из `files`.
     symlink(x.at("/opt/etc/m/secret"), x.at(B)).unwrap();
-    assert_eq!(why(x.files(&d).read()), is("not_regular_file", B));
+    assert_eq!(why(x.read(&d)), is("not_regular_file", B));
     std::fs::remove_file(x.at(B)).unwrap();
     let _fifo = x.0.pipe("opt/etc/m/b");
     drop(_fifo);
-    assert_eq!(why(x.files(&d).read()), is("not_regular_file", B));
+    assert_eq!(why(x.read(&d)), is("not_regular_file", B));
     std::fs::remove_file(x.at(B)).unwrap();
     std::fs::write(x.at(B), vec![0; FILE_MAX as usize + 1]).unwrap();
-    assert_eq!(why(x.files(&d).read()), is("file_too_large", B));
+    assert_eq!(why(x.read(&d)), is("file_too_large", B));
     std::fs::write(x.at(B), vec![0; FILE_MAX as usize]).unwrap();
     std::fs::remove_file(x.at("/opt/etc/m/none")).unwrap();
-    assert!(x.files(&d).read().is_ok());
+    assert!(x.read(&d).is_ok());
 }
 
 // Граница доверия. Мутации: снять любое из условий `fits`; считать `absent` файлом каталога; предел числа по всем

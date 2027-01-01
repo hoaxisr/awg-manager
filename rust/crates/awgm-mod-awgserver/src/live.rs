@@ -3,7 +3,6 @@
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use awgm_net::wgnl::{Family, HANDSHAKE_FRESH, Keys, PeerStat, WgError, WgKeys};
 use awgm_proto::keys::key_bytes;
@@ -110,11 +109,6 @@ impl Live {
         }
         read.map(|_| stats)
     }
-}
-
-/// Unix-секунды: ими меряется возраст рукопожатия.
-pub fn unix_now() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
 /// Клиенты одного сервера. `None` — сервера или его интерфейса в записи нет либо netlink отказал. Клиентов

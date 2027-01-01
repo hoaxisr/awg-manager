@@ -46,6 +46,12 @@ describe('gate_table', () => {
 		expect(at('/hello', [row({ name: 'shoes', state: 'running' }), r])).toEqual({ kind: 'card', module: 'hello', view: state, row: r });
 	});
 
+	// Мутация: нет манифеста в таблице адресов → вместо карточки страница.
+	it('/backup без компонента — карточка «не установлен»', () => {
+		const gate = at('/backup', [], cat({ modules: [{ name: 'backup' } as CatalogEntry] }));
+		expect([view(gate), gate.kind === 'card' && gate.module]).toEqual(['absent', 'backup']);
+	});
+
 	it('не установлен, есть в каталоге', () => {
 		const gate = at('/hello', [], cat());
 		expect(gate).toMatchObject({ kind: 'card', module: 'hello', view: 'absent' });

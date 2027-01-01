@@ -1,10 +1,6 @@
 //! Часы роутера.
 
-use std::time::{SystemTime, UNIX_EPOCH};
-
-pub fn unix_now() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
-}
+pub use awgm_proto::clock::unix_now;
 
 /// Секунды с загрузки роутера вместе со сном; перевод часов их не двигает.
 pub fn boot_secs() -> u64 {

@@ -1,0 +1,19 @@
+[package]
+name = "awgm-mod-backup"
+version.workspace = true
+edition.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
+tokio = { version = "1", default-features = false, features = ["rt", "net", "macros"] }
+serde = { version = "1", default-features = false, features = ["std", "derive"] }
+serde_json = { version = "1", default-features = false, features = ["std", "raw_value"] }
+awgm-proto = { path = "../awgm-proto", features = ["start"] }
+
+[dev-dependencies]
+awgm-proto = { path = "../awgm-proto", features = ["testkit"] }
+awgm-devkit = { path = "../awgm-devkit", features = ["rig"] }
+tokio = { version = "1", features = ["macros"] }

@@ -5,8 +5,8 @@ use std::collections::hash_map::RandomState;
 use std::hash::{BuildHasher, Hash, Hasher};
 use std::io::{self, BufRead};
 use std::net::{IpAddr, Ipv6Addr, SocketAddr};
-use std::time::UNIX_EPOCH;
 
+use awgm_proto::clock::unix_now;
 use serde::Serialize;
 
 use crate::classify::{Devices, Kind, Route, Routes};
@@ -144,7 +144,7 @@ impl Snapshot {
         recs.shrink_to_fit();
         Ok(Snapshot {
             id: format!("{:x}", RandomState::new().build_hasher().finish()),
-            at: UNIX_EPOCH.elapsed().map_or(0, |d| d.as_secs()),
+            at: unix_now(),
             truncated,
             recs,
             routes: routes.list,

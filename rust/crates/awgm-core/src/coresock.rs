@@ -440,7 +440,8 @@ mod tests {
     use awgm_proto::ndms::{AclPair, DESCRIPTION_MAX, IfaceClass};
     use awgm_proto::publications::{Label, PublicationState, Route};
     use awgm_proto::tunnel::TunnelId;
-    use axum::body::Bytes;
+    use axum::body::{Body, Bytes};
+    use axum::http::Request;
     use http_body_util::{BodyExt, Full};
     use hyper_util::rt::TokioIo;
     use serde_json::{Value, json};
@@ -521,12 +522,16 @@ mod tests {
         let exclusive = Exclusive::new(w.store.clone(), w.bus.clone(), d.join("root"), reg);
         exclusive.start().await;
         let modules = Modules::fixed(mods);
-        let app = crate::testutil::app(&w, &d, t.clone(), modules.clone(), crate::testutil::access(&w, &d));
+        let app = crate::testutil::app(&w, &d, t.clone(), modules, crate::testutil::access(&w, &d));
         let app = set(App { exclusive: exclusive.clone(), ..app }, &w, &d);
         let ports = app.ports.clone();
-        let cs = CoreSock { app: Some(app.clone()), ndms: w.ndms.clone(), store: w.store.clone(), bus: w.bus.clone(), modules, exclusive: exclusive.clone(), ports: ports.clone(), publications: app.publications.clone() };
-        tokio::spawn(serve(l, router(cs), std::future::pending()));
+        tokio::spawn(serve(l, router(served(&app, &w)), std::future::pending()));
         Cx { f, d, w, t, x: exclusive, ports, app, sock: run.join(CORE_SOCK_FILE), _hooks: hooks }
+    }
+
+    /// Сервер частей `a`.
+    fn served(a: &App, w: &World) -> CoreSock {
+        CoreSock { app: Some(a.clone()), ndms: w.ndms.clone(), store: w.store.clone(), bus: w.bus.clone(), modules: a.modules.clone(), exclusive: a.exclusive.clone(), ports: a.ports.clone(), publications: a.publications.clone() }
     }
 
     async fn cx() -> Cx {
@@ -561,10 +566,7 @@ mod tests {
         /// Туннель через публичный API.
         async fn api(&self, method: &str, path: &str, body: Value) -> (u16, String) {
             let b = if body.is_null() { String::new() } else { body.to_string() };
-            let req = axum::http::Request::builder().method(method).uri(path).body(axum::body::Body::from(b)).unwrap();
-            let resp = crate::http::router(self.app.clone()).oneshot(req).await.unwrap();
-            let (s, text) = status_text(resp).await;
-            (s.as_u16(), text)
+            asked(crate::http::router(self.app.clone()), Request::builder().method(method).uri(path), b).await
         }
 
         /// Ручка панели: тело — разобранный JSON.
@@ -584,6 +586,12 @@ mod tests {
         fn sysfs(&self, dev: &str) {
             std::fs::create_dir_all(self.d.join("sysfs").join(dev)).unwrap();
         }
+    }
+
+    /// Запрос мимо сокета: статус и тело.
+    async fn asked(r: Router, req: axum::http::request::Builder, body: String) -> (u16, String) {
+        let (s, text) = status_text(r.oneshot(req.body(Body::from(body)).unwrap()).await.unwrap()).await;
+        (s.as_u16(), text)
     }
 
     /// POST записи без сохранения и резолвера.

@@ -5,8 +5,8 @@ use awgm_proto::testkit::assert_card;
 use serde_json::{Value, json};
 
 use crate::fixtures::{ours, owned, server};
+use awgm_proto::clock::unix_now;
 use awgm_proto::keys;
-use crate::live::unix_now;
 use crate::testrig::{Keenetic, SERVER, settings};
 
 const CARD: &str = "/api/m/awgserver/card";

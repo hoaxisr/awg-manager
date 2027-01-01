@@ -333,7 +333,7 @@ async fn phobos_b48_handshake_newer_than_the_start_returns_the_restart() {
     let mut f = fleet("b48shake", "run", &[tunnel(MINE, true)]).await;
     kill(&f.running().await);
     let again = f.running().await;
-    let later = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() + 3600;
+    let later = unix_now() + 3600;
     f.h.tunnels(&[with("handshake", json!(later))]);
     kill(&again);
     let served = f.running().await;

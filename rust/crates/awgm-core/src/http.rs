@@ -48,7 +48,6 @@ use serde_json::Value;
 use tokio::sync::{Semaphore, SetOnce};
 
 mod access;
-mod backup;
 mod diagnostics;
 mod listen;
 mod logs;
@@ -184,7 +183,6 @@ pub fn router(app: App) -> Router {
         .route("/api/diagnostics", get(diagnostics::view))
         .route("/api/diagnostics/run", post(diagnostics::run))
         .route("/api/diagnostics/report", get(diagnostics::report))
-        .merge(backup::routes())
         .merge(update::routes())
         .route("/api/traffic", get(traffic::get_view))
         .route("/api/logs", get(logs::read).delete(logs::clear))
@@ -244,7 +242,6 @@ mod tests {
     mod modules_api;
     mod tunnels;
     mod diagnostics;
-    mod backup;
     mod probe;
     mod system;
     mod settings;
@@ -272,7 +269,7 @@ mod tests {
     use tower::ServiceExt;
 
     use crate::auth::session::{COOKIE, Method, Who};
-    use crate::module::{Boot, Broken, Found, Installed, Paths, Registry, test_module};
+    use crate::module::{Broken, Found, Installed, Registry, test_module};
     use crate::ndms::hooks::{HOOKS_CAP, Hook};
     use crate::testutil::{self, FakeNdms, TmpDir, access, app as test_app, guarded};
     use crate::tunnel::observe::{Observed, State as St};
@@ -373,11 +370,8 @@ mod tests {
 
         /// Ядро с модулями `reg`; установщик стоит.
         fn core(&self, reg: Registry) -> App {
-            let p = Paths { run: self.d.join("run"), data: self.d.join("data"), fetch: self.d.join("awgm-fetch") };
-            let exclusive = Exclusive::new(self.w.store.clone(), self.w.bus.clone(), self.d.join("root"), reg.clone());
-            let m = crate::module::spawn(reg, p, self.w.bus.clone(), Some(self.t.clone()), Boot::Run);
-            let app = test_app(&self.w, &self.d, self.t.clone(), m, self.access.clone());
-            App { system: self.system.clone(), exclusive, installer: Installer::idle(self.catalog.clone()), ..app }
+            let app = testutil::app_on(&self.w, &self.d, self.t.clone(), reg, self.access.clone());
+            App { system: self.system.clone(), installer: Installer::idle(self.catalog.clone()), ..app }
         }
 
         /// Запрос со страницы панели через допуск; `who` — заголовок входа.

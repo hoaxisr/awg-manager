@@ -34,7 +34,7 @@ fn main() {
 
 /// Модуль от чтения окружения до выхода; результат — код выхода. Файла данных у модуля нет (B2).
 async fn run(get: impl Fn(&str) -> Option<String>, stop: impl Future<Output = ()>, system: System) -> u8 {
-    module::run(NAME, get, stop, |_| Ok::<_, Infallible>(()), |core, ()| {
+    module::run_bare(NAME, get, stop, |core| {
         let keeper = Keeper::new(core.clone(), system);
         (api::router(keeper.clone()), life(core, keeper))
     })
