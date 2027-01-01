@@ -71,7 +71,7 @@ describe('proxy words', () => {
 	it.each(LANGS)('every reason and note has a text (%s)', (lang) => {
 		locale.set(lang);
 		const [other, otherNote] = [reasonText('later' as Reason), noteText('later' as Note)];
-		expect([REASONS.length > 25, NOTES.length]).toEqual([true, 4]);
+		expect([REASONS.length > 25, NOTES.length]).toEqual([true, 5]);
 		for (const reason of REASONS) expect(reasonText(reason), reason).not.toBe(other);
 		for (const note of NOTES) expect(noteText(note), note).not.toBe(otherNote);
 	});

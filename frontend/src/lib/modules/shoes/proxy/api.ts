@@ -11,7 +11,7 @@ export type Profile = 'clash' | 'v2rayN' | 'happ';
 /** Одно условие «оставить»/«убрать»; условия списка складываются по «или». */
 export type Condition = { country: string } | { word: string } | { server: string };
 
-export type Note = 'fp' | 'upmbps' | 'ech' | 'congestion_control';
+export type Note = 'fp' | 'upmbps' | 'ech' | 'congestion_control' | 'extra_headers';
 
 /** Почему движок узел не получит. */
 export type Reason =
@@ -42,6 +42,7 @@ export type Reason =
 	| 'realm'
 	| 'client_certificate'
 	| 'certificate_name'
+	| 'naive_quic'
 	| 'bad_link'
 	| 'fake_range';
 

@@ -44,7 +44,22 @@ impl Hidden {
                 self.secret(&p.password);
                 self.layers(&p.layers, label);
             }
-            Proto::Shadowsocks(p) => self.secret(&p.password),
+            Proto::Shadowsocks(p) => {
+                self.secret(&p.password);
+                if let Some(tls) = &p.shadow_tls {
+                    self.secret(&tls.password);
+                    self.host(&tls.sni, label);
+                }
+            }
+            Proto::AnyTls(p) => {
+                self.secret(&p.password);
+                self.layers(&p.layers, label);
+            }
+            Proto::Naive(p) => {
+                self.secret(&p.username);
+                self.secret(&p.password);
+                self.layers(&p.layers, label);
+            }
             Proto::Vmess(p) => {
                 self.secret(&p.uuid);
                 self.layers(&p.layers, label);

@@ -118,3 +118,24 @@ fn b72_a_proxy_is_a_choice() {
     assert_eq!(model.exits().len(), 1);
     assert_eq!((proxy("p1").engine_name(), proxy("p1").to_string()), ("px.p1".to_owned(), "p1".to_owned()));
 }
+
+// P45, B73: the wrappers of beta 4 are told by their own words, one of
+// NaiveProxy whatever its scheme. Mutations: `naive+https` answered as it is;
+// `anytls` or `naive` left out of the report: red.
+#[test]
+fn b73_anytls_and_naive_are_named() {
+    let link = |name: &str, link: &str| json!({"name": name, "item": {"link": link}});
+    let mut data = data();
+    let nodes = [
+        link("a", "anytls://p@a.example"),
+        link("n", "naive+https://u:p@n.example"),
+        link("q", "naive+quic://u:p@q.example"),
+    ];
+    let source = serde_json::from_value(json!({"id": "s3", "subscription": null, "nodes": nodes})).expect("a source");
+    data.proxies[0].sources = vec![source];
+    let view = serde_json::to_value(view(&model(json!({})), &data.proxies[0], &Seen::new())).expect("serializes");
+    let told: Vec<_> = (0..3).map(|i| (&view["nodes"][i]["protocol"], &view["nodes"][i]["unsupported"])).collect();
+    let (anytls, naive, quic) = (json!("anytls"), json!("naive"), json!("naive_quic"));
+    assert_eq!(told, [(&anytls, &Value::Null), (&naive, &Value::Null), (&naive, &quic)]);
+    assert_eq!(report(&data, &Seen::new()).nodes, BTreeMap::from([("anytls", 1), ("naive", 2)]));
+}

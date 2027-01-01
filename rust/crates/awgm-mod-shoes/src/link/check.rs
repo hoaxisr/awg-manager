@@ -103,6 +103,8 @@ pub(super) fn settle(server: &str, proto: &mut Proto) -> Result<(), BadLink> {
         Proto::Vless(v) => &mut v.layers,
         Proto::Trojan(t) => &mut t.layers,
         Proto::Vmess(v) => &mut v.layers,
+        Proto::AnyTls(a) => &mut a.layers,
+        Proto::Naive(n) => &mut n.layers,
         Proto::Shadowsocks(_) | Proto::Hysteria2(_) | Proto::Tuic(_) => return Ok(()),
     };
     if matches!(&layers.security, Security::Reality(r) if !dns_name(r.sni.as_deref().unwrap_or(server))) {

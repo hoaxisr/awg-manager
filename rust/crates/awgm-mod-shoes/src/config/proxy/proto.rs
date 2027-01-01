@@ -20,7 +20,14 @@ pub(super) fn written(proto: &Proto) -> (String, Option<String>) {
         }
         Proto::Shadowsocks(ss) => {
             let fields = Fields::of("shadowsocks").text("cipher", ss.cipher);
-            (fields.text("password", ss.password.expose()).end(), None)
+            let inner = fields.text("password", ss.password.expose()).end();
+            (match &ss.shadow_tls {
+                None => inner,
+                Some(tls) => {
+                    let fields = Fields::of("shadowtls").text("password", tls.password.expose());
+                    fields.text("sni_hostname", &tls.sni).plain("protocol", inner).end()
+                }
+            }, None)
         }
         Proto::Vmess(vmess) => {
             let fields = Fields::of("vmess").text("cipher", vmess.cipher).text("user_id", vmess.uuid.expose());
@@ -33,6 +40,26 @@ pub(super) fn written(proto: &Proto) -> (String, Option<String>) {
                 .text("password", tuic.password.expose())
                 .maybe("udp_relay_mode", tuic.udp_relay_mode);
             (fields.end(), quic(&tuic.tls))
+        }
+        Proto::AnyTls(any) => {
+            let mut fields = Fields::of("anytls").text("password", any.password.expose());
+            for (field, value) in [
+                ("idle_session_check_interval_secs", any.idle_check),
+                ("idle_session_timeout_secs", any.idle_timeout),
+                ("min_idle_session", any.min_idle),
+            ] {
+                if let Some(value) = value {
+                    fields = fields.plain(field, value);
+                }
+            }
+            (wrapped(&any.layers, fields.end()), None)
+        }
+        Proto::Naive(naive) => {
+            let fields = Fields::of("naiveproxy")
+                .text("username", naive.username.expose())
+                .text("password", naive.password.expose());
+            let fields = if naive.padding { fields } else { fields.plain("padding", false) };
+            (wrapped(&naive.layers, fields.end()), None)
         }
     }
 }

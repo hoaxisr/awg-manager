@@ -157,7 +157,11 @@ pub fn shown(entry: &Entry, fake: &[Net]) -> NodeShown {
     };
     NodeShown {
         name: entry.name.clone(),
-        protocol: protocol.map(|p| if p == "hy2" { "hysteria2".to_owned() } else { p }),
+        protocol: protocol.map(|p| match p.as_str() {
+            "hy2" => "hysteria2".to_owned(),
+            "naive+https" | "naive+quic" => "naive".to_owned(),
+            _ => p,
+        }),
         server,
         unsupported,
         notes,

@@ -41,6 +41,23 @@ pub(crate) fn layers(params: &Params) -> Result<(Layers, Vec<Note>), LinkError> 
     Ok((Layers { security, transport }, notes))
 }
 
+/// Layers of a protocol that is TLS unless the link says otherwise.
+pub(crate) fn tls_layers(mut params: Params) -> Result<(Layers, Vec<Note>), LinkError> {
+    if params.get("security").is_none_or(String::is_empty) {
+        params.insert("security".into(), "tls".into());
+    }
+    layers(&params)
+}
+
+/// A password that has to be there, and the layers around it.
+pub(crate) fn password_layers(password: String, params: Params) -> Result<(Secret, Layers, Vec<Note>), LinkError> {
+    if password.is_empty() {
+        return Err(BadLink::Credential.into());
+    }
+    let (layers, notes) = tls_layers(params)?;
+    Ok((Secret::new(password), layers, notes))
+}
+
 /// What TLS of both kinds shares; `alpn` as the link has it.
 pub(crate) fn quic_tls(params: &Params, notes: &mut Vec<Note>) -> Result<QuicTls, LinkError> {
     if param(params, "ech").is_some() {
