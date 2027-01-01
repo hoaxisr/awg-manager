@@ -6,6 +6,7 @@
 	import Notice from '$lib/components/routing/Notice.svelte';
 	import type { Model, ShoesState } from './api';
 	import { cacheErrorText } from './errors';
+	import PolicyCard from './PolicyCard.svelte';
 	import { problems, setCache, type Draft, type Place } from './model';
 	import { PROBLEMS } from './words';
 
@@ -48,6 +49,12 @@
 	</DnsServersCard>
 
 	<div class="column">
+		<PolicyCard
+			enabled={model.policy.enabled}
+			saved={base.policy.enabled}
+			onchange={(enabled) => set({ policy: { ...model.policy, enabled } })}
+		/>
+
 		<Card>
 			<h2 class="kv-title">{m.m_shoes_pools_title()}</h2>
 			<p class="kv-desc">{m.m_shoes_pools_desc()}</p>

@@ -10,7 +10,10 @@ export interface Draft {
 }
 
 /** Раздел — он же закладка страницы; `model` — место неизвестно. */
-export type Place = { section: 'rules' | 'groups' | 'lists' | 'settings' | 'model'; index?: number; field?: string };
+export type Place = { section: 'rules' | 'groups' | 'lists' | 'settings' | 'model'; index?: Spot; field?: string };
+
+/** Строка правил: номер правила или «Всё остальное». */
+export type Spot = number | 'rest';
 
 export type ProblemKind = 'emptyRule' | 'noTarget' | 'noMembers' | 'noUrl' | 'shortInterval' | 'noDns' | 'dnsIpv6' | 'noPool';
 
@@ -65,6 +68,15 @@ export function putRule(d: Draft, i: number | null, rule: Rule): Draft {
 /** Правило до первого поля: направление страница не подставляет. */
 export function newRule(): Rule {
 	return { sources: [], domains: [], domainSuffixes: [], ipCidrs: [], ruleSets: [], quic: false, target: { tunnel: '' } };
+}
+
+export function setRest(d: Draft, rest: Target): Draft {
+	return patch(d, { policy: { ...d.model.policy, rest } });
+}
+
+/** Все направления модели: правил и «Всего остального». */
+export function targets(m: Model): [Spot, Target][] {
+	return [...m.rules.map((r, i): [Spot, Target] => [i, r.target]), ['rest', m.policy.rest]];
 }
 
 export function removeRule(d: Draft, i: number): Draft {
@@ -205,9 +217,14 @@ export function listUsers(m: Model, tag: string): number[] {
 	return indexes(m.rules, (r) => r.ruleSets.includes(tag));
 }
 
-export function groupUsers(m: Model, tag: string): { rules: number[] } {
-	const uses = (t: Target) => typeof t === 'object' && 'group' in t && t.group === tag;
-	return { rules: indexes(m.rules, (r) => uses(r.target)) };
+/** Где стоит направление `is`: номера правил и «Всё остальное». */
+export function targetUsers(m: Model, is: (t: Target) => boolean): { rules: number[]; rest: boolean } {
+	const spots = targets(m).filter(([, t]) => is(t)).map(([spot]) => spot);
+	return { rules: spots.filter((s) => s !== 'rest'), rest: spots.includes('rest') };
+}
+
+export function groupUsers(m: Model, tag: string): { rules: number[]; rest: boolean } {
+	return targetUsers(m, (t) => typeof t === 'object' && 'group' in t && t.group === tag);
 }
 
 /** Снимает список с правил; правило, оставшееся без условий, удаляется. `removedRules` — номера в `d`. */
@@ -224,7 +241,8 @@ export function removeList(d: Draft, tag: string): { draft: Draft; removedRules:
 
 /** `null`, пока на группу есть ссылки: другое направление выбирает пользователь. */
 export function removeGroup(d: Draft, tag: string): Draft | null {
-	if (groupUsers(d.model, tag).rules.length > 0) return null;
+	const users = groupUsers(d.model, tag);
+	if (users.rules.length > 0 || users.rest) return null;
 	return patch(d, { groups: d.model.groups.filter((g) => g.tag !== tag) });
 }
 
@@ -331,11 +349,12 @@ export function setCache(d: Draft, on: boolean, base: Model): Draft {
 /** Подсказки до отправки; остальное называет модуль (`details.field`). */
 export function problems(m: Model): { place: Place; kind: ProblemKind }[] {
 	const found: { place: Place; kind: ProblemKind }[] = [];
-	m.rules.forEach((r, index) => {
+	for (const [index, target] of targets(m)) {
+		const r = index === 'rest' ? null : m.rules[index];
 		// Правило «весь QUIC» модуль принимает.
-		if (emptyRule(r) && !r.quic) found.push({ place: { section: 'rules', index }, kind: 'emptyRule' });
-		if (noTarget(r.target)) found.push({ place: { section: 'rules', index, field: 'target' }, kind: 'noTarget' });
-	});
+		if (r && emptyRule(r) && !r.quic) found.push({ place: { section: 'rules', index }, kind: 'emptyRule' });
+		if (noTarget(target)) found.push({ place: { section: 'rules', index, field: 'target' }, kind: 'noTarget' });
+	}
 	m.groups.forEach((g, index) => {
 		if (g.members.length === 0) found.push({ place: { section: 'groups', index, field: 'members' }, kind: 'noMembers' });
 	});
@@ -372,6 +391,7 @@ const ROWS: Record<string, Place['section']> = { rules: 'rules', groups: 'groups
 
 /** Место из `details.field` модуля. Номер — в отправленной модели, то есть строка черновика на миг отправки. */
 export function fieldPlace(field: string | undefined): Place {
+	if (/^policy\.rest(\.|$)/.test(field ?? '')) return { section: 'rules', index: 'rest', field: 'target' };
 	const [, list, index, own] = /^(rules|groups|ruleSets|rewrites)\[(\d+)\](?:\.(\w+))?$/.exec(field ?? '') ?? [];
 	if (list === 'rewrites') return { section: 'settings', index: Number(index), field: own ? `rewrites.${own}` : 'rewrites' };
 	if (list) return { section: ROWS[list], index: Number(index), ...(own ? { field: own } : {}) };

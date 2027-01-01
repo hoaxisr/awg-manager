@@ -1,5 +1,5 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen } from '@testing-library/svelte';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
 import { m } from '$lib/i18n';
 import DisableAsk from './DisableAsk.svelte';
 
@@ -8,9 +8,9 @@ vi.mock('./api', () => ({ getRouterDns }));
 
 const DNS = '172.18.0.2';
 
-async function press() {
+async function press(policy = false) {
 	const ondisable = vi.fn();
-	const { component } = render(DisableAsk, { props: { dns: DNS, ondisable } });
+	const { component } = render(DisableAsk, { props: { dns: DNS, policy, ondisable } });
 	await component.ask();
 	return ondisable;
 }
@@ -18,6 +18,7 @@ async function press() {
 const window = () => screen.queryByText(m.m_shoes_off_text({ dns: DNS }));
 
 describe('выключение маршрутизации', () => {
+	afterEach(cleanup);
 	beforeEach(() => {
 		getRouterDns.mockReset();
 	});
@@ -28,6 +29,20 @@ describe('выключение маршрутизации', () => {
 		const ondisable = await press();
 		expect(ondisable).toHaveBeenCalledTimes(1);
 		expect(window()).toBeNull();
+	});
+
+	// Мутации: режим политики не спрашивает; о нём не сказано рядом с DNS.
+	it('режим политики — окно и без DNS; с DNS говорят об обоих', async () => {
+		getRouterDns.mockResolvedValue({ listed: false });
+		const ondisable = await press(true);
+		expect(screen.getByText(m.m_shoes_off_policy())).toBeTruthy();
+		expect(window()).toBeNull();
+		expect(ondisable).not.toHaveBeenCalled();
+		cleanup();
+		getRouterDns.mockResolvedValue({ listed: true });
+		await press(true);
+		expect(window()).toBeTruthy();
+		expect(screen.getByText(m.m_shoes_off_policy())).toBeTruthy();
 	});
 
 	// Мутации: выключать до ответа окна; подтверждение без `ondisable`.

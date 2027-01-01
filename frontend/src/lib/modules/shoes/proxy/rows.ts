@@ -4,9 +4,10 @@ import { m } from '$lib/i18n';
 import { formatRelativeTime } from '$lib/utils/format';
 import { expiryText, expiryTone, trafficText, trafficTone, type SubUsage } from '$lib/utils/subUsage';
 import type { Model, Nodes } from '../api';
+import { targetUsers } from '../model';
 import { placesText } from '../words';
 import { titleOf } from '../view';
-import type { Proxy, Source } from './api';
+import type { Proxy, Source, UsedIn } from './api';
 import type { Probe } from './page.svelte';
 import { noteText, reasonText, sourceErrorText } from './proxyWords';
 
@@ -113,10 +114,17 @@ export function sourceRows(sources: Source[], nowMs: number): SourceRow[] {
 	});
 }
 
+/** Где занят прокси: ответ модуля и «Всё остальное» из модели. */
+export function usedOf(p: Proxy, model: Model | null): Required<UsedIn> {
+	const rest = !!model && targetUsers(model, (t) => typeof t === 'object' && 'proxy' in t && t.proxy === p.id).rest;
+	return { ...p.usedIn, rest: rest || !!p.usedIn.rest };
+}
+
 export function usedByOf(p: Proxy, model: Model | null): ProxyUse[] {
-	const { rules, groups } = p.usedIn;
+	const { rules, groups, rest } = usedOf(p, model);
 	return [
 		...rules.map((i) => ({ title: m.m_shoes_place_rule({ rule: i + 1 }), href: `/engine/shoes?rule=${i}`, icon: 'globe' })),
+		...(rest ? [{ title: m.m_shoes_rule_rest(), href: '/engine/shoes?rule=rest', icon: 'globe' }] : []),
 		...groups.map((tag) => {
 			const group = model?.groups.find((g) => g.tag === tag);
 			return { title: titleOf(group ?? { tag }), href: `/engine/shoes?tab=groups&group=${tag}`, icon: group?.icon ?? 'layers' };
@@ -126,5 +134,5 @@ export function usedByOf(p: Proxy, model: Model | null): ProxyUse[] {
 
 /** Где прокси занят — одной строкой, для вопроса об удалении. */
 export const placesOf = (p: Proxy, model: Model | null) =>
-	model ? placesText(model, p.usedIn) : usedByOf(p, model).map((u) => u.title).join(', ');
+	model ? placesText(model, usedOf(p, model)) : usedByOf(p, model).map((u) => u.title).join(', ');
 

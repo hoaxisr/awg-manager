@@ -10,5 +10,6 @@ export { ShoesPage } from './state.svelte';
 export { default as EditWindow, type Editing } from './EditWindow.svelte';
 export { default as RoutingTabs, tabOf } from './RoutingTabs.svelte';
 export { default as RuleEditor } from './rule/RuleEditor.svelte';
+export { default as RestEditor } from './rule/RestEditor.svelte';
 export { default as SavePanel } from './SavePanel.svelte';
 export { default as StatePanel } from './StatePanel.svelte';

@@ -19,15 +19,18 @@
 		problems,
 		putRuleWithSets,
 		removeRule,
+		RestEditor,
 		RoutingTabs,
 		RuleEditor,
 		SavePanel,
+		setRest,
 		ShoesPage,
 		StatePanel,
 		tabOf,
 		tunnelName,
 		type Draft,
 		type Editing,
+		type Spot,
 	} from '$lib/modules/shoes';
 
 	const shoes = new ShoesPage();
@@ -48,14 +51,14 @@
 	/** Открытое правило — строка черновика из `?rule=`; несуществующей нет и вида. */
 	const opened = $derived.by(() => {
 		const param = $page.url.searchParams.get('rule');
-		if (param === 'new') return param;
+		if (param === 'new' || param === 'rest') return param;
 		return param !== null && /^\d+$/.test(param) && Number(param) < (model?.rules.length ?? 0) ? Number(param) : null;
 	});
 	/** Закладка — в адресе; правило и так на «Правилах». */
 	const asked = $derived($page.url.searchParams.get('tab'));
 	const tab = $derived(tabOf(asked));
 	/** Правило, из которого вернулись. */
-	let last = $state<number | 'new' | null>(null);
+	let last = $state<Spot | 'new' | null>(null);
 	/** Открытое окно правки; из правила — поверх него. */
 	let editing = $state.raw<Editing | null>(null);
 	/** В правиле и в окне есть ещё не взятое в черновик. */
@@ -102,7 +105,7 @@
 	}
 
 	/** Обратно к списку. */
-	function closeRule(next: Draft | null, row: number | 'new' | null) {
+	function closeRule(next: Draft | null, row: Spot | 'new' | null) {
 		if (next) {
 			added.accept();
 			shoes.edit(next);
@@ -143,6 +146,20 @@
 	}
 </script>
 
+{#snippet rest(d: Draft)}
+	<RestEditor
+		model={d.model}
+		state={shoes.state}
+		nodes={shoes.nodes}
+		tunnels={shoes.tunnels}
+		busy={shoes.saving}
+		bind:touched={typed.rule}
+		ondone={(t) => closeRule(setRest(d, t), 'rest')}
+		oncancel={() => closeRule(null, 'rest')}
+		onnewgroup={(picked) => open(d, { kind: 'group', tag: null, added: picked })}
+	/>
+{/snippet}
+
 {#snippet editor(d: Draft, i: number | 'new')}
 	{@const rule = i === 'new' ? null : d.model.rules[i]}
 	<RuleEditor
@@ -166,7 +183,11 @@
 <PageContainer>
 	{#if shoes.draft && opened !== null}
 		{#key opened}
-			{@render editor(shoes.draft, opened)}
+			{#if opened === 'rest'}
+				{@render rest(shoes.draft)}
+			{:else}
+				{@render editor(shoes.draft, opened)}
+			{/if}
 		{/key}
 	{:else}
 		<PageHeader description={m.m_shoes_desc()} />
@@ -187,7 +208,7 @@
 				onrecheck={() => void shoes.loadState()}
 				onopenlist={failedListHere ? (tag, focus) => (editing = { kind: 'list', tag, focus }) : undefined}
 			/>
-			<DisableAsk bind:this={disabling} dns={shoes.state.clientDns} ondisable={() => shoes.setEnabled(false)} />
+			<DisableAsk bind:this={disabling} dns={shoes.state.clientDns} policy={(shoes.remote ?? shoes.base)?.policy.enabled ?? false} ondisable={() => shoes.setEnabled(false)} />
 		{:else if !shoes.stateError}
 			<LoadingSpinner />
 		{/if}
