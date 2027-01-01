@@ -3,10 +3,13 @@
 #   pack-modules.sh --arch <arch> --bins <каталог> --out <каталог> [--no-ui] [--devkit <бинарь>] <модуль>…
 # На каждый модуль в --out: <имя>-<arch>.tar.zst (manifest.json, bin, исполнители, ui/, licenses/),
 # <имя>-<arch>.meta (`size unpackedSize sha256`) и <имя>.manifest.json; из них `awgm-devkit catalog`
-# собирает catalog.json. `bin` и исполнители берутся из --bins по путям манифеста (бинари модулей под
-# роутер — build/rust/<arch>), licenses/ (тексты лицензий исполнителей) — из <bins>/licenses/<имя>, если
-# есть. ui/ — из frontend/build-modules/<имя>/ui (`npm run build:split`); --no-ui — упаковать без страниц:
-# разработка и тесты, не выпуск.
+# собирает catalog.json. У кого bin/ и licenses/ распакованными больше 1 МиБ — ещё облегчённый архив без них,
+# <имя>.light-<arch>.tar.zst, и его .meta: после первой строки — пропущенное, как у `sha256sum`. Имя — под тем же
+# шаблоном `*-<arch>.tar.zst`, по которому архивы раскладывает сервер; точки в имени модуля не бывает.
+# `bin` и исполнители берутся из --bins по путям манифеста (бинари модулей под роутер — build/rust/<arch>),
+# licenses/ (тексты лицензий исполнителей) — из <bins>/licenses/<имя>, если есть. ui/ — из
+# frontend/build-modules/<имя>/ui (`npm run build:split`); --no-ui — упаковать без страниц: разработка и тесты,
+# не выпуск.
 # Опубликованный архив не исправить (ADR-0021): всё, что можно, проверяется до первой записи в --out.
 # Нужны GNU tar, zstd, jq, readelf. Один вход одной версией zstd даёт один и тот же архив.
 set -euo pipefail
@@ -72,6 +75,22 @@ for m in "$@"; do
         die "$m has ui.routes but no files in $ui: npm run build:split, or --no-ui"
 done
 
+LIGHT_MIN=1048576
+total() { find "$@" -type f -printf '%s\n' | awk '{s += $1} END {printf "%d\n", s}'; }
+# $1 = дерево, $2 = имя архива: <имя>.tar.zst и <имя>.meta в $stage.
+pack() {
+    local size unpacked sha
+    # Как считает awgm-fetch: сумма размеров файлов.
+    unpacked="$(total "$1")"
+    # --mode: права каталогов и ui/ иначе зависели бы от umask.
+    tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner --mode='u=rwX,go=rX' --format=ustar -C "$1" -cf - . |
+        zstd -q -19 --zstd=wlog=21 > "$stage/$2.tar.zst"
+    size="$(stat -c %s "$stage/$2.tar.zst")"
+    sha="$(sha256sum < "$stage/$2.tar.zst")"
+    echo "$size $unpacked ${sha%% *}" > "$stage/$2.meta"
+    echo "$2.tar.zst: $size bytes, unpacked $unpacked"
+}
+
 mkdir -p "$out"
 # Временный каталог — внутри --out: файлы переезжают в пределах одной ФС, целиком или никак.
 stage="$(mktemp -d "$out/.pack.XXXXXX")"
@@ -83,24 +102,24 @@ for m in "$@"; do
     [[ ! -d "$bins/licenses/$m" ]] || cp -rL -- "$bins/licenses/$m" "$tree/licenses"
     [[ -n "$no_ui" || ! -d "$ui" ]] || cp -rL -- "$ui" "$tree/ui"
 
-    # Как считает awgm-fetch: сумма размеров файлов.
-    sizes="$(find "$tree" -type f -printf '%s\n')"
-    unpacked=0
-    for n in $sizes; do unpacked=$((unpacked + n)); done
-    # --mode: права каталогов и ui/ иначе зависели бы от umask.
-    tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner --mode='u=rwX,go=rX' --format=ustar -C "$tree" -cf - . |
-        zstd -q -19 --zstd=wlog=21 > "$stage/$name.tar.zst"
-    size="$(stat -c %s "$stage/$name.tar.zst")"
-    sha="$(sha256sum < "$stage/$name.tar.zst")"
-    echo "$size $unpacked ${sha%% *}" > "$stage/$name.meta"
+    pack "$tree" "$name"
     cp "$tree/manifest.json" "$stage/$m.manifest.json"
+    heavy=()
+    for d in bin licenses; do [[ ! -d "$tree/$d" ]] || heavy+=("$d"); done
+    if (( ${#heavy[@]} )) && (( $(cd "$tree" && total "${heavy[@]}") > LIGHT_MIN )); then
+        (cd "$tree" && find "${heavy[@]}" -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum --) > "$work/$m.reuse"
+        rm -rf "$tree/bin" "$tree/licenses"
+        pack "$tree" "$m.light-$arch"
+        cat "$work/$m.reuse" >> "$stage/$m.light-$arch.meta"
+    fi
     rm -rf "$tree"
-    echo "$name.tar.zst: $size bytes, unpacked $unpacked"
 done
 
 for m in "$@"; do
     name="$m-$arch"
-    mv "$stage/$m.manifest.json" "$stage/$name.meta" "$out/"
+    # Остаток прерванной упаковки: полного архива нет — облегчённый ничей.
+    rm -f "$out/$m.light-$arch".{tar.zst,meta}
+    for f in "$stage/$m.manifest.json" "$stage/$name.meta" "$stage/$m.light-$arch".*; do [[ ! -e "$f" ]] || mv "$f" "$out/"; done
     # Архив — последним: есть он — модуль готов. `ln`, а не `mv`: готовый архив он не заменит.
     ln "$stage/$name.tar.zst" "$out/$name.tar.zst"
 done

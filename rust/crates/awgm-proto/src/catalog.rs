@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 
 use crate::fetch::{is_sha256, url_ok};
-use crate::manifest::{L10n, ShellSection, engine_group_ok};
+use crate::manifest::{L10n, ShellSection, engine_group_ok, plain_path};
 use crate::name::ModuleName;
 
 /// Причина, с которой ядро без feature `dev` отвергает каталог; по ней его узнаёт `awgm-devkit up`.
@@ -57,6 +57,65 @@ pub struct Archive {
     pub size: u64,
     pub unpacked_size: u64,
     pub sha256: String,
+    /// Тот же архив без движка: для обновления, когда движок у стоящей версии тот же.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub light: Option<Light>,
+}
+
+/// Облегчённый архив: он и файлы `reuse` вместе — ровно полный. `unpacked_size` — без `reuse`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Light {
+    pub url: String,
+    pub size: u64,
+    pub unpacked_size: u64,
+    pub sha256: String,
+    /// Путь пропущенного файла → его sha256.
+    pub reuse: BTreeMap<String, String>,
+}
+
+impl Light {
+    /// Чем качать: облегчённый архив как самостоятельный.
+    pub fn archive(&self) -> Archive {
+        Archive { url: self.url.clone(), size: self.size, unpacked_size: self.unpacked_size, sha256: self.sha256.clone(), light: None }
+    }
+}
+
+impl Archive {
+    /// Правила одного архива; `at` — где он в каталоге.
+    fn check(&self, at: &str) -> Result<(), String> {
+        if !(self.url.starts_with("https://") || self.url.starts_with("file:///")) {
+            // Ссылка в текст не идёт: в ней бывает строка запроса.
+            return Err(format!("{at}.url: нужен https:// или file:///"));
+        }
+        if !is_sha256(&self.sha256) {
+            return Err(format!("{at}.sha256 = {:?}: нужно 64 символа [0-9a-f]", self.sha256));
+        }
+        if self.size == 0 {
+            return Err(format!("{at}.size = 0: размер больше нуля"));
+        }
+        if self.unpacked_size == 0 {
+            return Err(format!("{at}.unpackedSize = 0: размер больше нуля"));
+        }
+        let Some(l) = &self.light else { return Ok(()) };
+        let at = format!("{at}.light");
+        l.archive().check(&at)?;
+        if l.unpacked_size >= self.unpacked_size {
+            return Err(format!("{at}.unpackedSize = {}: нужно меньше, чем у полного", l.unpacked_size));
+        }
+        if l.reuse.is_empty() {
+            return Err(format!("{at}.reuse: пусто"));
+        }
+        for (path, sum) in &l.reuse {
+            if path.is_empty() || path.starts_with('/') || path.ends_with('/') || !plain_path(path) {
+                return Err(format!("{at}.reuse: {path:?}: путь — относительный, без .."));
+            }
+            if !is_sha256(sum) {
+                return Err(format!("{at}.reuse[{path:?}] = {sum:?}: нужно 64 символа [0-9a-f]"));
+            }
+        }
+        Ok(())
+    }
 }
 
 impl Catalog {
@@ -114,20 +173,7 @@ impl Catalog {
                 }
             }
             for (arch, a) in &e.archives {
-                let at = format!("каталог: {}.archives.{arch}", e.name);
-                if !(a.url.starts_with("https://") || a.url.starts_with("file:///")) {
-                    // Ссылка в текст не идёт: в ней бывает строка запроса.
-                    return Err(format!("{at}.url: нужен https:// или file:///"));
-                }
-                if !is_sha256(&a.sha256) {
-                    return Err(format!("{at}.sha256 = {:?}: нужно 64 символа [0-9a-f]", a.sha256));
-                }
-                if a.size == 0 {
-                    return Err(format!("{at}.size = 0: размер больше нуля"));
-                }
-                if a.unpacked_size == 0 {
-                    return Err(format!("{at}.unpackedSize = 0: размер больше нуля"));
-                }
+                a.check(&format!("каталог: {}.archives.{arch}", e.name))?;
             }
         }
         let mut seen = BTreeSet::new();
@@ -216,7 +262,7 @@ mod tests {
     #[test]
     fn catalog_parses_and_rejects() {
         let l = |ru: &str, en: &str| L10n { ru: ru.into(), en: en.into() };
-        let ar = |u: &str| Archive { url: u.into(), size: 1000, unpacked_size: 4000, sha256: H.into() };
+        let ar = |u: &str| Archive { url: u.into(), size: 1000, unpacked_size: 4000, sha256: H.into(), light: None };
         let want = Catalog {
             version: "3.0.1".into(),
             external: vec![],
@@ -280,6 +326,52 @@ mod tests {
             assert!(!e.contains("secret"), "{what}: ссылка в тексте: {e}");
         }
         assert!(Catalog::parse(b"{").is_err());
+    }
+
+    // R152. Мутация на правило: снять проверку → свой случай красный.
+    #[test]
+    fn catalog_light_parses_and_rejects() {
+        let light = |v: &mut Value| {
+            v["modules"][0]["archives"]["mips"]["light"] =
+                json!({"url": "https://h/l?key=secret", "size": 10, "unpackedSize": 3999, "sha256": H, "reuse": {"bin/shoes": H, "licenses/MIT.txt": H}});
+        };
+        let got = Catalog::parse(&with(light)).unwrap();
+        let of = |arch: &str| got.get("firc").unwrap().archives[arch].light.clone();
+        let reuse = BTreeMap::from([("bin/shoes".into(), H.into()), ("licenses/MIT.txt".into(), H.into())]);
+        assert_eq!(of("mips"), Some(Light { url: "https://h/l?key=secret".into(), size: 10, unpacked_size: 3999, sha256: H.into(), reuse }));
+        assert_eq!(of("mipsel"), None);
+        // Без облегчённого каталог прежний: лишнего поля нет.
+        assert!(!serde_json::to_string(&Catalog::parse(&with(|_| {})).unwrap()).unwrap().contains("light"));
+
+        type Case = (&'static str, Box<dyn Fn(&mut Value)>, &'static str);
+        let set = |key: &'static str, to: Value| -> Box<dyn Fn(&mut Value)> { Box::new(move |l| l[key] = to.clone()) };
+        let path = |p: &'static str| -> Case { (p, set("reuse", json!({p: H})), "путь — относительный, без ..") };
+        let cases: Vec<Case> = vec![
+            ("ссылка", set("url", json!("http://h/l?key=secret")), "mips.light.url"),
+            ("размер", set("size", json!(0)), "mips.light.size"),
+            ("сумма", set("sha256", json!("ab")), "mips.light.sha256"),
+            ("не меньше полного", set("unpackedSize", json!(4000)), "mips.light.unpackedSize = 4000"),
+            ("пропускать нечего", set("reuse", json!({})), "mips.light.reuse: пусто"),
+            ("сумма файла", set("reuse", json!({"bin/shoes": "ab"})), "reuse[\"bin/shoes\"] = \"ab\""),
+            ("лишнее поле", set("light", json!(1)), "unknown field `light`"),
+            path(""),
+            path("/bin/shoes"),
+            path("bin/"),
+            path(".."),
+            path("../bin/shoes"),
+            path("bin/../../shoes"),
+            path("bin//shoes"),
+            path("./bin"),
+        ];
+        for (what, f, want) in cases {
+            let e = Catalog::parse(&with(|v| {
+                light(v);
+                f(&mut v["modules"][0]["archives"]["mips"]["light"]);
+            }))
+            .unwrap_err();
+            assert!(e.contains(want), "{what}: {e}");
+            assert!(!e.contains("secret"), "{what}: ссылка в тексте: {e}");
+        }
     }
 
     // Q14: имя стороннего модуля каталогу не принадлежит. Мутация: снять проверку → красный.
