@@ -26,6 +26,7 @@ Removing `awg-manager` erases what it created: tunnels, the WireGuard/AmneziaWG 
 - AmneziaWG and WireGuard tunnels: import of `.conf` files and `vpn://` links, connection check, traffic graph, speed test.
 - Tunnels created in Keenetic itself.
 - “Overview”, “Traffic monitor”, “Internet access”, “Log”, “Diagnostics”.
+- Backup of tunnels, panel settings and components in one file. Updates from the panel.
 - Optional components: “Routing (FIRC)” or “Routing (shoes)” with proxies from subscriptions and links, “Free VPN” (Cloudflare WARP and ProtonVPN), “AmneziaWG server”, “PhobosWG”, “Terminal”.
 
 What is still missing and what does not work yet is listed in [CHANGELOG.md](CHANGELOG.md) (in Russian).
@@ -63,7 +64,7 @@ By default the panel is open only on the home network.
 
 ## Updating and removing 3.0
 
-Update the beta (not possible from the panel yet):
+Update: “Updates and components” → “Update to …”. From the first two betas, only in the router console:
 
 ```sh
 opkg update
