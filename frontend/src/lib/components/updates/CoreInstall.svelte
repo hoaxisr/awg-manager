@@ -107,7 +107,7 @@
 
 {#if u.operation}
 	{#if u.operation.step === 'download' && u.operation.total > 0}
-		<div class="progress"><Meter share={u.operation.done / u.operation.total} height={4} /></div>
+		<div class="meter"><Meter share={u.operation.done / u.operation.total} height={4} /></div>
 	{/if}
 {:else}
 	{#if failure}
@@ -157,7 +157,7 @@
 		white-space: nowrap;
 	}
 
-	.progress {
+	.meter {
 		max-width: 480px;
 		margin-top: 6px;
 	}
