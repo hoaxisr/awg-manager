@@ -15,6 +15,7 @@
 		restored: ['ok', m.m_backup_state_restored],
 		skipped: ['warn', m.m_backup_state_skipped],
 		failed: ['err', m.m_backup_state_failed],
+		unknown: ['warn', m.m_backup_state_unknown],
 	} as const;
 
 	const running = $derived(view.operation?.kind === 'restore' ? view.operation : null);

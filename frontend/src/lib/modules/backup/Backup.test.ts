@@ -212,6 +212,16 @@ describe('занятость и итог', () => {
 		stop();
 	});
 
+	// Мутация: нет `unknown` в плашках → красный.
+	it('прерванная связь: «Неизвестно» и фраза, без слов модуля', async () => {
+		const why = { code: 'connection_lost', message: 'слова модуля' };
+		view = { operation: null, last: { finishedAt: 1798463400, exportedAt: 1798321200, parts: [{ id: 'core', state: 'unknown', reason: why }] } };
+		await show();
+		const text = document.body.textContent!;
+		for (const part of ['Неизвестно', 'связь с AWG Manager прервалась. Повторите восстановление']) expect(text).toContain(part);
+		expect(text).not.toContain('слова модуля');
+	});
+
 	it('ход восстановления', async () => {
 		view = { operation: { kind: 'restore', parts: [{ id: 'core', state: 'running' }] }, last: null };
 		await show();

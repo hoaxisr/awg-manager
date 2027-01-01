@@ -11,7 +11,8 @@ export interface BackupPart {
 	/** `core` или имя компонента. */
 	id: string;
 	title?: L10n;
-	state: 'pending' | 'running' | 'restored' | 'skipped' | 'failed';
+	/** `unknown` — связь прервалась посреди части. */
+	state: 'pending' | 'running' | 'restored' | 'skipped' | 'failed' | 'unknown';
 	reason?: OpError;
 }
 

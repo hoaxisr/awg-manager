@@ -23,10 +23,11 @@ const TEXTS: ReasonTexts = {
 	stopping: m.m_backup_reason_stopping,
 	deletes_changed: m.m_backup_reason_deletes_changed,
 	not_found: m.m_backup_reason_not_found,
+	connection_lost: m.m_backup_reason_connection_lost,
 };
 
 /** Слова ядра здесь повторяют фразу или называют компонент по внутреннему имени. */
-const SAME = new Set(['not_installed', 'deletes_changed', 'not_found']);
+const SAME = new Set(['not_installed', 'deletes_changed', 'not_found', 'connection_lost']);
 
 export function backupReason(reason: OpError): ReasonView {
 	const view = worded(TEXTS, reason);

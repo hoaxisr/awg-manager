@@ -18,10 +18,14 @@ describe('backupReason', () => {
 		expectWorded(backupReason, c);
 	});
 
-	// Коды модуля названы и здесь: без них тест зависел бы от того, какой `view.rs` лежит рядом.
-	// Мутации: убрать слова кода; оставить рядом слова ядра → красный.
-	it.each(['deletes_changed', 'not_found'])('%s is worded and stands alone', (code) => {
-		for (const { raw } of expectWorded(backupReason, { code, params: [] })) expect(raw).toBeUndefined();
+	// `not_found` — код ядра не из перечислений: слова ему проверяются здесь.
+	it('not_found is worded', () => {
+		expectWorded(backupReason, { code: 'not_found', params: [] });
+	});
+
+	// Мутация: оставить рядом слова модуля → красный.
+	it.each(['deletes_changed', 'not_found', 'connection_lost'])('%s stands alone', (code) => {
+		expect(backupReason({ code, message: 'слова модуля' }).raw).toBeUndefined();
 	});
 
 	it('the words of the core stay beside the phrase, except where they repeat it', () => {
