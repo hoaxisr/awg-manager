@@ -4,6 +4,7 @@
 	import { untrack } from 'svelte';
 	import { m } from '$lib/i18n';
 	import { Button, ConfirmModal, SideDrawer } from '$lib/components/ui';
+	import DrawerActions from './DrawerActions.svelte';
 
 	interface Props {
 		open: boolean;
@@ -42,10 +43,10 @@
 		{@render children()}
 	</div>
 	{#snippet footer()}
-		<div class="kv-actions footer">
+		<DrawerActions>
 			<Button variant="primary" size="md" loading={saving} disabled={saveDisabled} onclick={onsave}>{saveLabel ?? m.common_save()}</Button>
 			<Button size="md" disabled={saving} onclick={requestClose}>{m.common_cancel()}</Button>
-		</div>
+		</DrawerActions>
 	{/snippet}
 </SideDrawer>
 
@@ -68,10 +69,5 @@
 	}
 	.editor > :global(p) {
 		margin: 0;
-	}
-	/* Подвал шторки прижимает кнопки вправо, а здесь они слева. */
-	.footer {
-		flex: 1;
-		margin-top: 0;
 	}
 </style>

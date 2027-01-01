@@ -6,6 +6,7 @@
 	import { m } from '$lib/i18n';
 	import { Button, SideDrawer } from '$lib/components/ui';
 	import RadioRows from '$lib/components/ui/RadioRows.svelte';
+	import DrawerActions from './DrawerActions.svelte';
 	import { apiErrorMessage, errorText } from './errors';
 	import { junkText, kindName } from './masking';
 	import { FIND_JUNK_STREAM, saveMasking, startFindJunk, stopFindJunk, type FindJunkStatus } from './maskingApi';
@@ -105,14 +106,16 @@
 		{#if failed}<StateNotice tone="error" alert>{apiErrorMessage(failed)}</StateNotice>{/if}
 	{/if}
 	{#snippet footer()}
-		<Button size="md" disabled={saving} onclick={onclose}>{m.common_cancel()}</Button>
-		{#if !run.running}
-			{#if usable.length > 0}
-				<Button variant="primary" size="md" loading={saving} disabled={!chosen} onclick={apply}>{m.common_apply()}</Button>
-			{:else}
-				<Button variant="primary" size="md" onclick={again}>{m.m_freevpn_junk_again()}</Button>
+		<DrawerActions>
+			{#if !run.running}
+				{#if usable.length > 0}
+					<Button variant="primary" size="md" loading={saving} disabled={!chosen} onclick={apply}>{m.common_apply()}</Button>
+				{:else}
+					<Button variant="primary" size="md" onclick={again}>{m.m_freevpn_junk_again()}</Button>
+				{/if}
 			{/if}
-		{/if}
+			<Button size="md" disabled={saving} onclick={onclose}>{m.common_cancel()}</Button>
+		</DrawerActions>
 	{/snippet}
 </SideDrawer>
 

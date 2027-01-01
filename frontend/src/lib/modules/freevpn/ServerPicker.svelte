@@ -4,6 +4,7 @@
 	import { locale, m } from '$lib/i18n';
 	import { Button, SideDrawer } from '$lib/components/ui';
 	import { notifyFailed } from './controls.svelte';
+	import DrawerActions from './DrawerActions.svelte';
 	import { apiErrorMessage, errorText } from './errors';
 	import { OwnRun } from './ownRun.svelte';
 	import type { WarpRow } from './rows';
@@ -102,10 +103,12 @@
 		{/if}
 	{/if}
 	{#snippet footer()}
-		<Button size="md" onclick={onclose}>{m.common_close()}</Button>
-		{#if !running}
-			<Button variant="primary" size="md" disabled={switching !== ''} onclick={run.start}>{m.m_freevpn_pick_again()}</Button>
-		{/if}
+		<DrawerActions>
+			{#if !running}
+				<Button variant="primary" size="md" disabled={switching !== ''} onclick={run.start}>{m.m_freevpn_pick_again()}</Button>
+			{/if}
+			<Button size="md" onclick={onclose}>{m.common_close()}</Button>
+		</DrawerActions>
 	{/snippet}
 </SideDrawer>
 

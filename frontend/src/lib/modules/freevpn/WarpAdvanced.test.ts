@@ -49,7 +49,7 @@ describe('WarpAdvanced', () => {
 		const { targets, obfuscationSources } = parseTargets(TARGETS);
 		const [mine] = warpRows(targets, [], parseState(STATE_DONE), obfuscationSources);
 		const { windows, rerender } = show({ row: mine });
-		expect(value('Маскировка')).toBe('Своя, задана вручную Изменить');
+		expect(value('Маскировка')).toBe('Своя Изменить');
 		await fireEvent.click(screen.getAllByRole('button', { name: 'Изменить' })[0]);
 		expect(windows.current).toEqual({ name: 'masking', id: mine.id });
 		expect(value('Тариф')).toBe('Бесплатный Ввести ключ WARP+');

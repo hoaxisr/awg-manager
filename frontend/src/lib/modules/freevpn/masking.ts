@@ -27,5 +27,7 @@ export function maskingText({ generated, awg }: TunnelMasking): string {
 	const kind = kindName(awg.signatureProfile);
 	// «Без маскировки под протокол» подбирать или задавать нечего.
 	if (awg.signatureProfile === 'none') return kind;
+	// Ядро вид сигнатуры не хранит: `custom` приходит и за подобранную, если она уже не та, что в настройках.
+	if (awg.signatureProfile === 'custom') return generated ? m.m_freevpn_mask_auto() : kind;
 	return generated ? m.m_freevpn_mask_generated({ kind }) : m.m_freevpn_mask_manual({ kind });
 }

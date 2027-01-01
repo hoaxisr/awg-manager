@@ -89,6 +89,13 @@ describe('«Маскировка»', () => {
 		expect(server.posts('/masking')).toEqual([{ tunnelId: ID, awg: awg({ signatureProfile: 'dns', jc: 8, i1: '<b 0x02>' }) }]);
 	});
 
+	it('warns about random trailers in WARP words', async () => {
+		await openWindow('masking', ID);
+		await press('Настройки AmneziaWG 3.x');
+		expect(text()).toContain(m.m_freevpn_mask_trailers_hint());
+		expect(text()).not.toContain(m.asc_note_random_trailers());
+	});
+
 	it('keeps the window and says why the router refused', async () => {
 		server.refused['/masking'] = { code: 'freevpn.router_refused' };
 		await openWindow('masking', ID);
@@ -138,6 +145,7 @@ describe('«Подбор маскировки»', () => {
 			'DTLSЛишних пакетов 11, по 32–90 байт Не отвечают',
 		]);
 		expect(screen.getAllByRole<HTMLInputElement>('radio').map((r) => [r.checked, r.disabled])).toEqual([[true, false], [false, false], [false, false], [false, true]]);
+		expect([...screen.getByRole('dialog').querySelectorAll('.actions button')].map((b) => b.textContent!.trim())).toEqual([m.common_apply(), m.common_cancel()]);
 		await press(m.common_apply());
 		expect(server.posts('/masking')).toEqual([{ tunnelId: ID, runId: 7, attempt: 2 }]);
 		expect(windows.current).toBeNull();

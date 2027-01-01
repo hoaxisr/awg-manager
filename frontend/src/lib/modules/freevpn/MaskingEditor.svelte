@@ -121,7 +121,7 @@
 			value={draft.contentPadding}
 			oninput={(v) => (draft = { ...draft, contentPadding: v })}
 		/>
-		<FormToggle checked={draft.randomTrailers} label="RandomTrailers" hint={m.asc_note_random_trailers()} disabled={saving} onchange={(v) => (draft = { ...draft, randomTrailers: v })} />
+		<FormToggle checked={draft.randomTrailers} label="RandomTrailers" hint={m.m_freevpn_mask_trailers_hint()} disabled={saving} onchange={(v) => (draft = { ...draft, randomTrailers: v })} />
 		<FormToggle checked={draft.disableCookies} label="DisableCookies" hint={m.asc_note_disable_cookies()} disabled={saving} onchange={(v) => (draft = { ...draft, disableCookies: v })} />
 	{/if}
 	{#if error}<StateNotice tone="error" alert>{apiErrorMessage(error)}</StateNotice>{/if}
