@@ -40,9 +40,9 @@ impl ModuleData {
         old.is_some_and(|old| self.push_pending_retire(old))
     }
 
-    /// Регистрация туннеля; ответ — прежняя.
+    /// Регистрация туннеля; ответ — прежняя. `mode` — только для файла: запись ищется по `id`, вид туннель меняет.
     pub fn set_tunnel_account(&mut self, mode: TargetMode, id: &str, account: WarpAccount) -> Option<WarpAccount> {
-        let mine = |ta: &TunnelAccount| ta.tunnel_mode == mode && ta.tunnel_id == id;
+        let mine = |ta: &TunnelAccount| ta.tunnel_id == id;
         let old = self.tunnel_accounts.iter().position(mine).map(|n| self.tunnel_accounts.remove(n).account);
         self.tunnel_accounts.push(TunnelAccount { tunnel_mode: mode, tunnel_id: id.to_owned(), account });
         old

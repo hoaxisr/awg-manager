@@ -21,9 +21,11 @@ use crate::warp::{
 };
 
 mod history;
+mod ifaces;
 mod rekey;
 pub use history::{HISTORY_MAX, Place, SwapLog, SwapRecord, Verdict};
 pub(crate) use history::HISTORY_SPARE;
+pub(crate) use ifaces::{Ifaces, moved_ifaces};
 
 /// Поддерживаемая версия схемы `AWGM_DATA_FILE`.
 pub const DATA_SCHEMA_VERSION: u32 = 1;

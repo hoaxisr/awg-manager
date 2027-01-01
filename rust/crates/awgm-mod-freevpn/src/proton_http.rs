@@ -39,7 +39,7 @@ use crate::proton::{
 };
 use crate::runtime::{self, CoreWriteError, SnapshotDir, TunnelCreateSpec};
 use crate::scanner_exec::UserTurn;
-use crate::warp::{self, ApplyResult, BeforeWrite, TargetMode, TunnelRef};
+use crate::warp::{self, ApplyResult, BeforeWrite, TunnelRef};
 use crate::warp_http::random_secret_bytes;
 
 mod state;

@@ -18,7 +18,7 @@ pub(super) async fn run_proton_swap(args: &mut GetWarpTaskArgs, scrubber: &Secre
     let Some((tun, task)) = found.zip(args.auto.as_mut()) else {
         return StepOutcome::Failed(stage, FreeVpnError::TunnelGone(format!("туннель {id} не найден")));
     };
-    if let Some(tunnel) = snapshot.raw_tunnel(tun.mode, &id) {
+    if let Some(tunnel) = snapshot.raw_tunnel(&id) {
         task.remember(&data, tunnel);
     }
     let tried = &task.run.tried;

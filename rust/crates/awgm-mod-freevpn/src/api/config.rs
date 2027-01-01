@@ -14,7 +14,7 @@ use crate::data::check_exclusions;
 use crate::error::FreeVpnError;
 use crate::runtime::{self, CoreWriteError, SnapshotDir};
 use crate::warp::{
-    self, AwgParams, ConfigPatch, ExportRequest, ExportResult, FreeVpnConfig, TargetMode,
+    self, AwgParams, ConfigPatch, ExportRequest, ExportResult, FreeVpnConfig,
 };
 use super::require_ready;
 use super::st::St;
@@ -103,7 +103,7 @@ pub(super) async fn autoswap_post(
 pub(crate) async fn sync_exclusions(st: &St, snapshot: &SnapshotDir) {
     let data = st.data();
     for t in snapshot.tunnels().iter().filter(|t| t.owned && t.is_warp) {
-        let Some(raw) = snapshot.raw_tunnel(t.mode, &t.id) else {
+        let Some(raw) = snapshot.raw_tunnel(&t.id) else {
             continue;
         };
         // Операция уже записала туннель с нужным списком, а место сервера ещё нет.
@@ -155,8 +155,6 @@ pub(super) async fn export_post(
         awg: Option<AwgParams>,
         #[serde(default)]
         target_id: String,
-        #[serde(default)]
-        mode: Option<TargetMode>,
     }
     let body: Body = body::json(b)?;
     let req = ExportRequest {
@@ -170,12 +168,7 @@ pub(super) async fn export_post(
     let result = if body.target_id.trim().is_empty() {
         warp::export_conf(&data, &req)?
     } else {
-        warp::export_tunnel_conf(
-            &data,
-            body.mode,
-            body.target_id.trim(),
-            &req,
-        )?
+        warp::export_tunnel_conf(&data, body.target_id.trim(), &req)?
     };
     Ok(Json(result))
 }

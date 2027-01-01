@@ -259,7 +259,6 @@ pub fn export_conf(data: &ModuleData, req: &ExportRequest) -> Result<ExportResul
 /// Экспорт `.conf` для собственного WARP-туннеля из `tunnel_accounts`.
 pub fn export_tunnel_conf(
     data: &ModuleData,
-    mode: Option<TargetMode>,
     tunnel_id: &str,
     req: &ExportRequest,
 ) -> Result<ExportResult, FreeVpnError> {
@@ -277,7 +276,7 @@ pub fn export_tunnel_conf(
     let acct = data
         .tunnel_accounts
         .iter()
-        .find(|ta| mode.is_none_or(|m| ta.tunnel_mode == m) && ta.tunnel_id == id)
+        .find(|ta| ta.tunnel_id == id)
         .map(|ta| &ta.account)
         .ok_or_else(|| {
             FreeVpnError::NoAccount(format!("для туннеля {id:?} не найдена учётная запись WARP"))

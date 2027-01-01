@@ -15,7 +15,7 @@ use super::ops::{resolve_awg_for_conf, validate_account_for_conf};
 use super::validate::{hex_decode, hex_encode, valid_endpoint};
 use super::{
     AwgParams, DEFAULT_MTU, DEFAULT_TUNNEL_IPV4, Filters, FreeVpnConfig, MAX_CPS_RAND_TAG_BYTES,
-    MAX_CPS_RAW_BYTES, MAX_SIGNATURE_CHARS, Protocol, TargetMode, WARP_JITTER_KEEPALIVE,
+    MAX_CPS_RAW_BYTES, MAX_SIGNATURE_CHARS, Protocol, WARP_JITTER_KEEPALIVE,
     WARP_KEEPALIVE_TIMEOUT, WARP_MAX_HANDSHAKE_ATTEMPTS, WARP_PEER_PUBLIC_KEY,
     WARP_REJECT_AFTER_TIME, WARP_REKEY_AFTER_TIME, WARP_REKEY_TIMEOUT, WarpAccount,
 };
