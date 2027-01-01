@@ -99,6 +99,7 @@ async fn stage(ctx: &Ctx, from: ProbeSource, name: Option<&ModuleName>, stop: &m
         ProbeSource::Url(u) => (source(&u), Some(u), None),
         ProbeSource::File(f) => (fetch::Source::File(f.path().to_path_buf()), None, Some(f)),
     };
+    let interface = route(ctx, &fetch_src).await.map_err(anon)?;
     let req = fetch::Request {
         source: fetch_src,
         archive: staging.join("archive"),
@@ -107,7 +108,7 @@ async fn stage(ctx: &Ctx, from: ProbeSource, name: Option<&ModuleName>, stop: &m
         size: None,
         max_archive: THIRD_ARCHIVE_MAX,
         max_unpacked: THIRD_UNPACKED_MAX,
-        interface: None,
+        interface,
         dns: None,
     };
     // Прежнее неподтверждённое.

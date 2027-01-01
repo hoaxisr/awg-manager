@@ -23,7 +23,7 @@ async fn guest_interface_needs_label_of_its_module() {
     x.read().await;
     let own = (json!("OpkgTun7"), json!(10));
     assert_eq!(shown(&x.views().await), [own.clone(), NONE, NONE, NONE]);
-    let counters: Vec<_> = x.g.counters().await.into_iter().map(|(id, b)| (id.to_string(), b)).collect();
+    let counters: Vec<_> = x.g.counters().await.into_iter().map(|(id, _, b)| (id.to_string(), b)).collect();
     assert_eq!(counters[..2], [("x-foo:t0".to_owned(), Some([10, 20])), ("x-foo:t1".to_owned(), None)]);
     let told = warns();
     assert_eq!(told.len(), 3, "{told:?}");

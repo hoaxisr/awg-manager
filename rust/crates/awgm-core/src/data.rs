@@ -4,6 +4,7 @@ use std::num::NonZeroU16;
 use std::ops::RangeInclusive;
 
 use awgm_proto::name::ModuleName;
+use awgm_proto::tunnel::TunnelId;
 use serde::de::Error;
 use serde::{Deserialize, Deserializer, Serialize};
 
@@ -62,6 +63,8 @@ pub struct Settings {
     pub auth: AuthSettings,
     #[serde(skip_serializing_if = "ChecksSettings::is_default")]
     pub checks: ChecksSettings,
+    #[serde(skip_serializing_if = "UpdatesSettings::is_default")]
+    pub updates: UpdatesSettings,
 }
 
 impl Settings {
@@ -87,6 +90,21 @@ impl Default for ChecksSettings {
 impl ChecksSettings {
     fn is_default(&self) -> bool {
         self.url == DEFAULT_URL
+    }
+}
+
+/// Обновления. Канала здесь нет: он — адрес в `awgm.conf` (`update/feed`).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct UpdatesSettings {
+    /// Туннель, через который качать (`update/via`); его могли с тех пор удалить. `None` — напрямую.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub via: Option<TunnelId>,
+}
+
+impl UpdatesSettings {
+    fn is_default(&self) -> bool {
+        self.via.is_none()
     }
 }
 
@@ -186,7 +204,7 @@ mod tests {
         // Ничего не задано — в файл не пишется ничего.
         assert!(serde_json::to_value(&*d).unwrap().get("settings").is_none());
 
-        for settings in [json!({"auth": {"sessionTtlHours": 1, "apiKeyHash": "ab"}}), json!({"auth": {"sessionTtlHours": 720}}), json!({"auth": {"sessionTtlHours": 24, "apiKeyHash": "ab"}}), json!({"auth": {"sessionTtlHours": 24}, "checks": {"url": "http://a/"}})] {
+        for settings in [json!({"auth": {"sessionTtlHours": 1, "apiKeyHash": "ab"}}), json!({"auth": {"sessionTtlHours": 720}}), json!({"auth": {"sessionTtlHours": 24, "apiKeyHash": "ab"}}), json!({"auth": {"sessionTtlHours": 24}, "checks": {"url": "http://a/"}}), json!({"auth": {"sessionTtlHours": 24}, "updates": {"via": "t-aaaaaa"}})] {
             let d = load(Some(settings.clone())).await.unwrap().get();
             assert_eq!(serde_json::to_value(&*d).unwrap()["settings"], settings);
         }

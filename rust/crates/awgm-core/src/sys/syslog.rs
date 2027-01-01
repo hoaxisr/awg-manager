@@ -14,6 +14,7 @@ const DAEMON: u8 = 24;
 pub enum Level {
     Error = 3,
     Warn = 4,
+    Info = 6,
 }
 
 pub struct Syslog {

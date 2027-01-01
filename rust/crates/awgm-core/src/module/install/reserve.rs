@@ -45,6 +45,11 @@ impl Installer {
         self.hold(kind, |_, h| h.stop.subscribe())
     }
 
+    /// Свободно байт и «это ubifs» (`disk::free_space`). Блокирующее.
+    pub fn space(&self, dir: &Path) -> Option<(u64, bool)> {
+        (self.0.space)(dir)
+    }
+
     /// `stop` — чем операцию прерывают; он же правит `View` под тем же замком.
     pub(super) fn hold(&self, kind: &'static str, stop: impl FnOnce(&mut View, &mut Hand) -> watch::Receiver<()>) -> Result<Reserved, Refused> {
         let x = &self.0;

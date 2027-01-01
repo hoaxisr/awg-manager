@@ -17,6 +17,7 @@ mod daemon_error;
 mod forward;
 mod groups;
 mod invalidation;
+mod meter;
 mod sse;
 
 #[derive(Clone)]

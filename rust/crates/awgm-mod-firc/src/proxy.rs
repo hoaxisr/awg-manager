@@ -8,8 +8,10 @@
 //! ответы не логируются. Поток SSE открывается только при зрителе панели и
 //! закрывается при его исчезновении или обрыве клиента.
 
+mod ask;
 mod daemon_error;
 mod groups;
+mod meter;
 mod route;
 #[cfg(test)]
 mod tests;
@@ -37,6 +39,7 @@ use tokio::net::UnixStream;
 use tokio::sync::{mpsc, watch};
 
 pub use groups::Groups;
+use meter::Meter;
 pub use route::{Route, RouteError, classify};
 
 /// Сокет существующего демона FIRC (B10, B15) от корня системы.
@@ -48,18 +51,19 @@ pub const RESOURCE_DATA: &str = "firc.data";
 /// Причина инвалидации: путь и идентификаторы в событие не попадают (B17).
 const INVALIDATE_REASON: &str = "v1";
 
-/// Состояние прокси: сокет `fircd`, признак зрителя панели из `viewers` и правки пользователя.
+/// Состояние прокси: сокет `fircd`, признак зрителя панели из `viewers`, правки пользователя и счёт трафика.
 pub struct Proxy {
     socket: PathBuf,
     viewers: watch::Sender<bool>,
     edits: watch::Sender<()>,
+    meter: Meter,
 }
 
 impl Proxy {
     pub fn new(socket: PathBuf) -> Self {
         let (viewers, _) = watch::channel(false);
         let (edits, _) = watch::channel(());
-        Self { socket, viewers, edits }
+        Self { socket, viewers, edits, meter: Meter::default() }
     }
 
     pub(crate) fn socket(&self) -> &Path {
@@ -114,6 +118,7 @@ impl Proxy {
             Some(uri) => uri,
             None => return failure(StatusCode::BAD_REQUEST, "firc.invalid_path", "недопустимый путь API FIRC"),
         };
+        let turn = self.meter.turn_for(&method, &route.upstream_path).await;
         let Some(mut sender) = dial(&self.socket).await else {
             return upstream_failure();
         };
@@ -144,6 +149,9 @@ impl Proxy {
         strip_response_headers(&mut parts.headers);
         if !route.sse && (parts.status.is_client_error() || parts.status.is_server_error()) {
             return daemon_error::reshape(parts, Body::new(body)).await;
+        }
+        if let Some(turn) = turn {
+            return turn.pass(parts, Body::new(body)).await;
         }
         let body = if let Some(viewer) = viewer_rx {
             let (tx, rx) = mpsc::channel(4);

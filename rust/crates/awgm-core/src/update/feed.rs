@@ -18,7 +18,7 @@ const OPKG_CONF: &str = "/opt/etc/opkg/awgm.conf";
 const OPKG_LIST: &str = "/opt/var/opkg-lists/awgm";
 
 /// Каталог архитектуры в репозитории. Для сборки разработчика каталога там нет.
-const fn repo_dir(arch: &str) -> &str {
+pub const fn repo_dir(arch: &str) -> &str {
     match arch.as_bytes() {
         b"mipsel" => "mipsel-k3.4",
         b"mips" => "mips-k3.4",
@@ -85,7 +85,11 @@ impl Feed {
 
     /// Индекс — всегда по HTTPS: в нём сумма пакета.
     pub fn index_url(&self) -> String {
-        format!("https://{}/Packages", self.base())
+        self.file_url("Packages")
+    }
+
+    pub fn file_url(&self, name: &str) -> String {
+        format!("https://{}/{name}", self.base())
     }
 }
 
@@ -105,10 +109,10 @@ pub fn read(root: &Path) -> io::Result<Feed> {
     Ok(ours.map_or_else(|| Feed::Other(base.to_owned()), Feed::Ours))
 }
 
-/// Записать канал; `false` — он там уже записан. Скачанный список прежнего адреса стирается первым: не
+/// Записать канал; `false` — он уже действует: файл без нужды не заводится. Скачанный список прежнего адреса стирается первым: не
 /// удалась запись — канал прежний, а список `opkg update` скачает снова. Блокирующее.
 pub fn write(root: &Path, channel: Channel) -> io::Result<bool> {
-    if read(root).is_ok_and(|f| f == Feed::Ours(channel)) {
+    if read(root).is_ok_and(|f| f.channel() == Some(channel)) {
         return Ok(false);
     }
     match std::fs::remove_file(under(root, OPKG_LIST)) {

@@ -24,7 +24,9 @@ rust/
     src/testutil.rs      core-only test helpers (hook captures, source guards)
     src/ndms/            the single channel to the router (RCI), save coordination, hooks
     src/tunnel/          tunnel lifecycle
-    src/update/          core updates: feed address in awgm.conf, repository index, checks on events
+    src/update/          core updates: feed address in awgm.conf, repository index, checks on events, the tunnel
+                         that carries the core's downloads (`via`), installing the new version (`install`)
+                         and the script that outlives the core while opkg replaces it (`apply`)
     tests/               integration tests against the built binary
   crates/awgm-fetch/     HTTPS download, module archive unpacking, HTTPS requests for modules and the
                          install package of a Phobos panel, a separate binary so TLS, zstd and tar stay

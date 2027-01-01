@@ -25,8 +25,8 @@ const A: &str = "t-aaaaaa";
 const B: &str = "t-bbbbbb";
 const ALL: [Period; 4] = [Period::M3, Period::H1, Period::H3, Period::H24];
 
-fn id(s: &str) -> AnyTunnelId {
-    s.parse().unwrap()
+fn id(s: &str) -> Key {
+    Key::Tunnel(s.parse().unwrap())
 }
 
 /// История одного туннеля; `at` — от `T0`.
@@ -369,7 +369,7 @@ async fn http_traffic_shape() {
     let want = json!({"step": 10, "start": T0 + 60 - 180, "tunnels": {
         A: {"rx": row([500, 1000, 1000, 1000, 1000, 1000]), "tx": row([50, 100, 100, 100, 100, 100]), "rxTotal": 6000, "txTotal": 600},
         B: {"rx": row([5, 10, 10, 10, 10, 10]), "tx": row([0; 6]), "rxTotal": 70, "txTotal": 20},
-    }});
+    }, "proxies": []});
     assert_eq!(ask("/api/traffic?period=3m", me).await, (200, want));
     for (path, step, n) in [("/api/traffic", 10, 360), ("/api/traffic?period=1h", 10, 360), ("/api/traffic?period=3h", 60, 180), ("/api/traffic?period=24h", 300, 288)] {
         let (status, v) = ask(path, me).await;
