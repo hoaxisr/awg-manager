@@ -67,3 +67,26 @@ async fn cleanup_removes_owned_records_only() {
     assert_eq!((code, x.f.proxies(|p| Value::Object(p.clone()))), (Some(0), json!({"nas": ours})), "{log}");
     assert_eq!(serde_json::from_str::<Value>(&x.text("data/core.json")).unwrap().get("publications"), None, "{log}");
 }
+
+// R150: настройки модулей остаются, поэтому принятый сервер — тоже: ядро его помнит, строки доступа стоят, интерфейс не
+// тронут. Строка по метке удалённого вместе с настройками уходит. Мутации: `purge` не щадит принятых; принятые забыты:
+// красный.
+#[tokio::test]
+async fn cleanup_keeps_adopted_servers() {
+    const KEY: &str = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAE=";
+    let x = Cx::new("adopted").await;
+    x.put("aa", awgm_proto::VERSION, NONE, |_| {});
+    let adopted = json!({"Wireguard7": {"module": "aa", "ownId": "s-1", "publicKey": KEY}});
+    x.core_json(json!({"schema": 1, "adopted": adopted}));
+    x.f.set_iface("Wireguard7", json!({"type": "Wireguard", "description": "Дом", "wireguard": {"public-key": KEY}}));
+    // 10.20.0.0/24 → 192.168.1.0/24; в метке — хеши интерфейса (Wireguard7, Wireguard8) и пары.
+    let line = |acl: &str, iface: &str| {
+        json!({"acl": acl, "action": "permit", "protocol": "ip", "source": "10.20.0.0", "source-mask": "255.255.255.0",
+               "destination": "192.168.1.0", "destination-mask": "255.255.255.0", "description": format!("aa: доступ [awgm:aa/acl-{iface}-37efb751cf941406]")})
+    };
+    x.f.acl(|l, _| *l = vec![line("USER", "5b86c533"), line("OLD", "d27bec96")]);
+    let (code, log) = x.cleanup().await;
+    assert_eq!((code, x.f.acl(|l, _| l.clone())), (Some(0), vec![line("USER", "5b86c533")]), "{log}");
+    assert_eq!(serde_json::from_str::<Value>(&x.text("data/core.json")).unwrap()["adopted"], adopted, "{log}");
+    assert!(!x.posts().iter().any(|p| !p["interface"]["Wireguard7"].is_null()), "{:?}", x.posts());
+}

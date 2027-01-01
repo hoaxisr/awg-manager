@@ -56,6 +56,11 @@ fn acl_parts(own: &OwnId) -> Option<(&str, &str)> {
     [Dir::In, Dir::Out].iter().any(|d| d.tag() == tag).then(|| rest.split_once('-'))?
 }
 
+/// Метка — строки доступа интерфейса `iface`.
+pub fn acl_on(own: &OwnId, iface: &str) -> bool {
+    acl_parts(own).is_some_and(|(i, _)| i == iface_part(iface))
+}
+
 /// Строка цела: `ip`, и адреса в ней те, из которых посчитана метка.
 fn acl_intact(own: &OwnId, r: &Rule) -> bool {
     r.proto == RuleProto::Ip && acl_parts(own).is_some_and(|(_, p)| p == pair_part(r.src, r.dst))
@@ -162,14 +167,29 @@ impl Ndms {
             self.acl_drop(side.dir, module, iface, &seen.lines, &side.list, &side.rules).await.map_err(guest_write)?;
         }
         if sides[1].want.is_empty() {
-            let out = out_list(iface);
-            let bound = seen.bound_to(iface, Dir::Out).is_ok_and(|b| b.contains(&out));
-            if bound || seen.heads.contains_key(&out) || seen.lines.iter().any(|(a, _)| *a == out) {
-                self.acl_out_clear(module, iface, bound).await.map_err(guest_write)?;
-            }
+            self.acl_out_close(module, iface, &seen).await.map_err(guest_write)?;
         }
         let [permit, permit_out] = placed;
         Ok(AclSet { permit, permit_out })
+    }
+
+    /// Снять со стоящего интерфейса все строки модуля и его список на выход, отвязав; чужое остаётся.
+    pub(in crate::ndms) async fn acl_close(&self, module: &ModuleName, iface: &str) -> Result<(), WriteError> {
+        let seen = self.acl_lists().await?;
+        for dir in [Dir::In, Dir::Out] {
+            self.acl_drop(dir, module, iface, &seen.lines, "", &[]).await?;
+        }
+        self.acl_out_close(module, iface, &seen).await
+    }
+
+    /// Свой список на выход, в котором строк больше не будет; `seen` — чтение до снятия строк.
+    async fn acl_out_close(&self, module: &ModuleName, iface: &str, seen: &Lists) -> Result<(), WriteError> {
+        let out = out_list(iface);
+        let bound = seen.bound_to(iface, Dir::Out).is_ok_and(|b| b.contains(&out));
+        if bound || seen.heads.contains_key(&out) || seen.lines.iter().any(|(a, _)| *a == out) {
+            self.acl_out_clear(module, iface, bound).await?;
+        }
+        Ok(())
     }
 
     /// Строки и свой список на выход снятого интерфейса, которые прошивка оставила: иначе новый интерфейс с тем
@@ -192,10 +212,9 @@ impl Ndms {
     /// `keep` в списке `list`; изменённые человеком оставляет с W. Только по одной: ни `index`, ни списка
     /// целиком (на роутере так уходит и правило SSH владельца).
     async fn acl_drop(&self, dir: Dir, module: &ModuleName, iface: &str, lines: &[(String, Line)], list: &str, keep: &[Rule]) -> Result<(), WriteError> {
-        let mine = iface_part(iface);
         for (acl, l) in lines {
             let Some((m, own)) = owner_of(l.description()) else { continue };
-            if m != *module || !own.as_str().starts_with(dir.tag()) || acl_parts(&own).is_none_or(|(i, _)| i != mine) {
+            if m != *module || !own.as_str().starts_with(dir.tag()) || !acl_on(&own, iface) {
                 continue;
             }
             if let Line::Known(r) = l

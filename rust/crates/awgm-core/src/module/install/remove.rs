@@ -63,7 +63,7 @@ pub async fn remove(ctx: &Ctx, name: &ModuleName, settings: Settings, force: boo
             HookError::Closed => action_error(name.as_str(), ActionError::Closed).into(),
         })?;
     }
-    unmark(ctx, name, force).await?;
+    unmark(ctx, name, settings, force).await?;
     // До каталога: модуль, установленный заново, не должен получить прежнее право (R018).
     ctx.exclusive.forget(name).await.map_err(|e| OpError::new(Code::Internal, e.text()))?;
     // И отметку прежнего восстановления: новый не стартовал бы.
@@ -71,6 +71,8 @@ pub async fn remove(ctx: &Ctx, name: &ModuleName, settings: Settings, force: boo
     if settings == Settings::Delete {
         let f = data_path(&ctx.cfg.data, name);
         files(move || disk::remove_data(&f)).await?;
+        // После файла: записи о принятых серверах — в нём.
+        ctx.ndms.forget_all_adopted(name).await.map_err(guest_error).map_err(OpError::from)?;
     }
     ctx.guests.forget(name, settings == Settings::Delete).await.map_err(|e| OpError::new(Code::Internal, e))?;
     let h = home.clone();
@@ -90,9 +92,9 @@ pub async fn remove(ctx: &Ctx, name: &ModuleName, settings: Settings, force: boo
     Ok(())
 }
 
-/// Снять то, что узнаётся по метке модуля (Q3): интерфейсы NDMS, порты и файлы хуков NDM, — и его публикации. С `force` отказ —
-/// `W` (В6).
-async fn unmark(ctx: &Ctx, name: &ModuleName, force: bool) -> Result<(), OpError> {
+/// Снять то, что узнаётся по метке модуля (Q3): интерфейсы NDMS, порты и файлы хуков NDM, — и его публикации. Принятые
+/// серверы остаются; удаляют вместе с настройками — без строк доступа модуля. С `force` отказ — `W` (В6).
+async fn unmark(ctx: &Ctx, name: &ModuleName, settings: Settings, force: bool) -> Result<(), OpError> {
     let unless_forced = |r: Result<(), OpError>| match r {
         Err(e) if force => {
             log::warn(format_args!("модуль {name}: удаление продолжено: {}", escape(&e.message)));
@@ -101,6 +103,13 @@ async fn unmark(ctx: &Ctx, name: &ModuleName, force: bool) -> Result<(), OpError
         r => r.map_err(|e| OpError { forcible: true, ..e }),
     };
     unless_forced(ctx.ndms.remove_labeled(Some(name)).await.map(drop).map_err(unremoved))?;
+    if settings == Settings::Delete {
+        unless_forced(ctx.ndms.close_adopted(name).await.map_err(unremoved))?;
+        if force {
+            // Назад дороги нет: забытому `purge` снимет и то, что сейчас осталось.
+            unless_forced(ctx.ndms.forget_all_adopted(name).await.map_err(|e| guest_error(e).into()))?;
+        }
+    }
     unless_forced(ctx.ports.purge(Some(name)).await.map_err(unremoved))?;
     if force {
         unless_forced(ctx.ports.shut(name).await.map_err(|e| OpError::new(Code::Internal, e)))?;

@@ -180,17 +180,16 @@ impl Ndms {
     /// владелец — по метке в свежем списке, как в `remove_guest`. Процесса модуля уже нет, но
     /// начатое им создание идёт до конца и метку ставит последней — список читается после него,
     /// под замком создания. Возврат — снятые id. Отказ NDMS по одному интерфейсу остальные не
-    /// держит, возвращаются все; нет ответа или связи — дальше не идём. Принятые остаются на роутере как есть:
-    /// ядро их только забывает.
+    /// держит, возвращаются все; нет ответа или связи — дальше не идём. Принятых здесь нет: их судьба — у
+    /// [`Ndms::close_adopted`] и [`Ndms::forget_all_adopted`].
     pub(crate) async fn remove_labeled(&self, module: Option<&ModuleName>) -> Result<Vec<String>, Vec<Unremoved>> {
         // Замок до конца: `set_acl`, вставший в очередь, увидит интерфейс снятым, а не привяжет список заново.
         let _flight = self.creation_flight().await;
         let map = self.ifaces.confirm_all().await.map_err(|e| vec![Unremoved { id: None, why: guest_rci(e) }])?;
         let ours = |i: &Iface| owner_of(&i.description).map(|(m, _)| m).filter(|m| module.is_none_or(|n| n == m));
         let own: Vec<(&str, ModuleName)> = map.values().filter_map(|i| Some((i.id.as_str(), ours(i)?))).collect();
-        let forgotten = async || self.forget_all_adopted(module).await.map_err(|why| Unremoved { id: None, why });
         if own.is_empty() {
-            return forgotten().await.map(|()| Vec::new()).map_err(|e| vec![e]);
+            return Ok(Vec::new());
         }
         let hold = self.saver.hold_for_removal().await;
         let (mut gone, mut left) = (Vec::new(), Vec::new());
@@ -211,8 +210,6 @@ impl Ndms {
                 }
             }
         }
-        // После интерфейсов: на полном носителе записать нечем, а их снятие этого не ждёт.
-        left.extend(forgotten().await.err());
         if left.is_empty() { Ok(gone) } else { Err(left) }
     }
 

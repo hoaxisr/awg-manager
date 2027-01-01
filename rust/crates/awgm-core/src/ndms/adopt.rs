@@ -9,8 +9,9 @@ use awgm_proto::name::{ModuleName, OwnId};
 use awgm_proto::ndms::owner_of;
 use serde::{Deserialize, Serialize};
 
-use super::facade::{GuestError, Ndms, guest_rci};
+use super::facade::{GuestError, Ndms, Unremoved, guest_rci, guest_write};
 use super::ifaces::Iface;
+use super::transport::RciError;
 use crate::data::CoreData;
 use crate::grant::{Granted, NdmsWrite};
 use crate::tunnel::own::foreign::owned_conf;
@@ -82,10 +83,35 @@ impl Ndms {
         self.forget_adopted(module, id).await
     }
 
-    /// Забыть все принятые модулем, без имени — всеми.
-    pub(in crate::ndms) async fn forget_all_adopted(&self, module: Option<&ModuleName>) -> Result<(), GuestError> {
-        let module = module.cloned();
-        self.remember(move |adopted| adopted.retain(|_, a| module.as_ref().is_some_and(|m| *m != a.module))).await
+    /// Принятые, которые и сейчас чьи-то: модуль и id интерфейса. Записей нет — роутер не спрашивается.
+    pub async fn adopted_now(&self) -> Result<Vec<(ModuleName, String)>, RciError> {
+        let recorded = self.store.get();
+        if recorded.adopted.is_empty() {
+            return Ok(Vec::new());
+        }
+        let map = self.ifaces.confirm_all().await?;
+        let all = map.values().filter(|i| recorded.adopted.contains_key(&i.id));
+        Ok(all.filter_map(|i| Some((self.owner(i)?.0, i.id.clone()))).collect())
+    }
+
+    /// Снять строки доступа модуля со всех принятых им: его удаляют вместе с настройками. Прочее на интерфейсах
+    /// остаётся. Отказ по одному остальные не держит.
+    pub(crate) async fn close_adopted(&self, module: &ModuleName) -> Result<(), Vec<Unremoved>> {
+        let _flight = self.creation_flight().await;
+        let all = self.adopted_now().await.map_err(|e| vec![Unremoved { id: None, why: guest_rci(e) }])?;
+        let mut left = Vec::new();
+        for (_, id) in all.into_iter().filter(|(m, _)| m == module) {
+            if let Err(e) = self.acl_close(module, &id).await {
+                left.push(Unremoved { id: Some(id), why: guest_write(e) });
+            }
+        }
+        if left.is_empty() { Ok(()) } else { Err(left) }
+    }
+
+    /// Забыть все принятые модулем: его настроек больше нет.
+    pub async fn forget_all_adopted(&self, module: &ModuleName) -> Result<(), GuestError> {
+        let module = module.clone();
+        self.remember(move |adopted| adopted.retain(|_, a| a.module != module)).await
     }
 
     /// Запись модуля `module`, принятая как `own`, под каким бы номером ни была.

@@ -267,6 +267,7 @@ async fn run(
 #[cfg(test)]
 mod tests {
     mod fixtures;
+    mod adopted;
     mod uninstall;
     mod uninstall_failures;
     mod install;

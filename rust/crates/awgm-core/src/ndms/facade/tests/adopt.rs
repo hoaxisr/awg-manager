@@ -164,21 +164,21 @@ async fn adopt_forget_only_own() {
     assert_eq!(cmds(&c.f), Vec::<Value>::new());
 }
 
-// R150 п.10: удаление модуля и `cleanup` снимают помеченные, а принятые только забывают — свои или все. Мутации:
-// `owner` вместо метки → принятый снят; не забыты; забыты и чужие → красный.
+// R150 п.10: удаление модуля и `cleanup` снимают помеченные, принятые остаются и на роутере, и в памяти; забывает их
+// удаление вместе с настройками, и только свои. Мутации: `owner` вместо метки → принятый снят; забыты здесь; забыты и
+// чужие → красный.
 #[tokio::test(start_paused = true)]
 async fn adopt_survives_module_removal() {
-    for (module, left) in [(Some("hello"), vec![("Wireguard4".to_owned(), "other/s-4".to_owned())]), (None, vec![])] {
+    let other = ("Wireguard4".to_owned(), "other/s-4".to_owned());
+    for module in [Some("hello"), None] {
         let c = chan_rows(&[SERVER, ("Wireguard2", "x [awgm:hello/s-2]", KEY, ""), ("Wireguard4", "чужой", KEY, "")]).await;
         c.adopt("Wireguard1", "s-1").await.unwrap();
         c.r.ndms.adopt_guest(&granted(), &"other".parse().unwrap(), "Wireguard4", &own_id("s-4")).await.unwrap();
         let module = module.map(|m| m.parse().unwrap());
         assert_eq!(c.r.ndms.remove_labeled(module.as_ref()).await, Ok(vec!["Wireguard2".to_owned()]));
-        assert_eq!((c.adopted(), cmds(&c.f)), (left, vec![forms::remove("Wireguard2")]));
-        // Помеченных больше нет: забываются и тогда.
-        c.adopt("Wireguard1", "s-1").await.unwrap();
-        assert_eq!(c.r.ndms.remove_labeled(module.as_ref()).await, Ok(vec![]));
-        assert!(!c.adopted().iter().any(|(id, _)| id == "Wireguard1"));
+        assert_eq!((c.adopted(), cmds(&c.f)), ([one("Wireguard1"), vec![other.clone()]].concat(), vec![forms::remove("Wireguard2")]));
+        c.r.ndms.forget_all_adopted(&hello()).await.unwrap();
+        assert_eq!(c.adopted(), vec![other.clone()]);
     }
 }
 

@@ -8,7 +8,7 @@ mod set;
 use dir::Dir;
 
 pub(crate) use set::EDITED;
-pub use set::acl_edited;
+pub use set::{acl_edited, acl_on};
 
 use awgm_proto::error::ErrorBody;
 use awgm_proto::ports::PortReason;
