@@ -9,7 +9,6 @@ mod place;
 mod restore;
 mod view;
 
-use std::convert::Infallible;
 use std::future::Future;
 
 use awgm_proto::{exit, module, start};
@@ -26,8 +25,8 @@ fn main() {
 }
 
 /// Модуль от чтения окружения до выхода; результат — код выхода.
-pub async fn run(get: impl Fn(&str) -> Option<String>, stop: impl Future<Output = ()>) -> u8 {
-    module::run(NAME, get, stop, |_| Ok::<_, Infallible>(()), |core, ()| (api::router(Keeper::new(core.clone())), start::hold(core))).await
+async fn run(get: impl Fn(&str) -> Option<String>, stop: impl Future<Output = ()>) -> u8 {
+    module::run_bare(NAME, get, stop, |core| (api::router(Keeper::new(core.clone())), start::hold(core))).await
 }
 
 #[cfg(test)]
