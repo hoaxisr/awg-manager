@@ -38,7 +38,7 @@ const state = (...policies: Policy[]): State => ({
 		{ interface: 'Wireguard0', title: 'Германия', owner: { kind: 'tunnel', id: 't-1' }, up: true },
 		{ interface: 'Wireguard1', title: 'Нидерланды', owner: { kind: 'tunnel', id: 't-2' }, up: false },
 		{ interface: 'PPPoE0', title: 'Провайдер', owner: { kind: 'router' }, up: true },
-		{ interface: 'OpkgTun0', title: 'Shoes', owner: { kind: 'module', name: 'shoes', title: { ru: 'Shoes', en: 'Shoes' } }, up: false },
+		{ interface: 'OpkgTun0', title: 'Shoes', owner: { kind: 'module', name: 'shoes', title: { ru: 'Маршрутизация и прокси (Shoes)', en: 'Routing and proxies (Shoes)' } }, up: false },
 	],
 	devices: [
 		{ mac: PHONE, name: 'Телефон', address: '192.168.1.40', online: true, registered: true, policy: 'Policy0' },
@@ -148,7 +148,7 @@ describe('выходы', () => {
 
 	it('остановленный компонент: сказано, что интернета через него нет', async () => {
 		await open(policy({ exits: [{ interface: 'OpkgTun0', held: false }] }));
-		expect(body()).toContain('Shoes остановлен: через этот выход интернета нет, а другого в политике нет.');
+		expect(body()).toContain('Компонент «Маршрутизация и прокси (Shoes)» остановлен: через этот выход интернета нет, а другого в политике нет.');
 	});
 });
 

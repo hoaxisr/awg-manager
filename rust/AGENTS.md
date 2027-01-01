@@ -60,7 +60,8 @@ rust/
   crates/awgm-mod-connections/  open connections of the router: one conntrack snapshot in memory, names, kill;
                          page `/connections`
   crates/awgm-mod-phobos/  PhobosWG tunnels: downloads the wg-obfuscator engine, import and processes; no page
-  crates/awgm-mod-policies/  router access policies: exits, devices; all writes go through the core; no page yet
+  crates/awgm-mod-policies/  router access policies: exits, devices; all writes go through the core;
+                         page `/policies`
 frontend/src/routes/(m-<name>)/, frontend/src/lib/modules/<name>/   module pages (MODULES.md §6)
 scripts/build-rust.sh    cross build (repository root)
 scripts/pack-modules.sh  release module archives (MODULES.md §7); test: scripts/pack-modules.test.sh
