@@ -48,14 +48,18 @@ impl From<TunnelError> for ApiError {
         let code = match &e {
             TunnelError::Record(RecordError::NotFound(_)) => Code::NotFound,
             TunnelError::Record(RecordError::NotOwned(_)) => Code::NotOwned,
-            TunnelError::Record(RecordError::Exists(_) | RecordError::HasChildren { .. } | RecordError::RelayTaken(_) | RecordError::Relayed(_) | RecordError::NoConvert(_)) => {
+            TunnelError::Record(RecordError::Exists(_) | RecordError::Taken { .. } | RecordError::HasChildren { .. } | RecordError::RelayTaken(_) | RecordError::Relayed(_) | RecordError::NoConvert(_)) => {
                 Code::Conflict
             }
             TunnelError::Record(RecordError::UnknownParent(_) | RecordError::Cycle(_) | RecordError::Invalid(_)) => Code::InvalidBody,
             TunnelError::Store(_) => Code::Internal,
             TunnelError::Failed(_) | TunnelError::Closed => Code::Unavailable,
         };
-        ApiError::new(code, e.to_string())
+        let a = ApiError::new(code, e.to_string());
+        match e {
+            TunnelError::Record(RecordError::Taken { holder, .. }) => a.with_details(serde_json::json!({ "holder": holder })),
+            _ => a,
+        }
     }
 }
 

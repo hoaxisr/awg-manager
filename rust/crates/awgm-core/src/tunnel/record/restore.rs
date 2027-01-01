@@ -82,12 +82,14 @@ fn step(d: &mut CoreData, id: &TunnelId, w: &TunnelBackup, m: &mut Merged) -> Re
         create(d, id.clone(), w.clone().into(), None, w.created_at)?;
         if let Some(t) = d.tunnels.0.get_mut(id) {
             t.created_by.clone_from(&w.created_by);
+            t.adopted_by.clone_from(&w.adopted_by);
         }
         m.created.push((id.clone(), w.enabled));
         return Ok(());
     };
     let w = &*kept(&old, w);
-    if !same(&old, &TunnelBackup { enabled: old.enabled, ..w.clone() }) {
+    // Правка их не меняет, и задаче туннеля они безразличны.
+    if !same(&old, &TunnelBackup { enabled: old.enabled, adopted_by: old.adopted_by.clone(), ..w.clone() }) {
         edit(d, id, w.clone().into(), None)?;
         m.edited.push((id.clone(), old.clone()));
     }
@@ -95,6 +97,7 @@ fn step(d: &mut CoreData, id: &TunnelId, w: &TunnelBackup, m: &mut Merged) -> Re
         set_enabled(d, id, w.enabled)?;
         m.toggled.push((id.clone(), w.enabled));
     }
+    edit::record_mut(d, id)?.adopted_by.clone_from(&w.adopted_by);
     Ok(())
 }
 
@@ -136,7 +139,7 @@ fn passes<T>(mut left: Vec<T>, mut step: impl FnMut(&T) -> Result<(), RecordErro
 
 impl From<TunnelBackup> for TunnelCreate {
     fn from(w: TunnelBackup) -> TunnelCreate {
-        let TunnelBackup { name, enabled, backend, default_route, wan, interface, peer, relay_port, check, created_at: _, created_by: _ } = w;
+        let TunnelBackup { name, enabled, backend, default_route, wan, interface, peer, relay_port, check, created_at: _, created_by: _, adopted_by: _ } = w;
         TunnelCreate { name, enabled, backend, default_route, wan, interface, peer, relay_port, check: Some(all(check)) }
     }
 }
@@ -144,7 +147,7 @@ impl From<TunnelBackup> for TunnelCreate {
 /// Правка всеми полями: нет ключа PSK — снять.
 impl From<TunnelBackup> for TunnelEdit {
     fn from(w: TunnelBackup) -> TunnelEdit {
-        let TunnelBackup { name, enabled: _, backend: _, default_route, wan, interface, peer, relay_port, check, created_at: _, created_by: _ } = w;
+        let TunnelBackup { name, enabled: _, backend: _, default_route, wan, interface, peer, relay_port, check, created_at: _, created_by: _, adopted_by: _ } = w;
         let AwgInterface { private_key, addresses, mtu, dns, awg } = interface;
         let AwgPeer { public_key, preshared_key, endpoint, allowed_ips, persistent_keepalive } = peer;
         TunnelEdit {

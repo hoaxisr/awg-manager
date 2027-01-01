@@ -215,6 +215,9 @@ pub struct Tunnel {
     /// Модуль-создатель (право `tunnels.write`); нет ключа — туннель создан пользователем.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub created_by: Option<ModuleName>,
+    /// Модуль, принявший туннель пользователя (`POST /tunnels/{id}/adopt`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub adopted_by: Option<ModuleName>,
 }
 
 /// Интерфейс без `privateKey`; поля — как у тела правки.
@@ -304,6 +307,7 @@ mod tests {
             stale: true,
             check: TunnelCheck { settings: CheckSettings::default(), state: CheckState::Paused, fails: 0, slow: false, failing_since: None, target: "t".into(), last: None, holds: vec![] },
             created_by: None,
+            adopted_by: None,
         };
         let want = concat!(
             r#"{"id":"t-aaaaaa","name":"n","enabled":false,"backend":"nativewg","defaultRoute":true,"wan":"auto","#,
@@ -318,6 +322,10 @@ mod tests {
         // Создатель-модуль (задача 8а) — последним ключом; без него форма прежняя.
         let t = Tunnel { created_by: Some("hello".parse().unwrap()), ..t };
         let want = format!("{}{}", want.strip_suffix('}').unwrap(), r#","createdBy":"hello"}"#);
+        assert_eq!(serde_json::to_string(&t).unwrap(), want);
+        assert_eq!(serde_json::from_str::<Tunnel>(&want).unwrap(), t);
+        let t = Tunnel { adopted_by: Some("x-vpn".parse().unwrap()), ..t };
+        let want = format!("{}{}", want.strip_suffix('}').unwrap(), r#","adoptedBy":"x-vpn"}"#);
         assert_eq!(serde_json::to_string(&t).unwrap(), want);
         assert_eq!(serde_json::from_str::<Tunnel>(&want).unwrap(), t);
         // Порт реле (tunnels B40) — ключ `relayPort`; без него ключа нет.

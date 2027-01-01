@@ -52,7 +52,7 @@ impl Tunnels {
         self.x.detached(async move { me.edit_body(&id, e, None).await }).await
     }
 
-    /// Правка модулем с правом `tunnels.write` — только созданного им (`NotOwned` из
+    /// Правка модулем с правом `tunnels.write` — только созданного или принятого им (`NotOwned` из
     /// мутатора: запись не меняется, задаче события нет).
     pub async fn edit_by(&self, _g: &Granted<TunnelsWrite>, module: &ModuleName, id: &TunnelId, e: TunnelEdit) -> Result<(), TunnelError> {
         let (me, id, by) = (self.clone(), id.clone(), module.clone());

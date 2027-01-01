@@ -19,7 +19,7 @@ fn fits(edit: impl FnOnce(&mut TunnelCreate)) -> CoreData {
 }
 
 // Мутации: меняется что-то, кроме вида, `default_route` и `owned`; удержания стёрты; прежний `link`, `working` или
-// `stale` остались → красный. Файл читает и прежний разбор: полей новых нет.
+// `stale` остались; `adopted_by` потерян → красный. Файл читает и прежний разбор: полей новых нет.
 #[test]
 fn converted_keeps_everything_but_backend() {
     let mut d = fits(|c| (c.default_route, c.enabled) = (true, true));
@@ -31,6 +31,7 @@ fn converted_keeps_everything_but_backend() {
     edit(&mut d, &id(X), full_edit(), None).unwrap();
     set_stale(&mut d, &id(X), true).unwrap();
     set_enabled(&mut d, &id(X), true).unwrap();
+    adopt(&mut d, &id(X), &"freevpn".parse().unwrap()).unwrap();
     let was = d.tunnels.get(&id(X)).unwrap().clone();
     let t = converted(&d.tunnels, &id(X), Some(&Release::kn1810())).unwrap();
     let want = Tunnel { backend: Backend::NativeWg, default_route: false, owned: Owned { holds: vec![hold], ..Owned::default() }, ..was };

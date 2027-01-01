@@ -1,0 +1,37 @@
+//! Туннель пользователя, отданный модулю: править его может и модуль. Создатель записи от этого не меняется.
+
+use super::edit::record_mut;
+use super::*;
+
+impl Tunnel {
+    pub fn adopted_by(&self) -> Option<&ModuleName> {
+        self.adopted_by.as_ref()
+    }
+
+    /// Вправе ли модуль править туннель: создал его или принял.
+    pub(super) fn run_by(&self, m: &ModuleName) -> bool {
+        [self.created_by(), self.adopted_by()].contains(&Some(m))
+    }
+}
+
+/// Отдать туннель пользователя модулю; повтор тем же модулем — успех.
+pub fn adopt(d: &mut CoreData, id: &TunnelId, by: &ModuleName) -> Result<(), RecordError> {
+    let t = record_mut(d, id)?;
+    if let Some(holder) = t.created_by().or(t.adopted_by().filter(|m| *m != by)) {
+        return Err(RecordError::Taken { id: id.clone(), holder: holder.clone() });
+    }
+    t.adopted_by = Some(by.clone());
+    Ok(())
+}
+
+/// Вернуть принятый туннель пользователю. Не принят или его уже нет — успех.
+pub fn forget(d: &mut CoreData, id: &TunnelId, by: &ModuleName) -> Result<(), RecordError> {
+    match d.tunnels.get(id).and_then(Tunnel::adopted_by) {
+        None => Ok(()),
+        Some(m) if m != by => Err(RecordError::NotOwned(id.clone())),
+        Some(_) => {
+            record_mut(d, id)?.adopted_by = None;
+            Ok(())
+        }
+    }
+}

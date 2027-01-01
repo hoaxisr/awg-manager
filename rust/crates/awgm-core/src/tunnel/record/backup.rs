@@ -20,14 +20,16 @@ pub struct TunnelBackup {
     pub(super) created_at: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) created_by: Option<ModuleName>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) adopted_by: Option<ModuleName>,
 }
 
 impl Tunnel {
     /// Разбор без `..`: новое поле не компилируется, пока его не отнесли к намерению или к поставленному в
     /// системе.
     pub fn backup(&self) -> TunnelBackup {
-        let Tunnel { name, enabled, backend, default_route, wan, interface, peer, relay_port, check, created_at, created_by, intent_rev: _, owned: _ } =
+        let Tunnel { name, enabled, backend, default_route, wan, interface, peer, relay_port, check, created_at, created_by, adopted_by, intent_rev: _, owned: _ } =
             self.clone();
-        TunnelBackup { name, enabled, backend, default_route, wan, interface, peer, relay_port, check, created_at, created_by }
+        TunnelBackup { name, enabled, backend, default_route, wan, interface, peer, relay_port, check, created_at, created_by, adopted_by }
     }
 }
