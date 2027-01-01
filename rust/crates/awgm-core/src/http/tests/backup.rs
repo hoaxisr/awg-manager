@@ -3,7 +3,7 @@
 mod modules;
 
 use super::*;
-use crate::backup::ARCHIVE_MAX;
+use awgm_proto::backup::ARCHIVE_MAX;
 use crate::testutil::Reply;
 use awgm_devkit::soon;
 

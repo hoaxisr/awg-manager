@@ -6,10 +6,11 @@ use axum::http::{StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use awgm_proto::backup::ARCHIVE_MAX;
 use awgm_proto::error::Code;
 
 use super::{ApiError, App, Raw, param, refused};
-use crate::backup::{ARCHIVE_MAX, Exported, Largest, Preview, Refused, View};
+use crate::backup::{Exported, Largest, Preview, Refused, View};
 use crate::module::install::Refused as Slot;
 
 pub(super) fn routes() -> Router<App> {

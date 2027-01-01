@@ -7,11 +7,11 @@ use std::io::{ErrorKind, Read};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
-use awgm_proto::backup::{BackupDecl, BackupDir, FILE_MAX, PART, name_ok};
+use awgm_proto::backup::{ARCHIVE_MAX, BackupDecl, BackupDir, FILE_MAX, PART, name_ok};
 use awgm_proto::error::ErrorBody as Reason;
 use serde_json::json;
 
-use super::archive::{ARCHIVE_MAX, FileEntry};
+use super::archive::FileEntry;
 use super::reason::ReasonCode;
 use crate::log;
 use crate::module::exclusive::{Flock, Refusal, lock};

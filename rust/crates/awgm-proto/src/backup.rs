@@ -1,8 +1,11 @@
-//! Внешние файлы модуля в резервной копии (MODULES.md §3 и §4): поле `backup` манифеста и аргумент `backup-scope`.
+//! Резервная копия: внешние файлы модуля (MODULES.md §3 и §4) — поле `backup` манифеста и аргумент `backup-scope` — и
+//! ручки права `backup` (§1).
 
 use std::path::{Component, Path};
 
 use serde::{Deserialize, Serialize};
+
+use crate::name::ModuleName;
 
 /// Аргумент бинаря: ядро спрашивает им, можно ли сейчас читать и писать файлы из `backup`.
 pub const SCOPE_ARG: &str = "backup-scope";
@@ -10,6 +13,8 @@ pub const SCOPE_ARG: &str = "backup-scope";
 pub const PART: &str = ".awgm-part";
 /// Предел внешнего файла, байт.
 pub const FILE_MAX: u32 = 1 << 20;
+/// Предел всей копии, байт.
+pub const ARCHIVE_MAX: usize = 4 << 20;
 
 const FILES_MAX: usize = 16;
 const DIRS_MAX: usize = 4;
@@ -87,6 +92,38 @@ pub fn name_ok(n: &str) -> bool {
 /// «Версия файлов», которую печатает `backup-scope`.
 pub fn version_ok(v: &str) -> bool {
     (1..=64).contains(&v.len()) && v.bytes().all(|b| b.is_ascii_graphic() || b == b' ')
+}
+
+/// Операция, которой занимают слот ядра.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BackupKind {
+    Backup,
+    Restore,
+}
+
+impl BackupKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            BackupKind::Backup => "backup",
+            BackupKind::Restore => "restore",
+        }
+    }
+}
+
+/// Тело `POST /backup/slot`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Hold {
+    pub kind: BackupKind,
+}
+
+/// Ответ `POST /backup/slot`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Held {
+    /// Установленные компоненты без вызвавшего; пока слот занят, список не меняется.
+    pub modules: Vec<ModuleName>,
 }
 
 #[cfg(test)]

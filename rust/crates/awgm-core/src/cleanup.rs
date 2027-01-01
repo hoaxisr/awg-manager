@@ -64,7 +64,7 @@ async fn cleanup_with(data_dir: &Path, root: &Path, cfg: NdmsConfig, runner: Arc
     let publications = Publications::new(store.clone(), bus.clone(), ndms.clone(), modules.clone(), publications::Cfg { proc: under(root, "/proc"), ingress, nginx, fixed: None });
     let cs = match listener {
         Ok(cl) => {
-            let r = coresock::router(CoreSock { tunnels: None, guests: None, ndms: ndms.clone(), store: store.clone(), bus: bus.clone(), modules: modules.clone(), exclusive: exclusive.clone(), ports: ports.clone(), publications: publications.clone() });
+            let r = coresock::router(CoreSock { app: None, ndms: ndms.clone(), store: store.clone(), bus: bus.clone(), modules: modules.clone(), exclusive: exclusive.clone(), ports: ports.clone(), publications: publications.clone() });
             Some(Server::spawn(|rx| coresock::serve(cl, r, async move {
                 let _ = rx.await;
             })))

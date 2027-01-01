@@ -7,6 +7,7 @@ mod reason;
 mod registry;
 mod errors;
 mod handle;
+mod bound;
 mod claim;
 
 use types::*;
@@ -57,11 +58,13 @@ pub(crate) struct Shared {
     pid: Option<i32>,
     /// Модуль занят (`Modules::claim`): владелец его не запускает.
     claimed: bool,
+    /// Держится до конца процесса `pid` (`Modules::until_exit`).
+    bound: Option<Box<dyn Send>>,
 }
 
 impl Shared {
     fn new(pid: Option<i32>) -> Shared {
-        Shared { state: ModuleState::Stopped, reason: None, waiting_for: None, startable: false, tail: VecDeque::new(), pid, claimed: false }
+        Shared { state: ModuleState::Stopped, reason: None, waiting_for: None, startable: false, tail: VecDeque::new(), pid, claimed: false, bound: None }
     }
 }
 
