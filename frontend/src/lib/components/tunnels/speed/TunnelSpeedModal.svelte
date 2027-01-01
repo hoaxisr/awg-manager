@@ -92,7 +92,7 @@
 		<LoadingSpinner />
 	{:else}
 		<p class="kv-plate">{m.tunnel_speed_no_iperf()}</p>
-		<pre>opkg update && opkg install iperf3</pre>
+		<pre>opkg update; opkg install iperf3</pre>
 	{/if}
 {/snippet}
 

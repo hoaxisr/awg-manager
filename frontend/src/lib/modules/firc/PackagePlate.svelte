@@ -39,7 +39,7 @@
 		<!-- Отдельную службу и `fircd` без пакета панель не обновляет (B32). -->
 		{#if s.owner === 'user'}<span>{m.m_firc_own_title()}</span>{/if}
 		<span>{m.m_firc_upgrade_how()}</span>
-		<RouterCommand command="opkg update && opkg upgrade firc" />
+		<RouterCommand command="opkg update; opkg upgrade firc" />
 	{/if}
 	{#if s.reason}
 		<details>
