@@ -62,6 +62,7 @@ mod get_warp_swap;
 mod get_warp_choice;
 mod get_warp_wait;
 mod user_server;
+mod tunnel_kind;
 mod auto_support;
 mod autoswap_verdict;
 mod autoswap_user;

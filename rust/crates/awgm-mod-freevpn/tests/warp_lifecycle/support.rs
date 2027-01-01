@@ -101,7 +101,7 @@ pub(super) fn create_request() -> ApplyRequest {
         action: "create".to_owned(),
         endpoint: "162.159.192.1:2408".to_owned(),
         colo: String::new(),
-        mode: TargetMode::Kernel,
+        mode: Some(TargetMode::Kernel),
         target_id: String::new(),
         name: "WARP".to_owned(),
         address_v4: String::new(),

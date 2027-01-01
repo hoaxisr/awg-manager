@@ -91,12 +91,13 @@ pub const WARP_KEEPALIVE_TIMEOUT: &str = "5-15";
 pub const WARP_MAX_HANDSHAKE_ATTEMPTS: &str = "15-20";
 pub const WARP_JITTER_KEEPALIVE: &str = "25-35";
 
-/// Тип управляемого туннеля в 3.0.
+/// Тип управляемого туннеля в 3.0. Что умеет роутер, знает панель и шлёт вид сама; без него — `Native`:
+/// прошивка, которая его не умеет, откажет с причиной (B39).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum TargetMode {
-    #[default]
     Kernel,
+    #[default]
     #[serde(alias = "nativewg")]
     Native,
 }
@@ -128,6 +129,17 @@ impl Protocol {
                 "неизвестный протокол {other:?}"
             ))),
         }
+    }
+
+    /// То же для туннеля вида `mode`: прошивка ведёт только AmneziaWG.
+    pub fn parse_for(mode: TargetMode, raw: &str) -> Result<Self, FreeVpnError> {
+        let protocol = Self::parse(raw)?;
+        if mode == TargetMode::Native && protocol == Self::Wg {
+            return Err(FreeVpnError::IncompatibleProtocol(
+                "тип Native WG требует протокол AmneziaWG".to_owned(),
+            ));
+        }
+        Ok(protocol)
     }
 }
 

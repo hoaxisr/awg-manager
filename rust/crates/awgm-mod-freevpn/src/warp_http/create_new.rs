@@ -111,12 +111,8 @@ pub(crate) async fn prepare_create_new_account_with_options(
         .account
         .clone()
         .ok_or_else(|| FreeVpnError::NoAccount("учётная запись WARP не зарегистрирована".to_owned()))?;
-    let protocol = Protocol::parse(&req.protocol)?;
-    if req.mode == TargetMode::Native && protocol == Protocol::Wg {
-        return Err(FreeVpnError::IncompatibleProtocol(
-            "тип Native WG требует протокол AmneziaWG".to_owned(),
-        ));
-    }
+    let mode = req.mode.unwrap_or_default();
+    let protocol = Protocol::parse_for(mode, &req.protocol)?;
     let awg = warp::resolve_awg_for_conf(&data.config.awg, req.awg.as_ref(), protocol)?;
     let address_v4 =
         warp::resolve_create_address_v4(&req.address_v4, &primary.address_v4, params.used_ipv4)?;
@@ -141,7 +137,7 @@ pub(crate) async fn prepare_create_new_account_with_options(
         return Ok(None);
     };
     Ok(Some(WarpCreatePlan {
-        mode: req.mode,
+        mode,
         name,
         address_v4,
         protocol,

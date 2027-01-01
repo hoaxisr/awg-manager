@@ -45,7 +45,8 @@ pub struct ApplyRequest {
     pub action: String,
     pub endpoint: String,
     pub colo: String,
-    pub mode: TargetMode,
+    /// `None` — не назван: у нового туннеля вид по умолчанию, у смены сервера — вид самого туннеля.
+    pub mode: Option<TargetMode>,
     pub target_id: String,
     pub name: String,
     pub address_v4: String,

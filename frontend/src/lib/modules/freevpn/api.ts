@@ -304,9 +304,3 @@ export type CheckPatch = Partial<Pick<CheckSettings, 'enabled' | 'intervalSec' |
 export async function saveCheck(id: string, patch: CheckPatch): Promise<void> {
 	await coreFetch(`/api/tunnels/${encodeURIComponent(id)}`, { method: 'PUT', body: { check: patch } });
 }
-
-/** Записи с номером больше `after`, старые — первыми; `next` — последний выданный номер. */
-/** Загружен или готов загрузиться: на чистом роутере ядро грузит его с первым туннелем. */
-export async function getKmodAvailable(): Promise<boolean> {
-	return (await coreFetch<{ available: boolean }>('/api/kmod')).available;
-}

@@ -158,7 +158,7 @@ pub(crate) async fn proton_create(
         };
         let known_ids: BTreeSet<String> = snapshot.tunnels().iter().map(|t| t.id.clone()).collect();
         let body = runtime::build_tunnel_create_body(TunnelCreateSpec {
-            mode: req.mode,
+            mode: req.mode.unwrap_or_default(),
             name: &name,
             private_key: &acct.secrets.private_key,
             address_v4: PROTON_TUNNEL_IPV4,
@@ -252,7 +252,7 @@ pub(crate) async fn proton_swap(
         let snapshot = st.snapshot(&data).await?;
 
         let tun = snapshot.get_tunnel(req.mode, target_id)?;
-        check_owned_proton_target(&tun, req.mode, target_id, &data)?;
+        check_owned_proton_target(&tun, tun.mode, target_id, &data)?;
 
         let (acct, srv) = select_active_proton_server(
             &data,
@@ -260,7 +260,7 @@ pub(crate) async fn proton_swap(
             endpoint,
             "срок ключа ProtonVPN истёк — нажмите «Сменить ключ» и повторите смену сервера",
         )?;
-        let raw_t = snapshot.raw_tunnel(req.mode, target_id).ok_or_else(|| {
+        let raw_t = snapshot.raw_tunnel(tun.mode, target_id).ok_or_else(|| {
             FreeVpnError::TunnelGone(format!("туннель {target_id} не найден"))
         })?;
         let tid = runtime::tunnel_id(target_id)?;
@@ -280,7 +280,7 @@ pub(crate) async fn proton_swap(
             CoreWriteError::Definite(err) => return Err(err),
             CoreWriteError::Ambiguous(err) => {
                 let chk = ProtonSwapCheck {
-                    mode: req.mode,
+                    mode: tun.mode,
                     target_id,
                     old_endpoint: &raw_t.peer.endpoint,
                     old_peer_pub: &raw_t.peer.public_key,

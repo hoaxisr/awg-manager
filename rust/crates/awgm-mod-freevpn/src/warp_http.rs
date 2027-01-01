@@ -23,7 +23,7 @@ use crate::error::FreeVpnError;
 use crate::fetch::{FetchClient, FetchError, FetchRequest};
 use crate::warp::{
     self, API_BASE_ALT, API_BASE_PRIMARY, AccountMeta, ApplyRequest, CloudflareApiError,
-    DEFAULT_TUNNEL_IPV4, LicenseWarning, Protocol, PublicWarpAccount, RegisterRequest, TargetMode,
+    DEFAULT_TUNNEL_IPV4, LicenseWarning, Protocol, PublicWarpAccount, RegisterRequest,
     TokenOrigin, TunnelRef, WarpAccount, WarpCreatePlan,
 };
 

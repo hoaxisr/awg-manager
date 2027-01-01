@@ -5,7 +5,7 @@ import { STATE_FAILED, STATE_UNKNOWN_CREATE, STATE_UNKNOWN_SWAP, parseState } fr
 import { failure, type Failure } from './view';
 import WarpFailure from './WarpFailure.svelte';
 
-const of = (body: string) => failure(parseState(body).getWarp, '', true)!;
+const of = (body: string) => failure(parseState(body).getWarp, '', null)!;
 const failed = of(STATE_FAILED);
 const upstream: Failure = { ...failed, stage: 'account', code: 'freevpn.upstream_error', text: m.m_freevpn_err_upstream_error(), fallback: null };
 

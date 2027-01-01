@@ -400,6 +400,7 @@ async fn get_warp_stop_between_servers_is_not_success() {
             let ep = if *n == 3 { THREE[0] } else { THREE[1] };
             let mut t = own_warp_tunnel(ep);
             t["id"] = json!("t-gwnew2");
+            t["backend"] = json!("nativewg");
             t["enabled"] = json!(false);
             t["state"] = json!("stopped");
             fake.rule("GET", "/tunnels", 200, json!([t]));

@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiError } from '$lib/api/core';
 import { invalidateResource } from '$lib/stores/storeRegistry';
+import { sys } from '$lib/utils/backendAvailability.test-helper';
 import type { CheckEntry, CheckEvent, CoreTunnel, FreevpnState } from './api';
 import { STATE_DONE, STATE_UNKNOWN_SWAP, TARGETS, parseState, parseTargets } from './fixtures.test-helper';
 
@@ -8,10 +9,11 @@ const api = vi.hoisted(() => ({
 	getState: vi.fn(),
 	getTargets: vi.fn(),
 	listCoreTunnels: vi.fn(),
-	getKmodAvailable: vi.fn(),
 	getCheckLog: vi.fn(),
 }));
 vi.mock('./api', () => api);
+const system = vi.hoisted(() => vi.fn());
+vi.mock('$lib/api/tunnels', () => ({ system }));
 vi.mock('$lib/api/events', () => import('$lib/test-utils/coreStream'));
 
 import { auto, check, down, entry } from './rows.test-helper';
@@ -62,7 +64,7 @@ beforeEach(() => {
 	api.getState.mockResolvedValue(done);
 	api.getTargets.mockResolvedValue(targets);
 	api.listCoreTunnels.mockResolvedValue([]);
-	api.getKmodAvailable.mockResolvedValue(true);
+	system.mockResolvedValue(sys(true, true));
 	api.getCheckLog.mockResolvedValue({ entries: [], next: 0 });
 });
 
@@ -96,7 +98,7 @@ describe('FreeVpnState', () => {
 		expect(reads()).toEqual({ state: 1, tunnels: 1 });
 		expect(s.data).toBe(done);
 		expect([s.targets, s.masking, s.coreTunnels]).toEqual([targets.targets, targets.obfuscationSources, []]);
-		expect([s.tunnelsLoaded, s.kmodAvailable, s.loadError]).toEqual([true, true, null]);
+		expect([s.tunnelsLoaded, s.system, s.loadError]).toEqual([true, sys(true, true), null]);
 	});
 
 	it('store reloads on freevpn.state', async () => {
@@ -275,16 +277,15 @@ describe('FreeVpnState', () => {
 		expect(s.loadError).toBeNull();
 	});
 
-	it('unknown kernel module state does not hide the list', async () => {
-		api.getKmodAvailable.mockRejectedValue(new Error('x'));
+	it('a silent router does not hide the list nor forget what it can do', async () => {
+		system.mockRejectedValue(new Error('x'));
 		const s = await started();
-		expect([s.kmodAvailable, s.tunnelsLoaded, s.loadError]).toEqual([null, true, null]);
-		api.getKmodAvailable.mockResolvedValueOnce(false);
-		await event('tunnels');
-		expect(s.kmodAvailable).toBe(false);
+		expect([s.system, s.tunnelsLoaded, s.loadError]).toEqual([null, true, null]);
+		const info = sys(false, true);
+		system.mockResolvedValueOnce(info);
+		expect(await s.readSystem()).toBe(info);
 		// Разовый отказ известного не стирает.
-		await event('tunnels');
-		expect(s.kmodAvailable).toBe(false);
+		expect(await s.readSystem()).toBe(info);
 	});
 
 	it('store reloads when the tab becomes visible, not on a timer', async () => {

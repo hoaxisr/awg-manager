@@ -172,7 +172,7 @@ pub(super) async fn export_post(
     } else {
         warp::export_tunnel_conf(
             &data,
-            body.mode.unwrap_or(TargetMode::Kernel),
+            body.mode,
             body.target_id.trim(),
             &req,
         )?
