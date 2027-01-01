@@ -5,7 +5,7 @@
 	import { m } from '$lib/i18n';
 	import type { Model } from '../api';
 	import type { Proxy } from './api';
-	import { placesOf } from './rows';
+	import { placesOf, usedOf } from './rows';
 
 	interface Props {
 		/** `null` — не спрашиваем. */
@@ -17,7 +17,11 @@
 
 	let { proxy, model, onremove, onclose }: Props = $props();
 
-	const used = $derived(!!proxy && (proxy.usedIn.rules.length > 0 || proxy.usedIn.groups.length > 0));
+	const used = $derived.by(() => {
+		if (!proxy) return false;
+		const { rules, groups, rest } = usedOf(proxy, model);
+		return rules.length > 0 || groups.length > 0 || rest;
+	});
 </script>
 
 <ConfirmModal

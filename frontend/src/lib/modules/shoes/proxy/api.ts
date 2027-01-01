@@ -92,6 +92,8 @@ export interface UsedIn {
 	/** Номера правил с нуля. */
 	rules: number[];
 	groups: string[];
+	/** «Всё остальное». */
+	rest?: boolean;
 }
 
 export interface Proxy {

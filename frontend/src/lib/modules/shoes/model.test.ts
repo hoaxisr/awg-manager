@@ -275,7 +275,7 @@ describe('shoes model: lists and groups', () => {
 		];
 		const m = model({ groups, rules: [rule(), rule({ target: { group: 'a' } }), rule({ target: { tunnel: 'c' } }), rule({ target: { group: 'b' } })] });
 		const d = draftOf(m);
-		expect([groupUsers(m, 'a'), groupUsers(m, 'b'), groupUsers(m, 'c')]).toEqual([
+		expect([groupUsers(m, 'a'), groupUsers(m, 'b'), groupUsers(m, 'c')]).toMatchObject([
 			{ rules: [1] },
 			{ rules: [3] },
 			{ rules: [] },

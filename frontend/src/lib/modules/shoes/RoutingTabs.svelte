@@ -16,11 +16,11 @@
 	import { cacheErrorText, errorText } from './errors';
 	import GroupsSection from './GroupsSection.svelte';
 	import ListsSection from './ListsSection.svelte';
-	import { moveRule, problems, type Draft } from './model';
+	import { moveRule, problems, type Draft, type Spot } from './model';
 	import RulesTable from './RulesTable.svelte';
 	import SettingsSection from './SettingsSection.svelte';
 	import type { ShoesPage } from './state.svelte';
-	import { mode, ruleRow, warnings } from './view';
+	import { mode, ruleRow, targetView, warnings } from './view';
 	import { PROBLEMS } from './words';
 
 	interface Props {
@@ -30,11 +30,11 @@
 		/** Место отказа сохранения. */
 		refused: Place | null;
 		/** Правило, из которого вернулись. */
-		last: number | 'new' | null;
+		last: Spot | 'new' | null;
 		/** Группа из адреса — к ней и ведёт ссылка. */
 		group?: string | null;
 		ontab: (tab: Section) => void;
-		onrule: (i: number | 'new') => void;
+		onrule: (i: Spot | 'new') => void;
 		onedit: (what: Editing) => void;
 	}
 
@@ -47,6 +47,11 @@
 	const refusal = $derived(refused ? errorText(page.saveError, 'save') : '');
 	const errorIn = (section: Section) =>
 		refused?.section === section && refused.index !== undefined ? { index: refused.index, text: refusal } : null;
+	/** У групп и списков строки только по номерам. */
+	const numbered = (section: Section) => {
+		const e = errorIn(section);
+		return e && typeof e.index === 'number' ? { index: e.index, text: e.text } : null;
+	};
 
 	/** Что в разделе не так: не даст сохранить, уже отказано или не даст запуститься без интернета. */
 	function wrong(section: Section): string {
@@ -86,6 +91,7 @@
 		{listTitle}
 		error={errorIn('rules')}
 		focus={last}
+		rest={model.policy.enabled ? targetView(model.policy.rest, model, ...view) : null}
 		onmove={(i, to) => page.edit(moveRule(draft, i, to))}
 		onopen={onrule}
 	/>
@@ -97,7 +103,7 @@
 		tunnels={page.tunnels}
 		choosing={page.choosing}
 		chooseError={page.chooseError}
-		error={errorIn('groups')}
+		error={numbered('groups')}
 		focus={group}
 		onopen={(tag) => onedit({ kind: 'group', tag })}
 		onchoose={(group, tunnel) => page.choose(group, tunnel)}
@@ -108,7 +114,7 @@
 		{base}
 		state={page.state}
 		tunnels={page.tunnels}
-		error={errorIn('lists')}
+		error={numbered('lists')}
 		onopen={(tag) => onedit({ kind: 'list', tag })}
 		onsets={() => onedit({ kind: 'sets' })}
 	/>

@@ -1,6 +1,7 @@
 import '@testing-library/jest-dom/vitest';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
+import { m } from '$lib/i18n';
 import type { Model } from './api';
 import { model, shoesState } from './fixtures.test-helper';
 import { draftOf, type Draft } from './model';
@@ -31,11 +32,27 @@ describe('shoes settings', () => {
 		const { edits } = show(model({ dnsServers: ['tls://1.1.1.1', 'https://8.8.8.8/dns-query'] }));
 		expect(screen.getAllByRole('heading', { level: 2 }).map((h) => h.textContent)).toEqual([
 			'Серверы DNS',
+			'Политики доступа',
 			'Служебные адреса',
 			'Свои ответы DNS',
 			'Хранение списков',
 		]);
 		expect(edits).toEqual([]);
+	});
+
+	it('turning off a saved policy mode says what the router will do; turned on, what to do next', async () => {
+		const saved = model({ policy: { enabled: true, rest: { tunnel: 't-nl' } } });
+		const { last } = show(saved);
+		expect(screen.getByText(m.m_shoes_policy_next())).toBeInTheDocument();
+		expect(screen.queryByText(m.m_shoes_policy_removing())).toBeNull();
+		await fireEvent.click(screen.getByRole('checkbox', { name: m.m_shoes_policy_use() }));
+		expect(last().policy).toEqual({ enabled: false, rest: 'direct' });
+		expect(screen.getByText(m.m_shoes_policy_removing())).toBeInTheDocument();
+		expect(screen.queryByText(m.m_shoes_policy_next())).toBeNull();
+		cleanup();
+		show();
+		expect(screen.queryByText(m.m_shoes_policy_removing())).toBeNull();
+		expect(screen.queryByText(m.m_shoes_policy_next())).toBeNull();
 	});
 
 	it('DNS servers go to the draft and open in a window', async () => {

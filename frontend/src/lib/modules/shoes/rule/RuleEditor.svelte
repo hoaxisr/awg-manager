@@ -2,21 +2,20 @@
      Правка — своя, до «Готово»: перечитанные настройки её не трогают. -->
 <script lang="ts">
 	import { untrack } from 'svelte';
-	import { PageHeader } from '$lib/components/layout';
 	import Columns from '$lib/components/routing/Columns.svelte';
-	import IconStack from '$lib/components/routing/IconStack.svelte';
 	import Notice from '$lib/components/routing/Notice.svelte';
 	import PageCard from '$lib/components/routing/PageCard.svelte';
-	import { BackLink, Button, Checkbox } from '$lib/components/ui';
+	import { Button, Checkbox } from '$lib/components/ui';
 	import { m } from '$lib/i18n';
 	import type { CoreTunnel, Model, Nodes, Rule, ShoesState } from '../api';
-	import { kindOf, newRule } from '../model';
+	import { newRule } from '../model';
 	import { whatNote, whatText } from '../ruleWords';
 	import { ruleRow } from '../view';
 	import OwnSites from './OwnSites.svelte';
 	import { RuleDraft } from './ruleDraft.svelte';
 	import RuleLists from './RuleLists.svelte';
-	import TargetPicker from './TargetPicker.svelte';
+	import RuleFrame from './RuleFrame.svelte';
+	import TargetCard from './TargetCard.svelte';
 
 	interface Props {
 		/** `null` — новое. */
@@ -74,36 +73,31 @@
 	});
 </script>
 
-<div class="back" data-sveltekit-noscroll><BackLink href="/engine/shoes" label={m.nav_item_engine()} /></div>
-{#if rule}
-	<PageHeader title={whatText(row)} description={whatNote(row)} autofocus>
-		{#snippet lead()}<IconStack names={row.icons} fit />{/snippet}
-	</PageHeader>
-{:else}
-	<PageHeader title={m.m_shoes_rule_new()} autofocus />
-{/if}
-
+<RuleFrame
+	title={rule ? whatText(row) : m.m_shoes_rule_new()}
+	description={rule ? whatNote(row) : undefined}
+	icons={rule ? row.icons : undefined}
+	{ready}
+	{why}
+	ondone={() => ondone(draft.next, draft.newSets)}
+	{oncancel}
+	extra={ondelete ? remove : undefined}
+>
 <Columns>
 	{#snippet main()}
 		<RuleLists {draft} tiles={!rule} {model} {base} state={s} {tunnels} {onaddlist} />
 		<OwnSites {draft} />
 	{/snippet}
 	{#snippet side()}
-		<PageCard id="rule-target" title={m.m_shoes_rule_where()}>
-			<TargetPicker
-				labelledby="card-rule-target"
-				target={draft.target}
-				{model}
-				state={s}
-				{nodes}
-				{tunnels}
-				onchange={(t) => (draft.target = t)}
-				onnewgroup={() => onnewgroup((group) => (draft.target = { group }))}
-			/>
-			{#if tunnels?.every((t) => kindOf(t.id) !== 'tunnel')}
-				<div class="kv-links"><a href="/tunnels">{m.m_shoes_tunnel_create()}</a></div>
-			{/if}
-		</PageCard>
+		<TargetCard
+			target={draft.target}
+			{model}
+			state={s}
+			{nodes}
+			{tunnels}
+			onchange={(t) => (draft.target = t)}
+			onnewgroup={() => onnewgroup((group) => (draft.target = { group }))}
+		/>
 		<PageCard id="rule-more" title={m.m_shoes_rule_more()}>
 			<Checkbox label={m.m_shoes_rule_quic()} checked={draft.quic} onchange={(on) => (draft.quic = on)} help={m.m_shoes_rule_quic_desc()} note={draft.quic && draft.empty ? quicAll : undefined} />
 			{#if draft.from.sources.length > 0}
@@ -113,34 +107,10 @@
 	{/snippet}
 </Columns>
 
+</RuleFrame>
+
 {#snippet quicAll()}{m.m_shoes_rule_quic_all()}{/snippet}
 
-<div class="kv-actions foot">
-	<Button size="md" variant="primary" disabled={!ready} onclick={() => ondone(draft.next, draft.newSets)}>{m.common_done()}</Button>
-	<Button size="md" onclick={oncancel}>{m.common_cancel()}</Button>
-	{#if why}<span class="why" role="status">{why}</span>{/if}
-	{#if ondelete}
-		<span class="delete">
-			<Button size="md" variant="outline-danger" disabled={busy} onclick={ondelete}>{m.m_shoes_rule_delete()}</Button>
-		</span>
-	{/if}
-</div>
-
-<style>
-	.back {
-		margin: 0 0 6px -10px;
-	}
-
-	.foot {
-		margin-top: 18px;
-	}
-
-	.why {
-		font-size: 13px;
-		color: var(--color-text-muted);
-	}
-
-	.delete {
-		margin-left: auto;
-	}
-</style>
+{#snippet remove()}
+	<Button size="md" variant="outline-danger" disabled={busy} onclick={() => ondelete?.()}>{m.m_shoes_rule_delete()}</Button>
+{/snippet}

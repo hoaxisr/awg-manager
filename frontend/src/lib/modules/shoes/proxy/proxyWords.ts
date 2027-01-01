@@ -45,8 +45,8 @@ export function proxyErrorText(e: unknown, model?: Model): string {
 	if (!(e instanceof ApiError)) return errorText(e);
 	if (e.code === 'shoes.proxy_in_use') {
 		const used = e.details as UsedIn | undefined;
-		if (!used || !model) return m.m_shoes_proxy_error_in_use_unnamed();
-		return m.m_shoes_proxy_error_in_use({ places: placesText(model, used) });
+		const places = used && model ? placesText(model, used) : '';
+		return places ? m.m_shoes_proxy_error_in_use({ places }) : m.m_shoes_proxy_error_in_use_unnamed();
 	}
 	return TEXTS[e.code]?.(e.details ?? {}) ?? errorText(e);
 }

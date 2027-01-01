@@ -4,7 +4,7 @@
 import { m } from '$lib/i18n';
 import type { CoreTunnel, Group, Model, Nodes, Rule, RuleSet, ShoesState, Target } from './api';
 import { ruleIcons } from './icons';
-import { groupTunnels, ifaceOf, listUsers, memberKey, noTarget, proxyOf, type Draft } from './model';
+import { groupTunnels, ifaceOf, listUsers, memberKey, noTarget, proxyOf, targets, type Draft } from './model';
 
 export type Mode = 'off' | 'busy' | 'starting' | 'on' | 'failed' | 'noEngine';
 
@@ -87,7 +87,7 @@ export function tunnelIds(m: Model, tunnels: CoreTunnel[] | null, own: string[])
 }
 
 const namedTunnels = (m: Model) =>
-	m.rules.map((r) => r.target).flatMap((t) => {
+	targets(m).flatMap(([, t]) => {
 		if (typeof t !== 'object' || 'group' in t || 'proxy' in t || noTarget(t)) return [];
 		return [memberKey(t)];
 	});

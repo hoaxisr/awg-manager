@@ -49,6 +49,7 @@ export function model(changes: Partial<Model> = {}): Model {
 		fakeIp: { enabled: true, ipv4Range: '198.18.0.0/15', ipv6Range: 'fc00::/18' },
 		suppressHttps: false,
 		ruleCacheDir: null,
+		policy: { enabled: false, rest: 'direct' },
 		...changes,
 	};
 }

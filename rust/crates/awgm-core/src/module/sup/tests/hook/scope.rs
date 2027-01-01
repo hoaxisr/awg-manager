@@ -35,7 +35,7 @@ async fn scope_refusal_is_an_answer() {
     assert!(log.contains(&"I модуль aa: backup-scope: код 3".to_owned()) && !log.iter().any(|l| l.starts_with("E ")), "{log:?}");
     let run = x.d.join("aa/run.sh");
     let text = std::fs::read_to_string(&run).unwrap();
-    std::fs::write(&run, text.replace("W не наше", "E чужое")).unwrap();
+    executable(&run, &text.replace("W не наше", "E чужое"));
     assert_eq!(c.scope(None).await, Err(HookError::Failed("чужое".into())));
     drop(c);
     x.fin().await;

@@ -58,6 +58,8 @@ export interface Model {
 	suppressHttps: boolean;
 	/** Где хранить копии списков; `null` — не хранить. */
 	ruleCacheDir: string | null;
+	/** Устройства политик доступа идут через движок целиком: чего нет в правилах — в `rest`. */
+	policy: { enabled: boolean; rest: Target };
 }
 
 export interface Problem {

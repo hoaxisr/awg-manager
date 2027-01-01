@@ -1,5 +1,5 @@
 <script lang="ts">
-	// Правила «что → куда»; последней строкой — «Всё остальное»: оно идёт как обычно, выбирать тут нечего.
+	// Правила «что → куда»; последней строкой — «Всё остальное». Выбирают его только для устройств политик доступа: остальное идёт как обычно.
 	import { onMount } from 'svelte';
 	import { m } from '$lib/i18n';
 	import { Button } from '$lib/components/ui';
@@ -8,7 +8,7 @@
 	import RouteTable from '$lib/components/routing/RouteTable.svelte';
 	import SectionBar from '$lib/components/routing/SectionBar.svelte';
 	import type { Rule, ShoesState } from './api';
-	import type { Draft } from './model';
+	import type { Draft, Spot } from './model';
 	import { targetNote, targetNow, targetText, whatNote, whatText } from './ruleWords';
 	import Unrouted from './Unrouted.svelte';
 	import type { RuleRow, TargetView } from './view';
@@ -23,12 +23,14 @@
 		unrouted: Map<number, ShoesState['unrouted']>;
 		listTitle: (tag: string) => string;
 		/** Отказ сохранения строки правила. */
-		error?: { index: number; text: string } | null;
+		error?: { index: Spot; text: string } | null;
 		/** Вернулись из правила: фокус — на его строке, `new` — на «Добавить правило». */
-		focus?: number | 'new' | null;
+		focus?: Spot | 'new' | null;
+		/** Направление «Всего остального» у устройств политик; `null` — переключатель выключен. */
+		rest?: TargetView | null;
 		/** `to` — новое место правила. */
 		onmove: (i: number, to: number) => void;
-		onopen: (i: number | 'new') => void;
+		onopen: (i: Spot | 'new') => void;
 	}
 
 	let {
@@ -39,6 +41,7 @@
 		listTitle,
 		error = null,
 		focus = null,
+		rest = null,
 		onmove,
 		onopen,
 	}: Props = $props();
@@ -47,8 +50,9 @@
 	onMount(() => {
 		if (focus === null) return;
 		// Последнее удалили — фокус на том, что теперь последнее.
-		const links = root?.querySelectorAll<HTMLElement>('.what .kv-link') ?? [];
-		const link = focus === 'new' ? null : links[Math.min(focus, links.length - 1)];
+		const links = root?.querySelectorAll<HTMLElement>('tr:not(.rest) .what .kv-link') ?? [];
+		const link =
+			focus === 'rest' ? root?.querySelector<HTMLElement>('.rest .kv-link') : focus === 'new' ? null : links[Math.min(focus, links.length - 1)];
 		(link ?? root?.querySelector<HTMLElement>('.empty button, [data-add] button'))?.focus();
 	});
 
@@ -84,6 +88,15 @@
 			target: { ...placeOf(row.target), title: targetText(row.target) },
 		})),
 	);
+
+	const restLine = $derived({
+		icons: ['globe'],
+		title: m.m_shoes_rule_rest(),
+		bad: error?.index === 'rest' ? error.text : undefined,
+		...(rest
+			? { note: m.m_shoes_rule_rest_policy(), text: targetText(rest), target: placeOf(rest), onopen: () => onopen('rest') }
+			: { text: m.m_shoes_rule_rest_usual() }),
+	});
 </script>
 
 {#snippet missing(line: RouteRow<Rule>)}
@@ -109,7 +122,7 @@
 		onopen={(rule) => onopen(indexOf(rule))}
 		onmove={(rule, to) => onmove(indexOf(rule), to)}
 		extra={missing}
-		rest={{ icons: ['globe'], title: m.m_shoes_rule_rest(), text: m.m_shoes_rule_rest_usual() }}
+		rest={restLine}
 	/>
 </div>
 

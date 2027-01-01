@@ -8,7 +8,7 @@ import { members, model, rule, shoesState } from './fixtures.test-helper';
 import { draftOf, moveRule } from './model';
 import RulesTable from './RulesTable.svelte';
 import { m } from '$lib/i18n';
-import { ruleRow } from './view';
+import { ruleRow, targetView } from './view';
 
 const TUNNELS: CoreTunnel[] = [
 	{ id: 't-1', name: 'Хельсинки', enabled: true, state: 'running' },
@@ -84,6 +84,20 @@ describe('shoes rules table', () => {
 		expect(dots()).toEqual(['', 'error', 'error', '']);
 		expect(icons()).toEqual([['globe'], ['file'], ['globe'], ['globe']]);
 		expect(bodyRows().map((r) => r.querySelector('.where [data-icon]')?.getAttribute('data-icon'))).toEqual(['zap', undefined, undefined, undefined]);
+	});
+
+	it('«Всё остальное» of the policy devices says where it goes and opens; without the mode it is as usual', async () => {
+		const { onopen } = show(M, { rest: targetView({ tunnel: 't-2' }, M, null, null, TUNNELS) });
+		expect(cells(bodyRows().at(-1)!)).toEqual([
+			`Всё остальное ${m.m_shoes_rule_rest_policy()}`,
+			'Куда: Франкфурт туннель остановлен, сайты не откроются',
+		]);
+		expect(dots().at(-1)).toBe('error');
+		await fireEvent.click(screen.getByRole('button', { name: 'Всё остальное' }));
+		expect(onopen).toHaveBeenCalledWith('rest');
+		cleanup();
+		show(M);
+		expect(screen.queryByRole('button', { name: 'Всё остальное' })).toBeNull();
 	});
 
 	it('what is not shown of a rule is counted, in words of its kind', () => {

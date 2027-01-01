@@ -78,8 +78,8 @@
 		touched = typed;
 	});
 
-	const users = $derived(from ? groupUsers(model, from.tag) : { rules: [] });
-	const used = $derived(users.rules.length > 0);
+	const users = $derived(from ? groupUsers(model, from.tag) : { rules: [], rest: false });
+	const used = $derived(users.rules.length > 0 || users.rest);
 	const places = $derived(placesText(model, users));
 
 	function done() {

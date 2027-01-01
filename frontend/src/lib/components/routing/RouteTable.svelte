@@ -26,8 +26,8 @@
 		tail?: Snippet<[RouteRow<K>]>;
 		/** Под подписью названия. */
 		extra?: Snippet<[RouteRow<K>]>;
-		/** Последняя строка — для всего, что не подошло: места не меняет, нажать в ней нечего. */
-		rest?: { icons: string[]; title: string; text: string };
+		/** Последняя строка — для всего, что не подошло: места не меняет. `text` — куда; без `onopen` название не ссылка. */
+		rest?: Pick<RouteRow<K>, 'icons' | 'title' | 'note' | 'bad'> & { text: string; target?: Omit<RouteTarget, 'title'>; onopen?: () => void };
 	}
 
 	let { rows, words, pick, readonly = false, onopen, onmove, tail, extra, rest }: Props = $props();
@@ -48,6 +48,20 @@
 		if (place) move(rows[place.from].key, place.to);
 	}
 </script>
+
+{#snippet what(x: Pick<RouteRow<K>, 'icons' | 'title' | 'note' | 'bad' | 'off'>, open: (() => void) | undefined, row?: RouteRow<K>)}
+	<div class="cell" class:off={x.off}>
+		<IconStack names={x.icons} />
+		<div class="text">
+			{#if open}
+				<Button variant="link" onclick={open}>{x.title}</Button>
+			{:else}<span>{x.title}</span>{/if}
+			{#if x.note}<small>{x.note}</small>{/if}
+			{#if x.bad}<small class="bad">{x.bad}</small>{/if}
+			{#if row}{@render extra?.(row)}{/if}
+		</div>
+	</div>
+{/snippet}
 
 {#snippet where(target: Omit<RouteTarget, 'title'>, title: Snippet, off?: boolean)}
 	<div class="cell" class:off>
@@ -82,19 +96,7 @@
 						<Checkbox label={row.title} hideLabel checked={pick.chosen.has(row.key)} disabled={readonly} onchange={(on) => pick.onpick(row.key, on)} />
 					{:else}{row.n ?? i + 1}{/if}
 				</td>
-				<td class="what">
-					<div class="cell" class:off={row.off}>
-						<IconStack names={row.icons} />
-						<div class="text">
-							{#if onopen}
-								<Button variant="link" onclick={() => onopen(row.key)}>{row.title}</Button>
-							{:else}<span>{row.title}</span>{/if}
-							{#if row.note}<small>{row.note}</small>{/if}
-							{#if row.bad}<small class="bad">{row.bad}</small>{/if}
-							{@render extra?.(row)}
-						</div>
-					</div>
-				</td>
+				<td class="what">{@render what(row, onopen && (() => onopen(row.key)), row)}</td>
 				<td class="where">
 					{#snippet title()}<span class="sr-only">{words.where}:</span> {row.target.title}{/snippet}
 					{@render where(row.target, title, row.off)}
@@ -117,10 +119,10 @@
 		{#if rest}
 			<tr class="rest">
 				<td class="n"></td>
-				<td class="what"><div class="cell"><IconStack names={rest.icons} />{rest.title}</div></td>
+				<td class="what">{@render what(rest, rest.onopen)}</td>
 				<td class="where" colspan={1 + Number(onmove !== undefined) + Number(tail !== undefined)}>
 					{#snippet title()}<span class="sr-only">{words.where}:</span> {rest.text}{/snippet}
-					{@render where({}, title)}
+					{@render where(rest.target ?? {}, title)}
 				</td>
 			</tr>
 		{/if}
