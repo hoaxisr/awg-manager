@@ -3507,6 +3507,7 @@
 	"m_firc_parsed": "Ways found: {count}. {free} more can be saved, {quic} of them for QUIC.",
 	"m_firc_sites": "Sites to check on (up to 5, space separated)",
 	"m_firc_sites_bad": "Up to 5 site names like youtube.com",
+	"m_firc_check_old": "Checking a built-in way needs FIRC 1.1.0 or newer",
 	"m_firc_check_start": "Check on sites",
 	"m_firc_add_chosen": "Add chosen ({count})",
 	"m_firc_find_site": "Which site to open",

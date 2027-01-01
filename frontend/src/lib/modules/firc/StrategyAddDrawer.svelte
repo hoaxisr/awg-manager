@@ -2,7 +2,6 @@
 <script lang="ts">
 	import AddFooter from './AddFooter.svelte';
 	import { onMount, untrack } from 'svelte';
-	import { get } from 'svelte/store';
 	import Notice from '$lib/components/routing/Notice.svelte';
 	import { Button, Input, SideDrawer } from '$lib/components/ui';
 	import { m } from '$lib/i18n';
@@ -16,8 +15,8 @@
 	import { errorView } from './errors';
 	import FileButton from './FileButton.svelte';
 	import PickRow from './PickRow.svelte';
-	import { remembered } from './remembered';
-	import { namesFit, overRoom, sitesOf } from './strategyInput';
+	import SitesField, { Sites } from './SitesField.svelte';
+	import { namesFit, overRoom } from './strategyInput';
 	import { playable, whyNot } from './strategyNotes';
 	import StrategyNotes from './StrategyNotes.svelte';
 	import { partWords } from './strategyWords';
@@ -43,14 +42,12 @@
 	let parsed = $state.raw<(ParseRes & { text: string }) | null>(null);
 	let marks = $state<Record<number, boolean>>({});
 	let names = $state<Record<number, string>>({});
-	const savedSites = remembered('check.sites', 'youtube.com');
-	let sites = $state(get(savedSites));
+	const sites = new Sites();
 
 	const found = $derived(parsed?.found ?? []);
 	const chosen = $derived(found.filter((f) => playable(f) && (marks[f.n] ?? true)));
 	const nameOf = (f: Found) => names[f.n] ?? f.name;
 	const adding = $derived(chosen.filter((f) => f.state === 'ok'));
-	const hosts = $derived(sitesOf(sites));
 	const over = $derived(parsed ? overRoom(adding.length, adding.filter((f) => f.proto === 'quic').length, parsed) : 0);
 	const refusal = $derived(request.error === null ? null : errorView(request.error));
 	const table = $derived(check.check?.mode === 'check' && check.check.id === check.mine.id && check.mine.text === parsed?.text ? check.check : null);
@@ -80,8 +77,8 @@
 	}
 
 	function start() {
-		savedSites.set(sites);
-		void check.begin({ tunnel, sites: hosts!, text: parsed!.text, pick: chosen.map((f) => f.n) });
+		sites.save();
+		void check.begin({ tunnel, sites: sites.hosts!, text: parsed!.text, pick: chosen.map((f) => f.n) });
 	}
 
 	async function add() {
@@ -127,10 +124,10 @@
 		{/each}
 
 		<div class="sites">
-			<Input label={m.m_firc_sites()} value={sites} oninput={(v) => (sites = v)} error={hosts ? undefined : m.m_firc_sites_bad()} spellcheck={false} fullWidth />
+			<SitesField {sites} />
 		</div>
 		<div class="kv-actions">
-			<Button size="md" disabled={!hosts || !chosen.length || check.running || check.pending.size > 0} onclick={start}>{m.m_firc_check_start()}</Button>
+			<Button size="md" disabled={!sites.hosts || !chosen.length || check.running || check.pending.size > 0} onclick={start}>{m.m_firc_check_start()}</Button>
 		</div>
 		{#if table}<CheckTable check={table} nameOf={(n) => nameOf(found.find((f) => f.n === n)!)} />{/if}
 	{/if}

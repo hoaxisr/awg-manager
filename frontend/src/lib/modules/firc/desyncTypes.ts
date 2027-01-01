@@ -110,7 +110,8 @@ export interface CheckRes {
 	tunnel?: string;
 	sites: CheckSite[];
 	pick: number[];
-	rows: { n: number; proto: StrategyProto; cells: Cell[] }[];
+	/** `id` — только у проверки встроенных. */
+	rows: { n: number; id?: string; proto: StrategyProto; cells: Cell[] }[];
 }
 
 export type SearchSet = 'quick' | 'full' | 'quic';

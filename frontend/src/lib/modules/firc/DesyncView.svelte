@@ -116,7 +116,7 @@
 	</Columns>
 
 	{#if open?.window === 'builtin'}
-		<BuiltinDrawer strategies={store.strategies ?? []} onclose={close} />
+		<BuiltinDrawer strategies={store.strategies ?? []} {check} tunnel={tunnel.enable ? tunnel.id : undefined} {readonly} onclose={close} />
 	{:else if open?.window === 'own'}
 		<OwnStrategiesDrawer {store} {readonly} oncheck={(text) => show({ window: 'add', text })} onclose={close} />
 	{:else if open?.window === 'files'}
