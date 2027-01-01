@@ -5,6 +5,7 @@
 	import { ConfirmModal } from '$lib/components/ui';
 	import { notifications } from '$lib/stores/notifications';
 	import { createPersistedStore } from '$lib/stores/persisted';
+	import { autoBackend } from '$lib/utils/backendAvailability';
 	import { startGetWarp, stopGetWarp, type GetWarpStart } from './api';
 	import { notifyFailed, type TunnelControls } from './controls.svelte';
 	import { skipLabel } from './places';
@@ -17,13 +18,13 @@
 		connectedSince,
 		failure,
 		fallbackStart,
-		pickMode,
 		quietEnd,
 		retryTarget,
 		runKey,
 		runNews,
 		steps,
 		targetGone,
+		targetMode,
 		type Failure,
 		type PageView,
 	} from './view';
@@ -61,7 +62,7 @@
 	const lastRun = { defaultValue: '', deserialize: (raw: string) => raw, serialize: (run: string) => run };
 	const dismissed = createPersistedStore('awgm.freevpn.dismissed', lastRun);
 	const told = createPersistedStore('awgm.freevpn.warned', lastRun);
-	const ended = $derived(gw ? failure(gw, $dismissed, st.kmodAvailable) : null);
+	const ended = $derived(gw ? failure(gw, $dismissed, st.system) : null);
 	const gone = $derived(ended !== null && targetGone(ended, rows, st.tunnelsLoaded));
 	const fail = $derived(ended === null || gone || connectedSince(ended, rows) ? null : ended);
 
@@ -73,10 +74,9 @@
 	/** Смена сервера, ждущая согласия заменить свою маскировку подключения. */
 	let asking = $state.raw<GetWarpStart | null>(null);
 
-	const newWarp = (): GetWarpStart => ({ mode: pickMode(st.kmodAvailable) });
 	const again = (f: Failure): GetWarpStart => {
 		const targetId = retryTarget(f, rows);
-		return targetId ? { targetId } : newWarp();
+		return targetId ? { targetId } : {};
 	};
 
 	function launch(req: GetWarpStart): void {
@@ -89,7 +89,9 @@
 		asking = null;
 		starting = true;
 		try {
-			await st.apply({ getWarp: await startGetWarp(req) });
+			// Вид называем только новому туннелю: у имеющегося он свой.
+			const start = req.targetId ? req : { ...req, mode: targetMode(autoBackend(await st.readSystem())) };
+			await st.apply({ getWarp: await startGetWarp(start) });
 		} catch (e) {
 			notifyFailed(e);
 			// Отказ «уже идёт» — запуск из другой вкладки: покажем его ход.
@@ -158,7 +160,7 @@
 				dismissible={rows.length > 0 || fail.outcome === 'unknown'}
 				locale={locale.current}
 				onretry={() => launch(again(fail))}
-				onfallback={() => launch(fallbackStart(fail, pickMode(st.kmodAvailable)))}
+				onfallback={() => launch(fallbackStart(fail))}
 				ondismiss={() => dismissed.set(fail.run)}
 			/>
 		{/if}
@@ -183,7 +185,7 @@
 						// Подключение могло появиться или упасть без события для этой страницы.
 						void st.reloadTunnels();
 					}}
-					onadd={view === 'one' ? () => launch(newWarp()) : undefined}
+					onadd={view === 'one' ? () => launch({}) : undefined}
 				/>
 			</VpnDetail>
 		{:else if view === 'many'}
@@ -195,7 +197,7 @@
 				{busy}
 				ontoggle={controls.toggle}
 				{onopen}
-				onadd={() => launch(newWarp())}
+				onadd={() => launch({})}
 			/>
 		{:else if view === 'empty' && !running && fail?.outcome !== 'failed'}
 			<WarpEmpty
@@ -203,7 +205,7 @@
 				locale={locale.current}
 				blocked={blockedReason(st.data)}
 				{busy}
-				onget={() => launch(newWarp())}
+				onget={() => launch({})}
 			/>
 		{/if}
 	</section>

@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { m } from '$lib/i18n';
+import { sys } from '$lib/utils/backendAvailability.test-helper';
 import type { CoreTunnel, GetWarpStatus, StatusCode, TunnelTarget } from './api';
 import {
 	STATE_DONE,
@@ -17,13 +18,13 @@ import {
 	failure,
 	fallbackStart,
 	pageView,
-	pickMode,
 	runKey,
 	steps,
 	quietEnd,
 	retryTarget,
 	runNews,
 	targetGone,
+	targetMode,
 } from './view';
 import { contactText, warpRows } from './rows';
 
@@ -193,7 +194,7 @@ describe('failure', () => {
 	const failed = parseState(STATE_FAILED).getWarp;
 
 	it('describes a failed run with its fallback server', () => {
-		expect(failure(failed, '', true)).toEqual({
+		expect(failure(failed, '', null)).toEqual({
 			outcome: 'failed',
 			run: '1:1798124135',
 			stage: 'search',
@@ -205,7 +206,7 @@ describe('failure', () => {
 			written: '',
 			fallback: failed.fallbackHit,
 		});
-		expect(failure({ ...failed, failedStage: 'account', targetId: 't-1', fallbackHit: undefined }, '', true)).toMatchObject({
+		expect(failure({ ...failed, failedStage: 'account', targetId: 't-1', fallbackHit: undefined }, '', null)).toMatchObject({
 			stage: 'search',
 			targetId: 't-1',
 			fallback: null,
@@ -213,14 +214,14 @@ describe('failure', () => {
 	});
 
 	it('an unconfirmed outcome is neither a refusal nor silence', () => {
-		expect(failure(parseState(STATE_UNKNOWN_CREATE).getWarp, '', true)).toMatchObject({
+		expect(failure(parseState(STATE_UNKNOWN_CREATE).getWarp, '', null)).toMatchObject({
 			outcome: 'unknown',
 			stage: 'create',
 			text: m.m_freevpn_unknown_create(),
 			targetId: '',
 			fallback: null,
 		});
-		expect(failure(parseState(STATE_UNKNOWN_SWAP).getWarp, '', true)).toMatchObject({
+		expect(failure(parseState(STATE_UNKNOWN_SWAP).getWarp, '', null)).toMatchObject({
 			outcome: 'unknown',
 			stage: 'swap',
 			text: m.m_freevpn_unknown_swap(),
@@ -230,21 +231,21 @@ describe('failure', () => {
 
 	it('a refusal carries the words of the router and is not worth repeating', () => {
 		const refused = { ...failed, failedStage: 'create' as const, errorCode: 'freevpn.router_refused', error: 'I1–I5: 4000 байт', fallbackHit: undefined };
-		expect(failure(refused, '', true)).toMatchObject({ text: '', reason: 'I1–I5: 4000 байт', final: true });
-		// Нет модуля ядра — называем прошивку, но не когда о нём неизвестно и не у смены сервера.
-		expect(failure(refused, '', false)?.text).toBe(m.m_freevpn_fail_firmware());
-		expect(failure(refused, '', null)?.text).toBe('');
-		expect(failure({ ...refused, targetId: 't-1' }, '', false)?.text).toBe('');
+		expect(failure(refused, '', null)).toMatchObject({ text: '', reason: 'I1–I5: 4000 байт', final: true });
+		// Создавать нечем — называем прошивку, но не когда о роутере неизвестно и не у смены сервера.
+		expect(failure(refused, '', sys(false, false))?.text).toBe(m.m_freevpn_fail_firmware());
+		for (const able of [sys(true, false), sys(false, true)]) expect(failure(refused, '', able)?.text).toBe('');
+		expect(failure({ ...refused, targetId: 't-1' }, '', sys(false, false))?.text).toBe('');
 	});
 
 	it('bad saved data is neither the router nor something entered', () => {
 		const bad = { ...failed, errorCode: 'freevpn.invalid_input', error: 'jmin больше jmax' };
-		expect(failure(bad, '', true)).toMatchObject({ text: m.m_freevpn_fail_saved_data(), reason: 'jmin больше jmax', final: true });
+		expect(failure(bad, '', null)).toMatchObject({ text: m.m_freevpn_fail_saved_data(), reason: 'jmin больше jmax', final: true });
 	});
 
 	it('a tunnel written before the refusal is named, repeated and not created twice', () => {
 		const result = { tunnelId: own.id, name: '', endpoint: '', accountReused: false };
-		const silent = failure({ ...failed, failedStage: 'create', errorCode: 'freevpn.not_connected', result }, '', true)!;
+		const silent = failure({ ...failed, failedStage: 'create', errorCode: 'freevpn.not_connected', result }, '', null)!;
 		expect(silent).toMatchObject({ text: m.m_freevpn_err_not_connected(), stage: 'create', reason: '', final: false, targetId: '', written: own.id });
 		const at = (code: StatusCode) => warpRows([target({ status: status(code) })], [core(own.id)], parseState(STATE_DONE), []);
 		expect(retryTarget(silent, at('connecting'))).toBe(own.id);
@@ -264,21 +265,21 @@ describe('failure', () => {
 
 	it('the reason of the router for a tunnel that did not start is under the details', () => {
 		const error = { ...failed, errorCode: 'freevpn.tunnel_error', error: 'адрес занят' };
-		expect(failure(error, '', true)).toMatchObject({ text: m.m_freevpn_err_tunnel_error(), reason: 'адрес занят', final: false });
+		expect(failure(error, '', null)).toMatchObject({ text: m.m_freevpn_err_tunnel_error(), reason: 'адрес занят', final: false });
 	});
 
 	it('an unconfirmed next server of a new tunnel is about the server, not the creation', () => {
 		const result = { tunnelId: own.id, name: '', endpoint: '', accountReused: false };
-		expect(failure({ ...parseState(STATE_UNKNOWN_CREATE).getWarp, result }, '', true)?.text).toBe(m.m_freevpn_unknown_swap());
+		expect(failure({ ...parseState(STATE_UNKNOWN_CREATE).getWarp, result }, '', null)?.text).toBe(m.m_freevpn_unknown_swap());
 	});
 
 	it('the server text stays hidden when the code has its own words', () => {
-		expect(failure({ ...failed, errorCode: 'freevpn.upstream_error', error: 'x' }, '', true)).toMatchObject({ reason: '', final: false });
+		expect(failure({ ...failed, errorCode: 'freevpn.upstream_error', error: 'x' }, '', null)).toMatchObject({ reason: '', final: false });
 	});
 
 	it('targetGone: only a refused switch whose connection is not in the read list', () => {
 		const rows = warpRows([own], [], state, []);
-		const swap = failure({ ...failed, targetId: 't-gone' }, '', true)!;
+		const swap = failure({ ...failed, targetId: 't-gone' }, '', null)!;
 		expect(targetGone(swap, rows, true)).toBe(true);
 		expect(targetGone(swap, [], true)).toBe(true);
 		expect(targetGone(swap, [], false)).toBe(false);
@@ -290,12 +291,12 @@ describe('failure', () => {
 	});
 
 	it('is silent about other outcomes and the dismissed run', () => {
-		for (const stage of ['cancelled', 'done', 'idle'] as const) expect(failure(run({ running: false, stage }), '', true)).toBeNull();
-		expect(failure(run({ stage: 'search' }), '', true)).toBeNull();
-		expect(failure(failed, runKey(failed), true)).toBeNull();
-		expect(failure({ ...failed, runId: 2 }, runKey(failed), true)).not.toBeNull();
+		for (const stage of ['cancelled', 'done', 'idle'] as const) expect(failure(run({ running: false, stage }), '', null)).toBeNull();
+		expect(failure(run({ stage: 'search' }), '', null)).toBeNull();
+		expect(failure(failed, runKey(failed), null)).toBeNull();
+		expect(failure({ ...failed, runId: 2 }, runKey(failed), null)).not.toBeNull();
 		// Модуль перезапустился, счёт пошёл заново.
-		expect(failure({ ...failed, startedAtUnix: failed.startedAtUnix + 60 }, runKey(failed), true)).not.toBeNull();
+		expect(failure({ ...failed, startedAtUnix: failed.startedAtUnix + 60 }, runKey(failed), null)).not.toBeNull();
 	});
 });
 
@@ -321,24 +322,24 @@ describe('ends without a block', () => {
 });
 
 describe('fallbackStart', () => {
-	const f = failure(parseState(STATE_FAILED).getWarp, '', true)!;
+	const f = failure(parseState(STATE_FAILED).getWarp, '', null)!;
 
 	it('fallbackStart keeps the target and lifts exclusions', () => {
-		expect(fallbackStart({ ...f, targetId: 't-1' }, 'native')).toEqual({
+		expect(fallbackStart({ ...f, targetId: 't-1' })).toEqual({
 			endpoints: ['162.159.192.12:2408'],
 			excludeColos: [],
 			targetId: 't-1',
 		});
-		expect(fallbackStart(f, 'native')).toEqual({ endpoints: ['162.159.192.12:2408'], excludeColos: [], mode: 'native' });
+		expect(fallbackStart(f)).toEqual({ endpoints: ['162.159.192.12:2408'], excludeColos: [] });
 	});
 
 	it('without a fallback server exclusions stay', () => {
-		expect(fallbackStart({ ...f, fallback: null }, 'kernel')).toEqual({ mode: 'kernel' });
+		expect(fallbackStart({ ...f, fallback: null })).toEqual({});
 	});
 });
 
-it('pickMode', () => {
-	expect([true, false, null].map(pickMode)).toEqual(['kernel', 'native', undefined]);
+it('targetMode', () => {
+	expect((['kernel', 'nativewg'] as const).map(targetMode)).toEqual(['kernel', 'native']);
 });
 
 it('blockedReason', () => {

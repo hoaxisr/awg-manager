@@ -125,6 +125,7 @@
 			targets={st.targets}
 			taken={addressTaken(st.usedIpv4, st.usedIpv4By)}
 			{wans}
+			info={st.system}
 			preferred={st.routes.find((r) => r.name === route)?.tunnelId ?? ''}
 			{blocked}
 			locale={locale.current}

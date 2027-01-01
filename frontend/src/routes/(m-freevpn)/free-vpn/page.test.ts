@@ -16,6 +16,7 @@ vi.mock('$lib/api/events', () => import('$lib/test-utils/coreStream'));
 
 import en from '../../../../messages/en.json';
 import ru from '../../../../messages/ru.json';
+import type { SystemInfo } from '$lib/api/tunnels';
 import { m } from '$lib/i18n';
 import type { AutoswapRow, FreevpnState, FreevpnTargets, GetWarpStatus, StatusCode, TunnelCheck, TunnelTarget } from '$lib/modules/freevpn/api';
 import {
@@ -28,6 +29,7 @@ import {
 } from '$lib/modules/freevpn/fixtures.test-helper';
 import { NOW, auto, check, down, entry, status } from '$lib/modules/freevpn/rows.test-helper';
 import { notifications } from '$lib/stores/notifications';
+import { sys } from '$lib/utils/backendAvailability.test-helper';
 import Page from './+page.svelte';
 import { event, stream } from '$lib/test-utils/coreStream';
 
@@ -55,7 +57,7 @@ const run = (over: Partial<GetWarpStatus>): GetWarpStatus => ({
 const idle = run({ running: false, stage: 'idle', runId: 0 });
 
 /** Что отвечает роутер; тест меняет и шлёт событие. */
-let server: { state: FreevpnState; targets: TunnelTarget[]; kmod: boolean; masking: FreevpnTargets['obfuscationSources']; check: TunnelCheck };
+let server: { state: FreevpnState; targets: TunnelTarget[]; system: SystemInfo | null; masking: FreevpnTargets['obfuscationSources']; check: TunnelCheck };
 /** Изменяющие запросы: путь и тело. */
 let sent: [string, unknown][];
 const answers = new Map<string, () => Response>();
@@ -77,8 +79,8 @@ async function fetchMock(url: string, init: RequestInit = {}): Promise<Response>
 			return json(server.targets.map((t) => ({ id: t.id, enabled: true, state: 'running', rx: 0, tx: 0, stale: false, check: server.check })));
 		case '/api/wan':
 			return json([]);
-		case '/api/kmod':
-			return json({ loaded: false, available: server.kmod });
+		case '/api/system':
+			return server.system ? json(server.system) : json({ code: 'internal', message: 'x' }, 500);
 		case '/get-warp/start': {
 			const { targetId } = JSON.parse(String(init.body));
 			server.state = { ...server.state, getWarp: run({ runId: server.state.getWarp.runId + 1, targetId }) };
@@ -135,7 +137,7 @@ beforeEach(() => {
 		state: { ...done, account: null, tunnelAccounts: [], owned: [], getWarp: idle },
 		targets: [],
 		masking: [],
-		kmod: true,
+		system: sys(true, true),
 		check: check(),
 	};
 	sent = [];
@@ -153,21 +155,22 @@ afterEach(() => {
 });
 
 describe('/free-vpn', () => {
-	it('shows the empty state and starts the operation with the picked mode', async () => {
-		server.kmod = false;
+	it('shows the empty state and starts the operation by means of Keenetic', async () => {
 		await open();
 		expect(text()).toContain('кроме этих городов: Москва, Петербург.');
 		await press(GET);
 		expect(sent).toEqual([['/get-warp/start', { mode: 'native' }]]);
 		expect(current()).toBe('Регистрируем аккаунт');
 		expect(button(GET)).toBeNull();
-		cleanup();
+	});
 
-		server.kmod = true;
-		server.state = { ...server.state, getWarp: idle };
+	// Мутации: правило наоборот; вид по прочитанному при открытии.
+	it('the kernel module only where the firmware cannot, asked at the click', async () => {
+		server.system = null;
 		await open();
+		server.system = sys(false, true);
 		await press(GET);
-		expect(sent[1]).toEqual(['/get-warp/start', { mode: 'kernel' }]);
+		expect(sent).toEqual([['/get-warp/start', { mode: 'kernel' }]]);
 	});
 
 	it('says why getting is unavailable', async () => {
@@ -263,7 +266,7 @@ describe('/free-vpn', () => {
 		await open();
 		await press('Подключиться через Москву, 12 мс');
 		const server_ = { endpoints: ['162.159.192.12:2408'], excludeColos: [] };
-		expect(sent).toEqual([['/get-warp/start', { ...server_, mode: 'kernel' }]]);
+		expect(sent).toEqual([['/get-warp/start', { ...server_, mode: 'native' }]]);
 		cleanup();
 
 		server.targets = [warp];
@@ -286,7 +289,7 @@ describe('/free-vpn', () => {
 		server.state = failed;
 		await open();
 		await press('Повторить поиск');
-		expect(sent[1]).toEqual(['/get-warp/start', { mode: 'kernel' }]);
+		expect(sent[1]).toEqual(['/get-warp/start', { mode: 'native' }]);
 	});
 
 	it('a created tunnel that did not connect is shown, and the retry switches its server', async () => {
@@ -319,7 +322,7 @@ describe('/free-vpn', () => {
 		// Конца этой смены здесь не видели — говорить не о чем.
 		expect(warnings()).toEqual([]);
 		await press(GET);
-		expect(sent).toEqual([['/get-warp/start', { mode: 'kernel' }]]);
+		expect(sent).toEqual([['/get-warp/start', { mode: 'native' }]]);
 	});
 
 	const refused: Partial<GetWarpStatus> = { running: false, stage: 'failed', failedStage: 'swap', errorCode: 'freevpn.router_refused' };
@@ -338,7 +341,7 @@ describe('/free-vpn', () => {
 	});
 
 	it('a refused new connection names the firmware, the words of the router wait under the details', async () => {
-		server.kmod = false;
+		server.system = sys(false, false);
 		await open();
 		await press(GET);
 		await becomes({ ...refused, failedStage: 'create', error: 'nativewg — только на KeeneticOS 5.02.A.11' });
@@ -447,7 +450,7 @@ describe('/free-vpn', () => {
 		server.targets = [warp, second];
 		await open();
 		await press('+ Добавить WARP');
-		expect(sent).toEqual([['/get-warp/start', { mode: 'kernel' }]]);
+		expect(sent).toEqual([['/get-warp/start', { mode: 'native' }]]);
 		expect(text()).toContain(m.m_freevpn_progress_leave());
 		const table = screen.getByRole('table');
 		expect(table.textContent).toContain('WARP 2');

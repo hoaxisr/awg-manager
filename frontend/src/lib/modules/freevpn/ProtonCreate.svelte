@@ -1,7 +1,6 @@
 <!-- Аккаунт ProtonVPN есть, подключения нет: сервер, через что и как подключаться. -->
 <script lang="ts">
-	import { onMount } from 'svelte';
-	import { system, type SystemInfo, type WanEntry } from '$lib/api/tunnels';
+	import type { SystemInfo, WanEntry } from '$lib/api/tunnels';
 	import { wanOptions, wanRef } from '$lib/components/tunnels/edit/model';
 	import { Button, Dropdown, FormToggle, KvRow } from '$lib/components/ui';
 	import { m } from '$lib/i18n';
@@ -14,6 +13,7 @@
 	import ProtonServers from './ProtonServers.svelte';
 	import Rows from './Rows.svelte';
 	import StateNotice from './StateNotice.svelte';
+	import { targetMode } from './view';
 
 	interface Props {
 		controls: ProtonControls;
@@ -22,6 +22,8 @@
 		/** Адрес ProtonVPN занят — кем. */
 		taken: { name: string; tunnelId?: string } | null;
 		wans: WanEntry[];
+		/** Без ответа вид — средствами Keenetic: откажет само ядро, с причиной. */
+		info: SystemInfo | null;
 		/** Туннель, через который вошли: через него и подключаться. */
 		preferred: string;
 		/** Почему подключить сейчас нельзя; пусто — можно. */
@@ -29,11 +31,7 @@
 		locale: string;
 	}
 
-	let { controls, servers, targets, taken, wans, preferred, blocked, locale }: Props = $props();
-
-	let info = $state.raw<SystemInfo | null>(null);
-	// Без ответа вид — средствами Keenetic: откажет само ядро, с причиной.
-	onMount(() => void system().then((i) => (info = i), () => {}));
+	let { controls, servers, targets, taken, wans, info, preferred, blocked, locale }: Props = $props();
 
 	let picking = $state(false);
 	/** Выбор человека; нет — первый в списке: после замера это самый быстрый. */
@@ -63,7 +61,7 @@
 	const wanName = $derived(options.find((o) => o.value === wan)?.label ?? '');
 
 	function connect(): void {
-		void controls.create({ endpoint: server.endpoint, colo: server.city, mode: backend === 'kernel' ? 'kernel' : 'native', wan: wanRef(wan), autoswap });
+		void controls.create({ endpoint: server.endpoint, colo: server.city, mode: targetMode(backend), wan: wanRef(wan), autoswap });
 	}
 </script>
 

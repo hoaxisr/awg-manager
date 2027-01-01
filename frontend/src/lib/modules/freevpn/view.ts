@@ -1,5 +1,7 @@
 // Чистые функции вида: что показать по снимку модуля и ядра. Без Svelte и запросов.
+import type { SystemInfo } from '$lib/api/tunnels';
 import { m } from '$lib/i18n';
+import type { TunnelBackend } from '$lib/utils/backendAvailability';
 import type {
 	FreevpnState,
 	GetWarpStage,
@@ -83,8 +85,13 @@ export function runKey(gw: GetWarpStatus): string {
 const WITH_REASON = ['freevpn.router_refused', 'freevpn.invalid_input', 'freevpn.tunnel_error'];
 const FINAL = ['freevpn.router_refused', 'freevpn.invalid_input', 'freevpn.not_owned'];
 
+/** Создать подключение на этом роутере нечем: и прошивка не умеет, и модуля ядра нет. */
+function noBackend(info: SystemInfo | null): boolean {
+	return info !== null && !info.backends.nativewg && !info.backends.kernel.available;
+}
+
 /** `dismissed` — `runKey` запуска, чей блок закрыли. */
-export function failure(gw: GetWarpStatus, dismissed: string, kmodAvailable: boolean | null): Failure | null {
+export function failure(gw: GetWarpStatus, dismissed: string, info: SystemInfo | null): Failure | null {
 	if (gw.running || runKey(gw) === dismissed) return null;
 	if (gw.stage !== 'failed' && gw.stage !== 'unknown') return null;
 	const code = gw.errorCode ?? '';
@@ -92,8 +99,8 @@ export function failure(gw: GetWarpStatus, dismissed: string, kmodAvailable: boo
 	const written = gw.result?.tunnelId ?? '';
 	let text = errorText(code);
 	if (gw.stage === 'unknown') text = targetId || written ? m.m_freevpn_unknown_swap() : m.m_freevpn_unknown_create();
-	// Отказ назван в заголовке. Ядро создаёт подключение без своего модуля только на новой прошивке.
-	else if (code === 'freevpn.router_refused') text = !targetId && !written && kmodAvailable === false ? m.m_freevpn_fail_firmware() : '';
+	// Отказ назван в заголовке.
+	else if (code === 'freevpn.router_refused') text = !targetId && !written && noBackend(info) ? m.m_freevpn_fail_firmware() : '';
 	// Общий текст зовёт проверить введённое, а здесь негодно сохранённое.
 	else if (code === 'freevpn.invalid_input') text = m.m_freevpn_fail_saved_data();
 	return {
@@ -145,9 +152,9 @@ export function quietEnd(gw: GetWarpStatus): string {
 }
 
 /** Подключиться через запасной сервер; запасного нет — обычный повтор, и пропускаемые остаются в силе. */
-export function fallbackStart(f: Failure, mode: TargetMode | undefined): GetWarpStart {
+export function fallbackStart(f: Failure): GetWarpStart {
 	const server: GetWarpStart = f.fallback ? { endpoints: [f.fallback.endpoint], excludeColos: [] } : {};
-	return f.targetId ? { ...server, targetId: f.targetId } : { ...server, mode };
+	return f.targetId ? { ...server, targetId: f.targetId } : server;
 }
 
 /** Почему получить WARP сейчас нечем; пусто — можно. */
@@ -156,8 +163,7 @@ export function blockedReason(state: FreevpnState): string {
 	return state.account || state.fetchAvailable ? '' : m.m_freevpn_no_registration();
 }
 
-/** Без ответа ядра вид выбирает модуль. */
-export function pickMode(kmodAvailable: boolean | null): TargetMode | undefined {
-	if (kmodAvailable === null) return undefined;
-	return kmodAvailable ? 'kernel' : 'native';
+/** Вид туннеля в запросах модуля. */
+export function targetMode(backend: TunnelBackend): TargetMode {
+	return backend === 'kernel' ? 'kernel' : 'native';
 }

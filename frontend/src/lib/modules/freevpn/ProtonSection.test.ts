@@ -11,6 +11,7 @@ import { m } from '$lib/i18n';
 import Page from '../../../routes/(m-freevpn)/free-vpn/+page.svelte';
 import { notifications } from '$lib/stores/notifications';
 import { event } from '$lib/test-utils/coreStream';
+import { sys } from '$lib/utils/backendAvailability.test-helper';
 import type { AddressHolder, FreevpnState, ScanRoute, TunnelTarget } from './api';
 import { STATE_DONE, TARGETS, parseState, parseTargets } from './fixtures.test-helper';
 import type { ProtonAccount } from './protonApi';
@@ -60,8 +61,7 @@ async function fetchMock(url: string, init: RequestInit = {}): Promise<Response>
 		},
 		'/api/tunnels': () => targets.map((t) => ({ id: t.id, name: t.name, wan: t.isProton ? { tunnel: WARP.id } : 'auto', enabled: true, state: 'running', rx: 0, tx: 0, stale: false, check: checks })),
 		'/api/wan': () => [{ id: 'PPPoE0', label: 'Ростелеком', up: true }],
-		'/api/system': () => ({ backends: { nativewg: true, kernel: { available: true } } }),
-		'/api/kmod': () => ({ available: true }),
+		'/api/system': () => sys(true, true),
 		'/api/pingcheck/log': () => ({ entries: [], next: 0 }),
 		'/config': () => (state = { ...state, config: { ...state.config, protonApiRoute: body.protonApiRoute ?? undefined } }).config,
 		'/proton/connect': () => (state = { ...state, proton: ACCOUNT }).proton,
@@ -233,6 +233,14 @@ describe('ProtonVPN connection', () => {
 		await open({ proton: ACCOUNT });
 		await press(m.m_freevpn_proton_connect());
 		expect(sent[0][1]).toMatchObject({ wan: { tunnel: WARP.id } });
+	});
+
+	// Мутация: сведения о роутере до формы не доходят.
+	it('goes through the kernel module only where the firmware cannot', async () => {
+		answers.set('/api/system', () => json(sys(false, true)));
+		await open({ proton: ACCOUNT });
+		await press(m.m_freevpn_proton_connect());
+		expect(sent.at(-1)?.[1]).toMatchObject({ action: 'create', mode: 'kernel' });
 	});
 
 	it('switched off automatic change goes with the request that creates', async () => {

@@ -5,10 +5,7 @@ import {
 	backendUnavailable,
 	supportsAwg3,
 } from './backendAvailability';
-import type { SystemInfo } from '$lib/api/tunnels';
-
-const sys = (nativewg: boolean, kernel: boolean) =>
-	({ backends: { nativewg, kernel: { available: kernel } } }) as SystemInfo;
+import { sys } from './backendAvailability.test-helper';
 
 describe('вид туннеля', () => {
 	it('названия — одни на всю панель', () => {

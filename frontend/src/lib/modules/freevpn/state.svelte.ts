@@ -1,11 +1,11 @@
 // Снимок страницы: состояние модуля, его туннели и туннели ядра. Перечитывается по событиям
 // и при возврате на вкладку; таймеров нет (MODULES.md §6). Проверки приходят потоком ядра.
+import { system, type SystemInfo } from '$lib/api/tunnels';
 import { onStream } from '$lib/api/events';
 import { onResourceInvalidated } from '$lib/stores/storeRegistry';
 import { onTabVisible } from '$lib/utils/onTabVisible';
 import {
 	getCheckLog,
-	getKmodAvailable,
 	getState,
 	getTargets,
 	listCoreTunnels,
@@ -37,8 +37,8 @@ export class FreeVpnState {
 	checks = $state.raw<Record<string, CheckEntry[]>>({});
 	/** Список хотя бы раз прочитан: до этого пустой `targets` — не «подключений нет». */
 	tunnelsLoaded = $state(false);
-	/** Есть ли чем поднять туннель в ядре; `null` — ответа ещё не было. */
-	kmodAvailable = $state<boolean | null>(null);
+	/** Чем роутер умеет поднимать туннели; `null` — ответа ещё не было. */
+	system = $state.raw<SystemInfo | null>(null);
 	#stateError = $state.raw<unknown>(null);
 	#tunnelsError = $state.raw<unknown>(null);
 	loadError = $derived(this.#stateError ?? this.#tunnelsError);
@@ -109,11 +109,9 @@ export class FreeVpnState {
 			const fresh = this.#fresh;
 			this.#fresh = false;
 			try {
-				const [{ targets, obfuscationSources, routes, usedIpv4, usedIpv4By }, core, kmod] = await Promise.all([
+				const [{ targets, obfuscationSources, routes, usedIpv4, usedIpv4By }, core] = await Promise.all([
 					getTargets(fresh),
 					listCoreTunnels(),
-					// Только подсказка для вида нового туннеля: без неё список всё равно показываем.
-					getKmodAvailable().catch(() => this.kmodAvailable),
 				]);
 				if (life !== this.#life) return;
 				this.targets = targets;
@@ -122,7 +120,6 @@ export class FreeVpnState {
 				this.usedIpv4 = usedIpv4;
 				this.usedIpv4By = usedIpv4By;
 				this.coreTunnels = core.map((t) => ({ ...t, check: this.#streamed.get(t.id) ?? t.check }));
-				this.kmodAvailable = kmod;
 				this.tunnelsLoaded = true;
 				this.#tunnelsError = null;
 				this.#tunnelsRead = version;
@@ -133,6 +130,16 @@ export class FreeVpnState {
 			}
 		} while (version !== this.#tunnelsVersion);
 		this.#tunnelsReading = null;
+	}
+
+	/** Ответа нет — в силе прежний: вид нового туннеля по нему только выбирается, отказывает ядро. */
+	async readSystem(): Promise<SystemInfo | null> {
+		try {
+			this.system = await system();
+		} catch {
+			// Остаётся прежний.
+		}
+		return this.system;
 	}
 
 	/** Дочитывает ленты своих подключений — тех, для которых `which` — `true`. */
@@ -195,6 +202,7 @@ export class FreeVpnState {
 		];
 		this.#fresh = true;
 		this.#reloadAll();
+		void this.readSystem();
 		return () => {
 			for (const off of offs) off();
 			this.#stateSeq++;

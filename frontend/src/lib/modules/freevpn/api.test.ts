@@ -3,7 +3,6 @@ import { readFileSync } from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
 	getCheckLog,
-	getKmodAvailable,
 	getState,
 	getTargets,
 	listCoreTunnels,
@@ -161,10 +160,5 @@ describe('freevpn api', () => {
 			failingSince: 1797799910,
 			last: { at: 1797800000, ok: false, latencyMs: 41, colo: 'DME', cause: 'skipped_place' },
 		});
-		fetchMock.mockClear();
-		// Чистый роутер: ещё не загружен, но загрузится с первым туннелем.
-		answer('{"loaded":false,"available":true,"loadedVersion":null,"diskVersion":null,"restartNeeded":false}');
-		expect(await getKmodAvailable()).toBe(true);
-		expect(sent().url).toBe('/api/kmod');
 	});
 });
