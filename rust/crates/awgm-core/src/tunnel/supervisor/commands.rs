@@ -110,7 +110,7 @@ impl Tunnels {
         Ok(conf::export(&t))
     }
 
-    fn record(&self, id: &TunnelId) -> Result<Tunnel, TunnelError> {
+    pub(super) fn record(&self, id: &TunnelId) -> Result<Tunnel, TunnelError> {
         self.x.w.store.get().tunnels.get(id).cloned().ok_or_else(|| TunnelError::Record(RecordError::NotFound(id.clone())))
     }
 

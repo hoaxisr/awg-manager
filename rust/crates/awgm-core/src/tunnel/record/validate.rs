@@ -50,10 +50,9 @@ pub(super) fn check(t: &Tunnel) -> Result<(), RecordError> {
     {
         return bad("wan: id интерфейса пустой или с пробелами");
     }
-    // Маршрут по умолчанию через nativewg бэкенд не ставит и не снимает (R4): флаг молча
-    // ничего бы не делал.
+    // Маршрут по умолчанию через nativewg бэкенд не ставит и не снимает (R4): среди выходов прошивка держит его всегда.
     if t.backend == Backend::NativeWg && t.default_route {
-        return bad("маршрут по умолчанию у nativewg не поддерживается");
+        return bad("туннель средствами Keenetic всегда среди интернет-выходов: его можно выбрать в политиках доступа");
     }
     if t.backend == Backend::NativeWg && matches!(t.wan, WanRef::Tunnel(_)) && t.peer.endpoint.starts_with('[') {
         return bad(V6_VIA_TUNNEL);

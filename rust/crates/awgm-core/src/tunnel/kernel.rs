@@ -1,6 +1,7 @@
 //! kernel-бэкенд (tunnels B3–B10, B16–B18): запись `OpkgTun` в NDMS, устройство amneziawg,
 //! маршрут до endpoint. Каждая команда идёт через `Op` — отчёт знает, что ушло (`Sent`).
 
+use std::collections::BTreeMap;
 use std::future::Future;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::pin::Pin;
@@ -33,7 +34,7 @@ mod teardown;
 
 pub(super) use bring_up::{drop_dns, replace_addresses};
 pub use teardown::forget_link;
-pub(super) use teardown::{drop_iface, has_v6, leave, remove_labelled, remove_stray, v4};
+pub(super) use teardown::{drop_iface, has_v6, leave, remove_labelled, remove_stray, remove_strays, v4};
 pub(super) use path::{free as path_free, release_route, through_wan};
 
 use create::start_steps;

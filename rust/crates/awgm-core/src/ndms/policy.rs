@@ -19,6 +19,11 @@ pub struct Policy {
 }
 
 impl Policy {
+    /// Каким политику знает человек; описания может не быть.
+    pub fn title(&self) -> &str {
+        if self.description.is_empty() { &self.name } else { &self.description }
+    }
+
     /// Заведена веб-интерфейсом роутера: `Policy<N>`.
     pub fn standard(&self) -> bool {
         self.name.strip_prefix("Policy").is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))

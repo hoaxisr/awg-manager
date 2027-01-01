@@ -343,3 +343,27 @@ async fn http_tunnel_restart_needs_enabled() {
     let (s, _) = x.call("POST", "/api/tunnels/t-zzzzzz/restart", None).await;
     assert_eq!(s, StatusCode::NOT_FOUND);
 }
+
+// Перевод (tunnels B52): план, сам перевод, повтор, чужой ID. Мутации: 200 вместо 204; отказ — не 409 → красный.
+#[tokio::test(start_paused = true)]
+async fn http_tunnel_convert() {
+    let x = hx_prep(None, |f, w| {
+        w.release = Some(Release::kn1810());
+        f.rule("\"import\"", crate::testutil::Reply::Imported { created: "Wireguard2", intersects: "" });
+        f.rule("\"name\":\"Wireguard2\"", crate::testutil::Reply::Raw(r#"{"show":{"interface":{"system-name":"nwg2"}}}"#));
+        std::fs::create_dir_all(w.sysfs.join("nwg2")).unwrap();
+    })
+    .await;
+    let id = x.create("tun", json!("auto")).await;
+    let path = format!("/api/tunnels/{id}/convert");
+    let (s, v) = x.call("GET", &path, None).await;
+    assert_eq!((s, v), (StatusCode::OK, json!({"possible": true, "policies": [], "hiddenFromExits": true, "children": [], "manual": []})));
+    assert_eq!(x.call("POST", &path, None).await, (StatusCode::NO_CONTENT, Value::Null));
+    assert_eq!(x.call("GET", &format!("/api/tunnels/{id}"), None).await.1["backend"], "nativewg");
+    let already = "туннель уже работает средствами Keenetic";
+    assert_eq!(x.call("GET", &path, None).await.1["refusal"], already);
+    assert_eq!(x.call("POST", &path, None).await, (StatusCode::CONFLICT, json!({"code": "conflict", "message": already})));
+    for m in ["GET", "POST"] {
+        assert_eq!(x.call(m, "/api/tunnels/t-zzzzzz/convert", None).await.0, StatusCode::NOT_FOUND, "{m}");
+    }
+}

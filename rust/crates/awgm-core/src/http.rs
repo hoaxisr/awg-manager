@@ -6,6 +6,7 @@
 mod gate;
 mod reply;
 mod tunnels;
+mod convert;
 mod catalog;
 mod publish;
 mod events;
@@ -158,6 +159,7 @@ pub fn router(app: App) -> Router {
         .route("/api/tunnels/{id}/start", post(start))
         .route("/api/tunnels/{id}/stop", post(stop))
         .route("/api/tunnels/{id}/restart", post(tunnels::restart))
+        .route("/api/tunnels/{id}/convert", get(convert::plan).post(convert::convert))
         .route("/api/tunnels/{id}/conf", post(tunnels::export))
         .route("/api/tunnels/{id}/test/connectivity", post(pingcheck::connectivity))
         .route("/api/tunnels/{id}/test/speed", post(speed::start))

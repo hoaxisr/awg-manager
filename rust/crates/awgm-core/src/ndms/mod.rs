@@ -5,6 +5,7 @@ use std::future::Future;
 use std::pin::Pin;
 
 pub mod acl;
+pub mod bound;
 pub mod bus;
 mod egress;
 pub mod facade;

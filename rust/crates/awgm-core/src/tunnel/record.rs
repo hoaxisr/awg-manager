@@ -18,12 +18,14 @@ use crate::data::CoreData;
 use crate::ndms::write::escape;
 
 mod backup;
+mod convert;
 mod edit;
 mod relay;
 mod restore;
 mod validate;
 
 pub use backup::TunnelBackup;
+pub(in crate::tunnel) use convert::{convert, converted};
 pub use restore::{Merged, doom, merge};
 pub use edit::{EnabledProof, create, disable_external, edit, enable_external, enabled_proof, remove, set_enabled};
 pub(in crate::tunnel) use edit::{checked, goes_via, release, set_creating, set_dns, set_endpoint_route, set_holds, set_link, set_stale, set_working};
@@ -380,6 +382,9 @@ pub enum RecordError {
     Cycle(TunnelId),
     #[error("неверное значение: {0}")]
     Invalid(String),
+    /// Туннель не переводится на средства Keenetic: почему (B52).
+    #[error("{0}")]
+    NoConvert(String),
     #[error("туннель {0} создан не этим модулем")]
     NotOwned(TunnelId),
     #[error("relayPort {0} занят другим туннелем")]
@@ -427,6 +432,7 @@ mod tests {
     mod relay;
     mod check_edit;
     mod hold;
+    mod convert;
     mod restore;
 
     use harness::*;

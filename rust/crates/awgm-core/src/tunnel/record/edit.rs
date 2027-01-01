@@ -276,6 +276,6 @@ pub(super) fn record<'a>(r: &'a Records, id: &TunnelId) -> Result<&'a Tunnel, Re
     r.0.get(id).ok_or_else(|| RecordError::NotFound(id.clone()))
 }
 
-fn record_mut<'a>(d: &'a mut CoreData, id: &TunnelId) -> Result<&'a mut Tunnel, RecordError> {
+pub(super) fn record_mut<'a>(d: &'a mut CoreData, id: &TunnelId) -> Result<&'a mut Tunnel, RecordError> {
     d.tunnels.0.get_mut(id).ok_or_else(|| RecordError::NotFound(id.clone()))
 }
