@@ -27,6 +27,9 @@ struct Group {
     active: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     interfaces: Option<Vec<Entry>>,
+    /// Метка соединений группы; 0 — своей метки нет.
+    #[serde(default)]
+    mark: u32,
 }
 
 #[derive(Deserialize, Serialize)]

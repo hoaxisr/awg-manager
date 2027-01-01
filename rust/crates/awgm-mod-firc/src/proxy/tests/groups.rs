@@ -31,7 +31,7 @@ fn full(interface: Value) -> Value {
     })
 }
 
-// Мутации: поле `lists` в типе; `Value` вместо типа; `with_rules=true` в запросе.
+// Мутации: поле `lists` в типе; `Value` вместо типа; `with_rules=true` в запросе; `mark` — без значения по умолчанию.
 #[tokio::test]
 async fn groups_give_only_named_fields() {
     let bare = json!({"id": "1", "name": "B", "enable": false, "live": true, "interface": "nwg0", "devices": {"mac": ["SECRET-bare"]}});
@@ -41,8 +41,8 @@ async fn groups_give_only_named_fields() {
     let want = json!({"groups": [
         {"id": "0a1b2c3d", "name": "Routing", "enable": true, "live": false, "liveReason": "brand-new",
          "interface": ["nwg1", "nwg0"], "active": "nwg1",
-         "interfaces": [{"name": "nwg1", "state": "dead", "since": 1797800000, "check": "blocked"}]},
-        {"id": "1", "name": "B", "enable": false, "live": true, "interface": "nwg0"},
+         "interfaces": [{"name": "nwg1", "state": "dead", "since": 1797800000, "check": "blocked"}], "mark": 1074069504},
+        {"id": "1", "name": "B", "enable": false, "live": true, "interface": "nwg0", "mark": 0},
     ]});
     assert_eq!((status, serde_json::from_str::<Value>(&text).unwrap()), (200, want));
     let [hit] = &hits[..] else { panic!("запросов {}", hits.len()) };
