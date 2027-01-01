@@ -1,0 +1,20 @@
+{
+  "name": "connections",
+  "title": {"ru": "Соединения", "en": "Connections"},
+  "description": {"ru": "Что открыто через роутер: кто, куда и каким путём", "en": "What is open through the router: who, where to and which way"},
+  "bin": "awgm-mod-connections",
+  "executors": [],
+  "requires": {"modules": [], "kmod": false},
+  "group": "status",
+  "capabilities": ["tunnels.read", "ndms.read"],
+  "resources": [],
+  "streams": [],
+  "public": [],
+  "reads": ["firc.groups", "awgserver.clients"],
+  "menu": [
+    {"section": "status", "id": "connections", "href": "/connections",
+     "label": {"ru": "Соединения", "en": "Connections"}, "order": 300}
+  ],
+  "ui": {"routes": ["/connections"]},
+  "schema": 1
+}
