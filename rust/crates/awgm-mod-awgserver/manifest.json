@@ -10,6 +10,7 @@
   "resources": ["awgserver.servers", "awgserver.card"],
   "streams": [],
   "public": [],
+  "shares": ["awgserver.clients"],
   "menu": [
     {"section": "servers", "id": "awgserver", "href": "/servers/wireguard",
      "label": {"ru": "Сервер AmneziaWG", "en": "AmneziaWG server"}, "order": 100}

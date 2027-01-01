@@ -24,6 +24,7 @@ mod peernets;
 mod policy;
 mod presets;
 mod seen;
+mod shared;
 mod subnet;
 #[cfg(test)]
 mod testrig;

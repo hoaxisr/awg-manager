@@ -235,6 +235,7 @@ fn awgserver_manifest_is_valid_and_matches_code() {
     let m = manifest(src, NAME, env!("CARGO_PKG_NAME"));
     assert_eq!(m.capabilities, [Capability::NdmsRead, Capability::NdmsWrite]);
     assert_eq!(m.resources, ["awgserver.servers", "awgserver.card"]);
+    assert_eq!(m.shares, ["awgserver.clients"]);
     assert!(m.streams.is_empty(), "поток клиентов — ручка модуля, не событие ядра");
     assert_eq!(m.schema, data::SCHEMA);
 }
