@@ -108,7 +108,8 @@ describe('страница «Настройки панели»', () => {
 	it('формат даты — через полосу; «Отмена» возвращает прежний', async () => {
 		await shown();
 		const before = select('Формат даты').textContent;
-		const us = new Intl.DateTimeFormat('en-US', { day: '2-digit', month: '2-digit', year: 'numeric' }).format(new Date());
+		// Мутация: подпись — сегодняшней датой → 1 января форматы «день/месяц» и «месяц/день» не различить.
+		const us = `12/31/${new Date().getFullYear()}`;
 		await pick('Формат даты', us);
 		expect(dateFormat.current).toBe('auto');
 		await fireEvent.click(button('Отмена'));
