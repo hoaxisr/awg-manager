@@ -311,13 +311,12 @@ async fn get_warp_silent_server_is_judged_by_the_connection_wait() {
     assert_eq!(m.stop().await, exit::OK);
 }
 
-// B52: ядро так и не применило запись — операция не виснет, но и других серверов не шлёт: дело не
-// в сервере, и код об этом говорит. Мутация: перебор по сроку применения → второй `PUT`, красный;
+// B52, B88: ядро так и не применило запись — операция не виснет, но и других серверов не шлёт: дело не
+// в сервере, и код об этом говорит. Прежний сервер работал — в записи снова он. Мутация: перебор по сроку применения → второй `PUT`, красный;
 // `not_connected` → красный.
 #[tokio::test]
 async fn get_warp_gives_up_when_the_core_does_not_apply_the_write() {
-    let old = own_warp_tunnel("162.159.192.1:2408");
-    let mut h = gw_module("fv-gw-never-applied", json!([old])).await;
+    let mut h = gw_module("fv-gw-never-applied", json!([own_warp_tunnel(OLD)])).await;
     h.waits = Waits { apply: Duration::from_secs(1), connect: WAIT_FOREVER };
     *h.core_mode.lock().unwrap() = CoreMode::Accepts;
     install_scout_lines(&h, &three_hits());
@@ -333,8 +332,8 @@ async fn get_warp_gives_up_when_the_core_does_not_apply_the_write() {
         ),
         "{gw}"
     );
-    assert_eq!(gw["result"]["endpoint"], THREE[0]);
-    assert_eq!(written_endpoints(&h), pairs("PUT", &THREE[..1]));
+    assert!(gw["result"].is_null(), "{gw}");
+    assert_eq!(written_endpoints(&h), pairs("PUT", &[THREE[0], OLD]));
     assert_eq!(m.stop().await, exit::OK);
 }
 

@@ -171,16 +171,23 @@ async fn failed_during_search_is_dropped() {
     assert_eq!(m.stop().await, exit::OK);
 }
 
-/// Поиск завис; `act` делает его ненужным — операция отменяется, процесс поиска снят, туннель не
-/// тронут.
+/// Лежащему туннелю ищется сервер; `act` делает поиск ненужным.
 async fn cancelled_by(name: &str, act: impl FnOnce(&H)) {
+    cancelled_from(name, |h| goes_down(h, SWAP_ID), act).await;
+}
+
+/// Поиск, который начал `begin`, завис; `act` делает его ненужным — операция отменяется, процесс поиска снят,
+/// туннель не тронут.
+pub(super) async fn cancelled_from(name: &str, begin: impl FnOnce(&H), act: impl FnOnce(&H)) {
     let h = auto_module(name, |_| true).await;
     let pid = h.d.join("scout-pid");
     h.install_fake_warpscout(&format!(
         "#!/bin/sh\ncat >/dev/null\necho $$ > '{0}.tmp'\nmv '{0}.tmp' '{0}'\nexec sleep 30\n",
         pid.display()
     ));
-    let (m, mut events) = started_down(&h).await;
+    let m = h.started().await;
+    let mut events = h.hits("POST", "/events");
+    begin(&h);
     wait_event_reason(&mut events, "get_warp_stage").await;
     act(&h);
     wait_event_reason(&mut events, "get_warp_finished").await;

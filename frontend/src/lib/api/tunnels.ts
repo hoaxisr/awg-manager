@@ -20,6 +20,8 @@ export interface CheckSettings {
 	intervalSec: number;
 	/** Неудач подряд до `down`. */
 	failThreshold: number;
+	/** Предел задержки, мс: серия ответов медленнее — `slow`. Нет — выключен. */
+	maxLatencyMs?: number;
 	excludeColos: string[];
 	/** Убирать из политик доступа, пока нет связи. Выключенное ядро не пишет. */
 	hold?: boolean;
@@ -39,6 +41,8 @@ export interface TunnelCheck {
 	settings: CheckSettings;
 	state: CheckState;
 	fails: number;
+	/** Отвечает медленнее `maxLatencyMs`; туннель при этом работает. */
+	slow?: boolean;
 	/** Первая неудача серии, секунды Unix. */
 	failingSince?: number;
 	/** Адрес, по которому проверка идёт на деле. */

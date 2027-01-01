@@ -302,7 +302,7 @@ mod tests {
             rx: 1,
             tx: 2,
             stale: true,
-            check: TunnelCheck { settings: CheckSettings::default(), state: CheckState::Paused, fails: 0, failing_since: None, target: "t".into(), last: None, holds: vec![] },
+            check: TunnelCheck { settings: CheckSettings::default(), state: CheckState::Paused, fails: 0, slow: false, failing_since: None, target: "t".into(), last: None, holds: vec![] },
             created_by: None,
         };
         let want = concat!(

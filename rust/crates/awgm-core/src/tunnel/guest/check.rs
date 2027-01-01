@@ -149,7 +149,7 @@ impl Guests {
         }
         p.landed();
         let was = checker.state();
-        let Some(step) = checker.result(generation, o, path_ok, unix_now(), t.settings.fail_threshold) else { return };
+        let Some(step) = checker.result(generation, o, path_ok, unix_now(), &t.settings) else { return };
         tell(&step.entry, was, checker.state());
         let (event, check) = (step.event(), checker.view(&t.settings, &common, unix_now()));
         drop(runs);

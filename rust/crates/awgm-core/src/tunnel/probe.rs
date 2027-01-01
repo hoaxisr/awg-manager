@@ -295,6 +295,13 @@ impl FakeProbe {
         }
     }
 
+    /// Время ответа.
+    pub fn latency(&self, ms: u32) {
+        if let Some((_, o)) = &mut *self.answer.lock().unwrap() {
+            o.latency_ms = Some(ms);
+        }
+    }
+
     pub fn hang(&self) {
         *self.answer.lock().unwrap() = None;
     }

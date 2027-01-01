@@ -1,6 +1,11 @@
 //! Запрос прогона: проверка, маршрут, учётная запись и параметры движка.
 
+use std::net::Ipv4Addr;
+
 use super::*;
+
+/// Узел, до которого меряется задержка — и находок, и нынешнего сервера туннеля (B88).
+pub(crate) const PING_IP: Ipv4Addr = Ipv4Addr::new(1, 1, 1, 1);
 
 /// Общая проверка списка серверов, таймаута и интерфейса сканирования.
 pub(crate) fn validate_scan_common_inputs(
@@ -256,7 +261,7 @@ pub fn build_scan_params_for_route(
         ifname,
         fwmark: 0,
         awg: engine_awg,
-        ping_ip: "1.1.1.1".to_owned(),
+        ping_ip: PING_IP.to_string(),
         probe_trace: true,
         trace_ip: "104.16.132.229".to_owned(),
         trace_host: "cp.cloudflare.com".to_owned(),

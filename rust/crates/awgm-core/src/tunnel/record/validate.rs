@@ -70,6 +70,9 @@ pub(in crate::tunnel) fn check_settings(c: &CheckSettings) -> Result<(), RecordE
     if !CHECK_THRESHOLD.contains(&c.fail_threshold) {
         return bad("check.failThreshold 1…10");
     }
+    if c.max_latency_ms.is_some_and(|ms| !CHECK_LATENCY.contains(&ms)) {
+        return bad("check.maxLatencyMs 50…2000");
+    }
     if c.target.len() > CHECK_TARGET_MAX {
         return bad("check.target: не длиннее 2048 байт");
     }

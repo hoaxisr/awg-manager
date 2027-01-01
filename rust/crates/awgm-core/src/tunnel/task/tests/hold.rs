@@ -105,6 +105,28 @@ async fn threshold_denies_and_two_successes_return() {
     }
 }
 
+// Медленный туннель работает: из политик не убирается и не лечится, а модуль о серии узнаёт. Мутации: событие `slow`
+// снимает разрешение; медленная серия роняет состояние → красный.
+#[tokio::test(start_paused = true)]
+async fn slow_tunnel_is_not_held() {
+    for be in [Be::K, Be::N] {
+        let limit = CheckEdit { max_latency_ms: Some(Some(150)), ..hold_on() };
+        let (mut x, p) = probed_with(be, 1, None, |c| c.check = Some(limit)).await;
+        x.policy(P0, "Гости", &[LTE, be.ndms(), WAN]);
+        p.latency(240);
+        let sent = x.lines().len();
+        x.pass(300).await;
+        assert!(p.count() > 6, "{be:?}: {}", p.count());
+        assert_eq!(x.check_events(), [CheckEvent::Slow, CheckEvent::Slow], "{be:?}");
+        x.assert_back("медленный");
+        assert_eq!((x.policy_posts(""), x.lines().len(), x.reason()), (0, sent, None), "{be:?}");
+        assert_eq!((x.check().state, x.check().fails, x.check().slow), (CheckState::Ok, 0, true), "{be:?}");
+        p.latency(62);
+        x.pass(50).await;
+        assert!(!x.check().slow && x.check_events().is_empty(), "{be:?}");
+    }
+}
+
 // Q5: ядро, упавшее после снятия, должно знать, что вернуть, а панель — откуда убран: политика без описания названа
 // именем. Мутации: запись после команды; отказ записи не мешает снять; в запись — описание как есть → красный.
 #[tokio::test(start_paused = true)]

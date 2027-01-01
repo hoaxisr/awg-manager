@@ -25,7 +25,7 @@ pub(crate) async fn swap_with_new_key(
     let mut snapshot = st.snapshot(&data).await?;
     reconcile_draft_if_any(st, &mut data, &mut snapshot, None).await?;
     let same = snapshot.raw_tunnel(&id).filter(|t| t.public_key.as_ref() == Some(&old));
-    if !same.is_some_and(|t| autoswap::wanted(&data, &snapshot, &t, put.step != SwapStep::First)) {
+    if !same.is_some_and(|t| autoswap::wanted(&data, &snapshot, &t, put.step != SwapStep::First, false)) {
         return Ok(None);
     }
 

@@ -18,6 +18,7 @@
 	import StateNotice from './StateNotice.svelte';
 	import Reason from './Reason.svelte';
 	import Rows from './Rows.svelte';
+	import { slowness } from './slow';
 
 	interface Props {
 		/** Аккаунт — только у WARP: из него строка «Тариф». */
@@ -34,7 +35,7 @@
 		onswitch: () => void;
 		/** Больше не менять сервер автоматически. */
 		onautooff: () => void;
-		/** Открыть «Если связь пропала». */
+		/** Открыть «Смена сервера». */
 		ontune: () => void;
 		/** Открыть историю смен. */
 		onhistory: () => void;
@@ -71,6 +72,8 @@
 	const age = $derived(serverAge(row));
 	const latency = $derived(latencyText(row.check));
 	const trouble = $derived(switching || explained ? null : outage(row, locale));
+	const slow = $derived(switching || explained ? null : slowness(row));
+	const limit = $derived(row.check?.settings.maxLatencyMs);
 	const plan = $derived.by(() => {
 		if (!row.account) return '';
 		if (row.account.licenseUnverified) return m.m_freevpn_plan_unverified();
@@ -115,6 +118,8 @@
 	<StateNotice tone="warn" text={trouble.text} action={row.auto?.enabled ? autoOff : undefined}>{trouble.title}</StateNotice>
 {:else if trouble}
 	<StateNotice tone="error" text={trouble.text} action={search}>{trouble.title}</StateNotice>
+{:else if slow}
+	<StateNotice tone="info" text={slow.text}>{slow.title}</StateNotice>
 {:else if row.status.code === 'paused'}
 	<p class="paused">{m.m_freevpn_paused({ vpn: row.vpn })}</p>
 {/if}
@@ -152,12 +157,14 @@
 	</div>
 	{#if row.auto && row.check}
 		<div class="kv-row">
-			<span class="kv-label">{m.m_freevpn_if_down()}</span>
+			<span class="kv-label">{m.m_freevpn_auto_swap()}</span>
 			<span class="kv-value linked">
 				{#if !row.auto.enabled}
 					{m.m_freevpn_if_down_keep()}
+				{:else if !row.check.settings.enabled}
+					{m.m_freevpn_if_down_unchecked()}
 				{:else}
-					{row.check.settings.enabled ? m.m_freevpn_if_down_switch() : m.m_freevpn_if_down_unchecked()}
+					{limit ? m.m_freevpn_slow_on({ ms: limit }) : m.m_freevpn_if_down_switch()}
 				{/if}
 				<Button variant="link" onclick={ontune}>{m.common_edit()}</Button>
 			</span>

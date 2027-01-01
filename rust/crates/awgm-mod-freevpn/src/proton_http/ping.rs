@@ -3,7 +3,7 @@
 use super::*;
 
 /// Дольше замер не идёт.
-const PING_WINDOW: Duration = Duration::from_secs(2);
+pub(crate) const PING_WINDOW: Duration = Duration::from_secs(2);
 
 /// Чем меряется задержка: адреса, интерфейс, срок. Подменяется в тестах: сырой сокет требует прав.
 pub type Pinger = Arc<dyn Fn(Vec<Ipv4Addr>, Option<String>, Duration) -> Pinging + Send + Sync>;

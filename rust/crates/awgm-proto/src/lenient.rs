@@ -4,11 +4,17 @@
 
 use serde::de::value::{MapDeserializer, SeqDeserializer};
 use serde::de::{DeserializeOwned, Deserializer, IntoDeserializer, Visitor};
-use serde::forward_to_deserialize_any;
+use serde::{Deserialize, forward_to_deserialize_any};
 use serde_json::{Error, Value};
 
 pub fn from_slice<T: DeserializeOwned>(body: &[u8]) -> Result<T, Error> {
     T::deserialize(Lenient(serde_json::from_slice(body)?))
+}
+
+/// `deserialize_with` поля частичной правки, которое `null` стирает: `Some(None)` — прислан `null`,
+/// `None` (с `default`) — не прислано.
+pub fn present<'de, T: Deserialize<'de>, D: Deserializer<'de>>(from: D) -> Result<Option<Option<T>>, D::Error> {
+    Option::deserialize(from).map(Some)
 }
 
 struct Lenient(Value);

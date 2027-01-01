@@ -23,6 +23,7 @@ const TEXTS: Record<string, () => string> = {
 	'freevpn.scanner_busy': m.m_freevpn_err_scanner_busy,
 	'freevpn.run_id_mismatch': m.m_freevpn_err_run_id_mismatch,
 	'freevpn.no_working_attempt': m.m_freevpn_err_no_working_attempt,
+	'freevpn.no_faster_server': m.m_freevpn_slow_kept,
 	'freevpn.scanner_unavailable': m.m_freevpn_err_scanner_unavailable,
 	'freevpn.scan_route_unavailable': m.m_freevpn_err_scan_route_unavailable,
 	'freevpn.rate_limited': m.m_freevpn_err_rate_limited,

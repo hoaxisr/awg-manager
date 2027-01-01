@@ -72,6 +72,9 @@ pub struct SwapRecord {
     /// Код города, где проверка застала «переехавший» сервер; при других причинах пусто.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub moved_to: Option<String>,
+    /// Туннель работал, но отвечал за столько мс (B87); `cause` тогда пуста.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slow_ms: Option<u32>,
     pub old_endpoint: String,
     pub new_endpoint: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -179,7 +182,7 @@ impl ModuleData {
         };
         self.set_mask(id, mask);
         if let Some(log) = self.swaps.get_mut(id)
-            && log.items.last().is_some_and(|r| r.auto && r.new_endpoint == from)
+            && log.items.last().is_some_and(|r| r.new_endpoint == from)
         {
             log.items.pop();
             log.total = log.total.saturating_sub(1);
@@ -204,18 +207,16 @@ impl ModuleData {
             .any(|log| log.items.last().is_some_and(SwapRecord::awaits_verdict))
     }
 
-    /// Ждёт ли итога автоподмена, которая поставила туннелю его нынешний сервер `endpoint`.
-    pub fn awaits_verdict_of(&self, tunnel_id: &str, endpoint: &str) -> bool {
-        self.swaps
-            .get(tunnel_id)
-            .and_then(|log| log.items.last())
-            .is_some_and(|r| r.awaits_verdict() && r.new_endpoint == endpoint)
+    /// Автоподмена, которая поставила туннелю его нынешний сервер `endpoint` и ждёт итога.
+    pub fn awaiting_swap(&self, tunnel_id: &str, endpoint: &str) -> Option<&SwapRecord> {
+        let last = self.swaps.get(tunnel_id)?.items.last()?;
+        (last.awaits_verdict() && last.new_endpoint == endpoint).then_some(last)
     }
 
     /// Пишет итог автоподмены, которая поставила `endpoint`. Сервер с тех пор сменили — итог уже не
     /// о нём, писать нечего.
     pub fn set_verdict(&mut self, tunnel_id: &str, endpoint: &str, verdict: Verdict) {
-        if self.awaits_verdict_of(tunnel_id, endpoint)
+        if self.awaiting_swap(tunnel_id, endpoint).is_some()
             && let Some(last) = self.swaps.get_mut(tunnel_id).and_then(|l| l.items.last_mut())
         {
             last.verdict = Some(verdict);
@@ -224,7 +225,7 @@ impl ModuleData {
 
     /// Итога автоподмены, поставившей `endpoint`, не будет: туннель выключен либо проверка не идёт.
     pub fn close_swap(&mut self, tunnel_id: &str, endpoint: &str) {
-        if self.awaits_verdict_of(tunnel_id, endpoint)
+        if self.awaiting_swap(tunnel_id, endpoint).is_some()
             && let Some(last) = self.swaps.get_mut(tunnel_id).and_then(|l| l.items.last_mut())
         {
             last.closed = true;

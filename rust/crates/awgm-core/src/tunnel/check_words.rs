@@ -32,7 +32,7 @@ pub mod tests {
     use crate::tunnel::check::Checker;
     use crate::tunnel::probe::Outcome;
     use crate::tunnel::record::TunnelId;
-    use awgm_proto::check::CheckCause;
+    use awgm_proto::check::{CheckCause, CheckSettings};
 
     /// Строка подсистемы `tunnel` — для теста `log`.
     pub fn say(text: &str) {
@@ -47,7 +47,7 @@ pub mod tests {
             let error = if ok { "" } else { "нет ответа" }.into();
             let o = Outcome { ok, latency_ms: None, colo: String::new(), loc: String::new(), cause: (!ok).then_some(CheckCause::NoLink), error, date: None };
             let was = c.state();
-            if let Some(s) = c.result(g, o, r != 'x', 1, 3) {
+            if let Some(s) = c.result(g, o, r != 'x', 1, &CheckSettings::default()) {
                 tell(&s.entry, was, c.state());
             }
         }

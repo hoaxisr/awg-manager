@@ -58,12 +58,14 @@ const WHY: Record<CheckCause, () => string> = {
 	skipped_place: m.m_freevpn_swap_moved,
 	not_warp: m.m_freevpn_swap_bypass,
 };
-const whyText = (cause?: CheckCause) => (cause ? WHY[cause] : m.m_freevpn_swap_auto)();
+const whyText = ({ cause, slowMs }: { cause?: CheckCause; slowMs?: number }) =>
+	slowMs ? m.m_freevpn_swap_slow({ ms: slowMs }) : (cause ? WHY[cause] : m.m_freevpn_swap_auto)();
 
-function swapWhy({ auto, cause, movedTo }: SwapRecord, locale: string): string {
+function swapWhy(swap: SwapRecord, locale: string): string {
+	const { auto, cause, movedTo } = swap;
 	if (!auto) return m.m_freevpn_swap_manual();
 	if (cause === 'skipped_place' && movedTo) return m.m_freevpn_swap_moved_to({ city: cityName(movedTo, locale) || movedTo });
-	return whyText(cause);
+	return whyText(swap);
 }
 
 function outcome({ auto, verdict, closed, pingMs }: SwapRecord, unchecked: boolean): HistoryRow['outcome'] {
@@ -115,7 +117,7 @@ export function historyRows(auto: AutoswapRow, now: Now, locale: string): Histor
 		when: whenText(empty.at),
 		from: searchedPlace(auto, newer, now, locale),
 		to: null,
-		why: whyText(empty.cause),
+		why: whyText(empty),
 		outcome: { dot: 'error', text: m.m_freevpn_swap_none() },
 	});
 	return rows;

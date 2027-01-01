@@ -1,4 +1,4 @@
-// Действия над подключением, одинаковые у всех VPN страницы: выключатель, «Если связь пропала», история смен.
+// Действия над подключением, одинаковые у всех VPN страницы: выключатель, «Смена сервера», история смен.
 import { notifications } from '$lib/stores/notifications';
 import { saveCheck, setAutoswap, setTunnelEnabled, type CheckPatch } from './api';
 import { apiErrorMessage } from './errors';
@@ -9,7 +9,7 @@ export const notifyFailed = (e: unknown) => void notifications.error(apiErrorMes
 export class TunnelControls {
 	/** Подключение, чей выключатель ждёт ответа. */
 	toggling = $state<string | null>(null);
-	/** Подключения, у которых открыты «Если связь пропала» и «Смены сервера». */
+	/** Подключения, у которых открыты «Смена сервера» и «Смены сервера». */
 	tuning = $state('');
 	history = $state('');
 	saving = $state(false);

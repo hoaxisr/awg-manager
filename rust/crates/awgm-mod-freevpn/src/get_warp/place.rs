@@ -91,7 +91,8 @@ pub(super) async fn place_found(
                 auto: args.auto.as_ref().map(|task| AutoPut {
                     cause: task.run.cause,
                     moved_to: task.run.moved_to.clone(),
-                    mask: task.mask.clone(),
+                    slow: task.run.slow,
+                    mask: args.undo.mask.clone(),
                     key: None,
                 }),
             };
@@ -115,12 +116,10 @@ pub(super) async fn place_found(
         let StepOutcome::Done(mut result) = outcome else {
             return outcome;
         };
-        if let Some(task) = &mut args.auto {
-            task.written = Some(result.endpoint.clone());
-            if let Some(awg) = &found.put_awg {
-                let awg = runtime::proto_awg_from_warp(awg, Some(Protocol::Awg));
-                task.mask = runtime::mask_print(&awg);
-            }
+        args.undo.written = Some(result.endpoint.clone());
+        if let Some(awg) = &found.put_awg {
+            let awg = runtime::proto_awg_from_warp(awg, Some(Protocol::Awg));
+            args.undo.mask = runtime::mask_print(&awg);
         }
         // Смена сервера о создании не знает: это из первой записи.
         if let Some(first) = written.take() {
