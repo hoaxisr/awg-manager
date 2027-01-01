@@ -311,6 +311,7 @@ async fn get_warp_cancel_during_in_flight_core_create_preserves_object_and_recon
     let stopped2 = st.scanner().stop_get_warp().await;
     assert_eq!(stopped2.stage, GetWarpStage::Cancelled);
 
+    amb_tun["publicKey"] = json!(st.data().pending_create.as_ref().unwrap().account.public_key);
     core_srv.set_tunnels(json!([amb_tun]));
     post_go_2.send(()).unwrap();
     wait_apply_create(&mut ev_rx).await;

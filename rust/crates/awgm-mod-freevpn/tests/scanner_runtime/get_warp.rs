@@ -494,7 +494,7 @@ async fn get_warp_failed_stages_cleanup_exclusivity_and_privacy() {
     );
 
     // 5. Неопределённый отказ POST /tunnels (502), но туннель уже создан в ядре (переименованный):
-    //    find_created_tunnel находит его по createdBy="freevpn" и завершает операцию успехом.
+    //    find_created_tunnel находит его по createdBy="freevpn" и ключу и завершает операцию успехом.
     let mut created_in_core: Value = core_tunnel();
     created_in_core["id"] = json!("t-amb222");
     created_in_core["name"] = json!("Renamed By User");
@@ -505,10 +505,12 @@ async fn get_warp_failed_stages_cleanup_exclusivity_and_privacy() {
     created_in_core["endpoint"] = json!("162.159.192.6:2408");
     let called_post = Arc::new(AtomicBool::new(false));
     let fake_c = fake.clone();
-    let tun_c = created_in_core.clone();
-    fake.on("POST", "/tunnels", move |_| {
+    fake.on("POST", "/tunnels", move |r| {
         if !called_post.swap(true, std::sync::atomic::Ordering::SeqCst) {
-            fake_c.rule("GET", "/tunnels", 200, json!([tun_c]));
+            let mut tun = created_in_core.clone();
+            let key = r.body["interface"]["privateKey"].as_str().unwrap();
+            tun["publicKey"] = json!(awgm_mod_freevpn::warp::public_key_of(key).unwrap());
+            fake_c.rule("GET", "/tunnels", 200, json!([tun]));
         }
     });
     fake.rule(

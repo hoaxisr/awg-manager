@@ -38,7 +38,7 @@ pub(crate) fn server_for_auto(
     tun: &TunnelRef,
     endpoint: &str,
 ) -> Result<ProtonServer, FreeVpnError> {
-    check_owned_proton_target(tun, tun.mode, &tun.id, d)?;
+    check_owned_proton_target(tun, tun.mode, &tun.id)?;
     let srv = d.proton.as_ref().and_then(|p| p.find_server(endpoint));
     srv.cloned().ok_or_else(|| FreeVpnError::Conflict(format!("сервера {endpoint} больше нет в списке ProtonVPN")))
 }

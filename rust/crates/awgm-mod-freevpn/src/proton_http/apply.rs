@@ -251,7 +251,7 @@ pub(crate) async fn proton_swap(
         let snapshot = st.snapshot(&data).await?;
 
         let tun = snapshot.get_tunnel(req.mode, target_id)?;
-        check_owned_proton_target(&tun, tun.mode, target_id, &data)?;
+        check_owned_proton_target(&tun, tun.mode, target_id)?;
 
         let (acct, srv) = select_active_proton_server(
             &data,

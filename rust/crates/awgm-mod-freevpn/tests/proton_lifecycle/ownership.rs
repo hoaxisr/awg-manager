@@ -434,7 +434,6 @@ async fn proton_failed_checks_are_not_a_reason() {
 async fn proton_swap_refuses_target_that_is_not_ours() {
     let acct = sample_free_proton(61, 1_700_600_000, 1_700_500_000, 1_700_000_000);
     let foreign = foreign_proton_tunnel("t-frnaaa", "Foreign", &acct.public_key);
-    let data = ModuleData { owned: vec!["t-ownaaa".into(), "t-prtaaa".into()], ..ModuleData::default() };
     let own = TunnelRef {
         mode: TargetMode::Kernel,
         id: "t-ownaaa".into(),
@@ -457,14 +456,14 @@ async fn proton_swap_refuses_target_that_is_not_ours() {
         protected: false,
         protect_reason: String::new(),
     };
-    assert!(check_owned_proton_target(&own, TargetMode::Kernel, "t-ownaaa", &data).is_ok());
+    assert!(check_owned_proton_target(&own, TargetMode::Kernel, "t-ownaaa").is_ok());
     for (name, tun, mode, id) in [
-        ("чужой", TunnelRef { id: "t-frnaaa".into(), ..own.clone() }, TargetMode::Kernel, "t-frnaaa"),
+        ("чужой", TunnelRef { id: "t-frnaaa".into(), owned: false, ..own.clone() }, TargetMode::Kernel, "t-frnaaa"),
         ("защищённый", TunnelRef { id: "t-prtaaa".into(), protected: true, ..own.clone() }, TargetMode::Kernel, "t-prtaaa"),
         ("другой id", own.clone(), TargetMode::Kernel, "t-prtaaa"),
         ("другой режим", own.clone(), TargetMode::Native, "t-ownaaa"),
     ] {
-        let err = check_owned_proton_target(&tun, mode, id, &data).expect_err(name);
+        let err = check_owned_proton_target(&tun, mode, id).expect_err(name);
         assert_eq!(err.code(), "freevpn.not_owned", "{name}");
     }
 

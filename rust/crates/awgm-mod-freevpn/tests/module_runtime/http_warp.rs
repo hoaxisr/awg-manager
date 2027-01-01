@@ -439,13 +439,15 @@ async fn freevpn_apply_create_dedicated_rollback_ambiguous_and_crash_recovery() 
     //    причём в списке ядра ПЕРЕД ним стоят чужие туннели (без createdBy и от другого модуля).
     let fake_amb = h.fake.clone();
     let tun1_amb = tun1.clone();
-    h.fake.on("POST", "/tunnels", move |_| {
+    h.fake.on("POST", "/tunnels", move |r| {
         let foreign_manual =
             tunnel_json("t-forgnx", "Manual New", "198.51.100.11:51820", None);
         let foreign_other_mod =
             tunnel_json("t-hellox", "Other Module", "198.51.100.12:51820", Some("hello"));
-        let created_renamed =
+        let mut created_renamed =
             tunnel_json("t-ambiga", "Renamed Immediately", "1.2.3.4:51820", Some("freevpn"));
+        let key = r.body["interface"]["privateKey"].as_str().unwrap();
+        created_renamed["publicKey"] = json!(public_key_of(key).unwrap());
         fake_amb.rule(
             "GET",
             "/tunnels",
@@ -635,6 +637,7 @@ async fn freevpn_apply_create_dedicated_rollback_ambiguous_and_crash_recovery() 
         fifo_c.display()
     ));
     let crashed_acct = sample_acct("crash-ok", "tok-crash-ok", [63u8; 32]);
+    let crashed_key = crashed_acct.public_key.clone();
     h3.seed(&ModuleData {
             account: Some(sample_acct("prim-c", "tok-pc", [64u8; 32])),
             owned: vec!["t-oldaaa".into()],
@@ -648,6 +651,7 @@ async fn freevpn_apply_create_dedicated_rollback_ambiguous_and_crash_recovery() 
     let mut renamed =
         tunnel_json("t-renamd", "User Renamed It", "198.51.100.9:51820", Some("freevpn"));
     renamed["enabled"] = json!(false);
+    renamed["publicKey"] = json!(crashed_key);
     // Создан с сервером в Домодедово: этого города в списке проверки нет.
     renamed["check"]["settings"]["excludeColos"] = json!(["LED"]);
     h3.fake.rule(

@@ -245,7 +245,7 @@ impl PreparedWarpSwap {
             (None, None) => None,
         };
 
-        check_owned_warp_target_exact(tun, req.mode.unwrap_or(tun.mode), target_id, &data.owned)?;
+        check_owned_warp_target_exact(tun, req.mode.unwrap_or(tun.mode), target_id)?;
 
         let new_name = if rename {
             // Номер прежнего имени относился к прежней площадке. Площадка та же — имени здесь нет
