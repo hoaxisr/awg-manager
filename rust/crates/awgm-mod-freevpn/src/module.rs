@@ -20,7 +20,7 @@ use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 
 use crate::api::{self, St};
-use crate::autoswap::{self, Signal};
+use crate::autoswap::{self, Led, Signal};
 use crate::data::{DATA_SCHEMA_VERSION, ModuleData, Place, moved_ifaces};
 use crate::error::FreeVpnError;
 use crate::fetch::FetchClient;
@@ -145,20 +145,16 @@ pub async fn run_with(
     code
 }
 
-/// Сводит незавершённое создание `pending_create` со снимком ядра по `createdBy` и `!owned`.
+/// Сводит незавершённое создание `pending_create` со снимком ядра по `createdBy` и ключу. В `owned` туннель
+/// уже может быть: сведение вносит его и посреди операции.
 /// Брошенный временный аккаунт переносится в `pending_retire` на диске (не стирается до `DELETE`);
 /// `true` — там появилась новая запись.
 pub(crate) fn reconcile_pending_create(d: &mut ModuleData, snapshot: &SnapshotDir) -> bool {
     let Some(pending) = d.pending_create.take() else {
         return false;
     };
-    let mut known_owned: BTreeSet<String> = d.owned.iter().cloned().collect();
-    for ta in &d.tunnel_accounts {
-        known_owned.insert(ta.tunnel_id.clone());
-    }
-    if let Some(found) =
-        snapshot.find_created_tunnel(&known_owned, &pending.account.peer_public_key)
-    {
+    let settled = d.tunnel_accounts.iter().map(|ta| ta.tunnel_id.clone()).collect();
+    if let Some(found) = snapshot.find_created_tunnel(&settled, &pending.account.public_key) {
         d.mark_owned(found.id.clone());
         // Место сервера записать не успели. Список городов, с которым модуль туннель создал, стоит в ядре:
         // пропускаемый, которого там нет, выбрал пользователь.
@@ -201,13 +197,13 @@ pub(crate) fn reconcile_pending_register(d: &mut ModuleData) -> bool {
 ///
 /// Запросы к Cloudflare здесь не выполняются: аккаунты к снятию остаются в `pending_retire` на диске
 /// до успешного `DELETE`. Возвращает `(fresh_retire, snapshot)`.
-async fn converge(st: &St) -> Result<(bool, Arc<SnapshotDir>), FreeVpnError> {
+pub(crate) async fn converge(st: &St) -> Result<(bool, Arc<SnapshotDir>), FreeVpnError> {
     let _guard = st.op_lock.lock().await;
     let data = st.data();
     let snapshot = st.snapshot(&data).await?;
     let alive: BTreeSet<String> = snapshot.tunnels().iter().map(|t| t.id.clone()).collect();
-    let core_owned = snapshot.owned_by_core_ids();
-    st.auto().own = snapshot.own_auto().map(|t| (t.id.to_string(), t.peer.endpoint.clone())).collect();
+    let owned = snapshot.owned_ids();
+    st.auto().lead(snapshot.own_auto().map(|t| (t.id.to_string(), Led::of(t))).collect());
     let snapshot = Arc::new(snapshot);
     let ifaces = snapshot.ifaces();
     let moved = moved_ifaces(&st.ifaces.lock().unwrap_or_else(|e| e.into_inner()), &ifaces);
@@ -224,9 +220,10 @@ async fn converge(st: &St) -> Result<(bool, Arc<SnapshotDir>), FreeVpnError> {
         if !skip_pending_register {
             fresh |= reconcile_pending_register(d);
         }
-        for id in &core_owned {
+        for id in &owned {
             d.mark_owned(id.clone());
         }
+        d.release_tunnels(|id| !owned.contains(id));
         // Пока операция пишет туннель, судьбу его ключа решает она.
         for t in seen.tunnels().iter().filter(|_| !skip_pending_create) {
             fresh |= d.settle_key(t.mode, &t.id, &t.local_public_key);

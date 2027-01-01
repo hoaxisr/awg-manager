@@ -6,7 +6,7 @@ use super::autoswap_proton::proton_module;
 const OTHER_ID: &str = "t-mskbbb";
 
 /// Запрос с маскировкой человека.
-fn own_dns() -> Value {
+pub(super) fn own_dns() -> Value {
     json!({"tunnelId": SWAP_ID, "awg": {"signatureProfile": "dns", "jc": 11, "jmin": 20, "jmax": 60, "i1": "",
         "timingJitter": false, "contentPadding": "", "randomTrailers": false, "disableCookies": true}})
 }
@@ -104,12 +104,7 @@ async fn refused_tunnel_keeps_settings() {
 async fn unsaved_settings_are_told_and_repeated() {
     let h = gw_module("fv-mask-disk", json!([own_warp_tunnel(OLD)])).await;
     let m = h.started().await;
-    let dir = h.data().parent().unwrap().to_owned();
-    let mode = |mode| std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(mode)).unwrap();
-    mode(0o500);
-    let (s, v) = mask(&h, &own_dns()).await;
-    mode(0o700);
-    assert_eq!((s, v["code"].as_str()), (500, Some("freevpn.storage_error")), "{v}");
+    post_unsaved(&h, "/api/m/freevpn/masking", &own_dns()).await;
     assert_eq!(core_awg(&h)["jc"], 11);
     assert_eq!(mask(&h, &own_dns()).await.0, 200);
     assert_eq!(saved(&h)["i1"], core_awg(&h)["i1"]);

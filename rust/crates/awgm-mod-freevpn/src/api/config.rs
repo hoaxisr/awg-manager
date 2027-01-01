@@ -53,7 +53,7 @@ pub(super) async fn config_post(
 }
 
 fn no_autoswap() -> FreeVpnError {
-    FreeVpnError::InvalidInput("автоподмена есть только у туннелей WARP и ProtonVPN, созданных здесь".to_owned())
+    FreeVpnError::InvalidInput("автоподмена есть только у туннелей WARP и ProtonVPN, созданных здесь или принятых".to_owned())
 }
 
 /// Включает и выключает автоподмену у своего туннеля WARP или ProtonVPN.
@@ -97,12 +97,12 @@ pub(super) async fn autoswap_post(
     Ok(Json(out))
 }
 
-/// Сверяет `check.excludeColos` своих WARP-туннелей с настройками и правит разошедшиеся — одним этим
-/// полем (B65). Вызывается под `op_lock`. Отказ ядра — только в журнал и один раз: туннель работает и так,
-/// а `tunnel.changed` приходит на каждый хук интерфейса.
+/// Сверяет `check.excludeColos` своих WARP-туннелей, кроме принятых (B92), с настройками и правит
+/// разошедшиеся — одним этим полем (B65). Вызывается под `op_lock`. Отказ ядра — только в журнал и один
+/// раз: туннель работает и так, а `tunnel.changed` приходит на каждый хук интерфейса.
 pub(crate) async fn sync_exclusions(st: &St, snapshot: &SnapshotDir) {
     let data = st.data();
-    for t in snapshot.tunnels().iter().filter(|t| t.owned && t.is_warp) {
+    for t in snapshot.tunnels().iter().filter(|t| t.owned && !t.adopted && t.is_warp) {
         let Some(raw) = snapshot.raw_tunnel(&t.id) else {
             continue;
         };

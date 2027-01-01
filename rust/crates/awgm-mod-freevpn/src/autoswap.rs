@@ -12,7 +12,7 @@ use tokio::time::Instant;
 use crate::api::St;
 use crate::data::{ModuleData, Verdict};
 use crate::error::FreeVpnError;
-use crate::runtime::SnapshotDir;
+use crate::runtime::{self, SnapshotDir};
 use crate::scanner_exec::unix_now;
 
 mod book;
@@ -57,13 +57,27 @@ pub(crate) struct LastAttempt {
     pub error_code: String,
 }
 
+/// Туннель, который ведёт автоподмена.
+pub(crate) struct Led {
+    /// Адрес его сервера.
+    pub server: String,
+    /// Туннель пользователя, принятый модулем (B92).
+    pub adopted: bool,
+}
+
+impl Led {
+    pub fn of(t: &Tunnel) -> Self {
+        Self { server: t.peer.endpoint.clone(), adopted: runtime::is_adopted(t) }
+    }
+}
+
 /// Автоподмена в памяти: счёт обрывов и вход исполнителя.
 #[derive(Default)]
 pub(crate) struct Auto {
     pub book: Book,
     pub last: BTreeMap<String, LastAttempt>,
-    /// Свои туннели WARP и ProtonVPN и адреса их серверов — по последнему сведению с ядром.
-    pub own: BTreeMap<String, String>,
+    /// Свои туннели WARP и ProtonVPN — по последнему сведению с ядром.
+    pub own: BTreeMap<String, Led>,
     /// Списки городов, которые ядро не приняло; `true` — отвергло, а не промолчало: повторять незачем.
     pub refused: BTreeMap<String, (Vec<String>, bool)>,
     /// Когда туннелю последний раз искали сервер быстрее.
@@ -71,6 +85,20 @@ pub(crate) struct Auto {
     /// Последнее чтение туннелей не удалось, и об этом сказано.
     unread: bool,
     pub tx: Option<mpsc::UnboundedSender<Signal>>,
+}
+
+impl Auto {
+    /// Туннели `own` — те, что модуль ведёт теперь. Прежнее о возвращённом забывается сразу: принятый снова
+    /// начинает с чистого листа (B92).
+    pub fn lead(&mut self, own: BTreeMap<String, Led>) {
+        self.keep(|id| own.contains_key(id));
+        self.own = own;
+    }
+
+    fn keep(&mut self, led: impl Fn(&str) -> bool) {
+        self.last.retain(|id, _| led(id));
+        self.slow_at.retain(|id, _| led(id));
+    }
 }
 
 /// Одна автоподмена: каким поиском искать, каких серверов не брать и почему понадобилась.
@@ -190,8 +218,7 @@ async fn look(st: &St, sig: &Signal) -> Option<SnapshotDir> {
         auto.book.retain(alive);
         let limited = own.iter().filter(|t| snapshot.is_proton(&t.id));
         auto.book.limit(limited.map(|t| (t.id.to_string(), t.public_key.clone().unwrap_or_default())).collect());
-        auto.last.retain(|id, _| alive(id));
-        auto.slow_at.retain(|id, _| alive(id));
+        auto.keep(alive);
         for t in own {
             let id = t.id.to_string();
             let server = &t.peer.endpoint;

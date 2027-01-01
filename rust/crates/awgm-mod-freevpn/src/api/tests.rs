@@ -41,10 +41,10 @@ async fn test_state_with_fetch(name: &str, fetch: FetchClient) -> (TmpDir, FakeC
     (dir, fake, st)
 }
 
-pub(super) const OWN_ID: &str = "t-oneaaa";
+pub(crate) const OWN_ID: &str = "t-oneaaa";
 
 /// То же со своим туннелем WARP; запись туннеля ядро принимает.
-pub(super) async fn state_with_own_tunnel(name: &str) -> (TmpDir, FakeCore, St) {
+pub(crate) async fn state_with_own_tunnel(name: &str) -> (TmpDir, FakeCore, St) {
     let (dir, fake, st) = test_state(name).await;
     let mut t: Value =
         serde_json::from_str(include_str!("../../../awgm-proto/testdata/tunnel.json")).unwrap();

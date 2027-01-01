@@ -220,7 +220,7 @@ async fn proton_review_8032794573_mandatory_and_audit_regressions() {
         );
         assert!(snap.tunnels()[0].is_proton);
         assert!(
-            snap.find_created_tunnel(&BTreeSet::new(), &warp_pending.peer_public_key)
+            snap.find_created_tunnel(&BTreeSet::new(), &warp_pending.public_key)
                 .is_none(),
             "WARP find_created_tunnel не имеет права захватывать туннель ProtonVPN"
         );

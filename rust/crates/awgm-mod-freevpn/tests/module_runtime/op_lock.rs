@@ -260,6 +260,7 @@ async fn freevpn_pending_create_reconciled_before_account_ops_and_swap() {
             _ => (200, "{}".to_owned()),
         });
         let primary = sample_acct("prim-bl1", "tok-bl1", seed);
+        let key = primary.public_key.clone();
         h.seed(&ModuleData {
                 account: Some(primary),
                 ..ModuleData::default()
@@ -304,17 +305,9 @@ async fn freevpn_pending_create_reconciled_before_account_ops_and_swap() {
         assert!(disk_mid.tunnel_accounts.is_empty());
 
         // Ядро ожило с уже созданным туннелем t-liveaa, но событие TunnelChanged ещё не дошло.
-        h.fake.rule(
-            "GET",
-            "/tunnels",
-            200,
-            json!([tunnel_json(
-                "t-liveaa",
-                "WARP",
-                "162.159.192.1:2408",
-                Some("freevpn")
-            )]),
-        );
+        let mut live = tunnel_json("t-liveaa", "WARP", "162.159.192.1:2408", Some("freevpn"));
+        live["publicKey"] = json!(key);
+        h.fake.rule("GET", "/tunnels", 200, json!([live]));
         (h, fs, m)
     }
 

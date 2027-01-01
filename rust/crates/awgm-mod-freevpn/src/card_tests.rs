@@ -1,5 +1,6 @@
 use super::*;
 use crate::api::{self, tests::sample_account, tests::test_state};
+use crate::autoswap::Led;
 use crate::data::{HISTORY_MAX, HISTORY_SPARE, ModuleData, SwapLog};
 use awgm_devkit::rig::ask;
 use awgm_proto::testkit::{FakeCore, assert_card};
@@ -14,6 +15,10 @@ pub(crate) fn tunnel(id: &str, name: &str, check: &str) -> Value {
     t["name"] = json!(name);
     t["check"]["state"] = json!(check);
     t
+}
+
+fn led(server: &str) -> Led {
+    Led { server: server.to_owned(), adopted: false }
 }
 
 pub(crate) async fn own(st: &St, ids: &[&str]) {
@@ -83,7 +88,7 @@ async fn card_shape() {
     let (_, v) = ask(app.clone(), "GET", CARD, "").await;
     assert_eq!(v, json!({"rows": rows}), "без туннелей WARP замены нет");
 
-    st.auto().own.insert("t-aaaaaa".into(), "162.159.192.1:2408".into());
+    st.auto().own.insert("t-aaaaaa".into(), led("162.159.192.1:2408"));
     let now = u64::try_from(unix_now()).unwrap();
     st.update(move |d| {
         let swap = |at: u64| {
@@ -129,7 +134,7 @@ async fn card_carries_no_secrets() {
     })
     .await
     .unwrap();
-    st.auto().own.insert(ids[0].clone(), "162.159.192.1:2408".into());
+    st.auto().own.insert(ids[0].clone(), led("162.159.192.1:2408"));
     let (s, v) = ask(api::router(st), "GET", CARD, "").await;
     assert_eq!(s, 200, "{v}");
     let t = &tunnels[0];
@@ -157,7 +162,7 @@ async fn swap_row(records: Vec<(u64, bool)>) -> Value {
     let (_dir, fake, st) = test_state("fv-card-swaps").await;
     fake.rule("GET", "/tunnels", 200, json!([tunnel("t-aaaaaa", "WARP", "ok")]));
     own(&st, &["t-aaaaaa"]).await;
-    st.auto().own.insert("t-aaaaaa".into(), "162.159.192.1:2408".into());
+    st.auto().own.insert("t-aaaaaa".into(), led("162.159.192.1:2408"));
     st.update(move |d| {
         d.swaps.insert("t-aaaaaa".into(), swap_log(&records));
         Ok(())
@@ -225,7 +230,7 @@ async fn card_cuts_a_long_name() {
 async fn card_invalidated_on_change() {
     let (_dir, fake, st) = test_state("fv-card-events").await;
     own(&st, &["t-aaaaaa"]).await;
-    st.auto().own.insert("t-aaaaaa".into(), "162.159.192.1:2408".into());
+    st.auto().own.insert("t-aaaaaa".into(), led("162.159.192.1:2408"));
     publish_state(&st, "ready").await;
     for reason in ["iface_changed", "scan_finished", "find_junk_stage", "account_license", "proton_clock_ok"] {
         publish_state(&st, reason).await;

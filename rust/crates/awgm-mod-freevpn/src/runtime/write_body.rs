@@ -213,7 +213,8 @@ pub(crate) fn written_awg(opts: &SwapOptions) -> Option<ProtoAwgParams> {
 }
 
 /// Собирает тело `PUT /tunnels/{id}` без потери посторонних полей туннеля, включая `qlen` и `name`.
-/// `exclude_colos` уходит, если в ядре стоят другие; `account` — туннель получает новый ключ.
+/// `exclude_colos` уходит, если в ядре стоят другие, а туннель не принятый: проверку ему настроил
+/// пользователь (B92); `account` — туннель получает новый ключ.
 pub fn build_swap_body(
     t: &Tunnel,
     endpoint: &str,
@@ -239,7 +240,8 @@ pub fn build_swap_body(
             allowed_ips: t.peer.allowed_ips.clone(),
             persistent_keepalive: t.peer.persistent_keepalive.clone(),
         },
-        check: (t.check.settings.exclude_colos != exclude_colos).then_some(EditCheck { exclude_colos }),
+        check: (!is_adopted(t) && t.check.settings.exclude_colos != exclude_colos)
+            .then_some(EditCheck { exclude_colos }),
     }
 }
 
