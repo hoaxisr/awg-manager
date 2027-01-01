@@ -8,7 +8,7 @@ use awgm_proto::events::CoreEvent;
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
-use super::record::Records;
+use super::record::{Records, Tunnel};
 use crate::bus::{Bus, Event};
 use crate::data::CoreData;
 use crate::log;
@@ -56,6 +56,13 @@ fn tell(e: &CoreEvent, prev: &Records, next: &Records) {
         },
         _ => {}
     }
+    let CoreEvent::TunnelChanged { id } = e else { return };
+    let holder = |r: &Records| r.get(id).and_then(Tunnel::adopted_by).cloned();
+    match (holder(prev), holder(next)) {
+        (was, Some(m)) if was.as_ref() != Some(&m) => log::info(format_args!("туннель {id}: принят, его ведёт модуль {m}")),
+        (Some(m), None) => log::info(format_args!("туннель {id}: возвращён пользователю, модуль {m} его больше не ведёт")),
+        _ => {}
+    }
 }
 
 #[cfg(test)]
@@ -64,6 +71,7 @@ mod tests {
     use crate::testutil::{FakeNdms, TmpDir};
     use crate::tunnel::record::{self, RecordError, TunnelEdit, TunnelId, sample};
     use crate::tunnel::world::test_world;
+    use awgm_proto::name::ModuleName;
     use tokio::sync::mpsc;
 
     const KN1810: &str = include_str!("../ndms/testdata/show_interface_kn1810.json");
@@ -111,7 +119,8 @@ mod tests {
         assert!(tap.try_recv().is_err());
     }
 
-    // Мутации: правка имени — «включён»; удаление молчит.
+    // Мутации: правка имени — «включён»; удаление молчит; принятие или возврат молчит; возврат назван принятием;
+    // принятие повторяется с каждой правкой; переход от модуля к модулю (копия) молчит.
     #[tokio::test(start_paused = true)]
     async fn journal_tells_what_was_done() {
         let f = FakeNdms::start(KN1810).await;
@@ -128,8 +137,34 @@ mod tests {
         next(&mut tap).await;
         w.store.update(rename(&id, "a2")).await.unwrap();
         next(&mut tap).await;
+        let [vpn, phobos] = ["freevpn", "phobos"].map(|m| m.parse::<ModuleName>().unwrap());
+        let t = id.clone();
+        w.store.update(move |d| record::adopt(d, &t, &vpn)).await.unwrap();
+        next(&mut tap).await;
+        w.store.update(rename(&id, "a3")).await.unwrap();
+        next(&mut tap).await;
+        let (t, by) = (id.clone(), phobos.clone());
+        w.store
+            .update(move |d| {
+                record::forget_all(d, &"freevpn".parse().unwrap());
+                record::adopt(d, &t, &by)
+            })
+            .await
+            .unwrap();
+        next(&mut tap).await;
+        let t = id.clone();
+        w.store.update(move |d| record::forget(d, &t, &phobos)).await.unwrap();
+        next(&mut tap).await;
         w.store.update(move |d| record::remove(d, &c)).await.unwrap();
         next(&mut tap).await;
-        assert_eq!(crate::log::take_lines(), ["создан, «a»", "включён", "удалён, «a2»"].map(|s| format!("I туннель {id}: {s}")));
+        let want = [
+            "создан, «a»",
+            "включён",
+            "принят, его ведёт модуль freevpn",
+            "принят, его ведёт модуль phobos",
+            "возвращён пользователю, модуль phobos его больше не ведёт",
+            "удалён, «a3»",
+        ];
+        assert_eq!(crate::log::take_lines(), want.map(|s| format!("I туннель {id}: {s}")));
     }
 }

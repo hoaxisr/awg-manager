@@ -84,13 +84,20 @@ mod tests {
         json!({"publicKey": KEY, "presharedKey": PSK, "endpoint": "vpn.example.net:51820", "allowedIps": ["0.0.0.0/0"], "persistentKeepalive": "25"})
     }
 
-    /// Намерение о туннеле: все поля.
+    /// Намерение о туннеле: все поля, кроме `adoptedBy` — он у принятого (`taken`), а создателя там нет.
     fn intent() -> Value {
         let check = json!({"enabled": true, "method": "http", "target": "http://a/", "intervalSec": 60, "failThreshold": 3, "excludeColos": ["DME"], "hold": true, "maxLatencyMs": 150});
         json!({
             "name": "Финляндия", "enabled": true, "backend": "nativewg", "defaultRoute": false, "wan": {"iface": "PPPoE0"},
             "interface": interface(KEY), "peer": peer(), "relayPort": 20000, "check": check, "createdAt": 1798000000, "createdBy": "freevpn",
         })
+    }
+
+    fn taken() -> Value {
+        let mut t = intent();
+        t.as_object_mut().unwrap().remove("createdBy");
+        t["adoptedBy"] = json!("phobos");
+        t
     }
 
     fn adopted() -> Value {
@@ -111,7 +118,7 @@ mod tests {
             "schema": CORE_SCHEMA,
             "settings": {"auth": {"sessionTtlHours": 48, "apiKeyHash": "cafebabe"}, "checks": {"url": "http://b/"}, "updates": {"via": "t-bbbbbb"}},
             "listen": {"port": 2223, "interfaces": ["Bridge1"]},
-            "tunnels": {"t-aaaaaa": t},
+            "tunnels": {"t-aaaaaa": t, "t-cccccc": taken()},
             "guestTunnels": {"x-foo:de-1": {"name": "Берлин", "kind": "WDTT", "check": intent()["check"]}},
             "exclusive": {"routing": "shoes"},
             "adopted": adopted(),
@@ -122,13 +129,13 @@ mod tests {
         .unwrap()
     }
 
-    // B2: в архив — только намерение. Мутации: добавить в `TunnelBackup` `intent_rev`; не положить `relay_port`;
+    // B2: в архив — только намерение. Мутации: добавить в `TunnelBackup` `intent_rev`; не положить `relay_port` или `adopted_by`;
     // положить `api_key_hash` или `updates`; взять интерфейс из `working` → красный.
     #[test]
     fn backup_is_intent_only() {
         let mut v = serde_json::to_value(full().backup()).unwrap();
         let settings = json!({"auth": {"sessionTtlHours": 48}, "checks": {"url": "http://b/"}});
-        assert_eq!(v, json!({"schema": CORE_SCHEMA, "tunnels": {"t-aaaaaa": intent()}, "settings": settings, "exclusive": {"routing": "shoes"}, "guestChecks": {"x-foo:de-1": intent()["check"]}, "adopted": adopted()}));
+        assert_eq!(v, json!({"schema": CORE_SCHEMA, "tunnels": {"t-aaaaaa": intent(), "t-cccccc": taken()}, "settings": settings, "exclusive": {"routing": "shoes"}, "guestChecks": {"x-foo:de-1": intent()["check"]}, "adopted": adopted()}));
         for hidden in [OLD, "cafebabe", "Wireguard3", "Policy0", "Bridge1", "2053", "cloud", "Берлин", "awgserver", "t-bbbbbb"] {
             assert!(!v.to_string().contains(hidden), "{hidden}");
         }

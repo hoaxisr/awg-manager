@@ -17,6 +17,7 @@ use super::probe::{DEFAULT_URL, effective_target};
 use crate::data::CoreData;
 use crate::ndms::write::escape;
 
+mod adopt;
 mod backup;
 mod convert;
 mod edit;
@@ -24,6 +25,7 @@ mod relay;
 mod restore;
 mod validate;
 
+pub use adopt::{adopt, forget, forget_all};
 pub use backup::TunnelBackup;
 pub(in crate::tunnel) use convert::{convert, converted};
 pub use restore::{Merged, doom, merge};
@@ -194,6 +196,9 @@ pub struct Tunnel {
     /// только `create`, правка не трогает.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     created_by: Option<ModuleName>,
+    /// Модуль, принявший туннель пользователя (`record/adopt.rs`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    adopted_by: Option<ModuleName>,
     /// Номер правки намерения: растёт в том же мутаторе, что и `enabled`. Выключение не
     /// нами пишется, только если намерение не менялось с принятого факта (ревью I3).
     #[serde(default, skip_serializing_if = "is_zero")]
@@ -386,17 +391,22 @@ pub enum RecordError {
     /// Туннель не переводится на средства Keenetic: почему (B52).
     #[error("{0}")]
     NoConvert(String),
-    #[error("туннель {0} создан не этим модулем")]
+    #[error("туннель {0} не принадлежит модулю")]
     NotOwned(TunnelId),
+    /// Человеку о стороннем обещано, что он меняет только свои туннели.
+    #[error("принимать туннели могут только компоненты каталога")]
+    ThirdParty,
+    #[error("туннель {id} уже ведёт компонент {holder}")]
+    Taken { id: TunnelId, holder: ModuleName },
     #[error("relayPort {0} занят другим туннелем")]
     RelayTaken(u16),
     #[error("туннель {0} работает через реле: настройки сервера — у компонента")]
     Relayed(TunnelId),
 }
 
-/// Годная заготовка туннеля для тестов соседних модулей `tunnel/`.
+/// Годная заготовка туннеля для тестов других модулей.
 #[cfg(test)]
-pub(in crate::tunnel) fn sample(name: &str) -> TunnelCreate {
+pub(crate) fn sample(name: &str) -> TunnelCreate {
     let key = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
     TunnelCreate {
         name: name.into(),
@@ -427,6 +437,7 @@ pub(in crate::tunnel) fn sample(name: &str) -> TunnelCreate {
 mod tests {
     use super::*;
     mod harness;
+    mod adopt;
     mod edit;
     mod values;
     mod parents;

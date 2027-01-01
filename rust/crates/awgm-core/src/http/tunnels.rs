@@ -46,6 +46,7 @@ pub(crate) fn out(v: &TunnelView) -> proto::Tunnel {
         stale: o.stale,
         check: v.check.clone(),
         created_by: t.created_by().cloned(),
+        adopted_by: t.adopted_by().cloned(),
     }
 }
 

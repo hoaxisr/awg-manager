@@ -124,9 +124,19 @@ impl Core {
         self.json::<Created>(Method::POST, "/tunnels", Some(body)).await.map(|c| c.id)
     }
 
-    /// Правка своего туннеля; чужой — `403 not_owned`.
+    /// Правка своего или принятого туннеля; чужой — `403 not_owned`.
     pub async fn edit_tunnel(&self, id: &TunnelId, body: &serde_json::Value) -> Result<(), CoreError> {
         self.call(Method::PUT, &format!("/tunnels/{id}"), Some(body)).await.map(drop)
+    }
+
+    /// Принять туннель, созданный пользователем: править его сможет и модуль.
+    pub async fn adopt_tunnel(&self, id: &TunnelId) -> Result<(), CoreError> {
+        self.call(Method::POST, &format!("/tunnels/{id}/adopt"), None::<&()>).await.map(drop)
+    }
+
+    /// Вернуть принятый туннель пользователю; сам туннель не меняется.
+    pub async fn release_tunnel(&self, id: &TunnelId) -> Result<(), CoreError> {
+        self.call(Method::DELETE, &format!("/tunnels/{id}/adopt"), None::<&()>).await.map(drop)
     }
 
     /// `fresh` — ядро читает список роутера заново: `global`, описание и уровень хуки не несут. Просить на

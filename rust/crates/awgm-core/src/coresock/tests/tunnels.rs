@@ -2,13 +2,13 @@
 
 use super::*;
 
-const MINE: &str = "t-aaaaaa";
-const THEIRS: &str = "t-bbbbbb";
-const USERS: &str = "t-cccccc";
+pub(super) const MINE: &str = "t-aaaaaa";
+pub(super) const THEIRS: &str = "t-bbbbbb";
+pub(super) const USERS: &str = "t-cccccc";
 
 /// `core.json` до старта: туннель `hello`, туннель `other`, туннель пользователя — все
 /// выключены.
-async fn cx_owned() -> Cx {
+pub(super) async fn cx_owned() -> Cx {
     let mut d = CoreData::default();
     for (i, by) in [(MINE, Some("hello")), (THEIRS, Some("other")), (USERS, None)] {
         let c = serde_json::from_value::<TunnelCreate>(create_body(i)).unwrap();
@@ -17,12 +17,12 @@ async fn cx_owned() -> Cx {
     cx_on(FakeNdms::start(KN1810).await, Some(serde_json::to_value(&d).unwrap()), mods()).await
 }
 
-fn endpoint_edit(ep: &str) -> Value {
+pub(super) fn endpoint_edit(ep: &str) -> Value {
     json!({"peer": {"publicKey": KEY, "endpoint": ep, "allowedIps": ["0.0.0.0/0"]}})
 }
 
 /// id из `tunnel.changed`, уже лежащих на шине.
-fn changed_ids(tap: &mut mpsc::UnboundedReceiver<Arc<Event>>) -> Vec<String> {
+pub(super) fn changed_ids(tap: &mut mpsc::UnboundedReceiver<Arc<Event>>) -> Vec<String> {
     std::iter::from_fn(|| tap.try_recv().ok())
         .filter_map(|e| match &*e {
             Event::Core(CoreEvent::TunnelChanged { id }) => Some(id.to_string()),

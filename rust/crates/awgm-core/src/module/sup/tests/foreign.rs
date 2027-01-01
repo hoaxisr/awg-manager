@@ -162,3 +162,43 @@ async fn module_reset_deletes_only_own_file_when_stopped() {
     assert!(own.exists());
     x.fin().await;
 }
+
+// Сброс возвращает туннели, принятые этим модулем; с отказом — называет его, повтор доделывает. Мутации: не
+// возвращает; возвращает и чужие; возвращает у работающего; возвращает при неудалённом файле; отказ записи проглочен → красный.
+#[tokio::test]
+async fn module_reset_returns_adopted_tunnels() {
+    let mut x = mx(|d| vec![module(d, "hello", WAIT_CMD)]).await;
+    let seed = |d: &mut CoreData| {
+        for (who, id) in [("hello", "t-aaaaaa"), ("other", "t-bbbbbb")] {
+            record::create(d, id.parse().unwrap(), record::sample(id), None, 1)?;
+            record::adopt(d, &id.parse().unwrap(), &who.parse().unwrap())?;
+        }
+        Ok::<(), record::RecordError>(())
+    };
+    x.w.store.update(seed).await.unwrap();
+    let store = x.w.store.clone();
+    let held = || store.get().tunnels.iter().filter(|(_, t)| t.adopted_by().is_some()).map(|(id, _)| id.to_string()).collect::<Vec<_>>();
+    x.expect("hello", Starting).await;
+    x.ready("hello").await;
+    x.expect("hello", Running).await;
+    assert_eq!(x.m.reset("hello").await, Err(ActionError::Conflict(Running)));
+    assert_eq!(held(), ["t-aaaaaa", "t-bbbbbb"]);
+    x.m.stop("hello").await.unwrap();
+    // Файл не удалить: на его месте каталог.
+    let own = x.d.join("data/hello.json");
+    std::fs::create_dir_all(&own).unwrap();
+    assert!(matches!(x.m.reset("hello").await, Err(ActionError::Io(_))));
+    assert_eq!(held(), ["t-aaaaaa", "t-bbbbbb"]);
+    std::fs::remove_dir(&own).unwrap();
+    std::fs::write(&own, "x").unwrap();
+    // Записать `core.json` некуда.
+    let part = x.d.join("core.json.part");
+    std::fs::create_dir(&part).unwrap();
+    let r = x.m.reset("hello").await;
+    std::fs::remove_dir(&part).unwrap();
+    assert!(matches!(&r, Err(ActionError::Io(m)) if m.starts_with("core.json не записан")), "{r:?}");
+    assert_eq!(held(), ["t-aaaaaa", "t-bbbbbb"]);
+    x.m.reset("hello").await.unwrap();
+    assert_eq!(held(), ["t-bbbbbb"]);
+    x.fin().await;
+}

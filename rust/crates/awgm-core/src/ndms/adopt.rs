@@ -15,6 +15,7 @@ use super::transport::RciError;
 use crate::data::CoreData;
 use crate::grant::{Granted, NdmsWrite};
 use crate::tunnel::own::foreign::owned_conf;
+use crate::tunnel::record;
 
 /// Запись в `core.json`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -69,7 +70,7 @@ impl Ndms {
         }
         let record = Adopted { module: module.clone(), own_id: own.clone(), public_key: i.public_key.clone() };
         let id = id.to_owned();
-        self.remember(move |adopted| drop(adopted.insert(id.clone(), record.clone()))).await?;
+        self.remember(move |d| drop(d.adopted.insert(id.clone(), record.clone()))).await?;
         Ok(kernel)
     }
 
@@ -108,34 +109,38 @@ impl Ndms {
         if left.is_empty() { Ok(()) } else { Err(left) }
     }
 
-    /// Забыть все принятые модулем: его настроек больше нет.
+    /// Забыть всё принятое модулем — и серверы, и туннели, одной записью: его настроек больше нет.
     pub async fn forget_all_adopted(&self, module: &ModuleName) -> Result<(), GuestError> {
         let module = module.clone();
-        self.remember(move |adopted| adopted.retain(|_, a| a.module != module)).await
+        let forget = move |d: &mut CoreData| {
+            d.adopted.retain(|_, a| a.module != module);
+            record::forget_all(d, &module);
+        };
+        self.remember(forget).await
     }
 
     /// Запись модуля `module`, принятая как `own`, под каким бы номером ни была.
     pub(in crate::ndms) async fn forget_own(&self, module: &ModuleName, own: &OwnId) -> Result<(), GuestError> {
         let (module, own) = (module.clone(), own.clone());
-        self.remember(move |adopted| adopted.retain(|_, a| a.module != module || a.own_id != own)).await
+        self.remember(move |d| d.adopted.retain(|_, a| a.module != module || a.own_id != own)).await
     }
 
     /// Запись модуля `module` об интерфейсе `id` больше не нужна.
     pub(in crate::ndms) async fn forget_adopted(&self, module: &ModuleName, id: &str) -> Result<(), GuestError> {
         let (module, id) = (module.clone(), id.to_owned());
-        self.remember(move |adopted| adopted.retain(|i, a| *i != id || a.module != module)).await
+        self.remember(move |d| d.adopted.retain(|i, a| *i != id || a.module != module)).await
     }
 
     /// Правка принятых; без изменений до файла не доходит: отказ записи не должен мешать тому, у кого принятых нет.
-    async fn remember(&self, f: impl Fn(&mut Records) + Send + 'static) -> Result<(), GuestError> {
+    async fn remember(&self, f: impl Fn(&mut CoreData) + Send + 'static) -> Result<(), GuestError> {
         let now = self.store.get();
-        let mut next = now.adopted.clone();
+        let mut next = CoreData::clone(&now);
         f(&mut next);
-        if next == now.adopted {
+        if next == *now {
             return Ok(());
         }
         let edit = move |d: &mut CoreData| {
-            f(&mut d.adopted);
+            f(d);
             Ok::<_, Infallible>(())
         };
         self.store.update(edit).await.map(drop).map_err(|e| GuestError::Internal(e.to_string()))

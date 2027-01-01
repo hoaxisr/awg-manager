@@ -33,6 +33,7 @@ pub fn create(d: &mut CoreData, id: TunnelId, c: TunnelCreate, by: Option<Module
         check: e_check.iter().fold(CheckSettings::default(), checked),
         created_at: now,
         created_by: by,
+        adopted_by: None,
         intent_rev: 0,
         owned: Owned::default(),
     };
@@ -46,11 +47,11 @@ pub fn create(d: &mut CoreData, id: TunnelId, c: TunnelCreate, by: Option<Module
 
 /// Запись с применённой правкой, без сохранения. Разбор без `..`: новое поле не
 /// компилируется, пока его не отнесли к правимым или защищённым (storage B12).
-/// Защищены: `enabled`, `backend`, `created_at`, `created_by`, `intent_rev`, `owned` (кроме
+/// Защищены: `enabled`, `backend`, `created_at`, `created_by`, `adopted_by`, `intent_rev`, `owned` (кроме
 /// `working`: правка запоминает, с чем настроен туннель, — и у выключенного: выключенный из веб-морды
 /// оставляет устройство живым, Р25, — и `stale` у nativewg).
 pub fn edited(t: &Tunnel, e: &TunnelEdit) -> Result<Tunnel, RecordError> {
-    let Tunnel { name, enabled, backend, default_route, wan, interface, peer, relay_port, check: settings, created_at, created_by, intent_rev, owned } =
+    let Tunnel { name, enabled, backend, default_route, wan, interface, peer, relay_port, check: settings, created_at, created_by, adopted_by, intent_rev, owned } =
         t.clone();
     let TunnelEdit {
         name: e_name,
@@ -100,6 +101,7 @@ pub fn edited(t: &Tunnel, e: &TunnelEdit) -> Result<Tunnel, RecordError> {
         check: e_check.iter().fold(settings, checked),
         created_at,
         created_by,
+        adopted_by,
         intent_rev,
         owned,
     };
@@ -136,13 +138,17 @@ pub(in crate::tunnel) fn checked(s: CheckSettings, e: &CheckEdit) -> CheckSettin
     }
 }
 
-/// `by` — правящий модуль: правит только созданное им (`NotOwned`, запись не меняется);
+/// `by` — правящий модуль: правит только созданное или принятое им (`NotOwned`, запись не меняется);
 /// `None` — пользователь, правит любой. Владение сверяется с записью, которую меняет правка:
 /// функция зовётся в мутаторе хранилища — снимок до него не участвует.
 pub fn edit(d: &mut CoreData, id: &TunnelId, e: TunnelEdit, by: Option<&ModuleName>) -> Result<(), RecordError> {
     let cur = record(&d.tunnels, id)?;
-    if by.is_some_and(|m| cur.created_by.as_ref() != Some(m)) {
+    if by.is_some_and(|m| !cur.run_by(m)) {
         return Err(RecordError::NotOwned(id.clone()));
+    }
+    // Порт не снимается (B40): после возврата туннель остался бы пользователю с реле, которого нет.
+    if e.relay_port.is_some() && by.is_some_and(|m| cur.adopted_by() == Some(m)) {
+        return Err(RecordError::Invalid("relayPort: только у туннеля, созданного модулем".to_owned()));
     }
     let next = edited(cur, &e)?;
     check_parent(&d.tunnels, id, &next)?;

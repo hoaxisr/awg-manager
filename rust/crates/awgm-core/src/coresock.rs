@@ -8,6 +8,7 @@ mod egress;
 mod ifaces;
 mod policies;
 mod shared;
+mod tunnel_adopt;
 mod tunnels;
 mod wireguard;
 
@@ -107,6 +108,7 @@ pub fn router(s: CoreSock) -> Router {
         .route("/events", get(events_get).post(events_post))
         .route("/tunnels", get(tunnels::list).post(tunnels::create))
         .route("/tunnels/{id}", get(tunnels::view).put(tunnels::edit))
+        .route("/tunnels/{id}/adopt", post(tunnel_adopt::post).delete(tunnel_adopt::delete))
         .route("/tunnels/{id}/check", get(tunnels::check))
         .route("/ndms/interfaces", get(ifaces::list).post(iface_create))
         .route("/ndms/interfaces/{id}", delete(iface_remove))
@@ -426,6 +428,7 @@ mod tests {
     mod policies_write;
     mod wireguard;
     mod acl;
+    mod tunnel_adopt;
     mod tunnels;
     use events::*;
     use super::*;
@@ -472,13 +475,14 @@ mod tests {
         Installed { manifest: Arc::new(m), dir: PathBuf::new(), source: Source::Disk, bare: false }
     }
 
-    /// `hello` — все права; `other` — `tunnels.read` и `tunnels.write`; `ro` — только
+    /// `hello` — все права; `other` и сторонний `x-vpn` — `tunnels.read` и `tunnels.write`; `ro` — только
     /// `tunnels.read`. Все «запущены» этим процессом.
     fn mods() -> Vec<(Installed, Option<i32>)> {
         vec![
             (installed("hello", &["tunnels.read", "tunnels.write", "ndms.read", "ndms.write"], &["hello.note"], &["hello.s"]), me()),
             (installed("other", &["tunnels.read", "tunnels.write"], &[], &[]), me()),
             (installed("ro", &["tunnels.read"], &["ro.x"], &[]), me()),
+            (installed("x-vpn", &["tunnels.read", "tunnels.write"], &[], &[]), me()),
         ]
     }
 
