@@ -48,6 +48,8 @@ export interface WarpRow extends VpnRow {
 	ownAccount: boolean;
 	/** У подключения своя маскировка, а не подобранная и не та, что в настройках: смена сервера её сотрёт. */
 	ownMasking: boolean;
+	/** Нынешняя маскировка туннеля; нет — модуль о ней не сказал. */
+	masking?: TunnelMasking;
 }
 
 /** Нет туннеля в ответе ядра — строка остаётся, без рукопожатия и счётчиков. */
@@ -108,9 +110,17 @@ export function warpRows(
 				...vpnRow('WARP', t, core, state),
 				account: ownAccount ? recorded : main,
 				ownAccount,
+				masking: mask,
 				ownMasking: mask !== undefined && !mask.generated && !sameMasking(mask.awg, state.config.awg),
 			};
 		});
+}
+
+/** Строка «Тариф»; без аккаунта — пусто. */
+export function planText(account: PublicWarpAccount | null | undefined): string {
+	if (!account) return '';
+	if (account.licenseUnverified) return m.m_freevpn_plan_unverified();
+	return account.warpPlus ? 'WARP+' : m.m_freevpn_plan_free();
 }
 
 /** «21 декабря 2026 г.» */

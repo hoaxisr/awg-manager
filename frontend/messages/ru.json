@@ -1681,6 +1681,56 @@
 	"m_more_show": "Показать дополнительные настройки",
 	"m_more_hide": "Скрыть дополнительные настройки",
 	"m_freevpn_group_connection": "Подключение",
+	"m_freevpn_group_cloudflare": "Аккаунт Cloudflare",
+	"m_freevpn_mask": "Маскировка",
+	"m_freevpn_mask_custom": "Своя",
+	"m_freevpn_mask_none": "Без маскировки под протокол",
+	"m_freevpn_mask_generated": "{kind}, подобрана автоматически",
+	"m_freevpn_mask_manual": "{kind}, задана вручную",
+	"m_freevpn_pick_self": "Выбрать самому",
+	"m_freevpn_pick_title": "Выбор сервера",
+	"m_freevpn_pick_searching": "Ищем серверы…",
+	"m_freevpn_pick_now": "Сейчас",
+	"m_freevpn_pick_switch": "Переключить",
+	"m_freevpn_pick_again": "Искать ещё раз",
+	"m_freevpn_pick_no_tg": "Telegram не отвечает",
+	"m_freevpn_pick_empty": "Ни один сервер не ответил. Попробуйте поискать ещё раз.",
+	"m_freevpn_pick_stopped": "Поиск остановлен, серверы не успели ответить.",
+	"m_freevpn_pick_found": [
+		{
+			"declarations": [
+				"input count",
+				"local countPlural = count: plural"
+			],
+			"selectors": [
+				"countPlural"
+			],
+			"match": {
+				"countPlural=one": "Нашли {count} сервер. Подключение и маршруты останутся прежними.",
+				"countPlural=few": "Нашли {count} сервера. Подключение и маршруты останутся прежними.",
+				"countPlural=many": "Нашли {count} серверов. Подключение и маршруты останутся прежними.",
+				"countPlural=other": "Нашли серверов: {count}. Подключение и маршруты останутся прежними."
+			}
+		}
+	],
+	"m_freevpn_pick_skipped": [
+		{
+			"declarations": [
+				"input count",
+				"input cities",
+				"local countPlural = count: plural"
+			],
+			"selectors": [
+				"countPlural"
+			],
+			"match": {
+				"countPlural=one": "{cities} не показываем: это в «Пропускать серверы».",
+				"countPlural=few": "{cities} не показываем: они в «Пропускать серверы».",
+				"countPlural=many": "{cities} не показываем: они в «Пропускать серверы».",
+				"countPlural=other": "{cities} не показываем: они в «Пропускать серверы»."
+			}
+		}
+	],
 	"m_freevpn_group_account": "Аккаунт",
 	"m_freevpn_group_another": "Ещё одно подключение",
 	"m_freevpn_skip": "Пропускать серверы",

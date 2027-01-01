@@ -7,11 +7,11 @@ import type {
 	GetWarpStage,
 	GetWarpStart,
 	GetWarpStatus,
-	Hit,
 	TargetMode,
 } from './api';
 import { errorText, warningText } from './errors';
 import type { VpnRow } from './rows';
+import type { Hit } from './scanApi';
 
 export type PageView = 'loading' | 'loadError' | 'empty' | 'one' | 'many';
 

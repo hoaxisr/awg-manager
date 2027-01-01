@@ -9,7 +9,7 @@
 	import { copyNotify } from '$lib/utils/copyNotify';
 	import { formatBytes } from '$lib/utils/format';
 	import { latencyText } from '$lib/utils/latencyText';
-	import type { CheckEntry, PublicWarpAccount } from './api';
+	import type { CheckEntry } from './api';
 	import ChecksStrip from '$lib/components/tunnels/ChecksStrip.svelte';
 	import { emptySearch, swapsText } from './history';
 	import { outage, serverAge } from './outage';
@@ -21,8 +21,7 @@
 	import { slowness } from './slow';
 
 	interface Props {
-		/** Аккаунт — только у WARP: из него строка «Тариф». */
-		row: VpnRow & { account?: PublicWarpAccount | null };
+		row: VpnRow;
 		checks: CheckEntry[];
 		locale: keyof L10n;
 		toggling: boolean;
@@ -74,11 +73,6 @@
 	const trouble = $derived(switching || explained ? null : outage(row, locale));
 	const slow = $derived(switching || explained ? null : slowness(row));
 	const limit = $derived(row.check?.settings.maxLatencyMs);
-	const plan = $derived.by(() => {
-		if (!row.account) return '';
-		if (row.account.licenseUnverified) return m.m_freevpn_plan_unverified();
-		return row.account.warpPlus ? 'WARP+' : m.m_freevpn_plan_free();
-	});
 </script>
 
 {#snippet autoOff()}
@@ -177,12 +171,6 @@
 					<Button variant="link" onclick={onhistory}>{m.m_freevpn_swaps_open()}</Button>
 				{/if}
 			</span>
-		</div>
-	{/if}
-	{#if plan}
-		<div class="kv-row">
-			<span class="kv-label">{m.m_freevpn_plan()}</span>
-			<span class="kv-value">{plan}</span>
 		</div>
 	{/if}
 </Rows></div>

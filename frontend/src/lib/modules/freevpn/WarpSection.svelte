@@ -1,6 +1,7 @@
 <!-- Раздел «Cloudflare WARP»: получение, подключения и настройки поиска. Живёт и пока страница грузится:
      перезапуск компонента стёр бы несохранённую правку. -->
 <script lang="ts">
+	import { untrack } from 'svelte';
 	import { locale, m } from '$lib/i18n';
 	import { Button, ConfirmModal } from '$lib/components/ui';
 	import { notifications } from '$lib/stores/notifications';
@@ -8,10 +9,7 @@
 	import { autoBackend } from '$lib/utils/backendAvailability';
 	import { startGetWarp, stopGetWarp, type GetWarpStart } from './api';
 	import { notifyFailed, type TunnelControls } from './controls.svelte';
-	import { skipLabel } from './places';
 	import type { WarpRow } from './rows';
-	import { scanViaLabel } from './scanVia';
-	import SearchSettings from './SearchSettings.svelte';
 	import { keptRow, NO_FASTER, slowness } from './slow';
 	import type { FreeVpnState } from './state.svelte';
 	import StateNotice from './StateNotice.svelte';
@@ -36,6 +34,8 @@
 	import WarpFailure from './WarpFailure.svelte';
 	import WarpProgress from './WarpProgress.svelte';
 	import WarpTable from './WarpTable.svelte';
+	import { WarpWindows as Windows } from './warpWindows.svelte';
+	import WarpWindows from './WarpWindows.svelte';
 
 	interface Props {
 		st: FreeVpnState;
@@ -49,7 +49,7 @@
 
 	let { st, controls, rows, view, detail, onopen }: Props = $props();
 
-	const skip = $derived(skipLabel(st.data?.config.excludeColos ?? [], locale.current));
+	const windows = untrack(() => new Windows(st));
 	const nameOf = (id = '') => rows.find((r) => r.id === id)?.name ?? '';
 
 	function progressTitle(targetId = ''): string {
@@ -74,7 +74,6 @@
 	let starting = $state(false);
 	const busy = $derived(starting || running);
 	let stopping = $state('');
-	let editing = $state<'skip' | 'via' | null>(null);
 	/** Смена сервера, ждущая согласия заменить свою маскировку подключения. */
 	let asking = $state.raw<GetWarpStart | null>(null);
 
@@ -189,15 +188,10 @@
 			>
 				<WarpAdvanced
 					row={detail}
-					{skip}
+					config={st.data.config}
+					routes={st.routes}
+					{windows}
 					{busy}
-					via={scanViaLabel(st.data.config.scanInterface, st.routes)}
-					onskip={() => (editing = 'skip')}
-					onvia={() => {
-						editing = 'via';
-						// Подключение могло появиться или упасть без события для этой страницы.
-						void st.reloadTunnels();
-					}}
 					onadd={view === 'one' ? () => launch({}) : undefined}
 				/>
 			</VpnDetail>
@@ -225,16 +219,7 @@
 {/if}
 
 <!-- Вне выбора вида: перезапуск компонента не должен стереть несохранённую правку. -->
-{#if st.data}
-	<SearchSettings
-		bind:open={editing}
-		config={st.data.config}
-		routes={st.routes}
-		locale={locale.current}
-		onsaved={(config) => void st.apply({ config })}
-		onerror={notifyFailed}
-	/>
-{/if}
+<WarpWindows {st} {windows} {rows} />
 
 <ConfirmModal
 	open={asking !== null}

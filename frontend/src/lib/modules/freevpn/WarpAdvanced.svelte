@@ -1,58 +1,56 @@
-<!-- Дополнительные настройки подключения. -->
+<!-- Дополнительные настройки подключения. Ссылка строки появляется вместе со своим окном (`WarpWindows`). -->
 <script lang="ts">
 	import { Button } from '$lib/components/ui';
-	import { m } from '$lib/i18n';
-	import { longDate, type WarpRow } from './rows';
+	import { locale, m } from '$lib/i18n';
+	import { latencyText } from '$lib/utils/latencyText';
+	import type { FreeVpnConfig, ScanRoute } from './api';
+	import { maskingText } from './masking';
+	import { cityName, skipLabel } from './places';
+	import { longDate, planText, type WarpRow } from './rows';
+	import { scanViaLabel } from './scanVia';
+	import type { WarpWindows } from './warpWindows.svelte';
 
 	interface Props {
 		row: WarpRow;
-		/** Пропускаемые серверы (`skipLabel`). */
-		skip: string;
-		/** Через что ищется сервер (`scanViaLabel`). */
-		via: string;
+		config: FreeVpnConfig;
+		routes: ScanRoute[];
+		windows: WarpWindows;
 		busy: boolean;
-		onskip: () => void;
-		onvia: () => void;
 		/** Нет — подключений уже несколько, новое добавляют кнопкой над таблицей. */
 		onadd?: () => void;
 	}
 
-	let { row, skip, via, busy, onskip, onvia, onadd }: Props = $props();
+	let { row, config, routes, windows, busy, onadd }: Props = $props();
 
+	const server = $derived([cityName(row.colo, locale.current) || row.colo || row.endpoint, latencyText(row.check)].filter(Boolean).join(', '));
+	const plan = $derived(planText(row.account));
 	const registered = $derived(row.account?.createdAtUnix ? longDate(row.account.createdAtUnix) : '');
 </script>
 
-{#snippet setting(label: string, value: string, onedit: () => void)}
+{#snippet line(label: string, value: string, action = '', onclick?: () => void, disabled = false)}
 	<div class="kv-row">
 		<span class="kv-label">{label}</span>
 		<span class="kv-value">
 			{value}
-			<Button variant="link" onclick={onedit}>{m.common_edit()}</Button>
+			{#if onclick}<Button variant="link" {disabled} {onclick}>{action}</Button>{/if}
 		</span>
 	</div>
 {/snippet}
 
 <div class="kv-sub">
 	<h3 class="kv-sub-title">{m.m_freevpn_group_connection()}</h3>
-	{@render setting(m.m_freevpn_skip(), skip || m.m_freevpn_skip_none(), onskip)}
-	{@render setting(m.m_freevpn_via(), via, onvia)}
+	{@render line(m.m_freevpn_server(), server, m.m_freevpn_pick_self(), () => windows.show('server', row.id), busy)}
+	{#if row.masking}{@render line(m.m_freevpn_mask(), maskingText(row.masking))}{/if}
+	{@render line(m.m_freevpn_skip(), skipLabel(config.excludeColos, locale.current) || m.m_freevpn_skip_none(), m.common_edit(), () => windows.show('skip'))}
+	{@render line(m.m_freevpn_via(), scanViaLabel(config.scanInterface, routes), m.common_edit(), () => windows.show('via'))}
 </div>
 
-{#if row.addressV4 || registered}
+{#if plan || row.addressV4}
 	<div class="kv-sub">
-		<h3 class="kv-sub-title">{m.m_freevpn_group_account()}</h3>
-		{#if row.addressV4}
-			<div class="kv-row">
-				<span class="kv-label">{m.m_freevpn_address()}</span>
-				<span class="kv-value">{row.addressV4}</span>
-			</div>
-		{/if}
-		{#if registered}
-			<div class="kv-row">
-				<span class="kv-label">{m.m_freevpn_registered()}</span>
-				<span class="kv-value">{registered}</span>
-			</div>
-		{/if}
+		<h3 class="kv-sub-title">{m.m_freevpn_group_cloudflare()}</h3>
+		{#if plan}{@render line(m.m_freevpn_plan(), plan)}{/if}
+		{#if row.addressV4}{@render line(m.m_freevpn_address(), row.addressV4)}{/if}
+		{#if registered}{@render line(m.m_freevpn_registered(), registered)}{/if}
 	</div>
 {/if}
 

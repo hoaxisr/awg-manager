@@ -79,7 +79,7 @@ export class FreeVpnState {
 	}
 
 	/** Ответ изменяющего запроса — сразу, не дожидаясь события; остальное дочитывает `reload`. */
-	apply(patch: Partial<Pick<FreevpnState, 'config' | 'getWarp' | 'autoswap' | 'proton'>>): Promise<void> {
+	apply(patch: Partial<Pick<FreevpnState, 'config' | 'getWarp' | 'autoswap' | 'proton' | 'scanner'>>): Promise<void> {
 		if (this.data) this.data = { ...this.data, ...patch };
 		return this.reload();
 	}
