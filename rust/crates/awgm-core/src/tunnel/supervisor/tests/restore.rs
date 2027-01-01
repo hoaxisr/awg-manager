@@ -1,6 +1,7 @@
 //! Восстановление туннелей и настроек из копии (backup B13): порядок, события задачам, отказы.
 
 use super::*;
+use awgm_proto::backup::Named;
 use crate::data::CoreBackup;
 
 const C: &str = "t-cccccc";

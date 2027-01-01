@@ -1,35 +1,16 @@
 //! Туннели и настройки из резервной копии (backup B13, B15): проверка на копии снимка и восстановление.
 
+use awgm_proto::backup::{CorePlan, Named};
+
 use super::check_url::check_url;
 use super::*;
 use crate::data::CoreBackup;
 use crate::tunnel::guest;
 use crate::tunnel::record::Merged;
 
-/// Туннель в списке для человека.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
-pub struct Named {
-    pub id: TunnelId,
-    pub name: String,
-}
-
-/// Что сделает `restore`.
-pub struct Plan {
-    /// Дети раньше родителей.
-    pub deletes: Vec<Named>,
-    /// Включённые, у которых связь прервётся.
-    pub restarts: Vec<Named>,
-}
-
-impl Plan {
-    pub fn doomed(&self) -> BTreeSet<TunnelId> {
-        self.deletes.iter().map(|n| n.id.clone()).collect()
-    }
-}
-
 impl Tunnels {
     /// Проверка без изменений (B12).
-    pub fn restore_plan(&self, want: &CoreBackup) -> Result<Plan, RecordError> {
+    pub fn restore_plan(&self, want: &CoreBackup) -> Result<CorePlan, RecordError> {
         check_url(want.settings.checks.url.clone()).map_err(|e| RecordError::Invalid(e.to_owned()))?;
         let mut d = CoreData::clone(&self.x.w.store.get());
         let deletes = record::doom(&mut d, &want.tunnels)?.into_iter().map(|(id, name)| Named { id, name }).collect();
@@ -40,7 +21,7 @@ impl Tunnels {
             let cut = old.enabled() && now.enabled() && (old.config() != now.config() || old.wan() != now.wan());
             cut.then(|| Named { id, name: now.name().to_owned() })
         });
-        Ok(Plan { deletes, restarts: restarts.collect() })
+        Ok(CorePlan { tunnels: want.tunnels.len(), deletes, restarts: restarts.collect() })
     }
 
     /// B13: удаления → одна запись `core.json` (туннели и настройки) → события задачам. `deletes` — список, с

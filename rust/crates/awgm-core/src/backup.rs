@@ -11,7 +11,7 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use awgm_proto::backup::ARCHIVE_MAX;
+use awgm_proto::backup::{ARCHIVE_MAX, CorePlan, Named};
 use awgm_proto::error::ErrorBody as Reason;
 use awgm_proto::manifest::L10n;
 use awgm_proto::name::ModuleName;
@@ -30,7 +30,6 @@ use crate::ndms::write::escape;
 use crate::sys::clock::unix_now;
 use crate::sys::sync::lock;
 use crate::tunnel::record::TunnelId;
-use crate::tunnel::supervisor::{Named, Plan};
 use archive::{Archive, ModulePart};
 pub use modules::Largest;
 use reason::ReasonCode;
@@ -191,14 +190,14 @@ impl Backup {
 
     /// Проверка без изменений; слота не занимает.
     pub fn check(&self, a: &App, bytes: &[u8]) -> Result<Preview, Refused> {
-        let (archive, Plan { deletes, restarts }) = open(a, bytes)?;
+        let (archive, CorePlan { tunnels, deletes, restarts }) = open(a, bytes)?;
         let now = modules::installed(&a.modules);
         let of = |(name, part): (ModuleName, ModulePart)| {
             let reason = modules::verdict(&now, &name, &part).err();
             Verdict { name, title: part.title, verdict: if reason.is_some() { "skip" } else { "restore" }, reason }
         };
         let modules = archive.modules.into_iter().map(of).collect();
-        Ok(Preview { exported_at: archive.exported_at, tunnels: archive.core.tunnels.len(), core_version: archive.core_version, deletes, restarts, modules })
+        Ok(Preview { exported_at: archive.exported_at, tunnels, core_version: archive.core_version, deletes, restarts, modules })
     }
 
     /// Проверка и занятие слота — здесь, работа — в задаче; её итог — в `view`.
@@ -218,7 +217,7 @@ impl Backup {
 
 /// Прочитать архив и примерить его к нынешним настройкам. Здесь же решается, какие туннели из него берутся: все,
 /// и созданные компонентом, которого на роутере нет (решение В3).
-fn open(a: &App, bytes: &[u8]) -> Result<(Archive, Plan), Refused> {
+fn open(a: &App, bytes: &[u8]) -> Result<(Archive, CorePlan), Refused> {
     let archive = archive::parse(bytes).map_err(Refused::Invalid)?;
     let plan = a.tunnels.restore_plan(&archive.core).map_err(|e| Refused::Invalid(e.to_string()))?;
     Ok((archive, plan))

@@ -31,5 +31,6 @@ testkit = ["hyper/server"]
 # Сам себе с features: тесты `take_lines`, `core`, `start` и сборка `client` идут в обычном гейте.
 awgm-proto = { path = ".", features = ["testkit", "start", "client", "child", "keys"] }
 awgm-devkit = { path = "../awgm-devkit", features = ["rig"] }
+serde_json = { version = "1", features = ["raw_value"] }
 tokio = { version = "1", features = ["macros"] }
 tower = { version = "0.5", features = ["util"] }
