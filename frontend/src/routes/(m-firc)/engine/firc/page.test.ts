@@ -101,7 +101,7 @@ describe('страница маршрутизации FIRC', () => {
 
 	const absent = fircStatus({ state: 'absent', version: undefined, owner: 'user', running: false });
 	const outdated = fircStatus({ state: 'unsupported', version: '0.9.0', running: false });
-	const UPGRADE = 'opkg update && opkg upgrade firc';
+	const UPGRADE = 'opkg update; opkg upgrade firc';
 
 	// Мутации: показывать закладки без пакета; звать `upgrade` вместо `install`; молчать о прошлом отказе.
 	it('absent: installs from the panel instead of tabs', async () => {

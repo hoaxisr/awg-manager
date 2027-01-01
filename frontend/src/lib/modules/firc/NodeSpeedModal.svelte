@@ -82,7 +82,7 @@
 {#snippet blocked()}
 	{#if run.iperf === false}
 		<p class="kv-plate">{m.tunnel_speed_no_iperf()}</p>
-		<pre>opkg update && opkg install iperf3</pre>
+		<pre>opkg update; opkg install iperf3</pre>
 	{:else if refusal}
 		<Notice tone="error" details={refusal.details}>{refusal.text}</Notice>
 	{:else}
