@@ -30,6 +30,7 @@ async fn freevpn_refuses_a_foreign_core() {
         ("find-junk/start", "{}"),
         ("find-junk/stop", ""),
         ("find-junk/apply", "{}"),
+        ("masking", "{}"),
         ("get-warp/start", "{}"),
         ("get-warp/stop", ""),
     ]

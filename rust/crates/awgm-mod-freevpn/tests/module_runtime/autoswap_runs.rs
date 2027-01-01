@@ -153,7 +153,7 @@ async fn auto_keeps_own_masking() {
 }
 
 /// Туннель получает ту маскировку, с которой серверы ответили помощнику.
-fn assert_mask_of_run(put: &Value, run: &Value) {
+pub(super) fn assert_mask_of_run(put: &Value, run: &Value) {
     let awg = &put["interface"]["awg"];
     assert_eq!(awg["jc"], run["awg"]["jc"], "{put}");
     // Случайные байты в начале пакета каждый раз свои.

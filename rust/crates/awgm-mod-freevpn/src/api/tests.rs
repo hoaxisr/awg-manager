@@ -41,6 +41,28 @@ async fn test_state_with_fetch(name: &str, fetch: FetchClient) -> (TmpDir, FakeC
     (dir, fake, st)
 }
 
+pub(super) const OWN_ID: &str = "t-oneaaa";
+
+/// То же со своим туннелем WARP; запись туннеля ядро принимает.
+pub(super) async fn state_with_own_tunnel(name: &str) -> (TmpDir, FakeCore, St) {
+    let (dir, fake, st) = test_state(name).await;
+    let mut t: Value =
+        serde_json::from_str(include_str!("../../../awgm-proto/testdata/tunnel.json")).unwrap();
+    t["id"] = json!(OWN_ID);
+    t["createdBy"] = json!(NAME);
+    t["peer"]["publicKey"] = json!(WARP_PEER_PUBLIC_KEY);
+    t["peer"]["endpoint"] = json!("162.159.192.1:2408");
+    fake.rule("GET", "/tunnels", 200, json!([t]));
+    fake.rule("PUT", "/tunnels/", 204, Value::Null);
+    st.update(|d| {
+        d.mark_owned(OWN_ID.to_owned());
+        Ok(())
+    })
+    .await
+    .unwrap();
+    (dir, fake, st)
+}
+
 /// Клиент перед фейковым `awgm-fetch`.
 struct UnitFetch {
     client: FetchClient,
@@ -83,34 +105,29 @@ pub(crate) fn sample_account(id: &str) -> WarpAccount {
     sample_acct(id, "tok-unit", [51; 32])
 }
 
-// B69: история и место — одной записью файла. Мутация: `set_place` отдельным `update` → красный.
-#[tokio::test]
-async fn swap_and_place_in_one_write() {
-    let (_dir, fake, st) = test_state("fv-api-one-write").await;
-    let mut t: Value =
-        serde_json::from_str(include_str!("../../../awgm-proto/testdata/tunnel.json")).unwrap();
-    t["id"] = json!("t-oneaaa");
-    t["createdBy"] = json!(NAME);
-    t["peer"]["publicKey"] = json!(WARP_PEER_PUBLIC_KEY);
-    t["peer"]["endpoint"] = json!("162.159.192.1:2408");
-    fake.rule("GET", "/tunnels", 200, json!([t]));
-    fake.rule("PUT", "/tunnels/t-oneaaa", 204, Value::Null);
-    st.update(|d| {
-        d.mark_owned("t-oneaaa".to_owned());
-        Ok(())
-    })
-    .await
-    .unwrap();
+/// Что с этого места видно в каждой записи файла данных.
+pub(super) fn written<T: Send + 'static>(
+    st: &St,
+    view: impl Fn(&ModuleData) -> T + Send + 'static,
+) -> Arc<Mutex<Vec<T>>> {
     let mut snaps = st.store.subscribe();
     let seen = Arc::new(Mutex::new(Vec::new()));
     let seen_in = seen.clone();
     tokio::spawn(async move {
         while snaps.changed().await.is_ok() {
-            let d = snaps.borrow_and_update().clone();
-            seen_in.lock().unwrap().push((d.places.len(), d.swaps.len()));
+            let now = view(&snaps.borrow_and_update());
+            seen_in.lock().unwrap().push(now);
         }
     });
-    let body = json!({"action": "swap", "targetId": "t-oneaaa", "colo": "HEL",
+    seen
+}
+
+// B69: история и место — одной записью файла. Мутация: `set_place` отдельным `update` → красный.
+#[tokio::test]
+async fn swap_and_place_in_one_write() {
+    let (_dir, _fake, st) = state_with_own_tunnel("fv-api-one-write").await;
+    let seen = written(&st, |d| (d.places.len(), d.swaps.len()));
+    let body = json!({"action": "swap", "targetId": OWN_ID, "colo": "HEL",
                       "endpoint": "162.159.192.2:2408"});
     let _ = apply_post(State(st), Ok(Bytes::from(body.to_string()))).await.ok().unwrap();
     tokio::task::yield_now().await;

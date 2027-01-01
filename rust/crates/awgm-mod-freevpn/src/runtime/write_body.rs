@@ -204,6 +204,14 @@ pub fn build_create_body(plan: &WarpCreatePlan, exclude_colos: Vec<String>) -> R
     })
 }
 
+/// Маскировка, которую смена запишет в туннель; `None` — прежняя.
+pub(crate) fn written_awg(opts: &SwapOptions) -> Option<ProtoAwgParams> {
+    if opts.protocol == Some(Protocol::Wg) {
+        return Some(ProtoAwgParams::default());
+    }
+    opts.awg.as_ref().map(|a| proto_awg_from_warp(a, opts.protocol))
+}
+
 /// Собирает тело `PUT /tunnels/{id}` без потери посторонних полей туннеля, включая `qlen` и `name`.
 /// `exclude_colos` уходит, если в ядре стоят другие; `account` — туннель получает новый ключ.
 pub fn build_swap_body(
@@ -214,12 +222,7 @@ pub fn build_swap_body(
     exclude_colos: Vec<String>,
     account: Option<&WarpAccount>,
 ) -> EditSwapBody {
-    let awg = if opts.protocol == Some(Protocol::Wg) {
-        Some(ProtoAwgParams::default())
-    } else {
-        opts.awg.as_ref().map(|a| proto_awg_from_warp(a, opts.protocol))
-    };
-    let awg = awg.map(|awg| ProtoAwgParams { qlen: t.interface.awg.qlen, ..awg });
+    let awg = written_awg(opts).map(|awg| ProtoAwgParams { qlen: t.interface.awg.qlen, ..awg });
     let interface = match (account, awg) {
         (Some(account), awg) => {
             let awg = awg.unwrap_or_else(|| t.interface.awg.clone());
