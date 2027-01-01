@@ -1,13 +1,10 @@
 //! Ручки за прокси ядра (BEHAVIOR.md «Ручки»).
 
-use std::collections::BTreeSet;
-
-use awgm_proto::backup::ARCHIVE_MAX;
+use awgm_proto::backup::{ARCHIVE_MAX, deletes_from, over_limit};
 use awgm_proto::body::raw_with;
 use awgm_proto::error::Code;
 use awgm_proto::fail::Fail;
 use awgm_proto::routes::{refusals, same_version};
-use awgm_proto::tunnel::TunnelId;
 use axum::Router;
 use axum::body::Bytes;
 use axum::extract::rejection::BytesRejection;
@@ -55,18 +52,11 @@ async fn check(State(keeper): St, b: Body) -> Result<Json<Preview>, Fail> {
 }
 
 async fn restore(State(keeper): St, RawQuery(query): RawQuery, b: Body) -> Result<StatusCode, Fail> {
-    let deletes = deletes(query.as_deref().unwrap_or_default())?;
+    let deletes = deletes_from(query.as_deref()).map_err(|e| Fail::common(Code::InvalidBody, e))?;
     restore::restore(keeper, file(b)?, deletes).await?;
     Ok(StatusCode::ACCEPTED)
 }
 
 fn file(b: Body) -> Result<Bytes, Fail> {
-    raw_with(b, &format!("копия больше {} МиБ", ARCHIVE_MAX >> 20))
-}
-
-/// `deletes` — id через запятую: с их удалением человек согласился.
-fn deletes(query: &str) -> Result<BTreeSet<TunnelId>, Fail> {
-    let ids = query.split('&').find_map(|p| p.strip_prefix("deletes=")).unwrap_or_default();
-    let ids = ids.split(',').filter(|s| !s.is_empty()).map(str::parse).collect::<Result<_, _>>();
-    ids.map_err(|_| Fail::common(Code::InvalidBody, "deletes: id туннелей через запятую"))
+    raw_with(b, &over_limit())
 }

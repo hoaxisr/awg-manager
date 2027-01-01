@@ -38,20 +38,21 @@ async fn export_is_a_download_and_lists_skipped() {
     m.stop().await;
 }
 
-// Большой — по размеру файлов из ответа ядра, и тот, до которого сумма уже вышла. Мутации: сумма или выбор без `bytes`
-// ядра; остановиться на первом лишнем; предел не проверяется → красный.
+// Названа самая большая часть, хотя предел пройден до неё. Мутации: последняя или первая вместо большой; остановиться на
+// первой лишней; предел не проверяется → красный.
 #[tokio::test]
 async fn export_over_limit_names_largest() {
     let h = able("large").await;
     let m = h.started(run).await;
-    let part = |mib: usize, bytes: u64| json!({"part": "a".repeat(mib << 20), "bytes": bytes});
-    h.fake.rule("POST", "/backup/slot", 200, json!({"modules": ["aa", "bb", "cc"]}));
-    for (name, answer) in [("aa", part(3, 5)), ("bb", part(2, 6)), ("cc", part(1, 3 << 19))] {
-        h.fake.rule("GET", &format!("/backup/modules/{name}"), 200, answer);
+    // `bytes` — длина части, как у ядра: строка с кавычками.
+    let part = |bytes: usize| json!({"part": "a".repeat(bytes - 2), "bytes": bytes});
+    h.fake.rule("POST", "/backup/slot", 200, json!({"modules": ["aa", "bb", "cc", "dd"]}));
+    for (name, size) in [("aa", 5 << 19), ("bb", 2 << 20), ("cc", 7 << 19), ("dd", 1 << 20)] {
+        h.fake.rule("GET", &format!("/backup/modules/{name}"), 200, part(size));
     }
     let want = json!({
-        "code": "conflict", "message": "копия больше 4 МиБ: больше всего занимают настройки компонента cc, 1,5 МиБ",
-        "details": {"module": "cc", "bytes": 3 << 19},
+        "code": "conflict", "message": "копия больше 4 МиБ: больше всего занимают настройки компонента cc, 3,5 МиБ",
+        "details": {"module": "cc", "bytes": 7 << 19},
     });
     assert_eq!(h.call("POST", EXPORT, "").await, (409, want));
 

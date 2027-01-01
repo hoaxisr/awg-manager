@@ -1,10 +1,10 @@
 //! Одна операция на модуль (BEHAVIOR.md B6, B7, B9): слот ядра, ход и итог в памяти.
 
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::UNIX_EPOCH;
 
 use awgm_proto::backup::BackupKind;
-use awgm_proto::core::{Core, CoreError};
+use awgm_proto::clock::unix_now;
+use awgm_proto::core::Core;
 use awgm_proto::error::{Code, ErrorBody};
 use awgm_proto::fail::Fail;
 use awgm_proto::invalidate::invalidate;
@@ -26,6 +26,8 @@ struct Inner {
 struct State {
     /// Слот занят или о нём просят: второй запрос до ядра не доходит, иначе его отказ отдал бы слот первого.
     busy: bool,
+    /// Просьба отдать слот не удалась: он, может быть, ещё наш.
+    owed: bool,
     view: View,
 }
 
@@ -58,6 +60,10 @@ impl Keeper {
         if std::mem::replace(&mut self.lock().busy, true) {
             return Err(Fail::common(Code::Conflict, "идёт другая операция"));
         }
+        let owed = self.lock().owed;
+        if owed {
+            self.release().await;
+        }
         let asked = match kind {
             Kind::Export => BackupKind::Backup,
             Kind::Restore => BackupKind::Restore,
@@ -69,10 +75,8 @@ impl Keeper {
                 Ok(Run { keeper: self.clone(), modules })
             }
             Err(e) => {
-                // Ответа нет: слот мог достаться нам.
-                if matches!(e, CoreError::Transport(_)) {
-                    self.release().await;
-                }
+                // Ответ мог не дойти, а слот — остаться нашим с прошлого раза; чужого ядро не отдаст.
+                self.release().await;
                 self.lock().busy = false;
                 Err(e.into())
             }
@@ -80,7 +84,9 @@ impl Keeper {
     }
 
     async fn release(&self) {
-        if let Err(e) = self.core().backup_release().await {
+        let done = self.core().backup_release().await;
+        self.lock().owed = done.is_err();
+        if let Err(e) = done {
             log::warn(format_args!("слот операций не отдан: {e}"));
         }
     }
@@ -127,8 +133,4 @@ impl Run {
         }
         self.keeper.told("finished").await;
     }
-}
-
-pub fn unix_now() -> u64 {
-    UNIX_EPOCH.elapsed().map_or(0, |d| d.as_secs())
 }

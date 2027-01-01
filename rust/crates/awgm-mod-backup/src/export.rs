@@ -2,7 +2,8 @@
 
 use std::collections::BTreeMap;
 
-use awgm_proto::backup::{ARCHIVE_MAX, Taken, too_large};
+use awgm_proto::backup::{ARCHIVE_MAX, Taken, over_limit, too_large};
+use awgm_proto::clock::unix_now;
 use awgm_proto::error::Code;
 use awgm_proto::fail::Fail;
 use awgm_proto::whole::whole;
@@ -10,7 +11,7 @@ use serde_json::json;
 use serde_json::value::RawValue;
 
 use crate::envelope::{Skipped, assemble, cut};
-use crate::keeper::{Keeper, Run, unix_now};
+use crate::keeper::{Keeper, Run};
 use crate::view::Kind;
 
 pub struct Exported {
@@ -60,6 +61,6 @@ async fn collect(run: &Run) -> Result<Exported, Fail> {
     }
     Err(match largest {
         Some((name, bytes)) => Fail::common(Code::Conflict, too_large(name, bytes)).with_details(json!({"module": name, "bytes": bytes})),
-        None => Fail::common(Code::Conflict, format!("копия больше {} МиБ", ARCHIVE_MAX >> 20)),
+        None => Fail::common(Code::Conflict, over_limit()),
     })
 }

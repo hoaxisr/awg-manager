@@ -2,7 +2,7 @@
 
 use std::collections::BTreeSet;
 
-use awgm_proto::backup::PartReply;
+use awgm_proto::backup::{DELETES_CHANGED, PartReply};
 use awgm_proto::core::{Core, CoreError};
 use awgm_proto::error::{Code, ErrorBody};
 use awgm_proto::fail::Fail;
@@ -46,7 +46,7 @@ pub async fn check(core: &Core, file: &Bytes) -> Result<(Envelope, Preview), Fai
 pub async fn restore(keeper: Keeper, file: Bytes, deletes: BTreeSet<TunnelId>) -> Result<(), Fail> {
     let (copy, preview) = check(keeper.core(), &file).await?;
     if preview.plan.doomed() != deletes {
-        let e = Fail::common(Code::Conflict, "список туннелей, которые удалит восстановление, изменился");
+        let e = Fail::common(Code::Conflict, DELETES_CHANGED);
         return Err(e.with_details(json!({"deletes": preview.plan.deletes})));
     }
     let part = |id: &str, title| Part { id: id.to_owned(), title, state: PartState::Pending, reason: None };
@@ -73,17 +73,14 @@ async fn work(run: &Run, copy: Envelope, deletes: BTreeSet<TunnelId>) {
     run.part(CORE, PartState::Running, None).await;
     let (state, reason) = match run.core().backup_put_core(copy.core, &deletes).await {
         Ok(()) => (PartState::Restored, None),
-        Err(e) if e.is(Code::Unavailable) => stopped(&mut halt),
         Err(e) => {
-            // Список удаляемых сменился уже после проверки: ядро не начинало.
-            let changed = matches!(&e, CoreError::Api { body, .. } if body.details.as_ref().is_some_and(|d| d.get("deletes").is_some()));
-            halt = Some(ErrorBody::new(ReasonCode::TunnelsFailed, "туннели из копии не восстановлены"));
-            if changed {
-                let why = "список туннелей, которые удалит восстановление, изменился; ничего не изменено, выберите файл ещё раз";
-                (PartState::Skipped, Some(ErrorBody::new(ReasonCode::DeletesChanged, why)))
-            } else {
-                (PartState::Failed, Some(ErrorBody::new(ReasonCode::TunnelsFailed, said(e).message)))
-            }
+            let Broken { state, reason, rest } = broken(CORE, &e).unwrap_or_else(|| Broken {
+                state: PartState::Failed,
+                reason: core_failed(e),
+                rest: ErrorBody::new(ReasonCode::TunnelsFailed, "туннели из копии не восстановлены"),
+            });
+            halt = Some(rest);
+            (state, Some(reason))
         }
     };
     run.part(CORE, state, reason).await;
@@ -98,18 +95,50 @@ async fn work(run: &Run, copy: Envelope, deletes: BTreeSet<TunnelId>) {
             Ok(PartReply::Restored { reason }) => (PartState::Restored, reason),
             Ok(PartReply::Skipped { reason }) => (PartState::Skipped, Some(reason)),
             Ok(PartReply::Failed { reason }) => (PartState::Failed, Some(reason)),
-            Err(e) if e.is(Code::Unavailable) => stopped(&mut halt),
-            Err(e) if e.is(Code::NotFound) => (PartState::Skipped, Some(said(e))),
-            Err(e) => (PartState::Failed, Some(said(e))),
+            Err(e) => match broken(id, &e) {
+                Some(Broken { state, reason, rest }) => {
+                    halt = Some(rest);
+                    (state, Some(reason))
+                }
+                None if e.is(Code::NotFound) => (PartState::Skipped, Some(said(e))),
+                None => (PartState::Failed, Some(said(e))),
+            },
         };
         run.part(id, state, reason).await;
     }
 }
 
-/// Ядро останавливается: эта часть не начата, остальных оно тоже не примет.
-fn stopped(halt: &mut Option<ErrorBody>) -> (PartState, Option<ErrorBody>) {
-    *halt = Some(ErrorBody::new(ReasonCode::Stopping, "ядро останавливается"));
-    (PartState::Skipped, halt.clone())
+/// После этой части остальные не начинать.
+struct Broken {
+    state: PartState,
+    reason: ErrorBody,
+    /// Причина у остальных.
+    rest: ErrorBody,
+}
+
+/// Отказ на части `id` — в журнал: его текст ядро само пишет не всегда. `None` — другим частям он не мешает.
+fn broken(id: &str, e: &CoreError) -> Option<Broken> {
+    log::error(format_args!("восстановление из копии: {id}: {e}"));
+    if matches!(e, CoreError::Transport(_)) {
+        let lost = |why| ErrorBody::new(ReasonCode::ConnectionLost, why);
+        return Some(Broken {
+            state: PartState::Unknown,
+            reason: lost("связь с AWG Manager прервалась, итог этой части неизвестен: повторите восстановление"),
+            rest: lost("связь с AWG Manager прервалась"),
+        });
+    }
+    // Эта часть не начата, остальных ядро тоже не примет.
+    let stopping = || ErrorBody::new(ReasonCode::Stopping, "ядро останавливается");
+    e.is(Code::Unavailable).then(|| Broken { state: PartState::Skipped, reason: stopping(), rest: stopping() })
+}
+
+fn core_failed(e: CoreError) -> ErrorBody {
+    let ErrorBody { message, details, .. } = said(e);
+    if details.is_some_and(|d| d.get("deletes").is_some()) {
+        let why = format!("{DELETES_CHANGED}; часть туннелей могла быть уже удалена, выберите файл ещё раз");
+        return ErrorBody::new(ReasonCode::DeletesChanged, why);
+    }
+    ErrorBody::new(ReasonCode::TunnelsFailed, message)
 }
 
 fn said(e: CoreError) -> ErrorBody {

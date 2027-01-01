@@ -1,6 +1,7 @@
 //! Файл копии, версия 1 (BEHAVIOR.md B1). Части — неразобранные куски; у типов с ними нет `Debug`: внутри ключи.
 
 use std::collections::BTreeMap;
+use std::io::{self, Write};
 
 use awgm_proto::VERSION as CORE_VERSION;
 use awgm_proto::backup::{NEWER, Unread};
@@ -94,7 +95,26 @@ pub fn title(part: &[u8]) -> Result<L10n, serde_json::Error> {
 pub fn assemble(exported_at: u64, core: &[u8], parts: &BTreeMap<ModuleName, Bytes>, skipped: Vec<Skipped>) -> Result<Vec<u8>, serde_json::Error> {
     let modules = parts.iter().map(|(name, part)| Ok((name.clone(), serde_json::from_slice(part)?))).collect::<Result<_, serde_json::Error>>()?;
     let core = serde_json::from_slice(core)?;
-    serde_json::to_vec(&File { kind: Kind::Backup, version: FILE_VERSION, exported_at, core_version: CORE_VERSION.to_owned(), core, modules, skipped })
+    let file = File { kind: Kind::Backup, version: FILE_VERSION, exported_at, core_version: CORE_VERSION.to_owned(), core, modules, skipped };
+    let mut size = Size(0);
+    serde_json::to_writer(&mut size, &file)?;
+    let mut out = Vec::with_capacity(size.0);
+    serde_json::to_writer(&mut out, &file)?;
+    Ok(out)
+}
+
+/// Считает длину файла: растущий буфер в несколько МиБ занял бы вдвое больше.
+struct Size(usize);
+
+impl Write for Size {
+    fn write(&mut self, b: &[u8]) -> io::Result<usize> {
+        self.0 += b.len();
+        Ok(b.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
 }
 
 /// Кусок `all` без копирования.

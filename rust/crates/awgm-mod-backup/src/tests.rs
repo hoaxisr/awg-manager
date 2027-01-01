@@ -124,8 +124,8 @@ async fn one_operation_at_a_time() {
     assert_eq!(kinds, [json!({"kind": "backup"}), json!({"kind": "restore"})]);
 }
 
-// Что бы ни ответило ядро, слот отдан — последним; чужой слот не трогается. Мутации: без `end` после отказа; без `DELETE`
-// после невнятного ответа на просьбу о слоте; `DELETE` и после 409 → красный.
+// Что бы ни ответило ядро, слот отдан — последним. Мутации: без `end` после отказа; `DELETE` только после невнятного
+// ответа на просьбу о слоте → красный.
 #[tokio::test]
 async fn slot_released_on_every_exit() {
     let h = able("slot").await;
@@ -159,13 +159,34 @@ async fn slot_released_on_every_exit() {
         assert_eq!((count("POST slot"), count("DELETE slot"), seen.last().unwrap().as_str()), (1, 1, "DELETE slot"), "{what} {path}: {seen:?}");
         assert_eq!(state(&h).await["operation"], Value::Null);
     }
+    // Ядро может считать слот нашим с прошлого раза, а чужого оно по `DELETE` не отдаст.
     answers(&h);
-    let from = h.fake.requests().len();
     h.fake.rule("POST", "/backup/slot", 409, refusal("conflict", Value::Null));
     for (what, input) in [("export", ""), ("restore", COPY)] {
+        let from = h.fake.requests().len();
         assert_eq!(h.call("POST", &format!("/api/m/backup/{what}"), input).await.0, 409);
+        let seen = asked(&h, from);
+        assert_eq!(seen[seen.len() - 2..], ["POST slot", "DELETE slot"], "{what}");
     }
-    assert!(!asked(&h, from).contains(&"DELETE slot".to_owned()));
+    m.stop().await;
+}
+
+// Слот остался у нас: до новой просьбы его отдают ещё раз, и она проходит сразу. Мутации: неудача забыта; помнится и
+// после удачи → красный.
+#[tokio::test]
+async fn refused_release_is_repeated_before_next_hold() {
+    let h = able("owed").await;
+    let m = h.started(run).await;
+    log::take_lines();
+    h.fake.rule("DELETE", "/backup/slot", 500, refusal("internal", Value::Null));
+    assert_eq!(h.call("POST", "/api/m/backup/export", "").await.0, 200);
+    assert_eq!(logged(), ["W слот операций не отдан: ядро отказало: 500 internal: отказ ядра"]);
+    answers(&h);
+    for first in ["DELETE slot", "POST slot"] {
+        let from = h.fake.requests().len();
+        assert_eq!(h.call("POST", "/api/m/backup/export", "").await.0, 200);
+        assert_eq!(asked(&h, from)[0], first);
+    }
     m.stop().await;
 }
 

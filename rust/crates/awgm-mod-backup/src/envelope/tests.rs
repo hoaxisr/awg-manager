@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 /// С отступами и переводами строк: файл могли открыть и сохранить.
 const COPY: &[u8] = include_bytes!("../../testdata/copy.json");
 /// Каким пишет файл код тега `v3.0.0-beta4`: порядок полей — его типов, значения — его тестов.
-const BETA4: &str = include_str!("../../testdata/beta4.json");
+const BETA4: &str = include_str!("../../../awgm-proto/testdata/backup_beta4.json");
 
 fn sample() -> Value {
     serde_json::from_slice(COPY).unwrap()
@@ -30,6 +30,8 @@ fn envelope_roundtrip_keeps_bytes() {
     let mut want = sample();
     want["coreVersion"] = json!(CORE_VERSION);
     assert_eq!(serde_json::from_slice::<Value>(&made).unwrap(), want);
+    // Буфер сразу нужного размера. Мутация: `serde_json::to_vec` → красный.
+    assert_eq!(made.capacity(), made.len());
     // Части — теми же байтами, с их пробелами.
     for part in e.modules.values().chain([&e.core]) {
         assert!(made.windows(part.len()).any(|w| w == part));

@@ -146,7 +146,8 @@ async fn restore_sends_core_first_then_parts() {
     m.stop().await;
 }
 
-// Мутации: продолжать без `core`; после отказа одного — не продолжать; остановка ядра — отказ части → красный.
+// Мутации: продолжать без `core` или после обрыва; после отказа одного — не продолжать; остановка ядра или обрыв — отказ
+// части; отказ без строки в журнале → красный.
 #[tokio::test]
 async fn failed_core_skips_parts() {
     let h = able("skips").await;
@@ -155,16 +156,20 @@ async fn failed_core_skips_parts() {
     let why = refusal("internal", Value::Null);
     let closed = refusal("unavailable", Value::Null);
     let failed = json!({"state": "failed", "reason": {"code": "stop_failed", "message": "x"}});
+    let mut seen = Vec::new();
     let (ok, bad, skip) = ("restored", "failed", "skipped");
-    let (tunnels, stopping) = (Some("tunnels_failed"), Some("stopping"));
-    for (path, status, body, want, puts) in [
-        ("/backup/core", 500, why.clone(), [(bad, tunnels), (skip, tunnels), (skip, tunnels)], 1),
-        ("/backup/core", 503, closed.clone(), [(skip, stopping); 3], 1),
-        ("/backup/core", 409, refusal("conflict", json!({"deletes": []})), [(skip, Some("deletes_changed")), (skip, tunnels), (skip, tunnels)], 1),
-        ("/backup/modules/firc", 404, refusal("not_found", Value::Null), [(ok, None), (skip, Some("not_found")), (ok, None)], 3),
-        ("/backup/modules/firc", 503, closed, [(ok, None), (skip, stopping), (skip, stopping)], 2),
-        ("/backup/modules/firc", 200, failed, [(ok, None), (bad, Some("stop_failed")), (ok, None)], 3),
-        ("/backup/modules/firc", 500, why, [(ok, None), (bad, Some("internal")), (ok, None)], 3),
+    let (tunnels, stopping, lost) = (Some("tunnels_failed"), Some("stopping"), Some("connection_lost"));
+    let (api, torn) = ("ядро отказало: ", "обмен с ядром не удался: ");
+    for (path, status, body, want, puts, said) in [
+        ("/backup/core", 500, why.clone(), [(bad, tunnels), (skip, tunnels), (skip, tunnels)], 1, api),
+        ("/backup/core", 503, closed.clone(), [(skip, stopping); 3], 1, api),
+        ("/backup/core", 409, refusal("conflict", json!({"deletes": []})), [(bad, Some("deletes_changed")), (skip, tunnels), (skip, tunnels)], 1, api),
+        ("/backup/core", 502, json!("не по контракту"), [("unknown", lost), (skip, lost), (skip, lost)], 1, torn),
+        ("/backup/modules/firc", 404, refusal("not_found", Value::Null), [(ok, None), (skip, Some("not_found")), (ok, None)], 3, api),
+        ("/backup/modules/firc", 503, closed, [(ok, None), (skip, stopping), (skip, stopping)], 2, api),
+        ("/backup/modules/firc", 200, json!({"odd": 1}), [(ok, None), ("unknown", lost), (skip, lost)], 2, torn),
+        ("/backup/modules/firc", 200, failed, [(ok, None), (bad, Some("stop_failed")), (ok, None)], 3, ""),
+        ("/backup/modules/firc", 500, why, [(ok, None), (bad, Some("internal")), (ok, None)], 3, api),
     ] {
         answers(&h);
         h.fake.rule("PUT", path, status, body);
@@ -173,16 +178,26 @@ async fn failed_core_skips_parts() {
         let ids = ["core", "firc", "shoes"].into_iter().zip(want).map(|(id, (state, code))| (id, state, code));
         assert_eq!(states(&last), ids.collect::<Vec<_>>(), "{path} {status}");
         assert_eq!(asked(&h, from).iter().filter(|r| r.starts_with("PUT")).count(), puts, "{path} {status}");
-        if path == "/backup/core" && status == 500 {
-            assert_eq!([0, 1].map(|i| text(&last["parts"][i]["reason"], "message")), ["отказ ядра", "туннели из копии не восстановлены"]);
-        }
-        assert!(!last.to_string().contains(MARK));
+        // Отказ, о котором ядро само сказать может и не успеть, — строкой с его словами.
+        let lines = logged();
+        let (id, errors) = (path.rsplit('/').next().unwrap(), &lines[1..lines.len() - 1]);
+        let logs = errors.iter().map(|l| l.starts_with(&format!("E восстановление из копии: {id}: {said}"))).collect::<Vec<_>>();
+        assert_eq!(logs, vec![true; usize::from(!said.is_empty())], "{lines:?}");
+        assert!(!last.to_string().contains(MARK) && !lines.concat().contains(MARK), "{lines:?}");
+        seen.push((last, lines));
     }
-    let lines = logged();
-    assert!(lines.len() == 14 && !lines.concat().contains(MARK), "{lines:?}");
-    let ends = ["core — отказ (tunnels_failed), firc — пропущено (tunnels_failed), shoes — пропущено (tunnels_failed)", "core — пропущено (stopping), firc — пропущено (stopping), shoes — пропущено (stopping)"];
-    assert_eq!((&*lines[0], &lines[1]), ("I восстановление из копии начато", &format!("I восстановление из копии закончено: {}", ends[0])));
-    assert_eq!(lines[3], format!("I восстановление из копии закончено: {}", ends[1]));
+    let messages = |i: usize| [0, 1].map(|p| text(&seen[i].0["parts"][p]["reason"], "message"));
+    assert_eq!(messages(0), ["отказ ядра", "туннели из копии не восстановлены"]);
+    let changed = "список туннелей, которые удалит восстановление, изменился; часть туннелей могла быть уже удалена, выберите файл ещё раз";
+    assert_eq!(messages(2)[0], changed);
+    assert_eq!(messages(3), ["связь с AWG Manager прервалась, итог этой части неизвестен: повторите восстановление", "связь с AWG Manager прервалась"]);
+    for (i, end) in [
+        (0, "core — отказ (tunnels_failed), firc — пропущено (tunnels_failed), shoes — пропущено (tunnels_failed)"),
+        (3, "core — итог неизвестен (connection_lost), firc — пропущено (connection_lost), shoes — пропущено (connection_lost)"),
+    ] {
+        let lines = &seen[i].1;
+        assert_eq!((&*lines[0], lines.last().unwrap()), ("I восстановление из копии начато", &format!("I восстановление из копии закончено: {end}")));
+    }
     m.stop().await;
 }
 
