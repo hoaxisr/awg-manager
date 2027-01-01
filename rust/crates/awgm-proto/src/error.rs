@@ -39,6 +39,9 @@ pub enum Code {
     EntwareUnavailable,
     TunnelNotRunning,
     Iperf3Missing,
+    /// Политика с устройствами осталась бы без выходов: повторить с `"empty":true`.
+    #[serde(rename = "policies.last_exit")]
+    LastExit,
 }
 
 impl Code {
@@ -74,6 +77,7 @@ impl Code {
             Code::EntwareUnavailable => "entware_unavailable",
             Code::TunnelNotRunning => "tunnel_not_running",
             Code::Iperf3Missing => "iperf3_missing",
+            Code::LastExit => "policies.last_exit",
         }
     }
 
@@ -83,7 +87,7 @@ impl Code {
             Code::NotFound => 404,
             Code::InvalidBody | Code::UnknownResource => 400,
             Code::BodyTooLarge => 413,
-            Code::Conflict | Code::Stale | Code::VersionMismatch | Code::NoSpace | Code::TunnelNotRunning | Code::Iperf3Missing => 409,
+            Code::Conflict | Code::Stale | Code::VersionMismatch | Code::NoSpace | Code::TunnelNotRunning | Code::Iperf3Missing | Code::LastExit => 409,
             Code::Unavailable | Code::ModuleUnavailable | Code::RouterUnavailable | Code::EntwareUnavailable => 503,
             Code::Forbidden | Code::CapabilityMissing | Code::NotOwned | Code::WeakPassword => 403,
             Code::Internal | Code::HookFailed => 500,
@@ -176,6 +180,7 @@ mod tests {
             (Code::HookFailed, 500, "hook_failed"),
             (Code::TunnelNotRunning, 409, "tunnel_not_running"),
             (Code::Iperf3Missing, 409, "iperf3_missing"),
+            (Code::LastExit, 409, "policies.last_exit"),
         ];
         check(&table);
     }

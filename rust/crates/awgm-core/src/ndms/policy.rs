@@ -16,6 +16,8 @@ pub struct Policy {
     /// Разрешённые интерфейсы по порядку: индекс — `order` команды. Снятые (`no`) и
     /// запрещённые (`enabled: false`) в счёт не идут.
     pub permits: Vec<String>,
+    /// Политика не берёт маршруты роутера.
+    pub standalone: bool,
 }
 
 impl Policy {
@@ -24,9 +26,14 @@ impl Policy {
         if self.description.is_empty() { &self.name } else { &self.description }
     }
 
+    /// `interface` разрешён сейчас.
+    pub fn allows(&self, interface: &str) -> bool {
+        self.permits.iter().any(|i| i == interface)
+    }
+
     /// Заведена веб-интерфейсом роутера: `Policy<N>`.
     pub fn standard(&self) -> bool {
-        self.name.strip_prefix("Policy").is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+        awgm_proto::policies::standard(&self.name)
     }
 }
 
@@ -36,6 +43,8 @@ struct Wire {
     description: String,
     #[serde(default)]
     permit: Vec<Permit>,
+    #[serde(default)]
+    standalone: bool,
 }
 
 #[derive(Deserialize)]
@@ -55,7 +64,7 @@ fn policies(v: &Value) -> Result<Vec<Policy>, String> {
     let wire = BTreeMap::<String, Wire>::deserialize(v).map_err(|e| e.to_string())?;
     let of = |(name, w): (String, Wire)| {
         let permits = w.permit.into_iter().filter(|p| p.enabled && !p.no).map(|p| p.interface).collect();
-        Policy { name, description: w.description, permits }
+        Policy { name, description: w.description, permits, standalone: w.standalone }
     };
     Ok(wire.into_iter().map(of).collect())
 }
@@ -95,6 +104,8 @@ mod tests {
         let v = json!({"Policy0": {"permit": [
             {"enabled": true, "no": true, "interface": "A"}, {"enabled": false, "interface": "B"}, {"enabled": true, "interface": "C"}]}});
         assert_eq!(policies(&v).unwrap()[0].permits, ["C"]);
+        let v = json!({"Policy0": {"standalone": true}, "Policy1": {}});
+        assert_eq!(policies(&v).unwrap().iter().map(|p| p.standalone).collect::<Vec<_>>(), [true, false]);
     }
 
     // Мутации: `standard` — только префикс; без проверки непустого номера — красный.
@@ -102,7 +113,7 @@ mod tests {
     fn standard_is_policy_and_digits() {
         let std: Vec<String> = parsed().into_iter().filter(Policy::standard).map(|p| p.name).collect();
         assert_eq!(std, ["Policy0", "Policy5"]);
-        assert!(!Policy { name: "Policy".into(), description: String::new(), permits: Vec::new() }.standard());
+        assert!(!Policy { name: "Policy".into(), description: String::new(), permits: Vec::new(), standalone: false }.standard());
     }
 
     // Мутации: без ветки `[]`; любой массив — пусто; чужая форма — пусто — красный.

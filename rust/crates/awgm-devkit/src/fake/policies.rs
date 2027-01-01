@@ -37,6 +37,12 @@ impl FakeState {
         }
         let mut out = serde_json::Map::new();
         for (name, v) in names {
+            if v["no"] == true {
+                self.policies.remove(name);
+                self.hotspot.devices.iter_mut().filter(|d| d.policy.as_ref() == Some(name)).for_each(|d| d.policy = None);
+                out.insert(name.clone(), said("message", "25362435", format!("removed policy \"{name}\".")));
+                continue;
+            }
             let mut of = if self.policies.contains_key(name) {
                 said("message", "25362434", format!("policy \"{name}\" exists."))
             } else {
@@ -47,6 +53,11 @@ impl FakeState {
             if let Some(d) = v["description"].as_str() {
                 self.policies.get_mut(name)?["description"] = json!(d);
                 of["description"] = said("message", "25362443", format!("\"{name}\": updated description."));
+            }
+            match &v["standalone"] {
+                Value::Bool(true) => self.policies.get_mut(name)?["standalone"] = json!(true),
+                s if s["no"] == true => drop(self.policies.get_mut(name)?.as_object_mut()?.remove("standalone")),
+                _ => {}
             }
             if let Some(p) = v.get("permit") {
                 of["permit"] = self.permit_cmd(name, p);

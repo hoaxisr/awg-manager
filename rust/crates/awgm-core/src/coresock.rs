@@ -5,6 +5,7 @@ mod adopt;
 mod describe;
 mod egress;
 mod ifaces;
+mod policies;
 mod shared;
 mod tunnels;
 mod wireguard;
@@ -120,6 +121,7 @@ pub fn router(s: CoreSock) -> Router {
         .route("/ndms/rci/{*path}", get(rci_read))
         .route("/ndms/write", post(ndms_write))
         .route("/shared/{key}", get(shared::get))
+        .merge(policies::routes())
         .fallback(|| async { ApiError::new(Code::NotFound, "нет такого пути") })
         .method_not_allowed_fallback(|| async { ApiError::new(Code::MethodNotAllowed, "метод не поддерживается") })
         .with_state(st)
@@ -420,6 +422,7 @@ mod tests {
     mod ports;
     mod events;
     mod ndms;
+    mod policies;
     mod wireguard;
     mod acl;
     mod tunnels;

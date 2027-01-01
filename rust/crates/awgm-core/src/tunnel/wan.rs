@@ -46,7 +46,7 @@ pub enum WanWait {
     ViaTunnel(TunnelId),
 }
 
-fn running(i: &Iface) -> bool {
+pub(super) fn running(i: &Iface) -> bool {
     i.state == "up" && i.ipv4 == "running"
 }
 

@@ -2,6 +2,7 @@
 //! `Awgm-Module` в каждом, поток событий с одним переподключением.
 
 mod own_iface;
+mod policies;
 
 use std::num::NonZeroU16;
 use std::path::PathBuf;

@@ -14,7 +14,7 @@ use crate::tunnel::record::{RecordError, TunnelCreate, TunnelEdit};
 use crate::tunnel::supervisor::{TunnelError, Tunnels};
 
 /// Туннели для модуля; их нет — 503.
-fn tunnels(st: &St) -> Result<&Tunnels, ApiError> {
+pub(super) fn tunnels(st: &St) -> Result<&Tunnels, ApiError> {
     st.s.tunnels.as_ref().ok_or_else(removing)
 }
 

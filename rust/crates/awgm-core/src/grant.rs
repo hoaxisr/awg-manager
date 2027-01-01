@@ -11,6 +11,7 @@ pub struct TunnelsRead;
 pub struct TunnelsWrite;
 pub struct Ports;
 pub struct Publications;
+pub struct Policies;
 
 pub trait Cap {
     const CAP: Capability;
@@ -40,6 +41,10 @@ impl Cap for Publications {
     const CAP: Capability = Capability::Publications;
 }
 
+impl Cap for Policies {
+    const CAP: Capability = Capability::Policies;
+}
+
 /// Поле приватное: вне этого модуля значение строит только `from_manifest`.
 pub struct Granted<C: Cap>(PhantomData<C>);
 
@@ -64,7 +69,7 @@ pub(crate) fn manifest(caps: &[&str]) -> Manifest {
 /// Право для тестов фасада: из манифеста со всеми правами.
 #[cfg(test)]
 pub(crate) fn granted<C: Cap>() -> Granted<C> {
-    Granted::from_manifest(&manifest(&["tunnels.read", "tunnels.write", "ndms.read", "ndms.write", "ports", "publications"])).unwrap()
+    Granted::from_manifest(&manifest(&["tunnels.read", "tunnels.write", "ndms.read", "ndms.write", "ports", "publications", "policies"])).unwrap()
 }
 
 #[cfg(test)]
@@ -83,6 +88,8 @@ mod tests {
         assert!(Granted::<Ports>::from_manifest(&manifest(&["ports"])).is_some());
         assert!(Granted::<Publications>::from_manifest(&m).is_none());
         assert!(Granted::<Publications>::from_manifest(&manifest(&["publications"])).is_some());
+        assert!(Granted::<Policies>::from_manifest(&m).is_none());
+        assert!(Granted::<Policies>::from_manifest(&manifest(&["policies"])).is_some());
         let m = manifest(&["ndms.read", "ndms.write"]);
         assert!(Granted::<NdmsRead>::from_manifest(&m).is_some() && Granted::<NdmsWrite>::from_manifest(&m).is_some());
         assert!(Granted::<TunnelsRead>::from_manifest(&m).is_none());
