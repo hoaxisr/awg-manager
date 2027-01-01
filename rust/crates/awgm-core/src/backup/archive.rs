@@ -188,6 +188,19 @@ mod tests {
         assert_eq!(parse(false, &bare), Ok(bare));
     }
 
+    // Копия беты 4; конверт того же файла читает компонент. Мутация: переименовать или сделать обязательным любое поле
+    // части → красный.
+    #[test]
+    fn beta4_parts_are_read() {
+        let file: Value = serde_json::from_str(include_str!("../../../awgm-proto/testdata/backup_beta4.json")).unwrap();
+        assert_eq!(parse(true, &file["core"]).as_ref(), Ok(&file["core"]));
+        let modules = file["modules"].as_object().unwrap();
+        assert_eq!(modules.len(), 2);
+        for (name, part) in modules {
+            assert_eq!(parse(false, part).as_ref(), Ok(part), "{name}");
+        }
+    }
+
     #[test]
     fn core_schemas_refused() {
         // Разборщик читает только схему 1. Новая: добавь шаги подъёма в `core_part`.

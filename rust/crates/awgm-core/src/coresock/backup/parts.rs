@@ -1,7 +1,7 @@
 //! Части копии: туннели и настройки ядра и файлы компонентов (backup B8–B18). Берёт и восстанавливает их держатель слота;
 //! проверке слот не нужен, она ничего не меняет.
 
-use awgm_proto::backup::{ARCHIVE_MAX, CorePlan, PartReply, Taken, too_large};
+use awgm_proto::backup::{ARCHIVE_MAX, CorePlan, PartReply, Taken, deletes_from, too_large};
 use axum::http::Uri;
 use axum::http::header::CONTENT_TYPE;
 use serde_json::json;
@@ -14,7 +14,7 @@ use crate::backup::modules;
 use crate::backup::reason::{Undone, Untaken};
 use crate::bus::Resource;
 use crate::data::CoreBackup;
-use crate::http::{action_error, param};
+use crate::http::action_error;
 use crate::log;
 use crate::module::ActionError;
 use crate::ndms::write::escape;
@@ -59,11 +59,10 @@ async fn core_check(State(st): State<St>, _g: Granted<Right>, Raw(b): Part) -> R
     Ok(Json(app(&st)?.tunnels.restore_plan(&core_part(&b)?).map_err(RestoreError::from)?))
 }
 
-/// `deletes` — id через запятую: с их удалением человек согласился.
+/// `deletes` — туннели, с удалением которых согласился человек.
 async fn core_put(State(st): State<St>, c: Caller, _g: Granted<Right>, uri: Uri, Raw(b): Part) -> Result<StatusCode, ApiError> {
     let (a, slot) = held(&st, &c)?;
-    let ids = param(&uri, "deletes").unwrap_or_default().split(',').filter(|s| !s.is_empty());
-    let deletes = ids.map(str::parse).collect::<Result<_, _>>().map_err(|_| ApiError::new(Code::InvalidBody, "deletes: id туннелей через запятую"))?;
+    let deletes = deletes_from(uri.query()).map_err(|e| ApiError::new(Code::InvalidBody, e))?;
     let want = core_part(&b)?;
     drop(b);
     detached(async move {

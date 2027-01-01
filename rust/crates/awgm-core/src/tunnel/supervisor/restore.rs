@@ -1,6 +1,6 @@
 //! Туннели и настройки из резервной копии (backup B13, B15): проверка на копии снимка и восстановление.
 
-use awgm_proto::backup::{CorePlan, Named};
+use awgm_proto::backup::{CorePlan, DELETES_CHANGED, Named};
 
 use super::check_url::check_url;
 use super::*;
@@ -15,7 +15,7 @@ pub enum RestoreError {
     #[error(transparent)]
     Invalid(#[from] RecordError),
     /// Человек согласился удалить не то, что пришлось бы; нынешний список — внутри.
-    #[error("список туннелей, которые удалит восстановление, изменился")]
+    #[error("{}", DELETES_CHANGED)]
     Changed(Vec<Named>),
     /// Сбой: текст готов, туннель назван.
     #[error("{0}")]
