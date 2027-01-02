@@ -1,0 +1,24 @@
+{
+  "name": "autolist",
+  "version": "1.0.0",
+  "title": {"ru": "Автосписок", "en": "Autolist"},
+  "description": {"ru": "Находит сайты, которые не открываются напрямую, и отправляет их через туннель или прокси. Работает вместе с Shoes", "en": "Finds sites that do not open directly and sends them through a tunnel or a proxy. Works together with Shoes"},
+  "bin": "awgm-mod-autolist",
+  "executors": [],
+  "requires": {"modules": [], "kmod": false},
+  "group": "rules",
+  "capabilities": ["ndms.read", "policies"],
+  "resources": ["autolist.state", "autolist.lists", "autolist.card"],
+  "card": {},
+  "diagnostics": true,
+  "streams": [],
+  "public": [],
+  "shares": ["autolist.sites"],
+  "reads": ["shoes.entry"],
+  "menu": [
+    {"section": "rules", "id": "autolist", "href": "/autolist",
+     "label": {"ru": "Автосписок", "en": "Autolist"}, "order": 50}
+  ],
+  "ui": {"routes": ["/autolist"]},
+  "schema": 1
+}

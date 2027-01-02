@@ -3,14 +3,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::net::{Ipv4Addr, SocketAddr};
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::fd::AsRawFd;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 use tokio::net::UdpSocket;
 use tokio::time::{Instant, timeout_at};
 
-use crate::NetError;
+use crate::{NetError, sockopt};
 use crate::socket::{bind_device_fd, ensure_interface_up};
 
 const ECHO_REPLY: u8 = 0;
@@ -41,13 +41,7 @@ const KIND: libc::c_int = libc::SOCK_DGRAM;
 /// Сокет ICMP вида `kind` (см. [`KIND`]).
 fn open(kind: libc::c_int, iface: Option<&str>) -> Result<UdpSocket, NetError> {
     let io = |e: io::Error| NetError::Io(e.kind());
-    // SAFETY: socket(AF_INET, …) не обращается к памяти процесса.
-    let raw = unsafe { libc::socket(libc::AF_INET, kind | libc::SOCK_CLOEXEC | libc::SOCK_NONBLOCK, libc::IPPROTO_ICMP) };
-    if raw < 0 {
-        return Err(io(io::Error::last_os_error()));
-    }
-    // SAFETY: raw >= 0 — новый файловый дескриптор, владение передаётся OwnedFd.
-    let fd = unsafe { OwnedFd::from_raw_fd(raw) };
+    let fd = sockopt::open(libc::AF_INET, kind, libc::IPPROTO_ICMP).map_err(io)?;
     if let Some(name) = iface {
         ensure_interface_up(name)?;
         bind_device_fd(fd.as_raw_fd(), name)?;

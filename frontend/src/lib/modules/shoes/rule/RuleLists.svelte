@@ -11,13 +11,16 @@
 	import { locale, m } from '$lib/i18n';
 	import type { CoreTunnel, Model, ShoesState } from '../api';
 	import { listOfSet } from '../catalog';
-	import { listIcon } from '../icons';
+	import { AUTOLIST_ICON, listIcon } from '../icons';
 	import { listNotes } from '../listNotes';
-	import { titleOf } from '../view';
+	import { autolistGone, autolistSites } from '../ruleWords';
+	import { titleOf, type RuleRow } from '../view';
 	import type { RuleDraft } from './ruleDraft.svelte';
 
 	interface Props {
 		draft: RuleDraft;
+		/** Правило, каким оно выйдет. */
+		row: RuleRow;
 		tiles: boolean;
 		model: Model;
 		/** Сохранённая модель: состояние — о её адресах. */
@@ -27,7 +30,7 @@
 		onaddlist: (from: 'list' | 'sets', added: (tags: string[]) => void, taken: string[]) => void;
 	}
 
-	let { draft, tiles, model, base, state: s, tunnels, onaddlist }: Props = $props();
+	let { draft, row, tiles, model, base, state: s, tunnels, onaddlist }: Props = $props();
 
 	const add = (from: 'list' | 'sets') => onaddlist(from, draft.addLists, draft.setIds);
 
@@ -78,8 +81,8 @@
 	const addButton = () => root?.querySelector<HTMLElement>('[aria-haspopup="menu"]');
 
 	/** Строки с фокусом больше нет: он — на той, что встала на её место, а без неё — на «Добавить». */
-	async function remove(tag: string, i: number) {
-		draft.listOn(tag, false);
+	async function remove(off: () => void, i: number) {
+		off();
 		await tick();
 		const crosses = root?.querySelectorAll<HTMLElement>('.row button') ?? [];
 		(crosses[i] ?? addButton())?.focus();
@@ -116,16 +119,22 @@
 				<Button variant="link" onclick={() => add('list')}>{m.m_shoes_rule_list_link()}</Button>
 			</div>
 		{:else}
+			{#if draft.autolist}
+				{@const title = m.m_shoes_rule_autolist()}
+				<CardRow {title} note={autolistSites(row).join()} bad={autolistGone(row)}>
+					{#snippet lead()}<EntityIcon name={AUTOLIST_ICON} />{/snippet}
+					<IconButton ariaLabel={m.m_shoes_rule_list_remove({ name: title })} onclick={() => void remove(() => (draft.autolist = false), 0)}><X /></IconButton>
+				</CardRow>
+			{/if}
 			{#each rows as { tag, set }, i (tag)}
 				{@const title = set ? titleOf(set) : tag}
 				{@const notes = set ? noteOf(set) : undefined}
 				<CardRow {title} note={notes?.note} warn={notes?.warn} bad={notes?.bad}>
 					{#snippet lead()}<EntityIcon name={listIcon(set?.url ?? '')} />{/snippet}
-					<IconButton ariaLabel={m.m_shoes_rule_list_remove({ name: title })} onclick={() => void remove(tag, i)}><X /></IconButton>
+					<IconButton ariaLabel={m.m_shoes_rule_list_remove({ name: title })} onclick={() => void remove(() => draft.listOn(tag, false), i + Number(draft.autolist))}><X /></IconButton>
 				</CardRow>
-			{:else}
-				<p class="kv-muted">{m.m_shoes_rule_lists_none()}</p>
 			{/each}
+			{#if !draft.autolist && rows.length === 0}<p class="kv-muted">{m.m_shoes_rule_lists_none()}</p>{/if}
 		{/if}
 	</PageCard>
 </div>

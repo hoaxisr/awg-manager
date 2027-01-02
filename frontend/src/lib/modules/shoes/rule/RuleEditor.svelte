@@ -86,7 +86,7 @@
 <Columns>
 	{#snippet main()}
 		<Input label={m.m_shoes_rule_name()} placeholder={m.m_shoes_rule_name_empty()} bind:value={draft.title} fullWidth maxlength={64} />
-		<RuleLists {draft} tiles={!rule} {model} {base} state={s} {tunnels} {onaddlist} />
+		<RuleLists {draft} {row} tiles={!rule} {model} {base} state={s} {tunnels} {onaddlist} />
 		<OwnSites {draft} />
 	{/snippet}
 	{#snippet side()}

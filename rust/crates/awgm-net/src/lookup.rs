@@ -39,7 +39,7 @@ pub fn reversed(ip: IpAddr) -> String {
 
 /// Имя, начатое в `pos`, вместе с тем, на что указывает сжатие. Указатель ведёт только назад, раньше начала уже
 /// читаемого куска: зациклиться не на чем.
-fn name(packet: &[u8], mut pos: usize) -> Option<String> {
+pub fn name(packet: &[u8], mut pos: usize) -> Option<String> {
     let (mut out, mut start) = (String::new(), pos);
     loop {
         let len = *packet.get(pos)?;

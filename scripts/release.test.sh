@@ -10,7 +10,8 @@ trap 'rm -rf "$T"' EXIT
 export HOME="$T/home" LC_ALL=C GITHUB_REPOSITORY=o/r
 unset AWGM_VERSION
 R="$T/repo" LOG="$T/log"
-mkdir -p "$R/scripts" "$T/bin" "$T/dist"
+mkdir -p "$R/scripts/lib" "$T/bin" "$T/dist"
+cp "$ROOT/scripts/lib/gh-release.sh" "$R/scripts/lib/"
 cp "$ROOT/scripts/"{version.sh,changelog-section.sh,release.sh,publish-release.sh} "$R/scripts/"
 # Сверка вложений — в package-release.test.sh.
 echo 'test ! -e "$1/broken"' >"$R/scripts/verify-release.sh"
@@ -72,7 +73,7 @@ cat >"$T/bin/gh" <<'SH'
 printf '%s\n' "$(printf '%s ' "$@" | tr '\n' ' ')" >>"$CALLS"
 [ "$1 $2" != "$FAIL" ] || exit 1
 case "$1 $2" in
-    'api --paginate') printf '%s\n' $TAGS ;;
+    'api --paginate') [ -z "$TAGS" ] || printf '%s false\n' $TAGS ;;
     'release view') echo "${DRAFT:-true}" ;;
 esac
 SH

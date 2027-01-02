@@ -1,4 +1,4 @@
-use super::{Client, Devices, IpAddr, Rec, Snapshot, Sources, proc};
+use super::{Client, Devices, IpAddr, Rec, Snapshot, Sources};
 use crate::fixtures::{ICMP, TCP, UDP, V6, addrs, ifaces, tunnel};
 use serde_json::{Value, json};
 
@@ -52,7 +52,7 @@ fn summary_counts_the_whole_table() {
 fn device_name_wins_over_the_server_client() {
     let (laptop, tablet) = ("Ноутбук".to_owned(), "Планшет".to_owned());
     let src: IpAddr = "192.168.1.15".parse().unwrap();
-    let mac = proc::mac("b0:4a:b4:74:80:f8").unwrap();
+    let mac = awgm_proto::hotspot::mac("b0:4a:b4:74:80:f8").unwrap();
     let both = || Sources { devices: [(mac, laptop.clone())].into(), peers: [(src, tablet.clone())].into(), ..known() };
     let s = snap(&format!("{TCP}\n{}", TCP.replace("mac=", "smac=")), both());
     assert_eq!(s.client(&s.recs[0]), Some(&Client { name: laptop.clone(), mac: Some(mac) }));

@@ -155,6 +155,13 @@ pub struct IfaceOut {
     pub owner: Option<OwnId>,
 }
 
+impl IfaceOut {
+    /// Мост домашней сети. Мост с `ip global` — выход в интернет, например поверх VLAN провайдера.
+    pub fn is_home(&self) -> bool {
+        self.r#type == "Bridge" && !self.global
+    }
+}
+
 /// Элемент `GET /ndms/wireguard` — запись Wireguard настроек роутера, чья бы она ни была. Ключей, PSK и адресов
 /// пиров в ответе нет.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

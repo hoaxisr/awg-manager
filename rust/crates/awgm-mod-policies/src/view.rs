@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use awgm_proto::core::{Core, CoreError};
 use awgm_proto::error::{Code, ErrorBody};
 use awgm_proto::fail::Fail;
+use awgm_proto::hotspot::HOTSPOT;
 use awgm_proto::ndms::answer::accepted;
 use awgm_proto::ndms::unlabeled;
 use awgm_proto::policies::{Policies, Policy};
@@ -55,7 +56,7 @@ pub async fn state(core: &Core) -> Result<State, Fail> {
 
 /// Отказ роутера внутри ответа 200 — не прочитано, а не «устройств нет».
 async fn hosts(core: &Core) -> Result<Value, Fail> {
-    let answer = core.ndms_rci("show/ip/hotspot").await?;
+    let answer = core.ndms_rci(HOTSPOT).await?;
     accepted(&answer).map_err(|why| Fail::common(Code::Unavailable, format!("роутер отказал: {why}")))?;
     Ok(answer)
 }

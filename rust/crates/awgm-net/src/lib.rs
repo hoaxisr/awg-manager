@@ -19,7 +19,7 @@ pub mod wgnl;
 
 pub use dns::{QTYPE_A, QTYPE_AAAA, Record, read_message, record, resolve_v4_via_dns, resolve_via_dns, skip_name, write_message};
 pub use guard::{device_addrs, is_outside, own_addrs};
-pub use lookup::{ptr, reversed, txt};
+pub use lookup::{name, ptr, reversed, txt};
 pub use ping::ping_v4;
 #[cfg(any(test, feature = "testkit"))]
 pub use replies::{build_dns_reply, build_records_reply, serve_dns};
@@ -47,7 +47,7 @@ pub enum NetError {
 fn said(kind: &std::io::ErrorKind) -> String {
     use std::io::ErrorKind as K;
     match kind {
-        K::NetworkUnreachable | K::NetworkDown => "нет маршрута к сети".into(),
+        K::NetworkUnreachable | K::NetworkDown => awgm_proto::net::NO_ROUTE.into(),
         K::HostUnreachable => "узел недоступен".into(),
         K::ConnectionRefused => "в соединении отказано".into(),
         K::ConnectionReset | K::ConnectionAborted => "соединение сброшено".into(),
