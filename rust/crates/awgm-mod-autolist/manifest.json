@@ -16,7 +16,7 @@
   "reads": ["shoes.entry"],
   "menu": [
     {"section": "rules", "id": "autolist", "href": "/autolist",
-     "label": {"ru": "Автосписок", "en": "Autolist"}, "order": 250}
+     "label": {"ru": "Автосписок", "en": "Autolist"}, "order": 50}
   ],
   "ui": {"routes": ["/autolist"]},
   "schema": 1
