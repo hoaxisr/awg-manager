@@ -81,10 +81,11 @@ fn malformed(_: serde_json::Error) -> String {
     "ответ роутера не той формы".into()
 }
 
-/// Соседа нет или он остановлен — обычное дело (MODULES.md §1): `None` без строки журнала на каждый снимок.
-async fn neighbour<T>(ask: impl Future<Output = Result<T, CoreError>>) -> Result<Option<T>, CoreError> {
+/// Соседа нет — называть нечего: пусто, а не отказ. Остановлен — `None` без строки журнала на каждый снимок.
+async fn neighbour<T: Default>(ask: impl Future<Output = Result<T, CoreError>>) -> Result<Option<T>, CoreError> {
     match ask.await {
-        Err(CoreError::Api { status: 404 | 503, .. }) => Ok(None),
+        Err(CoreError::Api { status: 404, .. }) => Ok(Some(T::default())),
+        Err(CoreError::Api { status: 503, .. }) => Ok(None),
         other => other.map(Some),
     }
 }

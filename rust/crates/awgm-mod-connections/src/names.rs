@@ -46,13 +46,9 @@ struct Peer {
     address: IpAddr,
 }
 
-/// Компонента сервера может не быть: это не отказ, клиентов просто нет.
 pub async fn peers(core: &Core) -> Result<HashMap<IpAddr, String>, CoreError> {
-    match core.shared::<Peers>(PEERS).await {
-        Ok(p) => Ok(p.clients.into_iter().filter(|c| !c.name.is_empty()).map(|c| (c.address, c.name)).collect()),
-        Err(CoreError::Api { status: 404, .. }) => Ok(HashMap::new()),
-        Err(e) => Err(e),
-    }
+    let all = core.shared::<Peers>(PEERS).await?.clients;
+    Ok(all.into_iter().filter(|c| !c.name.is_empty()).map(|c| (c.address, c.name)).collect())
 }
 
 #[cfg(test)]
