@@ -197,11 +197,10 @@ impl Task {
         }
     }
 
-    /// Повод спросить о родителе, кроме его сноса и `keep_parent`: старт ядра, «Включить», повтор после
-    /// молчания NDMS и включение выключенного в веб-морде.
-    pub(super) fn asks_parent(&self, ev: &Event, t: &Tunnel) -> bool {
-        let raised = !t.enabled() && self.window.raising() && Self::rises(ev, t);
-        raised || self.silent_again(ev) || matches!(ev, Event::Boot | Event::Enable)
+    /// Повод спросить о родителе, кроме его сноса, `keep_parent` и включения выключенного в веб-морде: старт ядра,
+    /// «Включить», повтор после молчания NDMS.
+    pub(super) fn asks_parent(&self, ev: &Event) -> bool {
+        self.silent_again(ev) || matches!(ev, Event::Boot | Event::Enable)
     }
 
     /// Правка ведёт к родителю, чьей записи на роутере нет: к чужому интерфейсу под его номером не привязываем.

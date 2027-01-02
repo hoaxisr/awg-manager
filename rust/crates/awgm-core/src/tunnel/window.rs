@@ -111,6 +111,11 @@ impl Window {
         self.counter_up
     }
 
+    /// Встречное выключение ещё не решено.
+    pub fn falling(&self) -> bool {
+        self.counter
+    }
+
     pub fn busy(&self, now: Instant) -> bool {
         self.until.is_some_and(|u| now < u)
     }

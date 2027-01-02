@@ -23,8 +23,8 @@ impl Reason {
             // `World`: метку родителю вернули — список перечитан, хука об описании нет.
             Reason::ParentGone => matches!(ev, E::World | E::ParentUp(_) | E::Enable | E::Edited(_)),
             // `ParentUp`: путь в родителя не встал — ребёнок kernel не поднят (B18). `RouteFreed`: маршрут до
-            // сервера держал другой туннель.
-            Reason::Kernel(_) => matches!(ev, E::Wan(_) | E::ParentUp(_) | E::RouteFreed | E::Enable | E::Disable | E::Edited(_)),
+            // сервера держал другой туннель. `Linked`: туннель работает, а ошибка — о прошлой попытке.
+            Reason::Kernel(_) => matches!(ev, E::Linked | E::Wan(_) | E::ParentUp(_) | E::RouteFreed | E::Enable | E::Disable | E::Edited(_)),
             Reason::AddressConflict(_) | Reason::Foreign(_) | Reason::RemovedExternally | Reason::Unsupported(_) => {
                 matches!(ev, E::Enable | E::Edited(_))
             }

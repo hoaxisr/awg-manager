@@ -81,7 +81,7 @@ impl Task {
         tell(&step.entry, before.state(), self.checker.state());
         let event = step.event();
         self.note(Some(step.entry));
-        if step.action == Some(CheckEvent::Recovered) {
+        if step.action == Some(CheckEvent::Recovered) && !self.lost_route() {
             self.undo_repair_reason();
         }
         if step.state_changed || step.turned || step.action.is_some() {
@@ -89,6 +89,9 @@ impl Task {
         }
         if let Some(e) = event {
             let _ = self.notify.send(Notice::Check(self.id.clone(), e));
+        }
+        if self.checker.state() == CheckState::Ok {
+            self.linked().await;
         }
     }
 

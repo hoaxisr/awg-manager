@@ -73,6 +73,9 @@ impl Task {
     pub(super) fn set_reason(&mut self, r: Option<Reason>) {
         self.on_cmd = None;
         self.before_repair = None;
+        if self.mem.borrow().reason != r {
+            self.unproven = matches!(r, Some(Reason::Kernel(_)));
+        }
         self.change_mem(|m| {
             let changed = m.reason != r;
             m.reason = r;

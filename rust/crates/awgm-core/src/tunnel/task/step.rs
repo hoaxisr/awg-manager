@@ -94,7 +94,12 @@ impl Task {
             || swapped
             || match &reason {
                 Some(_) => retry,
-                None => matches!(ev, Event::Enable | Event::Boot | Event::Edited(_) | Event::KmodLoaded),
+                // Правка одного имени, маршрута по умолчанию или проверки (у kernel — и WAN) лежащего не поднимает:
+                // выключить его могли не мы, а хук ещё в пути (R074).
+                None => match ev {
+                    Event::Edited(old) => old.config() != t.config(),
+                    _ => matches!(ev, Event::Enable | Event::Boot | Event::KmodLoaded),
+                },
             };
         // События поднятого (задача 14); хук — страж endpoint nativewg вне своего окна и пир за реле, которому
         // обещан повтор: второго хука о пропавшей связи не будет, а повторённому обещания уже нет.
