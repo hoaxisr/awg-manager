@@ -1,5 +1,6 @@
 <!-- Закладка «Не открываются»: поиск таких сайтов, найденное и уже добавленное. -->
 <script lang="ts">
+	import AccessAddress from '$lib/components/externalaccess/AccessAddress.svelte';
 	import Notice from '$lib/components/routing/Notice.svelte';
 	import { LoadError, LoadingSpinner } from '$lib/components/layout';
 	import { Button, Dropdown, RowMenu, RowMenuItem, StatusDot, Toggle } from '$lib/components/ui';
@@ -121,7 +122,7 @@
 							{@const busy = store.pending.has(row.domain)}
 							{@const stuck = busy || !state.running || row.checking}
 							<tr>
-								<td class="nm"><b>{row.domain}</b></td>
+								<td class="nm"><b><AccessAddress text={row.domain} /></b></td>
 								<td class="why">
 									<span class="kv-cell">
 										<StatusDot variant={row.checking ? 'muted' : 'warning'} />
