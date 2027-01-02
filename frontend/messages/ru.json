@@ -4537,5 +4537,5 @@
 	"m_connections_route_done": "{what} — теперь в «{where}». Это соединение пойдёт по новому пути после разрыва.",
 	"m_connections_route_done_off": "{what} — добавлено в «{where}». Заработает, когда включите маршрутизацию.",
 	"m_connections_route_failed": "Не добавлено",
-	"m_connections_route_changed": "Правила изменились, откройте окно заново"
+	"m_connections_route_changed": "правила изменились, откройте окно заново"
 }

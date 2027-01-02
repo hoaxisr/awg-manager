@@ -4420,5 +4420,5 @@
 	"m_connections_route_done": "{what} is now in “{where}”. This connection takes the new path after it is dropped.",
 	"m_connections_route_done_off": "{what} was added to “{where}”. It works once routing is on.",
 	"m_connections_route_failed": "Not added",
-	"m_connections_route_changed": "The rules have changed, open the window again"
+	"m_connections_route_changed": "the rules have changed, open the window again"
 }

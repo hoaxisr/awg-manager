@@ -220,7 +220,7 @@ describe('окно: Shoes', () => {
 		const { onclose } = open('shoes');
 		await pick(/Кино/);
 		await add();
-		expect(await screen.findByRole('alert')).toHaveTextContent('Не добавлено: Правила изменились, откройте окно заново');
+		expect(await screen.findByRole('alert')).toHaveTextContent('Не добавлено: правила изменились, откройте окно заново');
 		expect(onclose).not.toHaveBeenCalled();
 	});
 
