@@ -19,6 +19,8 @@ pub struct Keeper(Arc<Inner>);
 
 struct Inner {
     core: Core,
+    /// Версия ядра: у компонента своя.
+    core_version: String,
     state: Mutex<State>,
 }
 
@@ -39,8 +41,8 @@ pub struct Run {
 }
 
 impl Keeper {
-    pub fn new(core: Core) -> Keeper {
-        Keeper(Arc::new(Inner { core, state: Mutex::default() }))
+    pub fn new(core: Core, core_version: String) -> Keeper {
+        Keeper(Arc::new(Inner { core, core_version, state: Mutex::default() }))
     }
 
     pub fn core(&self) -> &Core {
@@ -99,6 +101,10 @@ impl Keeper {
 impl Run {
     pub fn core(&self) -> &Core {
         self.keeper.core()
+    }
+
+    pub fn core_version(&self) -> &str {
+        &self.keeper.0.core_version
     }
 
     pub async fn part(&self, id: &str, state: PartState, reason: Option<ErrorBody>) {

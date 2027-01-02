@@ -124,6 +124,7 @@
 	"components_state_outdated": "Waiting for an update",
 	"components_reason_files_damaged": "The component’s files are damaged. Reinstall the component",
 	"components_reason_wrong_contract": "The component does not fit this version of AWG Manager: update it (contract {contract})",
+	"components_reason_needs_core": "Needs AWG Manager {version} or later: update AWG Manager",
 	"components_reason_no_kmod": "The component needs a router kernel module, and such components are not supported: remove it",
 	"components_reason_module_missing": "Component {name} is missing: install it",
 	"components_reason_start_failed": "The component did not start. Start it again, and if that does not help, reinstall or update it",

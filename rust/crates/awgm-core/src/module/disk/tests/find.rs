@@ -54,6 +54,29 @@ fn find_third_party_by_contract() {
     assert!(why.contains("awgm-mod-hello"), "{why}");
 }
 
+// Своя версия модулю каталога не мешает; его страницы из общей с оболочкой сборки — только под ядром того же выпуска.
+// Мутации: сверять версию; `shell_pages` всегда `false`; всегда `true`; не смотреть `ui.routes` → красный.
+#[test]
+fn find_catalog_by_contract_and_pages() {
+    let t = TmpDir::new("find");
+    for (n, version, routes, entry) in [("aa", "1.0", false, false), ("bb", "1.0", true, false), ("cc", "1.0", true, true), ("dd", crate::VERSION, true, false)] {
+        put(&t, n, n, version, true);
+        let dir = t.join(n).join(version);
+        let mut m = Manifest::parse(&std::fs::read(dir.join("manifest.json")).unwrap()).unwrap();
+        m.contract = Some(awgm_proto::CONTRACT);
+        m.ui.routes.extend(routes.then(|| "/p".to_owned()));
+        std::fs::write(dir.join("manifest.json"), serde_json::to_vec(&m).unwrap()).unwrap();
+        std::fs::create_dir(dir.join("ui")).unwrap();
+        if entry {
+            std::fs::write(dir.join("ui/index.js.gz"), "").unwrap();
+        }
+        link(&t, n, version);
+    }
+    let fits: BTreeMap<_, _> = find(&t).unwrap().iter().map(|f| (f.name().to_string(), f.installed().unwrap().misfit())).collect();
+    let want = [("aa", None), ("bb", Some(Misfit::Contract)), ("cc", None), ("dd", None)];
+    assert_eq!(fits, want.map(|(n, w)| (n.to_owned(), w)).into());
+}
+
 // Q11: незнакомое поле чужого контракта — не порча, своего — порча; имя сверяется и здесь.
 // Мутации: без `Foreign::read` → `x-new` повреждён; без сверки имени → `x-alias` чужой; имя поля в
 // причине как есть — красный.

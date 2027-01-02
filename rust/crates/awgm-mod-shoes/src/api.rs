@@ -14,7 +14,7 @@ use awgm_proto::error::Code;
 use awgm_proto::fail::Fail;
 use awgm_proto::log;
 use awgm_proto::ndms::FRESH;
-use awgm_proto::routes::{refusals, same_version};
+use awgm_proto::routes::refusals;
 use awgm_proto::whole;
 use awgm_store::{StoreHandle, UpdateError};
 use axum::Router;
@@ -108,7 +108,7 @@ pub fn router(st: St) -> Router {
         .route("/api/m/shoes/proxies/{id}/sources/{sid}/refresh", post(refresh::post))
         .route("/api/m/shoes/sources/preview", post(preview::post))
         .route("/api/m/shoes/proxies/{id}/nodes/{key}", put(sources::set_node));
-    same_version(refusals(app)).with_state(st)
+    refusals(app).with_state(st)
 }
 
 pub(crate) async fn blocking<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Result<T, Fail> {

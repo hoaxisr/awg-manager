@@ -77,7 +77,7 @@ async fn ports_module_without_right_is_forgotten() {
     let task = x.p.start(true);
     x.until(reads(2)).await;
     x.idle().await;
-    let bare = crate::module::Installed { manifest: Arc::new(crate::grant::manifest(&[])), dir: PathBuf::new(), source: crate::module::Source::Disk, bare: false };
+    let bare = crate::module::Installed { manifest: Arc::new(crate::grant::manifest(&[])), dir: PathBuf::new(), source: crate::module::Source::Disk, bare: false, shell_pages: false };
     let slot = Arc::new(crate::module::Slot::new(crate::module::Found::Ok(bare)));
     x.p.0.modules.x.reg.lock().slots.insert(m("hello"), slot);
     let left = with(open("USER", "x", 1), json!({"description": "моё"}));

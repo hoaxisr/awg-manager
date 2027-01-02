@@ -39,7 +39,7 @@ rust/
                          environment, exit codes, the `Core` client, module log; `opkg`: package
                          versions, lists and feeds; feature
                          `start` = the frame of a module: open, run, stop, refusals, request
-                         body, core version check; feature `child` = a process a module keeps
+                         body; feature `child` = a process a module keeps
                          running; feature `testkit` = fake core.sock
   crates/awgm-store/     atomic JSON store: owner task, update(|data| …) with a pure mutator
   crates/awgm-devkit/    dev tool and test library: fake RCI, fake /auth, hook spool, temp dir, a

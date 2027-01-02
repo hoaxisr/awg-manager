@@ -389,7 +389,7 @@ async fn apply_hookless_skips_only_hook() {
         (m["contract"], m["new"]) = (json!(awgm_proto::CONTRACT + 1), json!(true));
         std::fs::write(&p, m.to_string()).unwrap();
         for n in ["cc", "dd"] {
-            put_at(d, n, "0.9", &with_hook("exit 0", "exit 1"), |m| m.version = "0.9".into());
+            put_at(d, n, "0.9", &with_hook("exit 0", "exit 1"), |m| (m.version, m.contract) = ("0.9".into(), None));
         }
         std::fs::remove_file(d.join("mods/dd/0.9/run.sh")).unwrap();
         disk::find(&d.join("mods")).unwrap()

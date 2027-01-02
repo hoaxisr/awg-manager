@@ -10,7 +10,7 @@ async fn traffic_needs_own_firc() {
     let h = H::new("traffic").await;
     let fircd = FakeCore::start(&h.fircd_sock()).await;
     fircd.rule("GET", "/api/v1/tunnels", 200, json!({"tunnels": []}));
-    let ask = || h.call_at("GET", TRAFFIC_PATH, Some(VERSION), "");
+    let ask = || h.rig.call("GET", TRAFFIC_PATH, "");
     let m = h.started().await;
     let (st, v) = ask().await;
     assert_eq!((st, v["code"].as_str()), (409, Some("firc.not_ready")), "{v}");

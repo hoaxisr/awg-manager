@@ -53,29 +53,31 @@ fn load(home: &Path, name: &ModuleName, link: io::Result<PathBuf>) -> Result<Fou
     let m = match Manifest::parse(&bytes) {
         Ok(m) => m,
         Err(e) => {
-            let foreign = Foreign::read(&bytes).filter(|f| f.name == *name);
+            let foreign = Foreign::read(&bytes, crate::VERSION).filter(|f| f.name == *name);
             // В тексте serde — имена полей из файла как есть.
             let why = || if let ManifestError::Json(s) = &e { s.escape_debug().to_string() } else { e.to_string() };
             return foreign.map(Found::Foreign).ok_or_else(|| format!("{}: {}", mf.display(), why()));
         }
     };
-    Ok(match fit(&dir, name, &m) {
-        Ok(()) => {
-            let bare = !std::fs::symlink_metadata(dir.join(&m.bin)).is_ok_and(|b| b.is_file());
-            Found::Ok(Installed { manifest: Arc::new(m), dir: home.join("current"), source: Source::Disk, bare })
-        }
-        Err(e) => broken(name.clone(), Some(m.version), e),
+    let bare = !std::fs::symlink_metadata(dir.join(&m.bin)).is_ok_and(|b| b.is_file());
+    let pages = !m.name.is_third_party() && !m.ui.routes.is_empty();
+    let shell_pages = pages && !crate::ui::has_entry(&dir).map_err(|e| at(&dir.join("ui"), e))?;
+    let i = Installed { manifest: Arc::new(m), dir: home.join("current"), source: Source::Disk, bare, shell_pages };
+    Ok(match fit(&dir, name, &i) {
+        Ok(()) => Found::Ok(i),
+        Err(e) => broken(name.clone(), Some(i.manifest.version.clone()), e),
     })
 }
 
 /// Файлы версии `dir` годны под её разобранный манифест.
-pub(super) fn fit(dir: &Path, name: &ModuleName, m: &Manifest) -> Result<(), String> {
+fn fit(dir: &Path, name: &ModuleName, i: &Installed) -> Result<(), String> {
+    let m = &i.manifest;
     if m.name != *name {
         return Err(format!("{}: имя {}", dir.join("manifest.json").display(), m.name));
     }
     // У прежней версии файлов может и не быть: перед обновлением от неё остаётся один манифест
     // (П9). Она не запускается, но в списке обязана остаться `outdated`, иначе её не обновят.
-    if m.compatible(crate::VERSION) {
+    if i.misfit().is_none() {
         let bin = dir.join(&m.bin);
         if !std::fs::symlink_metadata(&bin).map_err(|e| format!("{}: {e}", bin.display()))?.is_file() {
             return Err(format!("{} — не файл", bin.display()));

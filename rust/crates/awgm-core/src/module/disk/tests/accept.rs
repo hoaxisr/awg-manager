@@ -2,10 +2,10 @@
 
 use super::*;
 
-fn catalog_json(version: &str, url: &str) -> String {
+fn catalog_json(url: &str) -> String {
     let h = "0".repeat(64);
-    serde_json::json!({"version": version, "modules": [{
-        "name": "aa", "title": {"ru": "А", "en": "A"}, "description": {"ru": "", "en": ""}, "group": "system", "requires": [],
+    serde_json::json!({"modules": [{
+        "name": "aa", "version": "0.0.1", "contract": awgm_proto::CONTRACT, "routes": [], "title": {"ru": "А", "en": "A"}, "description": {"ru": "", "en": ""}, "group": "system", "requires": [],
         "archives": {"mipsel": {"url": url, "size": 1, "unpackedSize": 1, "sha256": h}}
     }]})
     .to_string()
@@ -18,8 +18,8 @@ fn load(t: &TmpDir, body: &str) -> (usize, Vec<String>) {
     (c.modules.len(), crate::log::take_lines())
 }
 
-// П10. Мутации: отсутствие файла — `E`; битый — молча; версия не сверяется; годный не
-// отдаётся; чтение каталога вместо файла — молча → красный.
+// П10. Мутации: отсутствие файла — `E`; битый — молча; годный не отдаётся (в том числе с версией не
+// ядра); чтение каталога вместо файла — молча → красный.
 #[test]
 fn catalog_missing_empty_broken_p10() {
     let t = TmpDir::new("cat");
@@ -27,16 +27,12 @@ fn catalog_missing_empty_broken_p10() {
     assert_eq!(load_catalog(&t.join("catalog.json")).modules.len(), 0);
     assert_eq!(crate::log::take_lines(), Vec::<String>::new());
 
-    let (n, lines) = load(&t, &catalog_json(crate::VERSION, "https://h/a.tar.zst"));
+    let (n, lines) = load(&t, &catalog_json("https://h/a.tar.zst"));
     assert_eq!((n, lines), (1, vec![]));
 
     let (n, lines) = load(&t, "{");
     assert_eq!(n, 0);
     assert!(lines.len() == 1 && lines[0].starts_with("E каталог выпуска ") && lines[0].contains("catalog.json"), "{lines:?}");
-
-    let (n, lines) = load(&t, &catalog_json("0.0.1", "https://h/a.tar.zst"));
-    assert_eq!(n, 0);
-    assert!(lines.len() == 1 && lines[0].starts_with("E каталог выпуска ") && lines[0].contains("0.0.1"), "{lines:?}");
 
     std::fs::remove_file(t.join("catalog.json")).unwrap();
     std::fs::create_dir(t.join("catalog.json")).unwrap();
@@ -52,7 +48,7 @@ fn catalog_missing_empty_broken_p10() {
 #[test]
 fn catalog_file_url_refused_in_release() {
     let t = TmpDir::new("cat");
-    let (n, lines) = load(&t, &catalog_json(crate::VERSION, "file:///opt/secret/a.tar.zst"));
+    let (n, lines) = load(&t, &catalog_json("file:///opt/secret/a.tar.zst"));
     assert_eq!(n, 0);
     assert!(lines.len() == 1 && lines[0].starts_with("E каталог выпуска ") && lines[0].contains("aa"), "{lines:?}");
     // По концу строки отказ узнаёт `awgm-devkit up`.
@@ -60,7 +56,7 @@ fn catalog_file_url_refused_in_release() {
     assert!(!lines[0].contains("secret"), "{lines:?}");
 
     // То же у облегчённого архива (R152). Мутация: `light` не смотреть → красный.
-    let mut c: serde_json::Value = serde_json::from_str(&catalog_json(crate::VERSION, "https://h/a.tar.zst")).unwrap();
+    let mut c: serde_json::Value = serde_json::from_str(&catalog_json("https://h/a.tar.zst")).unwrap();
     let h = "0".repeat(64);
     let a = &mut c["modules"][0]["archives"]["mipsel"];
     a["unpackedSize"] = 2.into();
@@ -70,7 +66,7 @@ fn catalog_file_url_refused_in_release() {
     assert!(lines.len() == 1 && lines[0].ends_with(FILE_URL_DEV_ONLY), "{lines:?}");
 
     // То же у стороннего из списка (B29). Мутация: `external` не смотреть → красный.
-    let mut c: serde_json::Value = serde_json::from_str(&catalog_json(crate::VERSION, "https://h/a.tar.zst")).unwrap();
+    let mut c: serde_json::Value = serde_json::from_str(&catalog_json("https://h/a.tar.zst")).unwrap();
     c["external"] = serde_json::json!([{"name": "x-bb", "title": {"ru": "т", "en": "t"}, "description": {"ru": "", "en": ""},
         "group": "system", "author": "a", "archives": {"mipsel": "file:///opt/secret/b.tar.zst"}}]);
     let (n, lines) = load(&t, &c.to_string());
@@ -84,7 +80,7 @@ fn catalog_file_url_refused_in_release() {
 #[test]
 fn catalog_file_url_accepted_in_dev() {
     let t = TmpDir::new("cat");
-    let (n, lines) = load(&t, &catalog_json(crate::VERSION, "file:///opt/a.tar.zst"));
+    let (n, lines) = load(&t, &catalog_json("file:///opt/a.tar.zst"));
     assert_eq!((n, lines), (1, vec![]));
 }
 
@@ -215,12 +211,21 @@ fn accept_third_party() {
     m.contract = Some(2);
     put(&m, 0);
     let e = accept(&d, None, ARCH).unwrap_err();
-    assert_eq!((e.code, e.why, e.name.as_ref()), (Code::VersionMismatch, wrong_contract(), Some(&m.name)));
+    assert_eq!((e.code, e.why, e.name.as_ref()), (Code::VersionMismatch, misfit_text(&Misfit::Contract), Some(&m.name)));
     let loose = r#"{"name": "x-foo", "contract": 2, "colour": 1}"#;
     std::fs::write(&mf, loose).unwrap();
     assert_eq!(accept(&d, None, ARCH).unwrap_err().code, Code::VersionMismatch);
-    // Модуль каталога контрактом не меряется.
+    // Ждали другой модуль: дело не в контракте.
     assert_eq!(accept(&d, Some(&aa), ARCH).unwrap_err().code, Code::BadArchive);
+    // Модуль каталога — тем же правилом, и целиком прочитанный, и нет. Мутация: мерить только сторонних → красный.
+    let mut m = Manifest::parse(&own).unwrap();
+    m.contract = None;
+    put(&m, 0);
+    let e = accept(&d, Some(&aa), ARCH).unwrap_err();
+    assert_eq!((e.code, e.why), (Code::VersionMismatch, misfit_text(&Misfit::Contract)));
+    std::fs::write(&mf, r#"{"name": "aa", "contract": 1, "requires": {"core": "99.0"}, "colour": 1}"#).unwrap();
+    let e = accept(&d, Some(&aa), ARCH).unwrap_err();
+    assert_eq!((e.code, e.why.as_str()), (Code::VersionMismatch, "нужен AWG Manager не старее 99.0"));
 }
 
 // Заголовки роутерных архитектур. Мутация: перепутан порядок байт у `mips` → красный.

@@ -14,7 +14,7 @@ use awgm_proto::{DIAGNOSTICS_PATH, SHARED_PATH, TRAFFIC_PATH};
 use awgm_proto::core::Core;
 use awgm_proto::error::{Code, ErrorBody};
 use awgm_proto::fail::Fail;
-use awgm_proto::routes::{refusals, same_version};
+use awgm_proto::routes::refusals;
 use axum::Router;
 use axum::extract::{Request, State};
 use axum::http::{Method, StatusCode};
@@ -53,7 +53,7 @@ pub fn router(st: St) -> Router {
         .route(&format!("{SHARED_PATH}/firc.groups"), get(groups))
         .route(&format!("{SHARED_PATH}/firc.policies"), get(policies))
         .route(TRAFFIC_PATH, get(traffic));
-    same_version(refusals(app)).with_state(st)
+    refusals(app).with_state(st)
 }
 
 fn to_fail(Failure { status, code, message, details }: Failure) -> Fail {

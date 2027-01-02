@@ -88,7 +88,7 @@ fn module_pid_cleared_with_reap() {
 async fn module_ready_moves_to_running() {
     let mut x = mx(|d| vec![module(d, "hello", WAIT_CMD)]).await;
     x.expect("hello", Starting).await;
-    assert_eq!(x.m.ready(&"hello".parse().unwrap(), "0.0.0", CONTRACT).await, Err(ReadyError::VersionMismatch));
+    assert_eq!(x.m.ready(&"hello".parse().unwrap(), CONTRACT + 1).await, Err(ReadyError::VersionMismatch));
     assert_eq!(x.m.state("hello"), Some(Starting));
     x.ready("hello").await;
     assert_eq!(x.m.state("hello"), Some(Running));

@@ -39,15 +39,15 @@ impl Modules {
         self.x.reg.slots().iter().filter_map(|s| s.found.installed()).flat_map(|i| i.manifest.public.iter().cloned()).collect()
     }
 
-    /// Чьи `ui/` отдавать (`Ui::serve`): годные этому ядру (B2), по алфавиту; у стороннего — версия, не прочитана
-    /// она — отдавать нечего. По манифесту, а не по состоянию: `outdated` владелец ставит позже.
+    /// Чьи `ui/` отдавать (`Ui::serve`): годные этому ядру (B2), по алфавиту, и их версии. Версия не прочитана —
+    /// у стороннего отдавать нечего, у модуля каталога остаются куски под `/_app/`. По манифесту, а не по состоянию: `outdated` владелец ставит позже.
     pub fn live_ui(&self) -> Vec<(ModuleName, Option<String>)> {
-        let of = |s: &Arc<Slot>| match s.name().is_third_party() {
-            true => Some((s.name().clone(), Some(s.found.version()?.to_owned()))),
-            false => Some((s.name().clone(), None)),
+        let of = |s: &Arc<Slot>| {
+            let version = s.found.version().map(str::to_owned);
+            (version.is_some() || !s.name().is_third_party()).then(|| (s.name().clone(), version))
         };
         let fits = |s: &&Arc<Slot>| match &s.found {
-            Found::Ok(i) => i.manifest.compatible(crate::VERSION),
+            Found::Ok(i) => i.misfit().is_none(),
             Found::Broken(_) => true,
             Found::Foreign(_) => false,
         };
@@ -82,6 +82,7 @@ impl Modules {
                     manifest: s.found.installed().map(|i| i.manifest.clone()),
                     version: s.found.version().map(str::to_owned),
                     source: s.found.installed().map_or(Source::Disk, |i| i.source),
+                    fits: s.found.installed().is_some_and(|i| i.misfit().is_none()),
                     state: sh.state,
                     reason: sh.reason.clone(),
                     waiting_for: sh.waiting_for.clone(),
@@ -93,7 +94,7 @@ impl Modules {
                         .found
                         .installed()
                         // Вне каталога модулей (`serve --module`) раздача версию не найдёт.
-                        .filter(|i| s.name().is_third_party() && i.source == Source::Disk && i.manifest.compatible(crate::VERSION))
+                        .filter(|i| i.source == Source::Disk && i.misfit().is_none())
                         .map(|i| i.dir.with_file_name(&i.manifest.version)),
                 }
             })
@@ -203,11 +204,10 @@ impl Modules {
         }
     }
 
-    /// `POST /ready`: версия модуля — версия ядра (выпуск один), у стороннего сверяется номер
-    /// контракта (Q11); переход `starting → running` сделан к возврату.
-    pub async fn ready(&self, name: &ModuleName, version: &str, contract: u32) -> Result<(), ReadyError> {
-        let fits = if name.is_third_party() { contract == CONTRACT } else { version == crate::VERSION };
-        if !fits {
+    /// `POST /ready`: сверяется номер контракта, с которым собран бинарь; переход
+    /// `starting → running` сделан к возврату.
+    pub async fn ready(&self, name: &ModuleName, contract: u32) -> Result<(), ReadyError> {
+        if contract != CONTRACT {
             return Err(ReadyError::VersionMismatch);
         }
         let Some(tx) = self.tx(name.as_str()) else { return Ok(()) };

@@ -160,7 +160,7 @@ pub(in crate::module) async fn broken(slot: Arc<Slot>, reg: Registry, paths: Arc
                 let _ = r.send(res);
             }
             Cmd::Hook(r, verb) => {
-                let why = if let Found::Foreign(_) = slot.found { wrong_contract() } else { "файлы компонента повреждены".to_owned() };
+                let why = if let Found::Foreign(f) = &slot.found { misfit_text(&f.why) } else { "файлы компонента повреждены".to_owned() };
                 drop(r.send(verb.no_bin(slot.name(), &why)));
             }
             Cmd::Ready(ack) | Cmd::Blocked(_, ack) => drop(ack.send(())),

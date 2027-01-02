@@ -62,8 +62,9 @@ impl Ui {
         ui
     }
 
-    /// Ответ на запрос вне `/api/*`. `live` — модули не `outdated`, по алфавиту; версия — только у
-    /// сторонних: их файлы идут по `/_x/<имя>/<версия>/`, а не по `/_app/` (B2, B25).
+    /// Ответ на запрос вне `/api/*`. `live` — модули не `outdated`, по алфавиту, и их версии: файлы
+    /// модуля — по `/_x/<имя>/<версия>/` (B2, B25). Куски страниц модулей каталога — ещё и по `/_app/`: их туда
+    /// относит разрез общей сборки.
     pub async fn serve(&self, method: &Method, path: &str, headers: &HeaderMap, live: &[(ModuleName, Option<String>)]) -> Response {
         let mut r = self.answer(method, path, headers, live).await;
         let h = r.headers_mut();
@@ -126,7 +127,7 @@ impl Ui {
         let found = match segs {
             ["_app", ..] => {
                 let mut found = shell(segs)?;
-                for (n, _) in live.iter().filter(|(_, v)| v.is_none()) {
+                for (n, _) in live.iter().filter(|(n, _)| !n.is_third_party()) {
                     if found.is_some() {
                         break;
                     }
@@ -151,7 +152,7 @@ impl Ui {
     }
 }
 
-/// Есть ли у версии стороннего вход `ui/index.js` (или `.gz`) — тем же поиском, что и раздача. Блокирующее.
+/// Есть ли у версии модуля вход `ui/index.js` (или `.gz`) — тем же поиском, что и раздача. Блокирующее.
 pub(crate) fn has_entry(version: &Path) -> io::Result<bool> {
     Ok(open(|| Ok(version.canonicalize()?.join("ui")), &["index.js"])?.is_some())
 }

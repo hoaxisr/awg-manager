@@ -7,7 +7,7 @@ use awgm_proto::core::Core;
 use awgm_proto::fail::Fail;
 use awgm_proto::invalidate::invalidate;
 use awgm_proto::policies::{CreatePolicy, CreatedPolicy, DevicesSaid, DevicesSet, Policy, PolicyEdit, PolicyRev};
-use awgm_proto::routes::{refusals, same_version};
+use awgm_proto::routes::refusals;
 use awgm_proto::whole::whole;
 use axum::Router;
 use axum::body::Bytes;
@@ -29,7 +29,7 @@ pub fn router(core: Core) -> Router {
         .route("/api/m/policies/policies", post(create))
         .route("/api/m/policies/policies/{name}", put(edit).delete(remove))
         .route("/api/m/policies/devices", put(devices));
-    same_version(refusals(app)).with_state(core)
+    refusals(app).with_state(core)
 }
 
 /// Запись доводится до конца и без ушедшего клиента. Отказ роутера и молчание — тоже повод перечитать: часть могла

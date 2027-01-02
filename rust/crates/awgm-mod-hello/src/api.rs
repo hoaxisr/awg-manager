@@ -1,4 +1,4 @@
-//! API модуля за прокси ядра: `GET`/`PUT /api/m/hello/note` (BEHAVIOR.md B2–B4, B9). Только
+//! API модуля за прокси ядра: `GET`/`PUT /api/m/hello/note` (BEHAVIOR.md B2–B4). Только
 //! JSON: ответы с origin панели ядро отдаёт с `CSP: sandbox` (MODULES.md §4 «Работа»).
 
 use std::convert::Infallible;
@@ -8,7 +8,7 @@ use awgm_proto::{TUNNELS_PATH, body};
 use awgm_proto::core::{Core, CoreError};
 use awgm_proto::error::Code;
 use awgm_proto::fail::Fail;
-use awgm_proto::routes::{refusals, same_version};
+use awgm_proto::routes::refusals;
 use awgm_proto::tunnel::TunnelState;
 use awgm_store::{Changed, StoreHandle, UpdateError};
 use axum::Router;
@@ -50,7 +50,7 @@ pub fn router(st: St) -> Router {
         .route(NOTE_PATH, get(note_get).put(note_put))
         .route(TUNNELS_PATH, get(tunnels::list))
         .route(tunnels::TOGGLE_PATH, post(tunnels::toggle));
-    same_version(refusals(app)).with_state(st)
+    refusals(app).with_state(st)
 }
 
 #[derive(Serialize)]

@@ -12,14 +12,14 @@ async fn shared_keys_need_a_ready_package() {
     let keys = [("firc.groups", "groups"), ("firc.policies", "policies")].map(|(key, field)| (format!("{}/{key}", awgm_proto::SHARED_PATH), field));
     let m = h.started().await;
     for (path, _) in &keys {
-        let (st, v) = h.call_at("GET", path, Some(VERSION), "").await;
+        let (st, v) = h.rig.call("GET", path, "").await;
         assert_eq!((st, v["code"].as_str()), (409, Some("firc.not_ready")), "{v}");
     }
     assert_eq!(fircd.requests().len(), 0, "пакета нет — fircd не спрашивают");
     // Владелец — пользователь: чтение открыто, как странице панели.
     ready_root(&h.root);
     for (path, field) in &keys {
-        assert_eq!(h.call_at("GET", path, Some(VERSION), "").await, (200, json!({*field: []})));
+        assert_eq!(h.rig.call("GET", path, "").await, (200, json!({*field: []})));
     }
     assert_eq!(m.stop().await, exit::OK);
 }

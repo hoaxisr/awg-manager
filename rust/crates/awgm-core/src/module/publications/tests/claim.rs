@@ -251,7 +251,7 @@ async fn publications_unix_target_in_run_dir() {
     let run = x.d.join("run");
     let paths = crate::module::Paths { run: run.clone(), data: x.d.join("data"), fetch: x.d.join("awgm-fetch") };
     let ms = crate::module::spawn(crate::module::Registry::of(vec![i]), paths, x.w.bus.clone(), None, crate::module::Boot::Run);
-    ms.ready(&m("app"), crate::VERSION, awgm_proto::CONTRACT).await.unwrap();
+    ms.ready(&m("app"), awgm_proto::CONTRACT).await.unwrap();
     x.p = crate::testutil::publications(&x.w, ms.clone());
     let s = tokio::net::UnixListener::bind(run.join("mod-app/x.sock")).unwrap();
     tokio::spawn(async move {

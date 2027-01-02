@@ -1,15 +1,21 @@
 //! Манифест модуля (MODULES.md §3). Неизвестное поле — отказ (`deny_unknown_fields` на
-//! каждом уровне); правила, которых не выражает serde, проверяет `Manifest::parse`.
+//! каждом уровне); правила, которых не выражает serde, проверяет `Manifest::parse`. Новое поле или значение — ещё и
+//! строка в `SINCE` (`stamp.rs`).
 
 use std::fmt;
 use std::path::{Component, Path};
 
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 
 use crate::backup::BackupDecl;
 use crate::card::CardDecl;
-use crate::name::{ModuleName, THIRD_PARTY};
+use crate::name::ModuleName;
+
+mod fit;
+mod stamp;
+pub(crate) use fit::misfit;
+pub use fit::{Foreign, Misfit};
+pub use stamp::stamp;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
@@ -17,9 +23,10 @@ pub struct Manifest {
     pub name: ModuleName,
     /// В исходнике поля нет — его дописывает упаковка (`stamp`, решение В2); у стороннего — своё.
     pub version: String,
-    /// Номер контракта и автор — у стороннего модуля оба обязательны, у прочих их нет (Q11, Q14).
+    /// Номер контракта (Q11): у стороннего свой, модулю каталога дописывает упаковка. Нет его — компонент бет 3–6.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub contract: Option<u32>,
+    /// Обязателен у стороннего, у модуля каталога его нет (Q14).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub author: Option<String>,
     pub title: L10n,
@@ -88,6 +95,9 @@ pub struct Executor {
 pub struct Requires {
     pub modules: Vec<ModuleName>,
     pub kmod: bool,
+    /// Самая ранняя версия ядра, с которой модуль работает.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub core: Option<String>,
 }
 
 /// Движок группы `group` одновременно включён только у одного модуля.
@@ -211,22 +221,20 @@ impl Manifest {
         Ok(m)
     }
 
-    /// Модуль годен этому ядру (Q11): модуль каталога — той же версии, сторонний — по номеру
-    /// контракта.
-    pub fn compatible(&self, core_version: &str) -> bool {
-        if self.name.is_third_party() { self.contract == Some(crate::CONTRACT) } else { self.version == core_version }
-    }
-
     fn check(&self) -> Result<(), ManifestError> {
         let bad = |field: String, v: &str, why: &str| Err(ManifestError::Invalid(format!("{field} = {v:?}: {why}")));
-        if !version_ok(&self.version) {
-            return bad("version".to_owned(), &self.version, "один компонент пути [0-9A-Za-z][0-9A-Za-z.+_~-]{0,31}, не current");
-        }
-        for (field, set) in [("contract", self.contract.is_some()), ("author", self.author.is_some())] {
-            if set != self.name.is_third_party() {
-                let why = if set { "только у стороннего компонента (имя x-…)" } else { "обязательно у стороннего компонента (имя x-…)" };
-                return Err(ManifestError::Invalid(format!("{field}: {why}")));
+        for (field, v) in [("version", Some(&self.version)), ("requires.core", self.requires.core.as_ref())] {
+            if let Some(v) = v.filter(|v| !version_ok(v)) {
+                return bad(field.to_owned(), v, "один компонент пути [0-9A-Za-z][0-9A-Za-z.+_~-]{0,31}, не current");
             }
+        }
+        let third = self.name.is_third_party();
+        if third && self.contract.is_none() {
+            return Err(ManifestError::Invalid("contract: обязательно у стороннего компонента (имя x-…)".to_owned()));
+        }
+        if third != self.author.is_some() {
+            let why = if third { "обязательно" } else { "только" };
+            return Err(ManifestError::Invalid(format!("author: {why} у стороннего компонента (имя x-…)")));
         }
         if let Some((i, c)) = self.capabilities.iter().enumerate().find(|(_, c)| c.catalog_only() && self.name.is_third_party()) {
             return bad(format!("capabilities[{i}]"), c.as_str(), "только у компонентов каталога");
@@ -413,57 +421,12 @@ fn addr_ok(s: &str) -> bool {
 }
 
 /// П16: версия — один компонент пути (каталог `<имя>/<версия>`), не `current`.
-fn version_ok(version: &str) -> bool {
+pub(crate) fn version_ok(version: &str) -> bool {
     let v = version.as_bytes();
     (1..=32).contains(&v.len())
         && v[0].is_ascii_alphanumeric()
         && v.iter().all(|b| b.is_ascii_alphanumeric() || b".+_~-".contains(b))
         && version != "current"
-}
-
-/// Сторонний модуль под другой номер контракта (Q11). Форма такого манифеста этому ядру неизвестна,
-/// поэтому здесь только то, что прочитано наверняка.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Foreign {
-    pub name: ModuleName,
-    /// `None` — поля нет или это не версия в нашем смысле.
-    pub version: Option<String>,
-}
-
-impl Foreign {
-    /// Нестрогое чтение: незнакомые поля не мешают. `None` — модуль не сторонний, контракт наш или
-    /// имени с номером не прочитать; тогда судит `Manifest::parse`.
-    pub fn read(bytes: &[u8]) -> Option<Foreign> {
-        #[derive(Deserialize)]
-        struct Head {
-            name: ModuleName,
-            contract: u32,
-            #[serde(default)]
-            version: Value,
-        }
-        let h: Head = serde_json::from_slice(bytes).ok()?;
-        let version = h.version.as_str().filter(|v| version_ok(v)).map(str::to_owned);
-        (h.name.is_third_party() && h.contract != crate::CONTRACT).then_some(Foreign { name: h.name, version })
-    }
-}
-
-/// Дописывает `version` в исходный манифест (упаковка, решение В2). Поле уже есть — отказ:
-/// версию ставит только упаковка. У стороннего модуля наоборот: версия своя (Q11), нет её — отказ,
-/// `version` не нужна. Результат — канонический вид: ключи по алфавиту, с
-/// отступами; порядок ключей в контракт не входит.
-pub fn stamp(source: &[u8], version: &str) -> Result<Vec<u8>, ManifestError> {
-    let mut v: Value = serde_json::from_slice(source).map_err(|e| ManifestError::Json(e.to_string()))?;
-    let Some(obj) = v.as_object_mut() else {
-        return Err(ManifestError::Invalid("манифест — не объект JSON".into()));
-    };
-    let third = obj.get("name").and_then(Value::as_str).is_some_and(|n| n.starts_with(THIRD_PARTY));
-    match (third, obj.contains_key("version")) {
-        (true, true) => {}
-        (true, false) => return Err(ManifestError::Invalid("version: сторонний модуль (имя x-…) указывает свою версию в исходнике".into())),
-        (false, true) => return Err(ManifestError::Invalid("version уже есть в исходнике: его дописывает упаковка".into())),
-        (false, false) => drop(obj.insert("version".into(), Value::String(version.into()))),
-    }
-    serde_json::to_vec_pretty(&v).map_err(|e| ManifestError::Json(e.to_string()))
 }
 
 #[cfg(test)]

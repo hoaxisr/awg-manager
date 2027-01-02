@@ -1,4 +1,4 @@
-//! Запросы HTTP: `close`, версия ядра, негодный `client`.
+//! Запросы HTTP: `close`, негодный `client`.
 
 use super::*;
 
@@ -21,20 +21,6 @@ async fn close_endpoint_b17() {
     assert!(!dead(pids.only()));
     assert_eq!(s.close(&sid, "client-B", "content-type: text/plain;charset=UTF-8").await, (204, String::new()));
     assert!(dead(pids.only()));
-}
-
-// B31. Мутации: сверка только у `ws`; отсутствие заголовка — годно → красный.
-#[tokio::test]
-async fn routes_check_core_version() {
-    let (hub, pids, _k) = sh(EVAL);
-    let s = Srv::new(&hub);
-    for version in ["x: y\r\n".to_owned(), format!("{HEADER_CORE_VERSION}: 0.0.0\r\n")] {
-        for head in [format!("GET {WS_PATH}?{A} HTTP/1.1\r\n{version}{UPGRADE}"), format!("POST {CLOSE_PATH} HTTP/1.1\r\n{version}x: y"), format!("GET /x HTTP/1.1\r\n{version}x: y")] {
-            let (status, body) = s.http(&head, "").await;
-            assert_eq!((status, serde_json::from_str::<Value>(&body).unwrap()["code"].as_str()), (409, Some("version_mismatch")), "{head}");
-        }
-    }
-    assert_eq!(pids.all(), [0i32; 0]);
 }
 
 // Мутации: границы длины; знаки не сверяются; ответ — после рукопожатия → красный.

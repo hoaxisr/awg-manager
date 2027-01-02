@@ -8,13 +8,13 @@ fn expected() -> Manifest {
     Manifest {
         name: "ingress".parse().unwrap(),
         version: "3.1.0".into(),
-        contract: None,
+        contract: Some(1),
         author: None,
         title: l("VLESS / REALITY", "VLESS / REALITY"),
         description: l("VLESS- и REALITY-серверы на роутере", "…"),
         bin: "awgm-mod-ingress".into(),
         executors: vec![Executor { name: "xhttpd".into(), path: "bin/xhttpd".into() }],
-        requires: Requires { modules: vec![], kmod: false },
+        requires: Requires { modules: vec![], kmod: false, core: None },
         group: None,
         exclusive: None,
         capabilities: vec![Capability::TunnelsRead, Capability::NdmsRead, Capability::NdmsWrite],
@@ -41,7 +41,7 @@ fn expected() -> Manifest {
     }
 }
 
-fn with(f: impl FnOnce(&mut Value)) -> Vec<u8> {
+pub(super) fn with(f: impl FnOnce(&mut Value)) -> Vec<u8> {
     let mut v: Value = serde_json::from_str(INGRESS).unwrap();
     f(&mut v);
     serde_json::to_vec(&v).unwrap()
@@ -50,10 +50,8 @@ fn with(f: impl FnOnce(&mut Value)) -> Vec<u8> {
 #[test]
 fn manifest_parses_contract_example() {
     assert_eq!(Manifest::parse(INGRESS.as_bytes()).unwrap(), expected());
-    // В2(б): исходник без `version`, версию дописывает упаковка.
-    let src = with(|v| {
-        v.as_object_mut().unwrap().remove("version");
-    });
+    // В2(б): исходник без `version` и `contract`, их дописывает упаковка.
+    let src = with(|v| v.as_object_mut().unwrap().retain(|k, _| k != "version" && k != "contract"));
     assert!(matches!(Manifest::parse(&src), Err(ManifestError::Json(e)) if e.contains("version")));
     assert_eq!(Manifest::parse(&stamp(&src, "3.1.0").unwrap()).unwrap(), expected());
     // Без `public` — пустой список (MODULES.md §3).
@@ -62,7 +60,10 @@ fn manifest_parses_contract_example() {
     });
     assert_eq!(Manifest::parse(&src).unwrap(), expected());
     // Уже со штампом — отказ.
-    assert!(matches!(stamp(INGRESS.as_bytes(), "3.1.0"), Err(ManifestError::Invalid(e)) if e.contains("version")));
+    for field in ["version", "contract"] {
+        let src = with(|v| v.as_object_mut().unwrap().retain(|k, _| k == field || k != "version" && k != "contract"));
+        assert!(matches!(stamp(&src, "3.1.0"), Err(ManifestError::Invalid(e)) if e.starts_with(field)), "{field}");
+    }
     // Новый раздел меню.
     let m = Manifest::parse(&with(|v| {
         v["menu"][0]["section"] = json!({"id": "vpn", "label": {"ru": "ВПН", "en": "VPN"}, "icon": "globe"});
@@ -154,7 +155,7 @@ fn manifest_version_is_one_component() {
 }
 
 /// Манифест стороннего модуля `x-foo`.
-fn third(f: impl FnOnce(&mut Value)) -> Vec<u8> {
+pub(super) fn third(f: impl FnOnce(&mut Value)) -> Vec<u8> {
     with(|v| {
         for (k, x) in [("name", json!("x-foo")), ("version", json!("0.4.1")), ("contract", json!(1)), ("author", json!("Автор"))] {
             v[k] = x;
@@ -173,7 +174,7 @@ fn manifest_third_party_fields() {
     let m = Manifest::parse(&third(|v| v["public"] = json!(["/api/m/x-foo/sub"]))).unwrap();
     assert_eq!((m.name.as_str(), m.contract, m.author.as_deref()), ("x-foo", Some(1), Some("Автор")));
     assert_eq!(m.resources, ["x-foo.list"]);
-    // Номер, которого ядро не знает, — не порча манифеста: решает `compatible`.
+    // Номер, которого ядро не знает, — не порча манифеста: решает `misfit`.
     assert_eq!(Manifest::parse(&third(|v| v["contract"] = json!(2))).unwrap().contract, Some(2));
     let long = "я".repeat(64);
     assert_eq!(Manifest::parse(&third(|v| v["author"] = json!(long))).unwrap().author, Some(long));
@@ -184,7 +185,6 @@ fn manifest_third_party_fields() {
         ("пустой author", third(|v| v["author"] = json!("")), "author"),
         ("65 символов", third(|v| v["author"] = json!("a".repeat(65))), "author"),
         ("перевод строки", third(|v| v["author"] = json!("a\nb")), "author"),
-        ("contract у модуля каталога", with(|v| v["contract"] = json!(1)), "contract"),
         ("author у модуля каталога", with(|v| v["author"] = json!("a")), "author"),
         ("чужой ключ", third(|v| v["resources"] = json!(["foo.list"])), "resources[0]"),
         ("право каталога", third(|v| v["capabilities"] = json!(["policies", "backup"])), "capabilities[1] = \"backup\": только у компонентов каталога"),
@@ -368,36 +368,6 @@ fn manifest_catalog_routes_not_reserved() {
     }
 }
 
-// Q11: чужой контракт узнаётся и там, где строгий разбор отказывает. Мутации: без сверки имени →
-// модуль каталога «чужой»; без сверки номера → свой контракт «чужой»; версия без проверки → `../x`
-// — красный.
-#[test]
-fn manifest_foreign_contract_read_loosely() {
-    let new = |c: Value, v: Value| {
-        third(|m| {
-            m["contract"] = c;
-            m["version"] = v;
-            m["colour"] = json!("red");
-            m["bin"] = json!(["a", "b"]);
-        })
-    };
-    let src = new(json!(2), json!("2.0"));
-    assert!(Manifest::parse(&src).is_err());
-    let f = |version: Option<&str>| Some(Foreign { name: "x-foo".parse().unwrap(), version: version.map(str::to_owned) });
-    assert_eq!(Foreign::read(&src), f(Some("2.0")));
-    for v in [json!(null), json!(2), json!({"major": 2}), json!("../x"), json!("a\nb")] {
-        assert_eq!(Foreign::read(&new(json!(2), v.clone())), f(None), "{v}");
-    }
-    assert_eq!(Foreign::read(&third(|v| v["contract"] = json!(0))), f(Some("0.4.1")));
-    for c in [json!(1), json!("2"), json!(null), json!(-1)] {
-        assert_eq!(Foreign::read(&new(c.clone(), json!("2.0"))), None, "{c}");
-    }
-    assert_eq!(Foreign::read(&with(|v| v["contract"] = json!(2))), None);
-    assert_eq!(Foreign::read(b"{"), None);
-    // Свой контракт — незнакомое поле по-прежнему отказ с его именем.
-    assert!(matches!(Manifest::parse(&third(|v| v["colour"] = json!("red"))), Err(ManifestError::Json(e)) if e.contains("colour")));
-}
-
 // Q11: версия стороннего — его. Мутации: подставить версию выпуска; не требовать своей; не
 // отказывать модулю каталога → красный.
 #[test]
@@ -407,18 +377,6 @@ fn stamp_third_party_keeps_own_version() {
     let src = third(|v| drop(v.as_object_mut().unwrap().remove("version")));
     assert!(matches!(stamp(&src, "3.1.0"), Err(ManifestError::Invalid(e)) if e.starts_with("version") && e.contains("сторонн")));
     assert!(matches!(stamp(INGRESS.as_bytes(), "3.1.0"), Err(ManifestError::Invalid(e)) if e.contains("дописывает упаковка")));
-}
-
-// Q11. Мутации: версия у всех; номер контракта у всех → красный.
-#[test]
-fn manifest_compatible_by_version_or_contract() {
-    let own = Manifest::parse(INGRESS.as_bytes()).unwrap();
-    assert!(own.compatible("3.1.0") && !own.compatible("3.1.1"));
-    let x = |c: u32| Manifest::parse(&third(|v| v["contract"] = json!(c))).unwrap();
-    assert!(x(crate::CONTRACT).compatible("3.1.0"));
-    for bad in [crate::CONTRACT + 1, crate::CONTRACT - 1] {
-        assert!(!x(bad).compatible("0.4.1"), "{bad}");
-    }
 }
 
 // Мутация на каждое правило: снять проверку → свой случай красный (случаи независимы:

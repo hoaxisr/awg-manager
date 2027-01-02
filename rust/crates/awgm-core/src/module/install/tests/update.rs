@@ -14,6 +14,31 @@ async fn update_on_start_installs_own_version_b18() {
     x.fin().await;
 }
 
+// Версия компонента — из записи каталога, а не ядра (R152). `aa` и повреждённый `cc` стоят в ней, `bb` годен, но отстал.
+// Мутации: годного не обновлять; `ready`, ссылка `current` или скачанный манифест сверяются с версией ядра → красный.
+#[tokio::test]
+async fn update_to_catalog_version_not_core() {
+    let mut c = catalog_of(&[("aa", disk::ARCH, &[]), ("bb", disk::ARCH, &["aa"]), ("cc", disk::ARCH, &[])]);
+    c.modules.iter_mut().for_each(|e| e.version = "1.5".into());
+    let mut x = ix_of(c, spawn, |d| {
+        for n in ["aa", "bb", "cc"] {
+            tree(d, n, |m| m.version = "1.5".into());
+        }
+        put_at(d, "cc", "1.5", "exit 0", |_| {});
+        let broken = crate::module::Broken { name: name("cc"), version: None, reason: "x".into() };
+        let old = put_at(d, "bb", "1.4", "exit 0", |m| m.version = "1.4".into());
+        vec![Found::Ok(put_at(d, "aa", "1.5", "exit 0", |m| m.version = "1.5".into())), Found::Ok(old), Found::Broken(broken)]
+    })
+    .await;
+    assert_eq!(x.done("bb").await, None);
+    assert_eq!((x.fetched(), x.link("bb").as_deref()), (vec!["bb".to_owned()], Some("1.5")));
+    // Архив не той версии, что в записи, — хотя бы и версии ядра.
+    tree(&x.d, "cc", |_| {});
+    let e = x.install("cc").await.unwrap();
+    assert!(e.code == Code::BadArchive && e.message.ends_with("в каталоге 1.5"), "{e:?}");
+    x.fin().await;
+}
+
 // Q2: на событие — одна попытка, без события — ни одной. Мутации: повтор по таймеру; `wan_ups`
 // или ручка ни к чему не ведут → висит, красный.
 #[tokio::test(start_paused = true)]
@@ -112,7 +137,7 @@ async fn update_during_uninstall_skips_removed() {
     let hook = with_hook("exit 0", "echo hook > \"$D/at\"; read x < \"$D/gate\"");
     let mut x = ux(&[("aa", &[]), ("bb", &[])], |d| {
         tree(d, "aa", |_| {});
-        vec![Found::Ok(put_at(d, "aa", "0.9", &hook, |m| m.version = "0.9".into())), stale(d, "bb")]
+        vec![Found::Ok(put_at(d, "aa", "0.9", &hook, |m| (m.version, m.contract) = ("0.9".into(), None))), stale(d, "bb")]
     })
     .await;
     x.fetch("exit 10");
@@ -227,7 +252,7 @@ async fn update_keeps_right_and_data_b19() {
 // пробовать и их → ошибка под их именем; `--module` — как обычный → `ff` скачан — красный.
 #[tokio::test]
 async fn update_skips_absent_and_flag_b20() {
-    let old = |d: &Path, n: &str| put_at(d, n, "0.9", "exit 0", |m| m.version = "0.9".into());
+    let old = |d: &Path, n: &str| put_at(d, n, "0.9", "exit 0", |m| (m.version, m.contract) = ("0.9".into(), None));
     let other = if disk::ARCH == "mipsel" { "mips" } else { "mipsel" };
     let cat = catalog_of(&[("bb", disk::ARCH, &[]), ("cc", other, &[]), ("ff", disk::ARCH, &[])]);
     let mut x = ix_of(cat, spawn, |d| {

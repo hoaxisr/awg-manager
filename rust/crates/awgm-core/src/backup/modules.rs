@@ -125,7 +125,7 @@ type Installed = (ModuleInfo, PathBuf);
 pub(crate) fn verdict<'a>(now: &'a [Installed], marks: &Unrestored, name: &ModuleName, part: &ModulePart) -> Result<&'a Installed, Reason> {
     let at = now.iter().find(|(m, _)| m.name == *name).ok_or_else(|| Reason::new(ReasonCode::NotInstalled, "компонент не установлен"))?;
     let have = fit(&at.0)?;
-    if !have.compatible(crate::VERSION) {
+    if !at.0.fits {
         return Err(Reason::new(ReasonCode::NotReady, at.0.reason.as_ref().map_or("эта версия компонента не для этого ядра", |r| &r.message)));
     }
     let inner = part.data.as_ref().and_then(|d| d.get("schema")?.as_u64()).unwrap_or(0);

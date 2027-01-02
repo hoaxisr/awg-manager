@@ -4,7 +4,7 @@ use super::*;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum ReadyError {
-    /// Модуль собран не с этой версией ядра, сторонний — не с этим контрактом (MODULES.md §4): 409 `version_mismatch`.
+    /// Бинарь модуля собран с другим номером контракта (MODULES.md §4): 409 `version_mismatch`.
     VersionMismatch,
 }
 

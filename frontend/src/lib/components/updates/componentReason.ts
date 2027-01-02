@@ -6,6 +6,7 @@ import { worded, type ReasonTexts } from '$lib/utils/reasonView';
 const TEXTS: ReasonTexts = {
 	files_damaged: m.components_reason_files_damaged,
 	wrong_contract: (d) => m.components_reason_wrong_contract({ contract: String(d.contract) }),
+	needs_core: (d) => m.components_reason_needs_core({ version: String(d.core) }),
 	no_kmod: m.components_reason_no_kmod,
 	module_missing: (d) => m.components_reason_module_missing({ name: String(d.module) }),
 	start_failed: m.components_reason_start_failed,

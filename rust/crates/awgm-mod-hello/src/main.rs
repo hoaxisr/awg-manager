@@ -65,7 +65,7 @@ async fn recount(core: &Core, last: &mut Option<usize>) {
 mod tests {
     use super::*;
     use awgm_devkit::rig::{Rig, mtime};
-    use awgm_devkit::wired::{foreign_core, manifest, refuses_bad_data, wired};
+    use awgm_devkit::wired::{manifest, refuses_bad_data, wired};
     use awgm_proto::exit;
     use awgm_proto::events::{CoreEvent, HookName};
     use awgm_proto::manifest::Capability;
@@ -105,18 +105,6 @@ mod tests {
     #[tokio::test]
     async fn hello_is_wired() {
         wired(async || rig("wired").await, run, api::NOTE_PATH).await;
-    }
-
-    // B9. Мутация: `api::router` без `routes::same_version` → красный.
-    #[tokio::test]
-    async fn hello_b9_refuses_a_foreign_core() {
-        let h = rig("b9").await;
-        foreign_core(&h, h.started(run).await, api::NOTE_PATH, &[
-            ("GET", "/api/m/hello/card", ""),
-            ("PUT", api::NOTE_PATH, r#"{"note":"x"}"#),
-            ("GET", "/tunnels", ""),
-            ("POST", "/tunnels/demo/enabled", r#"{"enabled":true}"#),
-        ]).await;
     }
 
     // B1. Мутация: `ready` до чтения туннелей → красный.

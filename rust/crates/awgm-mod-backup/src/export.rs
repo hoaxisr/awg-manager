@@ -54,7 +54,7 @@ async fn collect(run: &Run) -> Result<Exported, Fail> {
         }
     }
     if size <= ARCHIVE_MAX {
-        let file = assemble(at, &own, &parts, skipped).map_err(odd)?;
+        let file = assemble(at, run.core_version(), &own, &parts, skipped).map_err(odd)?;
         if file.len() <= ARCHIVE_MAX {
             return Ok(Exported { at, file });
         }

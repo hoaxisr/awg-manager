@@ -205,16 +205,12 @@ pub(crate) fn guest_error(e: GuestError) -> ApiError {
 
 async fn ready_h(State(st): State<St>, c: Caller, Raw(b): Raw) -> Result<StatusCode, ApiError> {
     let r: Ready = body(&b)?;
-    match st.s.modules.ready(&c.name, &r.version, r.contract).await {
+    match st.s.modules.ready(&c.name, r.contract).await {
         Ok(()) => Ok(StatusCode::NO_CONTENT),
-        Err(ReadyError::VersionMismatch) => {
-            let why = if c.name.is_third_party() {
-                format!("контракт модуля {}, ядра {}", r.contract, awgm_proto::CONTRACT)
-            } else {
-                format!("версия модуля {}, ядра {}", r.version, crate::VERSION)
-            };
-            Err(ApiError::new(Code::VersionMismatch, why))
-        }
+        Err(ReadyError::VersionMismatch) => Err(ApiError::new(
+            Code::VersionMismatch,
+            format!("контракт модуля {}, ядра {}", r.contract, awgm_proto::CONTRACT),
+        )),
     }
 }
 
@@ -483,7 +479,7 @@ mod tests {
         m.name = name.parse().unwrap();
         m.resources = resources.iter().map(|s| s.to_string()).collect();
         m.streams = streams.iter().map(|s| s.to_string()).collect();
-        Installed { manifest: Arc::new(m), dir: PathBuf::new(), source: Source::Disk, bare: false }
+        Installed { manifest: Arc::new(m), dir: PathBuf::new(), source: Source::Disk, bare: false, shell_pages: false }
     }
 
     /// `hello` — все права; `other` и сторонний `x-vpn` — `tunnels.read` и `tunnels.write`; `ro` — только

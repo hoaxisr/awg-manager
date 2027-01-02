@@ -98,7 +98,7 @@ async fn ui_order_of_lookup() {
     }
     r.module("aa", "_app/both.js", "aa");
     r.module("bb", "_app/both.js", "bb");
-    let live = [("aa", None), ("bb", None), ("x-foo", Some("1.0"))];
+    let live = [("aa", Some("1.0")), ("bb", None), ("x-foo", Some("1.0"))];
     for (path, want) in [
         ("/_app/a.js", ok("shell")),
         ("/_app/both.js", ok("aa")),
@@ -186,20 +186,27 @@ async fn ui_follows_current() {
     assert_eq!(r.get("/_app/a.js", &[("aa", None)]).await.is(), ok("2"));
 }
 
-// B25. Мутация: версия не сверяется → красный.
+// B25. Мутации: версия не сверяется; только сторонним → красный.
 #[tokio::test]
-async fn ui_third_party_needs_exact_version() {
+async fn ui_module_needs_exact_version() {
     let r = Root::new();
     r.module("x-foo", "index.js", "foo");
-    r.module("hello", "index.js", "hello");
-    let live = [("hello", None), ("x-foo", Some("1.0"))];
+    for n in ["hello", "bad", "old"] {
+        r.module(n, "index.js", n);
+    }
+    // У `bad` версия не прочитана, `old` ядру не годен.
+    let live = [("bad", None), ("hello", Some("1.0")), ("x-foo", Some("1.0"))];
     for (path, want) in [
         ("/_x/x-foo/1.0/index.js", ok("foo")),
         ("/_x/x-foo/1.1/index.js", none()),
         ("/_x/x-foo/current/index.js", none()),
         ("/_x/x-foo/1.0/none.js", none()),
         ("/_x/x-foo/1.0", none()),
-        ("/_x/hello/1.0/index.js", none()),
+        ("/_x/hello/1.0/index.js", ok("hello")),
+        ("/_x/hello/1.1/index.js", none()),
+        ("/_x/hello/current/index.js", none()),
+        ("/_x/bad/1.0/index.js", none()),
+        ("/_x/old/1.0/index.js", none()),
         ("/_x/x-bar/1.0/index.js", none()),
     ] {
         assert_eq!(r.get(path, &live).await.is(), want, "{path}");
@@ -209,7 +216,7 @@ async fn ui_third_party_needs_exact_version() {
 // Обновление: `current` уже на новой версии, реестр ещё с прежней. Мутация: файлы — через `current` → под
 // адресом 1.0 код 2.0, красный.
 #[tokio::test]
-async fn ui_third_party_address_keeps_its_version() {
+async fn ui_module_address_keeps_its_version() {
     let r = Root::new();
     r.module("x-foo", "index.js", "1");
     r.put(r.ui("x-foo", "2.0").join("index.js"), "2");

@@ -359,7 +359,7 @@ mod tests {
         let mods = ["hello", "other"].map(|n| {
             let mut man = crate::grant::manifest(&["ports"]);
             man.name = m(n);
-            let i = crate::module::Installed { manifest: Arc::new(man), dir: PathBuf::new(), source: crate::module::Source::Disk, bare: false };
+            let i = crate::module::Installed { manifest: Arc::new(man), dir: PathBuf::new(), source: crate::module::Source::Disk, bare: false, shell_pages: false };
             (i, (n == "hello").then_some(GROUP))
         });
         Ports::new(store, w.bus.clone(), w.ndms.clone(), Modules::fixed(mods.into()), w.proc.clone(), wan)

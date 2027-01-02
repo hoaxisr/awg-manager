@@ -1,6 +1,7 @@
 {
   "name": "ingress",
   "version": "3.1.0",
+  "contract": 1,
   "title": {"ru": "VLESS / REALITY", "en": "VLESS / REALITY"},
   "description": {"ru": "VLESS- и REALITY-серверы на роутере", "en": "…"},
   "bin": "awgm-mod-ingress",

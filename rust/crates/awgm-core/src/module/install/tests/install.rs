@@ -1,6 +1,7 @@
 //! Тесты установки модуля из каталога.
 
 use super::*;
+use crate::module::Broken;
 
 // В1, П8. Мутации: без отбора по `ARCH` → `cc` в ответе; `installed` всегда `true`; `errors` не
 // отдаётся; без операции `operation` нет в ответе; группа — константа; `diskBytes` — `size`; сторонний
@@ -146,7 +147,7 @@ async fn install_retry_after_swap_failure() {
     for old in [false, true] {
         let mut x = ix(|d| {
             tree(d, "aa", |_| {});
-            if old { vec![Found::Ok(put_at(d, "aa", "0.9", "exit 0", |m| m.version = "0.9".into()))] } else { Vec::new() }
+            if old { vec![Found::Ok(put_at(d, "aa", "0.9", "exit 0", |m| (m.version, m.contract) = ("0.9".into(), None)))] } else { Vec::new() }
         })
         .await;
         x.fetch(&block);
@@ -314,5 +315,21 @@ async fn install_manifest_mismatch_is_bad_archive_b8() {
         assert!(e.code == Code::BadArchive && e.message.contains(why), "{e:?}");
         assert_eq!((x.ls("mods/aa"), x.m.state("aa")), (vec![], None));
     }
+    x.fin().await;
+}
+
+// Повреждённая зависимость версии выпуска — не «уже стоит». Мутация: `ready` смотрит одну версию → запрос один, `bb`,
+// красный.
+#[tokio::test]
+async fn install_replaces_broken_dependency() {
+    let mut x = ix(|d| {
+        for n in ["aa", "bb"] {
+            tree(d, n, |_| {});
+        }
+        vec![Found::Broken(Broken { name: name("aa"), version: Some(crate::VERSION.into()), reason: "x".into() })]
+    })
+    .await;
+    assert_eq!(x.install("bb").await, None);
+    assert_eq!(x.fetched(), ["aa", "bb"]);
     x.fin().await;
 }

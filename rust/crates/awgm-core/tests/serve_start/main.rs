@@ -190,7 +190,7 @@ fn put_module(modules: &Path, name: &str) {
     let v = modules.join(name).join("1");
     std::fs::create_dir_all(&v).unwrap();
     let m = serde_json::json!({
-        "name": name, "version": awgm_proto::VERSION, "title": {"ru": "П", "en": "H"}, "description": {"ru": "", "en": ""},
+        "name": name, "version": awgm_proto::VERSION, "contract": awgm_proto::CONTRACT, "title": {"ru": "П", "en": "H"}, "description": {"ru": "", "en": ""},
         "bin": "run.sh", "executors": [], "requires": {"modules": [], "kmod": false},
         "capabilities": [], "resources": [], "streams": [], "menu": [], "ui": {"routes": []}, "schema": 1
     });

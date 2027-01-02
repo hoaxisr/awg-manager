@@ -4,7 +4,7 @@ use std::sync::mpsc as std_mpsc;
 
 use awgm_devkit::fetch::{FakeReply, FetchServer};
 use awgm_devkit::rig::{Rig, Running, ended};
-use awgm_devkit::wired::{foreign_core, manifest, refuses_bad_data, wired};
+use awgm_devkit::wired::{manifest, refuses_bad_data, wired};
 use awgm_devkit::within;
 use awgm_proto::events::{CoreEvent, HookName};
 use awgm_proto::exit;
@@ -440,14 +440,6 @@ fn routed(dir: &Path) -> impl Fn(awgm_devkit::rig::Vars, awgm_devkit::rig::Stop)
 async fn phobos_b59_is_wired() {
     let d = awgm_devkit::TmpDir::new("phobos-engine-none");
     wired(async || Rig::new("wired", NAME).await, routed(&d.join("engine")), api::STATE_PATH).await;
-}
-
-// Мутация: `api::router` без `routes::same_version` → красный.
-#[tokio::test]
-async fn phobos_refuses_a_foreign_core() {
-    let h = Stand::new("foreign").await;
-    let m = h.started(pin()).await;
-    foreign_core(&h.rig, m, api::STATE_PATH, &[("POST", api::DOWNLOAD_PATH, "")]).await;
 }
 
 // Мутация: продолжать старт при отказе загрузки файла данных → красный.

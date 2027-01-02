@@ -84,6 +84,8 @@ pub struct ModuleInfo {
     pub manifest: Option<Arc<Manifest>>,
     pub version: Option<String>,
     pub source: Source,
+    /// Файлы целы, и модуль годен этому ядру.
+    pub fits: bool,
     pub state: ModuleState,
     pub reason: Option<Reason>,
     pub waiting_for: Option<Dep>,
@@ -93,7 +95,7 @@ pub struct ModuleInfo {
     pub startable: bool,
     /// Хук удаления запустить нечем: удаление обойдётся без него.
     pub hookless: bool,
-    /// Каталог версии стороннего, годного ядру: в его `ui/` — вход страницы (panel B25).
+    /// Каталог версии модуля, годного ядру: в его `ui/` — вход страницы (panel B25).
     pub pages: Option<PathBuf>,
 }
 

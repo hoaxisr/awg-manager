@@ -189,7 +189,7 @@
 | `POST /servers/{id}/take`, `/release` | взять правки роутера в запись / вернуть Keenetic (B33) |
 | `GET /card` | B36 |
 
-`GET` ничего не меняют (ядро сверяет источник только у меняющих запросов). Ошибки — общий формат с кодами `awgserver.*`; отказы ядра (`ndms_rejected`, `ndms_timeout`, `not_owned`, `unavailable`) отдаются как есть, с шагом в `details.step`. Версия ядра не та — 409 `version_mismatch` (каркас `awgm-proto`). Отказ создания, правки сервера и клиента, относящийся к одному полю, несёт `details.field` — имя поля тела запроса (`name`, `mode`, `address`, `prefix`, `port`, `endpointHost`, `mtu`, `dns`, `asc`, `nat`, `lanSegments`, `policy`, `allowedIps`, `remoteSubnets`, `signature`): по нему страница ставит текст у поля, сам текст не разбирает.
+`GET` ничего не меняют (ядро сверяет источник только у меняющих запросов). Ошибки — общий формат с кодами `awgserver.*`; отказы ядра (`ndms_rejected`, `ndms_timeout`, `not_owned`, `unavailable`) отдаются как есть, с шагом в `details.step`. Отказ создания, правки сервера и клиента, относящийся к одному полю, несёт `details.field` — имя поля тела запроса (`name`, `mode`, `address`, `prefix`, `port`, `endpointHost`, `mtu`, `dns`, `asc`, `nat`, `lanSegments`, `policy`, `allowedIps`, `remoteSubnets`, `signature`): по нему страница ставит текст у поля, сам текст не разбирает.
 
 Манифест: `capabilities: ["ndms.read","ndms.write"]`; `resources: ["awgserver.servers","awgserver.card"]`; `streams: []` (поток клиентов — своя ручка, B29); `shares: ["awgserver.clients"]` (B47); `group: "servers"`; пункт меню «Сервер AmneziaWG» в разделе `servers`; `ui.routes: ["/servers/wireguard"]` (список и `/servers/wireguard/<id>`); `card`, `diagnostics: true`; `requires.modules: []`; исполнителей нет.
 

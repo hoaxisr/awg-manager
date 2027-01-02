@@ -122,9 +122,9 @@ pub(super) fn catalog() -> Catalog {
 pub(super) fn catalog_of(mods: &[(&str, &str, &[&str])]) -> Catalog {
     let ar = json!({"url": "https://h/a?key=SECRET", "size": 7, "unpackedSize": 9, "sha256": "0".repeat(64)});
     let entry = |(n, arch, req): &(&str, &str, &[&str])| {
-        json!({"name": n, "title": {"ru": format!("М {n}"), "en": n}, "description": {"ru": "о", "en": "d"}, "group": "rules", "requires": req, "archives": {*arch: ar}})
+        json!({"name": n, "version": crate::VERSION, "contract": awgm_proto::CONTRACT, "routes": [], "title": {"ru": format!("М {n}"), "en": n}, "description": {"ru": "о", "en": "d"}, "group": "rules", "requires": req, "archives": {*arch: ar}})
     };
-    let c = json!({"version": crate::VERSION, "modules": mods.iter().map(entry).collect::<Vec<_>>()});
+    let c = json!({"modules": mods.iter().map(entry).collect::<Vec<_>>()});
     Catalog::parse(c.to_string().as_bytes()).unwrap()
 }
 
@@ -140,10 +140,10 @@ pub(super) async fn ux(mods: &[(&str, &[&str])], found: impl FnOnce(&Path) -> Ve
     ix_of(catalog_of(&mods), spawn, found).await
 }
 
-/// Модуль прежней версии `0.9` и архив новой.
+/// Модуль беты 3–6 (без номера контракта) версии `0.9` и архив новой.
 pub(super) fn stale(d: &Path, n: &str) -> Found {
     tree(d, n, |_| {});
-    Found::Ok(put_at(d, n, "0.9", "exit 0", |m| m.version = "0.9".into()))
+    Found::Ok(put_at(d, n, "0.9", "exit 0", |m| (m.version, m.contract) = ("0.9".into(), None)))
 }
 
 /// Помощник отказывает модулю `n`, прочим — удача.
@@ -226,7 +226,7 @@ impl Ix {
     /// Модуль работает и держит право группы.
     pub(super) async fn running_holder(&mut self, n: &str) -> i32 {
         self.line(&format!("mods/{n}/current/up")).await;
-        self.m.ready(&name(n), crate::VERSION, awgm_proto::CONTRACT).await.unwrap();
+        self.m.ready(&name(n), awgm_proto::CONTRACT).await.unwrap();
         self.until(n, ModuleState::Running).await;
         self.ex.take(&name(n)).await.unwrap();
         self.m.pid(n).unwrap()

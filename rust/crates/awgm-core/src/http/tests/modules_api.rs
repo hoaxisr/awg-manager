@@ -23,7 +23,7 @@ async fn http_modules_list_shape() {
         Ok::<(), ()>(())
     }).await.unwrap();
     let m = x.modules(vec![bad, waits, cc, test_module(&d, "dd", "exec sleep 1000")]);
-    m.ready(&"cc".parse().unwrap(), crate::VERSION, awgm_proto::CONTRACT).await.unwrap();
+    m.ready(&"cc".parse().unwrap(), awgm_proto::CONTRACT).await.unwrap();
     until(&mut tap, &m, "aa", ModuleState::Failed).await;
     let (s, v) = x.call("GET", "/api/modules", None).await;
     assert_eq!(s, StatusCode::OK);
@@ -103,7 +103,7 @@ async fn modules_catalog_lists_external_b29() {
     let ext = |name: &str, archs: Value| {
         json!({"name": name, "title": {"ru": "Т", "en": "T"}, "description": {"ru": "р", "en": "d"}, "group": "servers", "author": "Автор", "archives": archs})
     };
-    let c = json!({"version": crate::VERSION, "modules": [], "external": [
+    let c = json!({"modules": [], "external": [
         ext("x-aa", json!({ARCH: "https://h/aa?v=1", other: "https://h/other"})),
         ext("x-bb", json!({ARCH: "https://h/bb"})),
         ext("x-cc", json!({other: "https://h/cc"})),
@@ -126,7 +126,7 @@ async fn http_module_actions_status_codes() {
     let mut tap = x.w.bus.tap();
     let d = x.d.join("mods");
     let m = x.modules(vec![test_module(&d, "aa", "exit 1"), test_module(&d, "cc", "exec sleep 1000")]);
-    m.ready(&"cc".parse().unwrap(), crate::VERSION, awgm_proto::CONTRACT).await.unwrap();
+    m.ready(&"cc".parse().unwrap(), awgm_proto::CONTRACT).await.unwrap();
     until(&mut tap, &m, "aa", ModuleState::Failed).await;
     let data = x.d.join("data/aa.json");
     std::fs::write(&data, "{}").unwrap();
@@ -151,7 +151,7 @@ async fn running_aa(x: &mut Hx) -> (Modules, ModuleName) {
     let mut tap = x.w.bus.tap();
     let m = x.modules(vec![test_module(&x.d.join("mods"), "aa", "exec sleep 1000")]);
     let aa: ModuleName = "aa".parse().unwrap();
-    m.ready(&aa, crate::VERSION, awgm_proto::CONTRACT).await.unwrap();
+    m.ready(&aa, awgm_proto::CONTRACT).await.unwrap();
     until(&mut tap, &m, "aa", ModuleState::Running).await;
     (m, aa)
 }

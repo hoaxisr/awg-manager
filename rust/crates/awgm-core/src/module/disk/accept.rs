@@ -13,7 +13,7 @@ pub struct Unfit {
 }
 
 /// Распакованный каталог годен (B8). `name` — какой модуль каталога ждали; `None` — сторонний: имя
-/// `x-…` и контракт этого ядра (Q11, Q14). Блокирующее.
+/// `x-…` (Q14). Блокирующее.
 pub fn accept(dir: &Path, name: Option<&ModuleName>, arch: &str) -> Result<Manifest, Unfit> {
     let mf = dir.join("manifest.json");
     let bad = |e: &dyn std::fmt::Display| Unfit { code: Code::BadArchive, why: format!("{}: {e}", mf.display()), name: None, title: None };
@@ -23,8 +23,8 @@ pub fn accept(dir: &Path, name: Option<&ModuleName>, arch: &str) -> Result<Manif
     if b.len() as u64 > MANIFEST_MAX {
         return Err(bad(&format_args!("больше {MANIFEST_MAX} байт")));
     }
-    let m = Manifest::parse(&b).map_err(|e| match (Foreign::read(&b).filter(|_| name.is_none()), &e) {
-        (Some(f), _) => Unfit { code: Code::VersionMismatch, why: wrong_contract(), name: Some(f.name), title: None },
+    let m = Manifest::parse(&b).map_err(|e| match (Foreign::read(&b, crate::VERSION).filter(|f| name.map_or(f.name.is_third_party(), |n| *n == f.name)), &e) {
+        (Some(f), _) => Unfit { code: Code::VersionMismatch, why: misfit_text(&f.why), name: Some(f.name), title: None },
         // В тексте serde — имена полей из архива как есть.
         (None, ManifestError::Json(s)) => bad(&s.escape_debug()),
         (None, e) => bad(e),
@@ -35,10 +35,14 @@ pub fn accept(dir: &Path, name: Option<&ModuleName>, arch: &str) -> Result<Manif
             let why = bad(&format_args!("имя {}, а у стороннего компонента — x-…", m.name)).why;
             return Err(read(Code::BadArchive, why, m));
         }
-        None if !m.compatible(crate::VERSION) => return Err(read(Code::VersionMismatch, wrong_contract(), m)),
-        // Подтверждать нечего: такой модуль не запустится.
-        None if m.requires.kmod => return Err(read(Code::BadArchive, NO_KMOD.to_owned(), m)),
         _ => {}
+    }
+    if let Some(why) = m.misfit(crate::VERSION) {
+        return Err(read(Code::VersionMismatch, misfit_text(&why), m));
+    }
+    // Подтверждать нечего: такой модуль не запустится.
+    if name.is_none() && m.requires.kmod {
+        return Err(read(Code::BadArchive, NO_KMOD.to_owned(), m));
     }
     match check_files(dir, &m, arch) {
         Ok(()) => Ok(m),

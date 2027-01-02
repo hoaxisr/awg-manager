@@ -1,4 +1,4 @@
-//! API настроек и ключей за прокси ядра (BEHAVIOR.md B12–B20, B40). Открытый текст ключа есть
+//! API настроек и ключей за прокси ядра (BEHAVIOR.md B12–B20). Открытый текст ключа есть
 //! только в ответе на создание.
 
 use std::convert::Infallible;
@@ -14,7 +14,7 @@ use awgm_proto::error::Code;
 use awgm_proto::fail::Fail;
 use awgm_proto::invalidate::invalidate;
 use awgm_proto::log;
-use awgm_proto::routes::{refusals, same_version};
+use awgm_proto::routes::refusals;
 use awgm_store::{Changed, StoreHandle, UpdateError};
 use axum::Router;
 use axum::body::Bytes;
@@ -43,7 +43,7 @@ pub fn router(st: St) -> Router {
         .route(SETTINGS_PATH, get(settings_get).put(settings_put))
         .route(KEYS_PATH, get(keys_list).post(key_create))
         .route(&format!("{KEYS_PATH}/{{id}}"), delete(key_revoke));
-    same_version(refusals(app)).with_state(st)
+    refusals(app).with_state(st)
 }
 
 /// Доменный код `mcp.invalid_name` (B12).

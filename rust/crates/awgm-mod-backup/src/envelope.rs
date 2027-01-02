@@ -3,7 +3,6 @@
 use std::collections::BTreeMap;
 use std::io::{self, Write};
 
-use awgm_proto::VERSION as CORE_VERSION;
 use awgm_proto::backup::{NEWER, Unread};
 use awgm_proto::error::ErrorBody;
 use awgm_proto::manifest::L10n;
@@ -92,10 +91,10 @@ pub fn title(part: &[u8]) -> Result<L10n, serde_json::Error> {
 }
 
 /// Собрать файл; часть не JSON — отказ.
-pub fn assemble(exported_at: u64, core: &[u8], parts: &BTreeMap<ModuleName, Bytes>, skipped: Vec<Skipped>) -> Result<Vec<u8>, serde_json::Error> {
+pub fn assemble(exported_at: u64, core_version: &str, core: &[u8], parts: &BTreeMap<ModuleName, Bytes>, skipped: Vec<Skipped>) -> Result<Vec<u8>, serde_json::Error> {
     let modules = parts.iter().map(|(name, part)| Ok((name.clone(), serde_json::from_slice(part)?))).collect::<Result<_, serde_json::Error>>()?;
     let core = serde_json::from_slice(core)?;
-    let file = File { kind: Kind::Backup, version: FILE_VERSION, exported_at, core_version: CORE_VERSION.to_owned(), core, modules, skipped };
+    let file = File { kind: Kind::Backup, version: FILE_VERSION, exported_at, core_version: core_version.to_owned(), core, modules, skipped };
     let mut size = Size(0);
     serde_json::to_writer(&mut size, &file)?;
     let mut out = Vec::with_capacity(size.0);

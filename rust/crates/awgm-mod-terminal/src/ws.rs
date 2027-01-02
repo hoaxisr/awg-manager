@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use awgm_proto::error::Code;
 use awgm_proto::fail::Fail;
-use awgm_proto::routes::{refusals, same_version};
+use awgm_proto::routes::refusals;
 use axum::Router;
 use axum::body::Bytes;
 use axum::extract::rejection::BytesRejection;
@@ -77,7 +77,7 @@ pub fn router(hub: Hub, net: Net) -> (Router, Conns) {
     let app = Router::new()
         .route(WS_PATH, get(open))
         .route(CLOSE_PATH, post(close));
-    let app = same_version(refusals(app)).with_state(St { hub, net, conns: conns.clone() });
+    let app = refusals(app).with_state(St { hub, net, conns: conns.clone() });
     (app, conns)
 }
 

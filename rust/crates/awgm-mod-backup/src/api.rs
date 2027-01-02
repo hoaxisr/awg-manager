@@ -4,7 +4,7 @@ use awgm_proto::backup::{ARCHIVE_MAX, deletes_from, over_limit};
 use awgm_proto::body::raw_with;
 use awgm_proto::error::Code;
 use awgm_proto::fail::Fail;
-use awgm_proto::routes::{refusals, same_version};
+use awgm_proto::routes::refusals;
 use axum::Router;
 use axum::body::Bytes;
 use axum::extract::rejection::BytesRejection;
@@ -31,7 +31,7 @@ pub fn router(keeper: Keeper) -> Router {
         .route("/api/m/backup/check", post(check))
         .route("/api/m/backup/restore", post(restore))
         .layer(DefaultBodyLimit::max(ARCHIVE_MAX));
-    same_version(refusals(app)).with_state(keeper)
+    refusals(app).with_state(keeper)
 }
 
 async fn state(State(keeper): St) -> Json<View> {

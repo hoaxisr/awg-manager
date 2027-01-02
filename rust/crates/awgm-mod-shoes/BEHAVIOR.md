@@ -818,9 +818,6 @@ tunnel interfaces that already exist, and never passes through the module itself
   their nodes are B83-B86. The `via.<tag>` and `px.…` names and the controller
   secret do not leave the module.
 
-- **B54 - Version of the caller.** `MODULES.md` §4: a request without the
-  module's own `Awgm-Core-Version` is answered 409 `version_mismatch`.
-
 - **B55 - FIRC is released before the right is taken.** Source: core
   `awgm-mod-firc` B25 and B28, `docs/release.md` in `hoaxisr/firc`, decision of
   the maintainer. A stopped or killed `fircd` leaves rules that no other engine

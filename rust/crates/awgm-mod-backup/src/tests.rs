@@ -7,7 +7,7 @@ use awgm_devkit::rig::Rig;
 use awgm_devkit::{within, wired};
 use awgm_proto::core::Core;
 use awgm_proto::log;
-use awgm_proto::env::CORE_SOCK;
+use awgm_proto::env::{CORE_SOCK, CORE_VERSION};
 use awgm_proto::manifest::{Capability, MenuItem, Section, ShellSection};
 use awgm_proto::testkit::Recorded;
 use serde_json::{Value, json};
@@ -52,7 +52,7 @@ fn refusal(code: &str, details: Value) -> Value {
 }
 
 fn keeper(h: &Rig) -> Keeper {
-    Keeper::new(Core::new(h.env[CORE_SOCK].clone().into(), NAME.parse().unwrap()))
+    Keeper::new(Core::new(h.env[CORE_SOCK].clone().into(), NAME.parse().unwrap()), "3.1.0".to_owned())
 }
 
 /// Запросы к ядру о копии с номера `from`.
@@ -96,14 +96,6 @@ async fn restored(h: &Rig, query: &str) -> Value {
 #[tokio::test]
 async fn backup_is_wired() {
     wired::wired(async || rig("wired").await, run, api::STATE_PATH).await;
-}
-
-// Мутация: `router` без `same_version` → красный.
-#[tokio::test]
-async fn backup_refuses_a_foreign_core() {
-    let h = able("foreign").await;
-    let writes = [("POST", "/api/m/backup/export", ""), ("POST", "/api/m/backup/check", COPY), ("POST", "/api/m/backup/restore", COPY)];
-    wired::foreign_core(&h, h.started(run).await, api::STATE_PATH, &writes).await;
 }
 
 // Второй запрос, пока слот у первого: отказ без обращения к ядру. Мутации: `busy` не проверяется; не снимается в `end`

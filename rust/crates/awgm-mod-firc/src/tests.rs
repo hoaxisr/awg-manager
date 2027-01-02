@@ -3,7 +3,7 @@
 use super::*;
 use crate::testutil::{exclusive_rules, write_control};
 use awgm_devkit::rig::{Rig, Running};
-use awgm_devkit::wired::{foreign_core, refuses_bad_data, wired};
+use awgm_devkit::wired::{refuses_bad_data, wired};
 use awgm_mod_firc::proxy::RESOURCE_DATA;
 use awgm_mod_firc::{FIRC_SCHEMA, MINIMUM_VERSION, RESOURCE_STATUS};
 use awgm_proto::events::HookName;
@@ -20,16 +20,6 @@ mod shared;
 mod traffic;
 mod v1;
 mod watch;
-
-const WRITES: &[(&str, &str, &str)] = &[
-    ("POST", "/api/m/firc/adopt", ""),
-    ("POST", "/api/m/firc/return", ""),
-    ("POST", "/api/m/firc/enable", ""),
-    ("POST", "/api/m/firc/disable", ""),
-    ("POST", "/api/m/firc/restart", ""),
-    ("POST", "/api/m/firc/install", ""),
-    ("POST", "/api/m/firc/upgrade", ""),
-];
 
 struct H {
     rig: Rig,
@@ -55,17 +45,8 @@ impl H {
             .script(&format!("root/{rel}"), &format!("set -eu\n{body}"))
     }
 
-    async fn call_at(&self, method: &str, path: &str, version: Option<&str>, body: &str) -> (u16, Value) {
-        let headers: Vec<(&str, &str)> = version.map(|v| vec![(HEADER_CORE_VERSION, v)]).unwrap_or_default();
-        awgm_devkit::rig::send(self.rig.sock(), method, path, &headers, body).await.unwrap()
-    }
-
-    async fn call(&self, method: &str, version: Option<&str>, body: &str) -> (u16, Value) {
-        self.call_at(method, api::STATUS_PATH, version, body).await
-    }
-
     async fn status(&self) -> (u16, Value) {
-        self.call("GET", Some(VERSION), "").await
+        self.rig.call("GET", api::STATUS_PATH, "").await
     }
 
     fn count(&self, method: &str, path: &str) -> usize {
@@ -143,14 +124,6 @@ async fn firc_is_wired() {
     wired(async || Rig::new("wired", NAME).await, run, api::STATUS_PATH).await;
 }
 
-// B39/B7. Чужим ядром пишущие ручки отклоняются до действий; данные не меняются.
-#[tokio::test]
-async fn firc_b39_refuses_a_foreign_core() {
-    let h = H::new("foreign").await;
-    foreign_core(&h.rig, h.started().await, api::STATUS_PATH, WRITES).await;
-    assert!(!h.rig.data().exists());
-}
-
 // B39. Состояние пакета читается в момент запроса: готовый пакет, версия ниже
 // той, что нужна запуску (B35), и бинарь без пакета; модуль остаётся готовым.
 #[tokio::test]
@@ -171,7 +144,7 @@ async fn firc_b39_status_reports_package_states_without_stopping_module() {
                "owner": "user", "running": false, "op": {"busy": false}})
     );
     // Раздел отчёта диагностики — то же самое.
-    assert_eq!(h.call_at("GET", awgm_proto::DIAGNOSTICS_PATH, Some(VERSION), "").await, (200, v));
+    assert_eq!(h.rig.call("GET", awgm_proto::DIAGNOSTICS_PATH, "").await, (200, v));
     write_control(&h.root, "0.9.2-1");
     let (st, v) = h.status().await;
     assert_eq!(st, 200, "{v}");
@@ -385,7 +358,7 @@ async fn firc_d2_adopt_return_endpoints_status_and_invalidation() {
     exclusive_rules(&h.rig.fake, holder.clone(), None);
     let m = h.started().await;
 
-    let (st, v) = h.call_at("POST", "/api/m/firc/adopt", Some(VERSION), "").await;
+    let (st, v) = h.rig.call("POST", "/api/m/firc/adopt", "").await;
     assert_eq!((st, v), (204, Value::Null));
     let (st, status) = h.status().await;
     assert_eq!(st, 200, "{status}");
@@ -400,10 +373,10 @@ async fn firc_d2_adopt_return_endpoints_status_and_invalidation() {
     assert!(Path::new(&format!("/proc/{pid}")).exists());
     assert!(h.wait_for_publish("adopt").await);
 
-    let (st, v) = h.call_at("GET", "/api/m/firc/adopt", Some(VERSION), "").await;
+    let (st, v) = h.rig.call("GET", "/api/m/firc/adopt", "").await;
     assert_eq!((st, v["code"].as_str()), (405, Some("method_not_allowed")), "{v}");
 
-    let (st, v) = h.call_at("POST", "/api/m/firc/return", Some(VERSION), "").await;
+    let (st, v) = h.rig.call("POST", "/api/m/firc/return", "").await;
     assert_eq!((st, v), (204, Value::Null));
     let (st, status) = h.status().await;
     assert_eq!(st, 200, "{status}");
@@ -438,7 +411,7 @@ async fn firc_d2_operation_refusals_map_to_contract_errors() {
         ("/api/m/firc/disable", 409, "firc.owner_user"),
         ("/api/m/firc/restart", 409, "firc.owner_user"),
     ] {
-        let (st, v) = h.call_at("POST", path, Some(VERSION), "").await;
+        let (st, v) = h.rig.call("POST", path, "").await;
         assert_eq!((st, v["code"].as_str()), (status, Some(code)), "{path}: {v}");
         assert!(v["message"].is_string(), "{v}");
     }
@@ -500,7 +473,7 @@ async fn firc_b33_http_disconnect_does_not_cancel_and_second_is_busy() {
     }
     armed_reader.await.unwrap();
     drop(stream);
-    let (st, v) = h.call_at("POST", "/api/m/firc/enable", Some(VERSION), "").await;
+    let (st, v) = h.rig.call("POST", "/api/m/firc/enable", "").await;
     assert_eq!((st, v["code"].as_str()), (409, Some("firc.busy")), "{v}");
     assert!(!fs::read_to_string(&s99).unwrap().contains("start"));
     assert!(!fs::read_to_string(&args).map(|t| t.contains("--ready-fd 3")).unwrap_or(false));

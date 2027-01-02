@@ -109,7 +109,7 @@ async fn probe_url_query_never_shown_v4() {
     x.fin().await;
 }
 
-// Q11, Q14, П17. Мутации: имя не сверяется; `compatible` не смотрится; `Foreign` — порча; свой
+// Q11, Q14, П17. Мутации: имя не сверяется; `misfit` не смотрится; `Foreign` — порча; свой
 // `origin.json` принят; `.staging` остаётся после отказа; текст из манифеста как есть → красный.
 #[tokio::test]
 async fn probe_refuses_catalog_name_bad_contract_own_origin() {

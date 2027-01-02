@@ -8,7 +8,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use awgm_proto::body;
 use awgm_proto::error::Code;
 use awgm_proto::fail::Fail;
-use awgm_proto::routes::{refusals, same_version};
+use awgm_proto::routes::refusals;
 use axum::Router;
 use axum::body::Bytes;
 use axum::extract::rejection::BytesRejection;
@@ -93,7 +93,7 @@ pub fn router(st: St) -> Router {
         .route("/api/m/freevpn/find-junk/apply", post(find_junk_apply))
         .route("/api/m/freevpn/get-warp/start", post(get_warp_start))
         .route("/api/m/freevpn/get-warp/stop", post(get_warp_stop));
-    same_version(refusals(app)).with_state(st)
+    refusals(app).with_state(st)
 }
 
 impl From<FreeVpnError> for Fail {

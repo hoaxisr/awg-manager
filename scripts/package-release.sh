@@ -37,7 +37,9 @@ for pair in "${ARCHES[@]}"; do
     [[ "${mods[*]}" == "$first" ]] || die "$arch: modules '${mods[*]}', other arches: '$first'"
     "$ROOT/scripts/pack-modules.sh" --arch "$arch" --bins "$rust/$arch" --out "$work/$arch" --devkit "$devkit" "${mods[@]}"
     "$devkit" catalog --version "$version" --base-url "$MODULES_URL/$version/$arch" \
-        --external "$ROOT/rust/external.json" "$work/$arch" >"$out/catalog-$arch.json"
+        --external "$ROOT/rust/external.json" "$work/$arch" >"$work/catalog.json"
+    # Чей это файл: версию выпуска сверяют build-ipk.sh, verify-release.sh и сервер репозитория; ядру она не нужна.
+    jq --arg v "$version" '{version: $v} + .' "$work/catalog.json" >"$out/catalog-$arch.json"
     cp "$work/$arch"/*.tar.zst "$out/"
     "$ROOT/scripts/build-ipk.sh" --arch "$entware" --bins "$rust/$arch" --ui "$ROOT/frontend/build" \
         --catalog "$out/catalog-$arch.json" --out "$out"

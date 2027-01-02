@@ -20,6 +20,17 @@ pub struct Installed {
     pub source: Source,
     /// От прежней версии остался один манифест (П9): запускать нечего.
     pub bare: bool,
+    /// Страницы модуля — куски одной сборки с оболочкой (входа `ui/index.js` нет): открываются только под ядром того же
+    /// выпуска.
+    pub shell_pages: bool,
+}
+
+impl Installed {
+    /// Чем модуль не годится этому ядру.
+    pub(crate) fn misfit(&self) -> Option<Misfit> {
+        let parted = self.shell_pages && self.manifest.version != crate::VERSION;
+        self.manifest.misfit(crate::VERSION).or(parted.then_some(Misfit::Contract))
+    }
 }
 
 /// Модуль установлен, но файлы его негодны (B14): в списке он `failed` с этой причиной.
@@ -35,7 +46,7 @@ pub struct Broken {
 pub enum Found {
     Ok(Installed),
     Broken(Broken),
-    /// Сторонний под другой контракт, манифест целиком не разобрать (Q11): в списке он `outdated`.
+    /// Манифест целиком не разобрать, но он — не для этого ядра (Q11): в списке модуль `outdated`.
     Foreign(Foreign),
 }
 
@@ -72,14 +83,17 @@ impl Found {
         match self {
             Found::Ok(_) => None,
             Found::Broken(b) => Some(Reason::new(ReasonCode::FilesDamaged, &b.reason)),
-            Found::Foreign(_) => Some(reason::wrong_contract_reason()),
+            Found::Foreign(f) => reason::outdated_reason(&f.name, &f.why),
         }
     }
 }
 
 pub(super) const NO_KMOD: &str = "компоненту нужен модуль ядра роутера: это не поддерживается";
 
-/// Причина `outdated` стороннего модуля (Q11).
-pub(crate) fn wrong_contract() -> String {
-    format!("нужна версия компонента для контракта {CONTRACT}")
+/// Чем негодный модуль не подошёл, словами.
+pub(crate) fn misfit_text(why: &Misfit) -> String {
+    match why {
+        Misfit::Core(v) => format!("нужен AWG Manager не старее {v}"),
+        Misfit::Contract => format!("нужна версия компонента для контракта {CONTRACT}"),
+    }
 }

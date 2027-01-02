@@ -136,12 +136,12 @@ fn serve_second_core_keeps_garbage() {
 }
 
 /// Каталог выпуска под `--sys-root` с записью `aa`.
-fn put_catalog(t: &TmpDir, version: &str) -> PathBuf {
+fn put_catalog(t: &TmpDir) -> PathBuf {
     let f = t.join("root/opt/lib/awgm/catalog.json");
     std::fs::create_dir_all(f.parent().unwrap()).unwrap();
     let h = "0".repeat(64);
-    let c = serde_json::json!({"version": version, "modules": [{
-        "name": "aa", "title": {"ru": "Альфа", "en": "Alpha"}, "description": {"ru": "", "en": ""}, "group": "system", "requires": [],
+    let c = serde_json::json!({"modules": [{
+        "name": "aa", "version": awgm_proto::VERSION, "contract": awgm_proto::CONTRACT, "routes": [], "title": {"ru": "Альфа", "en": "Alpha"}, "description": {"ru": "", "en": ""}, "group": "system", "requires": [],
         "archives": {"mipsel": {"url": "https://h/a.tar.zst", "size": 1, "unpackedSize": 1, "sha256": h}}
     }]});
     std::fs::write(&f, c.to_string()).unwrap();
@@ -157,7 +157,7 @@ fn serve_reads_catalog_and_survives_broken_one() {
     let d = modules_dir(&t);
     std::fs::create_dir_all(d.join("aa")).unwrap();
     std::os::unix::fs::symlink("2.0", d.join("aa/current")).unwrap();
-    let file = put_catalog(&t, awgm_proto::VERSION);
+    let file = put_catalog(&t);
     let key = seed_key(&t.join("data"));
     let mut core = Core::start(&t, &rci);
     let addr = core.wait_line("I HTTP: ");
