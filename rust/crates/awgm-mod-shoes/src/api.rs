@@ -27,6 +27,7 @@ use axum::routing::{get, post, put};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tokio::sync::{RwLock, oneshot};
+use tokio::time::error::Elapsed;
 
 use crate::config::{GROUP_CHECK_URL, GROUP_PREFIX, PROXY_PREFIX, node_name};
 use crate::controller::{Client, ControllerError, Delay, PATIENCE, latency};
@@ -39,6 +40,7 @@ use crate::shared;
 use crate::tun;
 
 mod choice;
+mod close;
 mod model;
 mod preview;
 mod proxies;
@@ -93,6 +95,7 @@ pub fn router(st: St) -> Router {
         .route("/api/m/shoes/nodes", get(nodes))
         .route("/api/m/shoes/delay", post(choice::delay))
         .route("/api/m/shoes/select", post(choice::select))
+        .route("/api/m/shoes/connections/close", post(close::post))
         .route("/api/m/shoes/proxies", get(proxies::list).post(proxies::create))
         .route("/api/m/shoes/proxies/{id}", put(proxies::update).delete(proxies::remove))
         .route("/api/m/shoes/proxies/{id}/sources", post(sources::add_source))
@@ -235,6 +238,13 @@ fn client(st: &St) -> Result<Arc<Client>, Fail> {
 
 pub(crate) fn engine_error(error: ControllerError) -> Fail {
     Fail::module(502, "shoes.engine_error", error.to_string())
+}
+
+/// How long shoes is waited for in all: the core gives up after 5 s.
+pub(crate) const BUDGET: Duration = Duration::from_secs(4);
+
+pub(crate) fn late(_: Elapsed) -> Fail {
+    Fail::module(502, "shoes.engine_error", "shoes did not answer in time")
 }
 
 /// The connections of the router to choose from, and those in use (B89).

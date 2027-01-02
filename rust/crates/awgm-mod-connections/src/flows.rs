@@ -43,9 +43,13 @@ pub struct Flows {
 
 impl Flows {
     pub fn of(&self, line: &Line) -> Option<&Flow> {
-        let src = SocketAddr::new(line.reply_dst?, line.reply_dport?);
-        self.by.get(&(line.proto, src, SocketAddr::new(line.dst, line.dport)))
+        self.by.get(&(line.proto, entry(line)?, SocketAddr::new(line.dst, line.dport)))
     }
+}
+
+/// Откуда соединение вышло из роутера — и вошло в TUN движка, если его маршрут туда.
+pub fn entry(line: &Line) -> Option<SocketAddr> {
+    Some(SocketAddr::new(line.reply_dst?, line.reply_dport?))
 }
 
 #[derive(Deserialize)]

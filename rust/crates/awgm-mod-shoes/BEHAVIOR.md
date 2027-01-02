@@ -266,11 +266,27 @@ tunnel interfaces that already exist, and never passes through the module itself
   - shoes that does not serve: three empty lists. One that does not answer in 4 s: 502
     `shoes.engine_error`.
 
-- **B28, B29 - Traffic by tunnel, closing connections.** Not in the module. Nothing
-  read them, so the stream of `/connections`, the sums by tag and the
-  closing of connections were removed after the review of 2026-12-23. They come
+- **B28, B29 - Traffic by tunnel, closing connections.** Not in the module but for the
+  ending of one connection (B103). Nothing read them, so the stream of `/connections`, the sums by tag and the
+  closing of all connections were removed after the review of 2026-12-23. They come
   back with the page that shows them (Q9, Q12), from `clash.go`
   (`GetConnections`) and `internal/singbox/traffic.go`.
+
+- **B103 - Ending a connection.** Source: shoes `src/clash_api/router.rs`, `src/tun/mod.rs` and `src/tun/udp_manager.rs` at
+  `98274cc1`. `POST connections/close` ends the connections of shoes with this protocol, source and destination, the ones
+  B27 tells: the page of the connections sends it, then removes the entry of the router. Without the first the device
+  goes on through the flow shoes has, by the rule it began with.
+  - The connection is found now, not by an id told before: shoes answers 204 to any id, also to one it does not know, so
+    an old one would pass for success. No id leaves the module.
+  - No such connection, and a shoes that does not serve, is a success: there is nothing to end.
+  - A reload on its way is waited for first, for the device opens the connection anew at once and the rule just saved is
+    to decide. What shoes has refused is not waited for: the rules that run decide.
+  - All of it within 4 s, else 502 `shoes.engine_error`. Nothing is taken back then: the connection may have ended.
+  - Tried with `0.3.8-awgm.6` under qemu in network namespaces, 2027-01-02. A reload with another rule leaves the
+    connection, its id and its way. Ending it sends a TCP client an RST at once and leaves its neighbour; a UDP client is
+    told nothing, and its next packet goes by the rules of now. Not tried: a router.
+  - QUIC to a real address, known by its SNI, has no name after the ending until the client opens it anew: its next packets
+    carry none, so they go by the rules of addresses. With Fake DNS the name stays.
 
 - **B30 - End of a stream.** Source: `traffic.go` (`Run`). The streams of
   notices, of the rule lists (B59) and of the health (B102), are read the same
@@ -1766,6 +1782,7 @@ Under `/api/m/shoes`:
 | `GET ifaces` | the connections of the router to choose from and those in use (B90) | |
 | `POST delay` `{"tunnel"\|"iface"\|"group"\|"proxy", "node"?, "url"?}` (`node` with `proxy` only) | `{"outcome","delayMs"?}` or `{"members":{…}}` | 409 `shoes.not_running`, 502 `shoes.engine_error`, 404, 404 `shoes.no_proxy`, `shoes.no_node`, 400 `shoes.node_unused` (B84) |
 | `POST select` `{"group","tunnel"}`, `{"group","iface"}` or `{"group","proxy"}` | 204, `shoes.state` is published | 409 `shoes.not_running`, 502 `shoes.engine_error`, 404, 400 `shoes.not_selectable`, 500 `shoes.choice_not_kept` (B34) |
+| `POST connections/close` `{"proto","src","dst"}`: `tcp` or `udp`, `address:port` | 204, also when there is no such connection (B103) | 502 `shoes.engine_error` |
 | `POST select` `{"proxy","node"}` | 204, `shoes.proxies` is published | as above, 404 `shoes.no_proxy`, `shoes.no_node`, 400 `shoes.node_unused` (B85) |
 
 | `GET proxies` | the proxies (B73) | |

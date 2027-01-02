@@ -15,29 +15,13 @@ import AddToRoute from './AddToRoute.svelte';
 import type { Row } from './api';
 import ConnDrawer from './ConnDrawer.svelte';
 import type { Engine } from './routeTarget';
+import { router, type Reply } from './router.test-helper';
 import WhoIs from './WhoIs.svelte';
 
 const row = (over: Partial<Row> = {}): Row => ({
 	proto: 'tcp', src: '192.0.2.24', srcPort: 51234, dst: '203.0.113.17', dstPort: 443,
 	bytesIn: 1, bytesOut: 1, packets: 1, route: 't-1', host: 'video.example.com', public: true, ...over,
 });
-
-type Reply = { status?: number; body?: unknown };
-/** Роутер: подменён только `fetch`; ключ — «МЕТОД путь?запрос». */
-function router(replies: Record<string, Reply> = {}) {
-	const sent: { call: string; body: unknown }[] = [];
-	vi.stubGlobal(
-		'fetch',
-		vi.fn(async (input: string, init: RequestInit = {}) => {
-			const url = new URL(input, 'http://router');
-			const call = `${init.method ?? 'GET'} ${url.pathname}${url.search}`;
-			sent.push({ call, body: typeof init.body === 'string' ? JSON.parse(init.body) : undefined });
-			const reply = replies[call] ?? { status: 404, body: { code: 'not_found', message: call } };
-			return new Response(JSON.stringify(reply.body ?? {}), { status: reply.status ?? 200 });
-		}),
-	);
-	return { sent, posts: () => sent.filter((s) => s.call.startsWith('POST')) };
-}
 
 const F = '/api/m/firc';
 const group = (rules: object[] = []) => ({ id: 'g1', name: 'Видео', interface: 'wg0', enable: true, rules });

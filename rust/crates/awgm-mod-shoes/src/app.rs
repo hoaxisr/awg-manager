@@ -238,6 +238,7 @@ mod tests {
     mod policy;
     mod schedule;
     mod shared;
+    mod close;
 
     use controller::*;
     use fixtures::*;

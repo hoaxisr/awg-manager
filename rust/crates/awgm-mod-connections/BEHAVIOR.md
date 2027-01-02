@@ -85,6 +85,13 @@
   семейств — 400. Сам обмен этим не закрыт: следующий пакет программы заводит запись заново
   (`nf_conntrack_tcp_loose=1`, стенд 02.01), и она идёт по нынешним правилам. Отказ — 500 `connections.kill_failed`, `details.errno` (может быть `null`), запись в
   снимке остаётся. Ответа ядра Linux ждёт 2 с.
+- **B13** — соединение через Shoes этим не рвётся: поток живёт в движке, и программа продолжает в него по прежнему правилу.
+  Поэтому у такой строки есть `shoesSrc` — `адрес:порт`, с которым соединение вошло в TUN (адресат ответа, как в B12), и
+  страница сначала просит модуль Shoes закончить поток (`POST /api/m/shoes/connections/close`, его B103), потом зовёт
+  `POST /kill`. В таком порядке весть о конце (RST) успевает к программе, пока запись о ней есть. Shoes не ответил — запись не
+  трогается, и страница так и говорит. Модуль модуля о действии не просит: связь модулей — только чтение (MODULES.md §1).
+  Поле есть и тогда, когда движок о соединении не сказал (`sites` в `missing`, соединение новее ответа): TUN узнаётся по метке
+  `[awgm:shoes/…]` интерфейса.
 
 ### Кто это
 
@@ -105,7 +112,7 @@
 | Запрос | Ответ |
 |---|---|
 | `POST /snapshot` | `id`, `at`, `total`, `truncated`, `bytesIn`, `bytesOut`, `protocols{tcp,udp,icmp}`, `states[]`, `routes[]{key,kind,name,iface?,count,bytesIn,bytesOut}`, `missing[]` |
-| `GET /snapshot/{id}/rows` | `total`, `offset`, `rows[]{proto,src,srcPort,dst,dstPort,public?,state?,ttl?,bytesIn,bytesOut,packets,route,client{name,mac?}?,host?,rules[]{group,host}?,engineGroup?,engineRule?,engineExit{name,groups[]?}?}` |
+| `GET /snapshot/{id}/rows` | `total`, `offset`, `rows[]{proto,src,srcPort,dst,dstPort,public?,state?,ttl?,bytesIn,bytesOut,packets,route,client{name,mac?}?,host?,rules[]{group,host}?,engineGroup?,engineRule?,engineExit{name,groups[]?}?,shoesSrc?}` |
 | `GET /snapshot/{id}/groups` | `total`, `groups[]{key,name,sub?,count,bytesIn,bytesOut}`, по трафику ↓ |
 | `DELETE /snapshot/{id}` | 204 |
 | `GET /whois?ip=` | `name?`, `owner?`, `country?` (две буквы), `net?` (CIDR) |

@@ -4254,6 +4254,8 @@
 	"m_connections_kill": "Drop",
 	"m_connections_kill_one": "Drop {conn}",
 	"m_connections_killed": "The router forgot the connection {from} → {to}. If the program continues it, it will follow the current rules.",
+	"m_connections_killed_shoes": "The connection {from} → {to} is dropped. A new one will follow the current rules.",
+	"m_connections_kill_shoes_failed": "Could not drop the connection: Shoes did not answer. It is still in the list, try again.",
 	"m_connections_kill_refused": "Could not drop the connection: the router refused (error {errno}). It is still in the list.",
 	"m_connections_kill_failed": "Could not drop the connection: {reason}",
 	"m_connections_one": "Connection",

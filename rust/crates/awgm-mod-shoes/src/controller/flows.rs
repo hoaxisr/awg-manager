@@ -9,15 +9,32 @@ use serde::{Deserialize, Serialize};
 use super::{Client, ControllerError};
 use crate::config::TUN_NAME;
 
-/// A connection as shoes has it.
-#[derive(Debug, PartialEq, Serialize)]
-pub(crate) struct Flow {
-    proto: &'static str,
+mod close;
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum Proto {
+    Tcp,
+    Udp,
+}
+
+/// What tells a connection from the others.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Ends {
+    proto: Proto,
     /// Where it came from into the TUN: after the address translation of the
     /// router, if there was one.
     src: SocketAddr,
     /// Where the client sent it; an address of Fake DNS for a name.
     dst: SocketAddr,
+}
+
+/// A connection as shoes has it.
+#[derive(Debug, PartialEq, Serialize)]
+pub(crate) struct Flow {
+    #[serde(flatten)]
+    ends: Ends,
     #[serde(skip_serializing_if = "Option::is_none")]
     host: Option<Box<str>>,
     /// The number of the rule of the model; what no rule matches has the number
@@ -67,16 +84,23 @@ struct Metadata {
 
 impl From<Entry> for Read {
     fn from(Entry { metadata: m, chains, rule_payload }: Entry) -> Read {
-        let proto = match m.network.as_str() {
-            "tcp" => "tcp",
-            "udp" => "udp",
-            _ => return Read(None),
-        };
-        let (Some(src), Some(dst)) = (address(&m.source_ip, &m.source_port), original(&m.shoes_original_destination)) else {
+        let Some(ends) = m.ends() else {
             return Read(None);
         };
         let host = (!m.host.is_empty()).then(|| m.host.into());
-        Read(Some((Flow { proto, src, dst, host, rule: None, exit: 0 }, mark(&rule_payload), chains.join("\n").into())))
+        Read(Some((Flow { ends, host, rule: None, exit: 0 }, mark(&rule_payload), chains.join("\n").into())))
+    }
+}
+
+impl Metadata {
+    fn ends(&self) -> Option<Ends> {
+        let proto = match self.network.as_str() {
+            "tcp" => Proto::Tcp,
+            "udp" => Proto::Udp,
+            _ => return None,
+        };
+        let src = address(&self.source_ip, &self.source_port)?;
+        Some(Ends { proto, src, dst: original(&self.shoes_original_destination)? })
     }
 }
 

@@ -1,6 +1,7 @@
 // Запросы модуля connections и их формы (rust/crates/awgm-mod-connections/BEHAVIOR.md, «Ручки»).
 import { ApiError, apiFor } from '$lib/api/core';
 import type { L10n } from '$lib/api/coreModules';
+import { hostPort } from './view';
 
 const api = apiFor('connections');
 
@@ -55,6 +56,8 @@ export interface Row {
 	engineRule?: string | L10n;
 	/** Куда Shoes отправил соединение; `groups` — через что выбран выход, ближнее — первым. */
 	engineExit?: { name: string | L10n; groups?: string[] };
+	/** Соединение идёт через Shoes: с этого адреса оно вошло в движок, `адрес:порт`. */
+	shoesSrc?: string;
 }
 
 export interface Group {
@@ -95,6 +98,10 @@ export const getGroups = (id: string, params: object) =>
 	api.get<{ total: number; groups: Group[] }>(`${path(id)}/groups?${query(params)}`);
 export const killConnection = ({ proto, src, srcPort, dst, dstPort }: Row) =>
 	api.post<void>('/kill', { proto, src, srcPort, dst, dstPort });
+
+/** Поток в движке Shoes: пока он жив, программа продолжает в него по прежнему правилу. Потока нет — не отказ. */
+export const closeInShoes = (r: Row) =>
+	apiFor('shoes').post<void>('/connections/close', { proto: r.proto, src: r.shoesSrc, dst: hostPort(r.dst, r.dstPort) });
 
 /** Что известно о внешнем адресе; `country` — двухбуквенный код. */
 export interface Whois {

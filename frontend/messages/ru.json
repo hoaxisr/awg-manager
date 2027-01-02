@@ -4367,6 +4367,8 @@
 	"m_connections_kill": "Разорвать",
 	"m_connections_kill_one": "Разорвать {conn}",
 	"m_connections_killed": "Роутер забыл соединение {from} → {to}. Если программа продолжит его, оно пойдёт по нынешним правилам.",
+	"m_connections_killed_shoes": "Соединение {from} → {to} разорвано. Новое пойдёт по нынешним правилам.",
+	"m_connections_kill_shoes_failed": "Не удалось разорвать соединение: Shoes не ответил. Оно осталось в списке, попробуйте ещё раз.",
 	"m_connections_kill_refused": "Не удалось разорвать соединение: роутер отказал (ошибка {errno}). Оно осталось в списке.",
 	"m_connections_kill_failed": "Не удалось разорвать соединение: {reason}",
 	"m_connections_one": "Соединение",
