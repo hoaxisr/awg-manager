@@ -3,7 +3,7 @@ import '$lib/test-utils/dom';
 import { render } from '@testing-library/svelte';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { ModuleRow } from '$lib/api/coreModules';
-import ProxiesFeed, { FEEDS } from '$lib/components/overview/ProxiesFeed.svelte';
+import ProxiesFeed from '$lib/components/overview/ProxiesFeed.svelte';
 import { locale } from '$lib/i18n';
 import { modules } from '$lib/stores/modules';
 import { flush } from '$lib/test-utils/flush';
@@ -19,12 +19,10 @@ const row = (entry: string) => ({ name: 'foo', title: { ru: 'F', en: 'F' }, entr
 
 beforeEach(() => {
 	vi.spyOn(console, 'error').mockImplementation(() => {});
-	FEEDS.foo = 'bundle';
 	overview.mockReset().mockReturnValue(stop);
 	stop.mockReset();
 });
 afterEach(() => {
-	delete FEEDS.foo;
 	locale.set('ru');
 	vi.restoreAllMocks();
 });

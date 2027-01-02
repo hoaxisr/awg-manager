@@ -21,7 +21,7 @@
 
 	const cards = $derived(($modules.data ?? []).filter((r) => r.card));
 	/** Движок маршрутизации, что сейчас работает: у него берутся прокси. */
-	const engine = $derived($modules.data?.find((r) => r.state === 'running' && r.name in FEEDS)?.name);
+	const engine = $derived($modules.data?.find((r) => r.state === 'running' && FEEDS.includes(r.name))?.name);
 	let proxies = $state.raw<OverviewProxies | null>(null);
 	// `null` от движка — прокси нет, и карточки нет.
 	const ids = $derived([...CORE_CARDS, ...(proxies ? ['proxies'] : []), ...cards.map((r) => r.name)]);

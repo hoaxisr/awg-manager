@@ -5,7 +5,7 @@ import type { Writable } from 'svelte/store';
 import { afterEach, vi, type Mock } from 'vitest';
 import { m } from '$lib/i18n';
 import type { FircStatus } from './api';
-import Page from '../../../routes/(m-firc)/engine/firc/proxy/[id]/+page.svelte';
+import Page from './pages/Proxy.svelte';
 import { flush } from '$lib/test-utils/flush';
 import { checkRes, fircStatus, live, memoryRow, tunnel, way } from './fixtures.test-helper';
 

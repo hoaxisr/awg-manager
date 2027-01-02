@@ -15,7 +15,7 @@ vi.mock('$lib/api/tunnels', () => ({ list: async () => [] }));
 vi.mock('$app/navigation', () => ({ goto: vi.fn(), beforeNavigate: vi.fn(), afterNavigate: vi.fn() }));
 vi.mock('$app/stores', async () => (await import('$lib/test-utils/kitStores')).pageAt('http://localhost/', () => ({ id: h.id })));
 
-import Page from './+page.svelte';
+import Page from './Proxy.svelte';
 
 const SERVER = tunnel('s', {
 	description: 'Подписка',

@@ -24,7 +24,7 @@ vi.mock('$app/stores', async () => {
 	return { page: writable({ url: new URL('http://localhost/engine/firc/proxy') }) };
 });
 
-import Page from './+page.svelte';
+import Page from './Proxies.svelte';
 
 const URL_SECRET = 'https://user:pass@sub.example/feed/SECRET';
 const SERVER = [tunnel('s', { description: 'Подписка', device: 'tunvless0', sources: [{ kind: 'subscription', url: URL_SECRET }] })];

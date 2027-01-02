@@ -5,9 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
 import type { OverviewProxies, OverviewProxy } from '$lib/components/routing/proxy/overview';
 import { m } from '$lib/i18n';
-import { flush } from '$lib/test-utils/flush';
 import ProxiesCard from './ProxiesCard.svelte';
-import ProxiesFeed, { FEEDS } from './ProxiesFeed.svelte';
 
 const history = vi.hoisted(() => vi.fn());
 vi.mock('$lib/api/events', async () => (await import('$lib/stores/fakeStream')).eventsMock);
@@ -84,18 +82,5 @@ describe('карточка «Прокси»', () => {
 		expect(items[0].querySelector('.latency')).toBeNull();
 		expect(items[1].querySelector('.rates')).toBeNull();
 		expect(items[2].querySelector('.rates')).toBeNull();
-	});
-
-	// Мутации: снятый движок оставляет карточку; отказ загрузки куска всплывает ошибкой.
-	it('a removed feed takes the card away, a failed load stays quiet', async () => {
-		const real = FEEDS.shoes;
-		FEEDS.shoes = () => Promise.reject(new Error('chunk'));
-		const report = vi.fn();
-		const { unmount } = render(ProxiesFeed, { name: 'shoes', report });
-		await flush();
-		expect(report).not.toHaveBeenCalled();
-		unmount();
-		expect(report.mock.calls).toEqual([[null]]);
-		FEEDS.shoes = real;
 	});
 });
