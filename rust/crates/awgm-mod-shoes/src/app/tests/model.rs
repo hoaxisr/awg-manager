@@ -80,7 +80,7 @@ async fn b42_a_bad_model_is_not_written() {
         h.put_model(&no_set).await.1["details"],
         json!({"field": "rules[0].ruleSets"})
     );
-    std::fs::write(h.path("refuse"), "shoes: no such thing\n").expect("written");
+    std::fs::write(h.path("refuse"), "shoes: offline checks never download\n").expect("written");
     let (status, body) = h
         .put_model(&model(json!({"dnsServers": ["udp://9.9.9.9"]})))
         .await;
@@ -92,7 +92,7 @@ async fn b42_a_bad_model_is_not_written() {
         body["message"]
             .as_str()
             .expect("text")
-            .contains("no such thing"),
+            .contains("offline checks never download"),
         "{body}"
     );
     assert_eq!(h.data()["model"], kept);

@@ -102,7 +102,8 @@ async fn validate(st: &St, model: &Model) -> Result<(), Fail> {
             "opkgtun0",
             &dir,
             &st.data_dir,
-            &Secret::new("check"),
+            // Cut out of what shoes says: no word of its own.
+            &Secret::new("awgm-validate"),
         )
         .map_err(refused)?;
     let Ok(engine @ EngineInfo::Ready { .. }) = engine(st).await? else {
