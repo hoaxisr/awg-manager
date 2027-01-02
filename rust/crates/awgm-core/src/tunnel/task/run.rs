@@ -55,6 +55,7 @@ impl Task {
                         // Очередь пуста: итог пробы разбирается после всего, что случилось до него.
                         Some((g, o)) = self.probed.1.recv() => {
                             self.probe_done(g, o).await;
+                            self.tell_error();
                             continue;
                         }
                         () = probe => {
@@ -102,6 +103,7 @@ impl Task {
             if flow.is_break() {
                 return;
             }
+            self.tell_error();
             self.sync_check().await;
             self.sync_holds().await;
             // П2: очередь опустела — `busy` снят, состояние могло смениться. Кончившаяся

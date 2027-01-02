@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, PoisonError};
 use std::time::Duration;
 
-use awgm_proto::check::{CheckCause, CheckEvent};
+use awgm_proto::check::{CheckCause, CheckEvent, CheckState};
 use awgm_proto::events::CoreEvent;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::Instant;
@@ -45,6 +45,7 @@ use awgm_net::wgnl::{Family, PeerStat};
 
 mod run;
 mod health;
+mod linked;
 mod held;
 mod hold;
 mod mem;
@@ -91,6 +92,8 @@ pub(in crate::tunnel) enum Event {
     Suspend(oneshot::Sender<Result<(), Reason>>),
     /// Проба своего интерфейса на поколение окна; шлёт сама задача по сроку.
     Settle(u64),
+    /// Связь доказана пробой (R057); в очередь не ставится.
+    Linked,
     /// Внеочередная проба туннеля (pingcheck B20).
     CheckNow,
     /// Порог проверки прошёл туннель, через который идёт этот, — сам или через других (pingcheck B11).
@@ -238,6 +241,10 @@ struct Task {
     on_cmd: Option<bool>,
     /// Причину поставило лечение проверки; внутри — та, что была до него.
     before_repair: Option<Option<Reason>>,
+    /// Отказ `Kernel` новый: удачной пробы после него ещё не было.
+    unproven: bool,
+    /// В журнал записан переход в ошибку, а обратно — ещё нет.
+    told_error: bool,
     /// `intent_rev` записи на момент последнего факта, решающего о выключении не нами
     /// (шаг с командами, встречный хук строк 6–7): запись намерения — только при нём (I3).
     rev: u64,
@@ -304,6 +311,8 @@ impl Task {
             held: VecDeque::new(),
             on_cmd: None,
             before_repair: None,
+            unproven: false,
+            told_error: false,
             rev: 0,
             refusal: None,
             restarting: false,
@@ -375,6 +384,8 @@ mod tests {
     mod check;
     mod restart;
     mod threshold;
+    mod proven;
+    mod told;
     mod hold;
     mod hold_order;
     mod hold_life;
