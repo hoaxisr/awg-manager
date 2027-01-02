@@ -54,6 +54,6 @@ async fn interface_without_dns_uses_system_names_and_keeps_binding() {
 async fn unresolved_name_is_told_in_plain_words() {
     for iface in ["", r#","interface":"lo""#] {
         let err = refusal(&format!(r#"{{"method":"GET","url":"https://awgm.invalid/x"{iface}}}"#), &RunConfig::web()).await;
-        assert!(matches!(&err, RequestError::Network(m) if m == "имя сервера не определилось"), "{err:?}");
+        assert!(matches!(&err, RequestError::Network(m) if m == "домен сервера не определился"), "{err:?}");
     }
 }

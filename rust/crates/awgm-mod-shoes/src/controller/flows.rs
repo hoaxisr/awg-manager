@@ -1,4 +1,4 @@
-//! The connections shoes carries now: the site of each and its rule (B27).
+//! The connections shoes carries now: the site of each, its rule and its way out (B27).
 
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::net::SocketAddr;
@@ -24,18 +24,32 @@ pub(crate) struct Flow {
     /// after the last one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) rule: Option<usize>,
+    /// The place of its chain in [`Flows::chains`].
+    exit: usize,
+}
+
+pub(crate) struct Flows {
+    pub(crate) list: Vec<Flow>,
+    /// Each different one once, in the names of shoes: the exit, then the groups
+    /// it was chosen through, from the nearest.
+    pub(crate) chains: Vec<Vec<String>>,
 }
 
 /// An entry of `/connections`, which is some 700 bytes and up to 4 KiB more of
 /// rule text: what is not kept is dropped before the next one is read.
 #[derive(Deserialize)]
 #[serde(from = "Entry")]
-struct Read(Option<(Flow, u64)>);
+struct Read(Option<(Flow, u64, Chain)>);
+
+/// The names of a chain, one a line: none has a line break. In one piece, for
+/// there are thousands until the last is read.
+type Chain = Box<str>;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Entry {
     metadata: Metadata,
+    chains: Vec<String>,
     rule_payload: String,
 }
 
@@ -52,7 +66,7 @@ struct Metadata {
 }
 
 impl From<Entry> for Read {
-    fn from(Entry { metadata: m, rule_payload }: Entry) -> Read {
+    fn from(Entry { metadata: m, chains, rule_payload }: Entry) -> Read {
         let proto = match m.network.as_str() {
             "tcp" => "tcp",
             "udp" => "udp",
@@ -62,7 +76,7 @@ impl From<Entry> for Read {
             return Read(None);
         };
         let host = (!m.host.is_empty()).then(|| m.host.into());
-        Read(Some((Flow { proto, src, dst, host, rule: None }, mark(&rule_payload))))
+        Read(Some((Flow { proto, src, dst, host, rule: None, exit: 0 }, mark(&rule_payload), chains.join("\n").into())))
     }
 }
 
@@ -89,7 +103,7 @@ impl Client {
     ///
     /// A connection keeps the rule it began with. One whose rule is not among
     /// those of now has no number.
-    pub(crate) fn flows(&self, rules: usize, patience: Duration) -> Result<Vec<Flow>, ControllerError> {
+    pub(crate) fn flows(&self, rules: usize, patience: Duration) -> Result<Flows, ControllerError> {
         #[derive(Deserialize)]
         struct Body {
             connections: Vec<Read>,
@@ -99,8 +113,17 @@ impl Client {
         // them that of the rest.
         let own = marks.get(1..).filter(|own| own.len() == rules + 1).unwrap_or_default();
         let body: Body = self.get("/connections", patience)?;
-        let numbered = |(flow, of): (Flow, u64)| Flow { rule: own.iter().position(|mark| *mark == of), ..flow };
-        Ok(body.connections.into_iter().filter_map(|read| read.0).map(numbered).collect())
+        let mut chains: Vec<Chain> = Vec::new();
+        let numbered = |(flow, of, chain): (Flow, u64, Chain)| {
+            let exit = chains.iter().position(|known| *known == chain).unwrap_or_else(|| {
+                chains.push(chain);
+                chains.len() - 1
+            });
+            Flow { rule: own.iter().position(|mark| *mark == of), exit, ..flow }
+        };
+        let list = body.connections.into_iter().filter_map(|read| read.0).map(numbered).collect();
+        let chains = chains.iter().map(|chain| chain.lines().map(str::to_owned).collect()).collect();
+        Ok(Flows { list, chains })
     }
 
     /// The marks of the rules of the TUN, in their order.

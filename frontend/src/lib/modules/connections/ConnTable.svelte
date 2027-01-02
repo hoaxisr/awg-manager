@@ -69,7 +69,13 @@
 					{#if r.engineRule}<Badge variant="info">{localText(r.engineRule)}</Badge>{/if}
 					{#if r.host}<span class="kv-note kv-mono">{r.dst}</span>{/if}
 				</td>
-				<td class="way">{routes.get(r.route) ?? r.route}</td>
+				<td class="way">
+					{#if r.engineExit}
+						{localText(r.engineExit.name)}<span class="kv-note">{m.m_connections_via_shoes()}</span>
+					{:else}
+						{routes.get(r.route) ?? r.route}
+					{/if}
+				</td>
 				<td class="state"><StateBadge state={r.state} /></td>
 				<td class="kv-num traffic">
 					{glueUnits(`↓ ${formatBytes(r.bytesIn, 1)}`)}

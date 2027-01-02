@@ -64,10 +64,11 @@ pub fn router(dir: &Path, table: &str) -> System {
     System { conntrack: dir.join("conntrack"), sysfs: dir.join("net"), addrs, dns: NO_DNS, kill: Box::new(|_, _, _| Ok(())) }
 }
 
-/// Ответ Shoes о соединении [`TCP`], пришедшем в TUN после SNAT: сайт и правило.
+/// Ответ Shoes о соединении [`TCP`], пришедшем в TUN после SNAT: сайт, правило и выход.
 pub fn shoes() -> Value {
-    let one = json!({"proto": "tcp", "src": "172.16.0.2:51012", "dst": "203.0.113.133:443", "host": "film.example", "rule": 1});
-    json!({"connections": [one], "rules": ["Соцсети", "Видео и музыка", {"ru": "Всё остальное", "en": "Everything else"}]})
+    let one = json!({"proto": "tcp", "src": "172.16.0.2:51012", "dst": "203.0.113.133:443", "host": "film.example", "rule": 1, "exit": 1});
+    let exits = json!([{"name": {"ru": "Напрямую", "en": "Direct"}}, {"name": "Нидерланды 1", "groups": ["Мой VPN", "Кино"]}, null]);
+    json!({"connections": [one], "rules": ["Соцсети", "Видео и музыка", {"ru": "Всё остальное", "en": "Everything else"}], "exits": exits})
 }
 
 /// Что ядро панели знает о роутере [`router`]: туннель, TUN движка, провайдер, домашняя сеть.

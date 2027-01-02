@@ -64,7 +64,7 @@ fn safe_cert_reason(err: &rustls::CertificateError) -> &'static str {
 }
 
 /// Отказ `getaddrinfo`. Его `ErrorKind` — всегда «uncategorized», поэтому причины в тексте нет.
-pub(crate) const NAME_UNKNOWN: &str = "имя сервера не определилось";
+pub(crate) const NAME_UNKNOWN: &str = "домен сервера не определился";
 
 pub(crate) fn map_net_err(e: NetError) -> RequestError {
     RequestError::Network(e.to_string())
@@ -106,7 +106,7 @@ async fn connect_tls(
 
 /// TLS поверх готового соединения.
 pub(crate) async fn handshake(cfg: rustls::ClientConfig, host: &str, tcp: TcpStream, deadline: Instant) -> Result<TlsStream<TcpStream>, RequestError> {
-    let name = rustls::pki_types::ServerName::try_from(host.to_owned()).map_err(|_| RequestError::Network("неверное имя узла".into()))?;
+    let name = rustls::pki_types::ServerName::try_from(host.to_owned()).map_err(|_| RequestError::Network("неверный домен".into()))?;
     timeout_at(deadline, tokio_rustls::TlsConnector::from(Arc::new(cfg)).connect(name, tcp))
         .await
         .map_err(|_| RequestError::Network("таймаут".into()))?

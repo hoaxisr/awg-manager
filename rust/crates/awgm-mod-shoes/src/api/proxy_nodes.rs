@@ -5,7 +5,6 @@ use super::choice::{DELAY_TIMEOUT, Taken, keep, not_selectable, outcome};
 use super::proxies::{no_node, place};
 use super::*;
 use crate::controller::{Node, failed};
-use crate::link::node_key;
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -43,12 +42,7 @@ pub(super) fn listed(data: &Data, engine: &BTreeMap<String, Node>) -> Vec<ProxyN
     data.proxies
         .iter()
         .map(|proxy| {
-            let mut names = BTreeMap::new();
-            for source in &proxy.sources {
-                for entry in &source.nodes {
-                    names.entry(node_key(&source.id, &entry.name)).or_insert(&entry.name);
-                }
-            }
+            let known = proxy.nodes_by_key();
             let group = Member::Proxy(proxy.id.clone()).engine_name();
             let found = engine.get(&group);
             let now = |name: Option<&String>| name.and_then(|n| key_of(&group, n)).map(str::to_owned);
@@ -57,7 +51,7 @@ pub(super) fn listed(data: &Data, engine: &BTreeMap<String, Node>) -> Vec<ProxyN
                 let key = key_of(&group, member)?;
                 let node = engine.get(member);
                 Some(NodeNow {
-                    name: (*names.get(key)?).clone(),
+                    name: known.get(key)?.name.clone(),
                     key: key.to_owned(),
                     delay_ms: latency(node),
                     failed: failed(node),

@@ -23,7 +23,7 @@ impl TryFrom<String> for Host {
     type Error = &'static str;
 
     fn try_from(s: String) -> Result<Host, &'static str> {
-        if is_server(&s) || s.parse::<Ipv6Addr>().is_ok() { Ok(Host(s)) } else { Err("host: нужно имя сервера или его адрес") }
+        if is_server(&s) || s.parse::<Ipv6Addr>().is_ok() { Ok(Host(s)) } else { Err("host: нужен домен сервера или его адрес") }
     }
 }
 

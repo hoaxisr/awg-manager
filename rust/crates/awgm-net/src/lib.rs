@@ -31,11 +31,11 @@ pub enum NetError {
     InvalidInterface,
     #[error("интерфейс не поднят")]
     InterfaceDown,
-    #[error("неверное доменное имя")]
+    #[error("неверный домен")]
     InvalidDomain,
     #[error("dns не ответил")]
     DnsFailed,
-    #[error("имя не найдено")]
+    #[error("домен не найден")]
     NameNotFound,
     #[error("таймаут")]
     Timeout,

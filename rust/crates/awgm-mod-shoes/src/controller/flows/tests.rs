@@ -9,7 +9,7 @@ const SECOND: Duration = Duration::from_secs(1);
 
 /// `flows` of a model with `count` rules against a shoes that has `rules` and
 /// `connections`.
-fn flows(count: usize, rules: &Value, connections: &Value) -> Result<Vec<Flow>, ControllerError> {
+fn flows(count: usize, rules: &Value, connections: &Value) -> Result<Flows, ControllerError> {
     let dir = TmpDir::new("flows");
     let (client, listener) = client(&dir);
     let answers = [
@@ -47,8 +47,8 @@ fn connection(network: &str, source: (&str, &str), original: &str, host: &str, t
             "upload": 0, "download": 0, "shoesGeneration": 1})
 }
 
-fn shown(flows: &[Flow]) -> Value {
-    serde_json::to_value(flows).expect("serializes")
+fn shown(flows: &Flows) -> Value {
+    serde_json::to_value(&flows.list).expect("serializes")
 }
 
 // B27. Mutations: an IPv6 original destination split at its first colon; the
@@ -68,11 +68,11 @@ fn b27_a_connection_has_its_site_and_rule() {
     assert_eq!(
         shown(&flows(2, &rules(), &all).expect("an answer")),
         value!([
-            {"proto": "tcp", "src": "172.18.0.1:49158", "dst": "198.18.0.5:443", "host": "site.example", "rule": 1},
-            {"proto": "udp", "src": "[fd00::2]:5000", "dst": "[2001:db8::84]:443", "rule": 0},
-            {"proto": "tcp", "src": "172.18.0.1:49158", "dst": "203.0.113.1:80", "rule": 2},
-            {"proto": "tcp", "src": "172.18.0.1:49158", "dst": "192.168.1.1:80"},
-            {"proto": "tcp", "src": "172.18.0.1:49158", "dst": "203.0.113.2:80"},
+            {"proto": "tcp", "src": "172.18.0.1:49158", "dst": "198.18.0.5:443", "host": "site.example", "rule": 1, "exit": 0},
+            {"proto": "udp", "src": "[fd00::2]:5000", "dst": "[2001:db8::84]:443", "rule": 0, "exit": 0},
+            {"proto": "tcp", "src": "172.18.0.1:49158", "dst": "203.0.113.1:80", "rule": 2, "exit": 0},
+            {"proto": "tcp", "src": "172.18.0.1:49158", "dst": "192.168.1.1:80", "exit": 0},
+            {"proto": "tcp", "src": "172.18.0.1:49158", "dst": "203.0.113.2:80", "exit": 0},
         ])
     );
 }
@@ -83,7 +83,7 @@ fn b27_a_connection_has_its_site_and_rule() {
 fn b27_rules_of_another_model_give_no_numbers() {
     let one = value!([connection("tcp", ("172.18.0.1", "1"), "203.0.113.1:80", "", "two")]);
     for (count, rules) in [(1, rules()), (3, rules()), (0, value!([]))] {
-        assert_eq!(flows(count, &rules, &one).expect("an answer")[0].rule, None, "{count}");
+        assert_eq!(flows(count, &rules, &one).expect("an answer").list[0].rule, None, "{count}");
     }
 }
 
@@ -100,6 +100,22 @@ fn b27_what_has_no_sides_is_left_out() {
         connection("udp", source, good, "", "one"),
     ]);
     let got = flows(2, &rules(), &all).expect("an answer");
-    assert_eq!(shown(&got), value!([{"proto": "udp", "src": "172.18.0.1:1", "dst": good, "rule": 0}]));
+    assert_eq!(shown(&got), value!([{"proto": "udp", "src": "172.18.0.1:1", "dst": good, "rule": 0, "exit": 0}]));
     assert!(matches!(flows(2, &rules(), &value!([{}])), Err(ControllerError::Malformed(_))));
+}
+
+// B27. Mutations: each connection its own chain; every one the first; a chain cut
+// to its exit; those left out counted: red.
+#[test]
+fn b27_connections_of_one_way_share_its_chain() {
+    let through = |chain: &[&str], original: &str| {
+        let mut one = connection("tcp", ("172.18.0.1", "1"), original, "", "one");
+        one["chains"] = value!(chain);
+        one
+    };
+    let (node, direct, good) = (["px.p1.k", "px.p1", "auto"], ["DIRECT"], "203.0.113.1:80");
+    let all = value!([through(&["gone"], ""), through(&node, good), through(&direct, good), through(&node, good)]);
+    let got = flows(2, &rules(), &all).expect("an answer");
+    assert_eq!(got.list.iter().map(|flow| flow.exit).collect::<Vec<_>>(), [0, 1, 0]);
+    assert_eq!(got.chains, [node.map(str::to_owned).to_vec(), direct.map(str::to_owned).to_vec()]);
 }

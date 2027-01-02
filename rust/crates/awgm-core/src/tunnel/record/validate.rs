@@ -80,7 +80,7 @@ pub(in crate::tunnel) fn check_settings(c: &CheckSettings) -> Result<(), RecordE
         // Адрес способа `warp` постоянный: заданный молча ничего бы не делал.
         CheckMethod::Warp if !c.target.is_empty() => return bad("check.target: у способа warp не задаётся"),
         CheckMethod::Icmp if !c.target.is_empty() && !is_server(&c.target) => {
-            return bad("check.target: у способа icmp — IPv4 или имя узла, без схемы, порта и пути");
+            return bad("check.target: у способа icmp — IPv4 или домен, без схемы, порта и пути");
         }
         CheckMethod::Http if !is_check_url(&effective_target(c, DEFAULT_URL)) => {
             return bad("check.target: адрес http://узел[:порт][/путь], только IPv4 или имя; https не проверяется");

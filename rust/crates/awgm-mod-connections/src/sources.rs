@@ -52,7 +52,7 @@ pub async fn read(core: &Core) -> Sources {
         bounded("интерфейсы", core.ndms_interfaces(false)),
         bounded("устройства домашней сети", hotspot),
         bounded("клиенты сервера AmneziaWG", neighbour(names::peers(core))),
-        bounded("группы имён роутера", rules),
+        bounded("группы доменов роутера", rules),
         bounded("группы FIRC", neighbour(groups::names(core))),
         bounded("соединения Shoes", neighbour(core.shared(flows::CONNECTIONS))),
     );

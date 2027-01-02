@@ -60,7 +60,7 @@ pub(super) fn check(t: &Tunnel) -> Result<(), RecordError> {
         return bad("wan: туннель с relayPort через другой туннель не ходит");
     }
     if t.peer.endpoint.parse::<SocketAddr>().is_ok_and(|a| a.is_ipv6() || route::check_target(a.ip()).is_err()) {
-        return bad("endpoint у туннеля с relayPort: имя или IPv4 настоящего сервера, не адрес реле");
+        return bad("endpoint у туннеля с relayPort: домен или IPv4 настоящего сервера, не адрес реле");
     }
     Ok(())
 }

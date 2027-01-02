@@ -84,7 +84,7 @@ it('one press checks every broken name and leaves the others alone', async () =>
 
 it.each([
 	['awgm', 'Панель AWG Manager'],
-	['vless', 'Имена KeenDNS'],
+	['vless', 'Домены KeenDNS'],
 ])('a refused request is told where it was pressed: %s', async (pressed, title) => {
 	await show(pubs(broken('awgm'), broken('vless')));
 	api.applyPublications.mockRejectedValueOnce(new Error('ядро перезапускается'));

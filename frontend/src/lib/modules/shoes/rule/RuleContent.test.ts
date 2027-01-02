@@ -21,7 +21,7 @@ describe('shoes rule page: own sites and addresses', () => {
 		await paste('https://B.example/x\n192.0.2.0/24 # свой\nно$т');
 		expect(chips()).toEqual(['b.example', '192.0.2.0/24']);
 		expect(entry().value).toBe('но$т');
-		expect(entry()).toHaveAccessibleDescription('«но$т» — не имя сайта и не адрес');
+		expect(entry()).toHaveAccessibleDescription('«но$т» — не домен и не адрес');
 		expect(done()).toBeDisabled();
 		expect(screen.getByText('Исправьте запись в поле')).toBeInTheDocument();
 		expect(ondone).not.toHaveBeenCalled();
@@ -92,10 +92,10 @@ describe('shoes rule page: own sites and addresses', () => {
 		await press('Править текстом');
 		const text = screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'Сайты и адреса' });
 		expect(text.value).toBe('a.example\n192.0.2.1');
-		expect(screen.getByRole('textbox', { name: 'Только эти имена, без поддоменов' })).toHaveValue('one.example');
+		expect(screen.getByRole('textbox', { name: 'Только эти домены, без поддоменов' })).toHaveValue('one.example');
 		await fireEvent.input(text, { target: { value: 'b.example\nно$т\n10.0.0.0/8' } });
 		await fireEvent.blur(text);
-		expect(text).toHaveAccessibleDescription('Строка 2: «но$т» — не имя сайта и не адрес');
+		expect(text).toHaveAccessibleDescription('Строка 2: «но$т» — не домен и не адрес');
 		expect(done()).toBeDisabled();
 		await press('Списком');
 		expect(chips()).toEqual(['b.example', 'one.example', '10.0.0.0/8']);

@@ -96,7 +96,7 @@ describe('«Кто это»', () => {
 		const r = router({ [ASK]: { body: { owner: 'EXAMPLE-NET', country: 'NL' } } });
 		render(WhoIs, { props: { row: row() } });
 		expect(r.sent).toEqual([]);
-		expect(screen.getByText('Адрес увидят DNS-серверы и справочник Team Cymru')).toBeInTheDocument();
+		expect(screen.getByText('Адрес увидят DNS-серверы и Team Cymru, справочник владельцев сетей')).toBeInTheDocument();
 		await fireEvent.click(screen.getByRole('button', { name: 'Кто это' }));
 		expect(await screen.findByText('Нидерланды')).toBeInTheDocument();
 		expect(screen.getByText('EXAMPLE-NET')).toBeInTheDocument();

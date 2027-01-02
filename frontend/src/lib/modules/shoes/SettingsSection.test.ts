@@ -115,7 +115,7 @@ describe('shoes settings', () => {
 		expect(last().suppressHttps).toBe(true);
 		expect(screen.getByRole('button', { name: 'nas.home' }).closest('.kv-row')).toHaveTextContent('nas.home 192.168.1.20, ::1');
 		await press('nas.home');
-		await press('Добавить имя');
+		await press('Добавить домен');
 		expect(onopen.mock.calls).toEqual([
 			['rewrite', 0],
 			['rewrite', null],
@@ -149,9 +149,9 @@ describe('shoes settings', () => {
 		await rerender({ error: { place: { section: 'settings', field: 'fakeIp.ipv6Range' }, text: 'Проверьте диапазон' } });
 		expect(field('IPv6')).toHaveAccessibleDescription('Проверьте диапазон');
 		expect(field('IPv4')).not.toHaveAccessibleDescription();
-		await rerender({ error: { place: { section: 'settings', index: 1, field: 'rewrites' }, text: 'Проверьте имя' } });
+		await rerender({ error: { place: { section: 'settings', index: 1, field: 'rewrites' }, text: 'Проверьте домен' } });
 		const row = (name: string) => screen.getByRole('button', { name }).closest('.kv-row')!.textContent!;
-		expect([row('a.home'), row('b.home')].map((t) => t.includes('Проверьте имя'))).toEqual([false, true]);
+		expect([row('a.home'), row('b.home')].map((t) => t.includes('Проверьте домен'))).toEqual([false, true]);
 		await rerender({ error: { place: { section: 'settings', field: 'ruleCacheDir' }, text: 'Сюда нельзя' } });
 		expect(screen.getByText('Сюда нельзя').closest('.notice')).toHaveClass('warn');
 	});

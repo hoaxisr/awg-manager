@@ -132,7 +132,7 @@ describe('создание сервера (B8)', () => {
 
 	it.each([
 		['203.0.113.7', 'Белый адрес роутера'],
-		['home.example.net', 'Имя KeenDNS'],
+		['home.example.net', 'Домен KeenDNS'],
 		[undefined, 'Белого адреса и прямого доступа KeenDNS не нашлось'],
 	])('адрес для клиентов %s', async (endpointHost, hint) => {
 		await open({ ...OPTIONS, endpointHost });

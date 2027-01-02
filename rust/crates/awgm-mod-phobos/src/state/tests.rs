@@ -15,7 +15,7 @@ fn seen(t: Value, params: Option<Value>, engine: bool, phase: Option<Phase>) -> 
 fn phobos_b53_state_names_the_first_thing_missing() {
     let key = || Some(json!({"key": "к"}));
     let mut lost = tunnel(MINE, true);
-    (lost["endpoint"], lost["reason"]) = (Value::Null, json!("имя не найдено"));
+    (lost["endpoint"], lost["reason"]) = (Value::Null, json!("домен не найден"));
     let failed = || Some(Phase::Failed(Cause::PortBusy, "порт занят".into()));
     let cases = [
         (seen(tunnel(MINE, true), key(), true, Some(Phase::Running)), "running", Value::Null, Value::Null),
@@ -25,7 +25,7 @@ fn phobos_b53_state_names_the_first_thing_missing() {
         // Процесс ещё останавливается — туннель уже выключен.
         (seen(tunnel(MINE, false), key(), true, Some(Phase::Running)), "stopped", Value::Null, Value::Null),
         (seen(lost.clone(), key(), false, None), "no_engine", Value::Null, Value::Null),
-        (seen(lost, key(), true, None), "no_address", json!("имя не найдено"), json!("phobos.no_address")),
+        (seen(lost, key(), true, None), "no_address", json!("домен не найден"), json!("phobos.no_address")),
     ];
     for ((state, reason, code), want, why, cause) in cases {
         assert_eq!((state.as_str(), reason, code), (Some(want), why, cause));

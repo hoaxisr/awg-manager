@@ -11,7 +11,7 @@ use awgm_proto::clock::unix_now;
 use serde::Serialize;
 
 use crate::classify::{Devices, Kind, Route, Routes};
-use crate::flows::Flow;
+use crate::flows::{Exit, Flow};
 use crate::groups;
 use crate::proc::{self, Line, MAX, Mac, STATES};
 use crate::rules::Hit;
@@ -126,6 +126,8 @@ pub struct Snapshot {
     flows: Vec<Flow>,
     /// Правила Shoes: в [`Flow`] — номер отсюда.
     engine_rules: Vec<Text>,
+    /// Выходы Shoes: так же.
+    engine_exits: Vec<Option<Exit>>,
     missing: Vec<&'static str>,
 }
 
@@ -161,6 +163,7 @@ impl Snapshot {
             groups: groups.list,
             flows: flows.list,
             engine_rules: known.flows.rules,
+            engine_exits: known.flows.exits,
             missing: known.missing,
         })
     }
@@ -185,6 +188,11 @@ impl Snapshot {
     /// Правило движка, по которому идёт соединение.
     pub fn engine_rule(&self, r: &Rec) -> Option<&Text> {
         self.engine_rules.get(usize::from(self.flows.get(usize::from(r.flow))?.rule?))
+    }
+
+    /// Куда движок отправил соединение.
+    pub fn engine_exit(&self, r: &Rec) -> Option<&Exit> {
+        self.engine_exits.get(usize::from(self.flows.get(usize::from(r.flow))?.exit?))?.as_ref()
     }
 
     pub fn route(&self, r: &Rec) -> &Route {

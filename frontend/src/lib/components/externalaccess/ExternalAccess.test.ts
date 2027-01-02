@@ -140,7 +140,7 @@ describe('порты', () => {
 	});
 });
 
-describe('имена KeenDNS', () => {
+describe('домены KeenDNS', () => {
 	it('shows addresses, states and reasons by the mock', async () => {
 		await show(
 			[],
@@ -149,7 +149,7 @@ describe('имена KeenDNS', () => {
 					pub('vless'),
 					pub('tg', { routes: [route('tg', { pathPrefix: '/proxy' })] }),
 					pub('stop', { routes: [route('vless', { running: false })] }),
-					pub('home', { state: 'not_applied', reason: { code: 'foreign', message: 'имя занято записью роутера' } }),
+					pub('home', { state: 'not_applied', reason: { code: 'foreign', message: 'домен занят записью роутера' } }),
 					pub('bad', { state: 'not_applied', reason: { code: 'router', message: 'ndms: boom' }, routes: [route('vless', { running: false })] }),
 					pub('left', { state: 'not_applied', reason: { code: 'ownerless', message: 'владельцев нет, запись ещё не снята' }, routes: [] }),
 					pub('big', { reason: { code: 'long_uploads', message: '/etc/nginx/nginx.conf подменён другой программой' } }),
@@ -160,9 +160,9 @@ describe('имена KeenDNS', () => {
 			['vless.example.keenetic.pro', 'Серверы VLESS', 'Работает', 'Отключить'],
 			['tg.example.keenetic.pro/proxy', 'Telegram-прокси', 'Работает', 'Отключить'],
 			['stop.example.keenetic.pro', 'Серверы VLESS', 'Не работает Компонент остановлен.', 'Отключить'],
-			['home.example.keenetic.pro', 'Серверы VLESS', 'Не работает Имя «home» уже занято на роутере. Выберите другое на странице компонента.', 'Повторить Отключить'],
+			['home.example.keenetic.pro', 'Серверы VLESS', 'Не работает Домен «home» уже занят на роутере. Выберите другой на странице компонента.', 'Повторить Отключить'],
 			['bad.example.keenetic.pro', 'Серверы VLESS', 'Не работает Роутер отказал или не ответил. Подробностиndms: boom', 'Повторить Отключить'],
-			['left.example.keenetic.pro', '—', 'Не работает Имя больше никому не нужно, но роутер его ещё не снял.', 'Повторить Отключить'],
+			['left.example.keenetic.pro', '—', 'Не работает Домен больше никому не нужен, но роутер его ещё не снял.', 'Повторить Отключить'],
 			['big.example.keenetic.pro', 'Серверы VLESS', 'Работает Долгие закачки не действуют. Подробности/etc/nginx/nginx.conf подменён другой программой', 'Отключить'],
 		]);
 		expect(screen.getByText('Работают по HTTPS, порты для них открывать не нужно.')).toBeTruthy();
@@ -177,18 +177,18 @@ describe('имена KeenDNS', () => {
 				foreign: [{ name: 'home', upstream: 'http://192.168.1.20:5000', public: true }],
 			}),
 		);
-		expect(screen.getAllByText('У роутера нет имени KeenDNS')).toHaveLength(2);
-		expect(screen.getByText('Без него адреса компонентов не работают. Имя задаётся в веб-интерфейсе роутера, раздел «Доменное имя».')).toBeTruthy();
+		expect(screen.getAllByText('У роутера нет домена KeenDNS')).toHaveLength(2);
+		expect(screen.getByText('Без него адреса компонентов не работают. Домен задаётся в веб-интерфейсе роутера, раздел «Доменное имя».')).toBeTruthy();
 		expect(cells()).toEqual([['vless', 'Серверы VLESS', 'Не работает', 'Повторить Отключить']]);
 		expect(screen.queryByText('Работают по HTTPS, порты для них открывать не нужно.')).toBeNull();
-		expect(screen.queryByText('Другие имена на роутере')).toBeNull();
+		expect(screen.queryByText('Другие домены на роутере')).toBeNull();
 	});
 
 	it('an unread router is not reported as a missing KeenDNS name', async () => {
 		await show([], pubs({ keendns: { configured: false }, items: [pub('vless')], error: { code: 'router', message: 'ndms: роутер не отвечает' } }));
 		expect(screen.getByRole('alert').textContent).toContain('Не удалось прочитать настройки роутера: роутер отказал или не ответил');
 		expect(screen.getByRole('alert').querySelector('details')?.textContent).toContain('ndms: роутер не отвечает');
-		expect(screen.queryByText('У роутера нет имени KeenDNS')).toBeNull();
+		expect(screen.queryByText('У роутера нет домена KeenDNS')).toBeNull();
 		expect(screen.queryByText('Из интернета к компонентам доступа нет.')).toBeNull();
 	});
 
@@ -199,7 +199,7 @@ describe('имена KeenDNS', () => {
 		expect(screen.getByText('Их завели не компоненты. Изменить можно в веб-интерфейсе роутера.')).toBeTruthy();
 		expect(cells().flat()).toEqual(['home.example.keenetic.pro', '192.168.1.20:5000', 'Из интернета', 'panel.example.keenetic.pro', '192.168.1.1:2222', 'Только из домашней сети']);
 		expect(screen.queryByText('Порты')).toBeNull();
-		expect(screen.queryByText('Имена KeenDNS')).toBeNull();
+		expect(screen.queryByText('Домены KeenDNS')).toBeNull();
 	});
 
 	it('a router record leading to the panel is shown once, in the panel section', async () => {
@@ -249,7 +249,7 @@ describe('загрузка', () => {
 		api.listPorts.mockResolvedValue([port(443)]);
 		api.listPublications.mockRejectedValue(new Error('занято'));
 		await mount();
-		expect(screen.getByRole('alert').textContent).toContain('Не удалось загрузить имена KeenDNS: занято');
+		expect(screen.getByRole('alert').textContent).toContain('Не удалось загрузить домены KeenDNS: занято');
 		expect(cells()).toHaveLength(1);
 		expect(screen.queryByText('Из интернета к компонентам доступа нет.')).toBeNull();
 	});

@@ -68,12 +68,15 @@
   без строки.
 - **B9** — таблица не читается — 503 `connections.conntrack_unavailable` и строка `E`.
 
-- **B12** — сайт и правило Shoes: модуль Shoes отдаёт соединения движка ключом `shoes.connections`, здесь они находят свою
+- **B12** — сайт, правило и выход Shoes: модуль Shoes отдаёт соединения движка ключом `shoes.connections`, здесь они находят свою
   запись. Совпасть должны протокол, адресат ответа с портом (так соединение входит в TUN: после SNAT роутера порт другой, чем
   у клиента) и назначение с портом. `host` — имя, спрошенное у Fake DNS, иначе увиденное в трафике; `engineRule` — правило
   словами страницы Shoes: строка либо `{"ru","en"}`, когда имени у правила нет («Всё остальное», «Весь QUIC»). Соединение,
   открытое до смены правил, несёт прежнее правило: оно не изменилось — названо, изменилось — поля нет.
   Группа `by=dst` берёт то же имя.
+  `engineExit` — куда движок отправил соединение: `name` — туннель или узел прокси, как в панели, либо «Напрямую» (`{"ru","en"}`);
+  `groups` — прокси и группа, через которые он выбран. Имён в снимке — по одному на выход, у соединения — номер. Выхода в панели
+  уже нет или Shoes старее беты 6 — поля нет. `route`, отбор и счёт по маршрутам — прежние: интерфейс роутера (B5).
 
 ### Разрыв
 
@@ -102,7 +105,7 @@
 | Запрос | Ответ |
 |---|---|
 | `POST /snapshot` | `id`, `at`, `total`, `truncated`, `bytesIn`, `bytesOut`, `protocols{tcp,udp,icmp}`, `states[]`, `routes[]{key,kind,name,iface?,count,bytesIn,bytesOut}`, `missing[]` |
-| `GET /snapshot/{id}/rows` | `total`, `offset`, `rows[]{proto,src,srcPort,dst,dstPort,public?,state?,ttl?,bytesIn,bytesOut,packets,route,client{name,mac?}?,host?,rules[]{group,host}?,engineGroup?,engineRule?}` |
+| `GET /snapshot/{id}/rows` | `total`, `offset`, `rows[]{proto,src,srcPort,dst,dstPort,public?,state?,ttl?,bytesIn,bytesOut,packets,route,client{name,mac?}?,host?,rules[]{group,host}?,engineGroup?,engineRule?,engineExit{name,groups[]?}?}` |
 | `GET /snapshot/{id}/groups` | `total`, `groups[]{key,name,sub?,count,bytesIn,bytesOut}`, по трафику ↓ |
 | `DELETE /snapshot/{id}` | 204 |
 | `GET /whois?ip=` | `name?`, `owner?`, `country?` (две буквы), `net?` (CIDR) |

@@ -59,12 +59,12 @@ fn row_carries_every_name_it_has() {
 }
 
 // Мутации: сайт движка не главнее имени из групп роутера; правило — первое, без номера или с чужим номером; у группы
-// назначения — имя из групп → красный.
+// назначения — имя из групп; выход — первый, без номера, с чужим номером или безымянный; старый Shoes без выходов — отказ → красный.
 #[test]
-fn shoes_names_the_site_and_the_rule() {
-    let with = |change: fn(&mut Value)| {
+fn shoes_names_the_site_the_rule_and_the_exit() {
+    let of = |change: &dyn Fn(&mut Value)| {
         let mut answer = shoes();
-        change(&mut answer["connections"][0]);
+        change(&mut answer);
         let entry = json!([{"fqdn": "video.example.net", "parent": "example.net", "ipv4": [{"address": "203.0.113.133"}]}]);
         let known = Sources {
             flows: serde_json::from_value(answer).unwrap(),
@@ -73,6 +73,7 @@ fn shoes_names_the_site_and_the_rule() {
         };
         Snapshot::read(TCP.as_bytes(), Devices { names: HashMap::new(), addrs: Vec::new() }, known).unwrap()
     };
+    let with = |change: fn(&mut Value)| of(&|answer| change(&mut answer["connections"][0]));
     let names = |s: &Snapshot| {
         let row = &rows(s, "")["rows"][0];
         (row["host"].clone(), row.get("engineRule").cloned())
@@ -86,6 +87,18 @@ fn shoes_names_the_site_and_the_rule() {
         assert_eq!(names(&none).1, None);
     }
     assert_eq!(names(&with(|c| c["host"] = Value::Null)).0, "video.example.net");
+
+    let exit = |s: &Snapshot| rows(s, "")["rows"][0].get("engineExit").cloned();
+    assert_eq!(exit(&s), Some(json!({"name": "Нидерланды 1", "groups": ["Мой VPN", "Кино"]})));
+    assert_eq!(exit(&with(|c| c["exit"] = json!(0))), Some(json!({"name": {"ru": "Напрямую", "en": "Direct"}})));
+    for none in [with(|c| c["exit"] = Value::Null), with(|c| c["exit"] = json!(2)), with(|c| c["exit"] = json!(3))] {
+        assert_eq!(exit(&none), None);
+    }
+    let old = of(&|answer| {
+        answer.as_object_mut().unwrap().remove("exits");
+        answer["connections"][0].as_object_mut().unwrap().remove("exit");
+    });
+    assert_eq!((names(&old).1, exit(&old)), (Some(json!("Видео и музыка")), None));
 }
 
 // Мутации: `public` у частного, у адреса Fake DNS или без ключа у внешнего; по источнику → красный.

@@ -25,7 +25,7 @@ pub fn host(value: &str) -> Result<String, Fail> {
     if value.parse::<IpAddr>().is_ok() || is_name(value) {
         return Ok(value.to_owned());
     }
-    Err(bad("endpointHost", format!("адрес для клиентов — IP или доменное имя без порта: {value:?}")))
+    Err(bad("endpointHost", format!("адрес для клиентов — IP или домен без порта: {value:?}")))
 }
 
 /// Адрес для клиентов в записи; пустой — не задан.
