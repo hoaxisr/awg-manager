@@ -39,12 +39,12 @@ impl Modules {
         self.x.reg.slots().iter().filter_map(|s| s.found.installed()).flat_map(|i| i.manifest.public.iter().cloned()).collect()
     }
 
-    /// Чьи `ui/` отдавать (`Ui::serve`): годные этому ядру (B2), по алфавиту; у стороннего — версия, не прочитана
-    /// она — отдавать нечего. По манифесту, а не по состоянию: `outdated` владелец ставит позже.
+    /// Чьи `ui/` отдавать (`Ui::serve`): годные этому ядру (B2), по алфавиту, и их версии. Версия не прочитана —
+    /// у стороннего отдавать нечего, у модуля каталога остаются куски под `/_app/`. По манифесту, а не по состоянию: `outdated` владелец ставит позже.
     pub fn live_ui(&self) -> Vec<(ModuleName, Option<String>)> {
-        let of = |s: &Arc<Slot>| match s.name().is_third_party() {
-            true => Some((s.name().clone(), Some(s.found.version()?.to_owned()))),
-            false => Some((s.name().clone(), None)),
+        let of = |s: &Arc<Slot>| {
+            let version = s.found.version().map(str::to_owned);
+            (version.is_some() || !s.name().is_third_party()).then(|| (s.name().clone(), version))
         };
         let fits = |s: &&Arc<Slot>| match &s.found {
             Found::Ok(i) => i.misfit().is_none(),
@@ -94,7 +94,7 @@ impl Modules {
                         .found
                         .installed()
                         // Вне каталога модулей (`serve --module`) раздача версию не найдёт.
-                        .filter(|i| s.name().is_third_party() && i.source == Source::Disk && i.misfit().is_none())
+                        .filter(|i| i.source == Source::Disk && i.misfit().is_none())
                         .map(|i| i.dir.with_file_name(&i.manifest.version)),
                 }
             })

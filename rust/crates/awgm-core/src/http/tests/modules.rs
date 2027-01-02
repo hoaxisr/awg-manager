@@ -90,7 +90,7 @@ async fn modules_list_third_party_rows() {
     m.shutdown().await;
 }
 
-// B25, B26. Мутации: поле всегда; без `.gz`; вход модулю каталога или чужого контракта; наличие не с диска
+// B25, B26. Мутации: поле всегда; без `.gz`; вход только сторонним или и чужому контракту; наличие не с диска
 // на каждый ответ → красный.
 #[tokio::test]
 async fn modules_list_entry_only_with_index_js() {
@@ -135,18 +135,19 @@ async fn modules_list_entry_only_with_index_js() {
         let (_, v) = x.call("GET", "/api/modules", None).await;
         v.as_array().unwrap().iter().filter_map(|r| Some(json!([r["name"], r.get("entry")?]))).collect::<Vec<_>>()
     };
-    assert_eq!(entries().await, Vec::<Value>::new());
-    let want = [json!(["x-foo", "/_x/x-foo/0.4.1/index.js"])];
+    let want = [json!(["hello", format!("/_x/hello/{}/index.js", crate::VERSION)]), json!(["x-foo", "/_x/x-foo/0.4.1/index.js"])];
+    assert_eq!(entries().await, want[..1]);
     for file in ["index.js", "index.js.gz"] {
         std::fs::write(ui.join(file), "").unwrap();
         assert_eq!(entries().await, want, "{file}");
         // По названному адресу вход отдаётся.
-        let peer = Peer { remote: "192.168.1.5:40000".parse().unwrap(), local: "192.168.1.1:80".parse().unwrap() };
-        let mut r = Request::builder().uri("/_x/x-foo/0.4.1/index.js").header("accept-encoding", "gzip").extension(ConnectInfo(peer));
-        r = r.header("host", "192.168.1.1");
-        assert_eq!(panel.clone().oneshot(r.body(Body::empty()).unwrap()).await.unwrap().status(), StatusCode::OK, "{file}");
+        for at in want.iter().map(|w| w[1].as_str().unwrap()) {
+            let peer = Peer { remote: "192.168.1.5:40000".parse().unwrap(), local: "192.168.1.1:80".parse().unwrap() };
+            let r = Request::builder().uri(at).header("accept-encoding", "gzip").header("host", "192.168.1.1").extension(ConnectInfo(peer));
+            assert_eq!(panel.clone().oneshot(r.body(Body::empty()).unwrap()).await.unwrap().status(), StatusCode::OK, "{at} {file}");
+        }
         std::fs::remove_file(ui.join(file)).unwrap();
-        assert_eq!(entries().await, Vec::<Value>::new(), "без {file}");
+        assert_eq!(entries().await, want[..1], "без {file}");
     }
     m.shutdown().await;
 }

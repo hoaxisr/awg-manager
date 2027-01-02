@@ -49,7 +49,7 @@ struct ModuleOut<'a> {
     backup_stops: bool,
     menu: &'a [MenuItem],
     ui: &'a Ui,
-    /// Вход страницы стороннего модуля; у прочих ключа нет (panel B26).
+    /// Вход страницы модуля; страницы в общей сборке или её нет — ключа нет (panel B26).
     #[serde(skip_serializing_if = "Option::is_none")]
     entry: Option<String>,
     /// Карточка на «Обзоре», умолчания подставлены; не объявлена или манифест не прочитан — ключа нет.
