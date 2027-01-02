@@ -115,3 +115,12 @@ export const locale = {
 		current = next;
 	},
 };
+
+/**
+ * Бандл компонента живёт дольше своей страницы и держит свою копию этих настроек: язык ему называет панель,
+ * а формат дат перечитывается — его могли сменить, пока страница была закрыта.
+ */
+export function adoptLocale(next: Locale): void {
+	current = next;
+	dateFormatPref = readDateFormat();
+}

@@ -193,7 +193,7 @@
 
 Манифест: `capabilities: ["ndms.read","ndms.write"]`; `resources: ["awgserver.servers","awgserver.card"]`; `streams: []` (поток клиентов — своя ручка, B29); `shares: ["awgserver.clients"]` (B47); `group: "servers"`; пункт меню «Сервер AmneziaWG» в разделе `servers`; `ui.routes: ["/servers/wireguard"]` (список и `/servers/wireguard/<id>`); `card`, `diagnostics: true`; `requires.modules: []`; исполнителей нет.
 
-Страница — `/servers/wireguard`, код в `frontend/src/routes/(m-awgserver)/` и `frontend/src/lib/modules/awgserver/`; состав: шапка (выключатель, имя, состояние, адрес для клиентов), закладки «Клиенты», «Настройки», «Маскировка», окно клиента, окно QR. Генератор сигнатур — в браузере, он уже есть в панели.
+Страница — `/servers/wireguard`, код в `frontend/src/lib/modules/awgserver/`; состав: шапка (выключатель, имя, состояние, адрес для клиентов), закладки «Клиенты», «Настройки», «Маскировка», окно клиента, окно QR. Генератор сигнатур — в браузере, он уже есть в панели.
 
 ## Отбрасывается
 

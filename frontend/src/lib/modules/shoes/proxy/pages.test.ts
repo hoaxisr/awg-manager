@@ -30,8 +30,8 @@ vi.mock('../api', async (orig) => ({ ...(await orig<typeof import('../api')>()),
 vi.mock('$app/navigation', () => ({ goto: h.goto, beforeNavigate: vi.fn(), afterNavigate: vi.fn() }));
 vi.mock('$app/stores', async () => (await import('$lib/test-utils/kitStores')).pageAt('http://localhost/', () => ({ id: h.id })));
 
-import List from '../../../../routes/(m-shoes)/engine/shoes/proxy/+page.svelte';
-import One from '../../../../routes/(m-shoes)/engine/shoes/proxy/[id]/+page.svelte';
+import List from '../pages/Proxies.svelte';
+import One from '../pages/Proxy.svelte';
 
 const ON = shoesState();
 const OFF = shoesState({ running: false, ready: false, right: { held: false, holder: null, lock: null, error: null } });

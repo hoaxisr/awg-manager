@@ -8,7 +8,7 @@ vi.mock('$app/navigation', () => ({ goto: vi.fn() }));
 vi.mock('$lib/api/events', () => import('$lib/test-utils/coreStream'));
 
 import { m } from '$lib/i18n';
-import Page from '../../../routes/(m-freevpn)/free-vpn/+page.svelte';
+import Page from './pages/FreeVpn.svelte';
 import { notifications } from '$lib/stores/notifications';
 import { event } from '$lib/test-utils/coreStream';
 import { sys } from '$lib/utils/backendAvailability.test-helper';

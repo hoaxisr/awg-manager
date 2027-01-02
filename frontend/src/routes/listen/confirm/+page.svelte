@@ -4,7 +4,7 @@
 	import { goto } from '$app/navigation';
 	import { ApiError } from '$lib/api/core';
 	import { confirmListen } from '$lib/api/listen';
-	import { GateCard } from '$lib/components/layout';
+	import { GateCard } from '$lib/components/layout/shell';
 	import { Button } from '$lib/components/ui';
 	import { m } from '$lib/i18n';
 	import { clockText, secondsUntil } from '$lib/utils/countdown.svelte';

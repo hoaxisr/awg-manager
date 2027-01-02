@@ -1,10 +1,7 @@
 <script lang="ts">
     import { onMount, type Snippet } from 'svelte';
-    import { page } from '$app/stores';
     import { BackLink } from '$lib/components/ui';
-    import { locale } from '$lib/i18n';
-    import { modules } from '$lib/stores/modules';
-    import { NAV_SECTIONS, buildMenu, navTitle } from './navMenu';
+    import { menuTitle } from './menuTitle.svelte';
 
     interface Props {
         /** Только у страниц вне меню: у остальных заголовок — название пункта. */
@@ -27,7 +24,7 @@
         h1.focus();
     });
 
-    const heading = $derived(title ?? navTitle(buildMenu(NAV_SECTIONS, $modules.data ?? [], locale.current), $page.url));
+    const heading = $derived(title ?? menuTitle());
 </script>
 
 <svelte:head>

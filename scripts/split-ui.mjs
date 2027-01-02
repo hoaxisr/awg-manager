@@ -4,6 +4,9 @@
 //                                                     в build-modules/<имя>/ui/
 //   node scripts/split-ui.mjs <frontend-dir> --check  проверить уже разрезанную сборку
 //
+// Компонент с `entry.ts` собирается своим бандлом (frontend/vite.component.ts): разрез его не касается, --check
+// требует от него index.js и index.css.
+//
 // Запускать до precompress: перенос ищет исходные файлы, а не .gz. --check понимает и то, и другое.
 import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync } from 'node:fs';
 import { basename, dirname, join, relative } from 'node:path';
@@ -77,6 +80,12 @@ function planOf(dir) {
 	return plan;
 }
 
+/** Компоненты со своим бандлом. */
+const bundled = (dir) => {
+	const root = join(dir, 'src/lib/modules');
+	return existsSync(root) ? readdirSync(root).filter((name) => existsSync(join(root, name, 'entry.ts'))) : [];
+};
+
 const uiDir = (name) => `build-modules/${name}/ui`;
 
 function split(dir) {
@@ -113,9 +122,14 @@ function check(dir) {
 	for (const file of shell) verify(file, 'build');
 	for (const [name, files] of Object.entries(modules)) for (const file of files) verify(file, uiDir(name));
 
+	const own = bundled(dir);
+	for (const name of own)
+		for (const file of ['index.js', 'index.css'])
+			if (!existsSync(join(dir, uiDir(name), file)) && !existsSync(join(dir, uiDir(name), `${file}.gz`))) problems.push(`${uiDir(name)}/${file}: нет — npm run build:component ${name}`);
+
 	// Файл плана не на своём месте уже назван выше.
 	const planned = new Set([...shell, ...Object.values(modules).flat()].map((file) => join('ui', file)));
-	for (const name of readdirSync(join(dir, 'build-modules'))) {
+	for (const name of readdirSync(join(dir, 'build-modules')).filter((name) => !own.includes(name))) {
 		if (!Object.hasOwn(modules, name)) {
 			problems.push(`build-modules/${name}: такого модуля в сборке нет`);
 			continue;

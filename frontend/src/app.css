@@ -1,4 +1,6 @@
 @import 'tailwindcss';
+/* Утилит в них нет (utilityGuard.test.ts), а обход перезагружал бы панель в dev на каждую правку компонента. */
+@source not './lib/modules';
 @import '@skeletonlabs/skeleton';
 @import './lib/styles/ndw-tokens.css';
 @import './lib/styles/kv-fields.css';
@@ -24,8 +26,6 @@
 
 /* Вращающаяся иконка (lucide) на время операции: class="spin". Общий класс —
    scoped-правило в компоненте до svg дочернего компонента не дотягивается. */
-
-/* Loading-centered wrapper (used by tab-loading panels and full-page loaders) */
 
 /* Page layout */
 .page {

@@ -289,3 +289,16 @@ test('a module feed the shell imports dynamically goes to the module', () => {
 	assert.deepEqual(got, { shell: ['n0.js'], modules: { hello: ['feed.js', 'h1.js', 'own.js'] } });
 	assert.equal(ownerOfFeed('src/lib/modules/hello/api.ts'), null);
 });
+
+test('a component with its own bundle is not cut, check wants its index.js and index.css', (t) => {
+	const { dir, put, has } = fakeFrontend(t);
+	put('src/lib/modules/own/entry.ts', '');
+	split(dir);
+	assert.ok(!has('build-modules/own'));
+	assert.match(check(dir).stderr, /own\/ui\/index\.js: нет[^]*own\/ui\/index\.css: нет/);
+	put('build-modules/own/ui/index.js.gz', '');
+	put('build-modules/own/ui/index.css', '');
+	put('build-modules/own/ui/Page-1.js', '');
+	const r = check(dir);
+	assert.equal(r.status, 0, r.stderr);
+});

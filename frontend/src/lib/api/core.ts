@@ -116,16 +116,23 @@ function isRecord(v: unknown): v is Record<string, unknown> {
 	return typeof v === 'object' && v !== null && !Array.isArray(v);
 }
 
+/** Запросы к ядру: `send` их шлёт, `at` превращает путь вызова в адрес. */
+export function client(send: typeof coreFetch, at: (path: string) => string) {
+	return {
+		get: <T>(p: string) => send<T>(at(p)),
+		post: <T>(p: string, body?: unknown, o?: Pick<CoreInit, 'keepalive' | 'text'>) => send<T>(at(p), { ...o, method: 'POST', body }),
+		put: <T>(p: string, body?: unknown) => send<T>(at(p), { method: 'PUT', body }),
+		patch: <T>(p: string, body?: unknown) => send<T>(at(p), { method: 'PATCH', body }),
+		del: <T>(p: string, body?: unknown) => send<T>(at(p), { method: 'DELETE', body }),
+		text: (p: string) => send<string>(at(p), { text: true }),
+	};
+}
+
 /** Запросы модуля: пути — от `/api/m/<module>`. */
 export function apiFor(module: string) {
 	const base = `/api/m/${module}`;
 	return {
-		get: <T>(p: string) => coreFetch<T>(base + p),
-		post: <T>(p: string, body?: unknown, o?: Pick<CoreInit, 'keepalive' | 'text'>) => coreFetch<T>(base + p, { ...o, method: 'POST', body }),
-		put: <T>(p: string, body?: unknown) => coreFetch<T>(base + p, { method: 'PUT', body }),
-		patch: <T>(p: string, body?: unknown) => coreFetch<T>(base + p, { method: 'PATCH', body }),
-		del: <T>(p: string, body?: unknown) => coreFetch<T>(base + p, { method: 'DELETE', body }),
-		text: (p: string) => coreFetch<string>(base + p, { text: true }),
+		...client(coreFetch, (p) => base + p),
 		/**
 		 * Поток событий. Сам не переподключается (браузер делал бы это без срока): на обрыве закрывает
 		 * и зовёт `onend`. Возвращает снятие.

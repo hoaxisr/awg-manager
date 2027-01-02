@@ -4,7 +4,7 @@ import '@testing-library/jest-dom/vitest';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor } from '@testing-library/svelte';
 
-const h = vi.hoisted(() => ({ core: vi.fn<(url: string) => Promise<Response>>(), goto: vi.fn(), reload: vi.fn(), leaving: vi.fn<(nav: unknown) => void>() }));
+const h = vi.hoisted(() => ({ core: vi.fn<(url: string) => Promise<Response>>(), goto: vi.fn(), reload: vi.fn(), guards: new Set<(nav: unknown) => void>() }));
 vi.mock('$app/stores', async () => {
 	const { readable } = await import('svelte/store');
 	return { page: readable({ url: new URL('http://router/x/x-foo') }) };
@@ -13,14 +13,14 @@ vi.mock('$app/state', () => ({
 	page: {
 		get url() { return new URL(kit.path, 'http://router'); },
 		get params() {
-			const [, , name, ...rest] = kit.path.split('/');
+			const [, , name, ...rest] = kit.path.split('?')[0].split('/');
 			return { name, path: rest.join('/') };
 		},
 		error: null,
 		status: 200,
 	},
 }));
-vi.mock('$app/navigation', () => ({ goto: h.goto, afterNavigate: vi.fn(), beforeNavigate: (fn: (nav: unknown) => void) => h.leaving.mockImplementation(fn) }));
+vi.mock('$app/navigation', () => ({ goto: h.goto, afterNavigate: vi.fn(), beforeNavigate: (fn: (nav: unknown) => void) => h.guards.add(fn) }));
 vi.stubGlobal('fetch', h.core);
 
 /** Слушатели потока ядра: по ним видно и доставку, и отписку. */
@@ -104,10 +104,12 @@ async function opened(fake = v1) {
 
 beforeEach(() => {
 	kit.path = '/x/x-foo';
+	h.guards.clear();
 	rows = [row()];
 	for (const fn of [v1, v2, h.goto, h.reload]) fn.mockReset();
 	h.goto.mockImplementation((path: string | URL) => {
-		kit.path = new URL(path, 'http://router').pathname;
+		const { pathname, search } = new URL(path, 'http://router');
+		kit.path = pathname + search;
 		return Promise.resolve();
 	});
 	h.core.mockReset().mockImplementation(async (url) => {
@@ -216,7 +218,7 @@ describe('tp_mount_gets_ctx_and_unmounts_on_leave', () => {
 
 it('tp_keys_only_own_prefix', async () => {
 	const { ctx } = await opened();
-	for (const key of ['tunnels', 'x-foo', 'x-foobar.items', 'x-fo.items', '']) {
+	for (const key of ['firc.data', 'catalog', 'x-foo', 'x-foobar.items', 'x-fo.items', '']) {
 		expect(() => ctx.onInvalidated(key, () => {}), key).toThrow(TypeError);
 		expect(() => ctx.onStream(key, () => {}), key).toThrow(TypeError);
 	}
@@ -246,6 +248,18 @@ describe('tp_navigate_stays_inside', () => {
 		await waitFor(() => expect(onPath).toHaveBeenLastCalledWith('/'));
 		expect(onPath).toHaveBeenCalledTimes(2);
 		expect([v1.mock.calls.length, stop.mock.calls.length]).toEqual([1, 0]);
+	});
+
+	it('go и url: адрес целиком, `?` — от текущего; path при этом прежний', async () => {
+		kit.path = '/x/x-foo?tab=a';
+		const { ctx } = await opened();
+		const [onUrl, onPath] = [vi.fn(), vi.fn()];
+		ctx.onUrl(onUrl);
+		ctx.onPath(onPath);
+		expect(ctx.url.search).toBe('?tab=a');
+		kit.path = '/x/x-foo?tab=b';
+		await waitFor(() => expect(onUrl).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ search: '?tab=b' })));
+		expect(onPath).not.toHaveBeenCalled();
 	});
 
 	it('открыли сразу внутренний адрес', async () => {
@@ -324,7 +338,7 @@ describe('tp_unsaved_asks_before_leave', () => {
 			return { url: new URL(p, 'http://router'), route: { id: first === 'x' ? '/x/[name]/[...path]' : `/${first}` }, params: first === 'x' ? { name } : {} };
 		};
 		const cancel = vi.fn();
-		h.leaving({ type, from: side(kit.path), to: type === 'leave' ? null : side(path), cancel, willUnload: false });
+		for (const guard of h.guards) guard({ type, from: side(kit.path), to: type === 'leave' ? null : side(path), cancel, willUnload: false });
 		return cancel.mock.calls.length > 0;
 	}
 
@@ -341,6 +355,15 @@ describe('tp_unsaved_asks_before_leave', () => {
 		await fireEvent.click(screen.getByRole('button', { name: m.tunnel_unsaved_confirm() }));
 		expect(h.goto).toHaveBeenCalledExactlyOnceWith(new URL('http://router/x/x-bar'), expect.anything());
 		expect(go('/tunnels')).toBe(false);
+	});
+
+	it('beforeGo: страница сама останавливает переход — и внутри себя', async () => {
+		const { ctx } = await opened();
+		const off = ctx.beforeGo(({ to, cancel }) => to?.search === '?rule=2' && cancel());
+		expect(go('/x/x-foo?rule=2')).toBe(true);
+		expect(go('/x/x-foo?rule=1')).toBe(false);
+		off();
+		expect(go('/x/x-foo?rule=2')).toBe(false);
 	});
 
 	it('сохранили или страницу сменила новая версия — вопроса нет', async () => {
@@ -438,6 +461,19 @@ describe('tp_remount_on_locale_and_version', () => {
 		expect(ctx.locale).toBe('en');
 		// Новый контейнер: `attachShadow` на прежнем бросил бы.
 		expect(again).not.toBe(target);
+	});
+
+	it('язык: страница с onLocale остаётся на месте', async () => {
+		const { ctx } = await opened();
+		const onLocale = vi.fn();
+		const off = ctx.onLocale(onLocale);
+		expect(ctx.title).toBe('Чужой пункт');
+		locale.set('en');
+		await waitFor(() => expect(onLocale).toHaveBeenCalledExactlyOnceWith('en'));
+		expect([ctx.locale, ctx.title, v1.mock.calls.length]).toEqual(['en', 'Foreign item', 1]);
+		off();
+		locale.set('ru');
+		await waitFor(() => expect(v1).toHaveBeenCalledTimes(2));
 	});
 
 	it('версия: прежняя снята, ставится новый бандл', async () => {

@@ -1,21 +1,54 @@
 <script lang="ts">
-    interface Props {
-        size?: 'sm' | 'md' | 'lg';
-        message?: string;
-    }
+	interface Props {
+		size?: 'sm' | 'md' | 'lg';
+		message?: string;
+	}
 
-    let { size = 'md', message }: Props = $props();
-
-    const sizeClasses = {
-        sm: 'w-4 h-4',
-        md: 'w-8 h-8',
-        lg: 'w-12 h-12'
-    };
+	let { size = 'md', message }: Props = $props();
 </script>
 
-<div class="flex flex-col items-center justify-center gap-2">
-    <div class="{sizeClasses[size]} border-2 border-primary-500 border-t-transparent rounded-full animate-spin"></div>
-    {#if message}
-        <p class="text-surface-400 text-sm">{message}</p>
-    {/if}
+<div class="loading">
+	<div class="ring {size}"></div>
+	{#if message}<p>{message}</p>{/if}
 </div>
+
+<style>
+	.loading {
+		display: flex;
+		flex-direction: column;
+		align-items: center;
+		gap: 8px;
+	}
+
+	.ring {
+		border: 2px solid var(--color-text-muted);
+		border-top-color: transparent;
+		border-radius: 50%;
+		animation: turn 1s linear infinite;
+	}
+
+	.sm {
+		width: 16px;
+		height: 16px;
+	}
+
+	.md {
+		width: 32px;
+		height: 32px;
+	}
+
+	.lg {
+		width: 48px;
+		height: 48px;
+	}
+
+	p {
+		color: var(--color-text-muted);
+	}
+
+	@keyframes turn {
+		to {
+			transform: rotate(360deg);
+		}
+	}
+</style>

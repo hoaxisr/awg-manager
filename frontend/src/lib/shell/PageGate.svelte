@@ -8,7 +8,8 @@
 	import type { Snippet } from 'svelte';
 	import { fromStore } from 'svelte/store';
 	import { page } from '$app/state';
-	import { LoadError, LoadingSpinner, ModuleGate, PageContainer } from '$lib/components/layout';
+	import { LoadError, LoadingSpinner, PageContainer } from '$lib/components/layout';
+	import { ModuleGate } from '$lib/components/layout/shell';
 	import { m } from '$lib/i18n';
 	import { moduleOf } from '$lib/modules/routes';
 	import { catalog } from '$lib/stores/moduleCatalog';
