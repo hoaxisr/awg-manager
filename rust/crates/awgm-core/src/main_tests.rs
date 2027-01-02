@@ -37,6 +37,10 @@ fn p3_no_dead_code_markers_left() {
 #[cfg(not(feature = "dev"))]
 #[test]
 fn release_sources_have_no_marker_outside_cfg() {
+    /// Сама константа — в `awgm-proto` (`DEV_MARKER`) и без cfg: в бинарь её вносит только тот, кто её назвал.
+    fn marked(line: &str) -> bool {
+        ["AWGM-DEV-UNSIGNED-MODULES", "DEV_MARKER"].iter().any(|m| line.contains(m))
+    }
     /// Строки с маркером вне элементов под `#[cfg(feature = "dev")]`: (файл, номер строки).
     /// Элемент — строки за cfg до баланса скобок и конца на `;`, `,` или `}`; строки
     /// следующих атрибутов (`#[…]`) так не кончаются и входят в элемент. Страж по тексту:
@@ -66,7 +70,7 @@ fn release_sources_have_no_marker_outside_cfg() {
                     }
                     continue;
                 }
-                if lines[i].contains("AWGM-DEV-UNSIGNED-MODULES") {
+                if marked(lines[i]) {
                     out.push((rel.clone(), i + 1));
                 }
                 i += 1;
@@ -99,12 +103,13 @@ fn release_sources_have_no_marker_outside_cfg() {
             format!("    {m},"),
             "];".to_owned(),
             format!("const C: &str = {m};"),
+            "log(DEV_MARKER);".to_owned(),
         ]
         .join("\n"),
     )];
-    assert_eq!(outside(&planted), [("x.rs".to_owned(), 1), ("x.rs".to_owned(), 20)]);
+    assert_eq!(outside(&planted), [("x.rs".to_owned(), 1), ("x.rs".to_owned(), 20), ("x.rs".to_owned(), 21)]);
     let src = crate::testutil::prod_sources();
-    assert!(src.iter().any(|(_, c)| c.contains("AWGM-DEV-UNSIGNED-MODULES")), "сканер не видит маркер");
+    assert!(src.iter().any(|(_, c)| c.lines().any(marked)), "сканер не видит маркер");
     assert_eq!(outside(&src), []);
 }
 
