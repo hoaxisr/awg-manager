@@ -1,5 +1,5 @@
 import type { PollingStore } from './polling';
-import { MODULE_RESOURCE_KEYS, type ModuleResourceKey } from '$lib/modules/resources';
+import type { ModuleResourceKey } from '$lib/modules/resources';
 
 /**
  * Ключи инвалидации ядра. Набор закрытый и равен `Resource::ALL`
@@ -9,8 +9,6 @@ export const CORE_RESOURCE_KEYS = ['listen', 'module-tunnels', 'modules', 'ports
 
 /** Ключ ядра или модуля (lib/modules/resources.ts). */
 export type ResourceKey = (typeof CORE_RESOURCE_KEYS)[number] | ModuleResourceKey;
-
-const KNOWN_KEYS: ReadonlySet<string> = new Set([...CORE_RESOURCE_KEYS, ...MODULE_RESOURCE_KEYS]);
 
 /**
  * Resource key → list of polling stores. Multiple stores can register under
@@ -90,11 +88,11 @@ export function onResourceInvalidated(resource: ResourceKey, fn: (reasons: Reaso
  * Trigger `invalidate()` on all stores registered under `resource`.
  *
  * Accepts plain `string` because this is called from the SSE listener with
- * payload that is unknown at compile time. Незнакомый ключ — строка в консоль;
- * `x-…` — сторонний модуль, его ключей оболочка не знает.
+ * payload that is unknown at compile time. Незнакомый ключ ядра — строка в консоль;
+ * `<имя>.…` — ключ компонента, их оболочка не знает.
  */
 export function invalidateResource(resource: string, reason?: string): void {
-	if (!KNOWN_KEYS.has(resource) && !resource.startsWith('x-')) {
+	if (!resource.includes('.') && !(CORE_RESOURCE_KEYS as readonly string[]).includes(resource)) {
 		console.warn(`events: unknown resource key "${resource}"`);
 	}
 	for (const { store, skipReason } of registry.get(resource) ?? []) {

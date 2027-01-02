@@ -900,7 +900,7 @@ tar --format=ustar --owner=0 --group=0 --numeric-owner -C x-foo -cf - . | zstd -
 - вход — один на всю оболочку (корневой layout): страница видна только вошедшему, своей обёртки группе не нужно;
 - запросы — только к `/api/m/<имя>/…` и к публичному API ядра (`/api/tunnels` и т.п.), вторые — `coreFetch('/api/tunnels')`;
 - проверки туннелей — у публичного API ядра: `GET /api/pingcheck` → `[{"id","check"}]` (`check` — §1), вместе с туннелями модулей (`x-foo:de-1`); журнал — `GET /api/pingcheck/log?id=&after=` → `{"entries":[…],"next":n}`, оба параметра необязательны. Клиент заменяет свой `after` на `next` из ответа **безусловно**, не выбирая большее: номера растут в пределах одного запуска ядра, а у следующего начинаются со случайного места, и по номерам записи разных запусков не сортируются. `DELETE /api/pingcheck/log?id=` — 204, без `id` — журнал всех туннелей; `POST /api/pingcheck/run` `{"id"?}` — «Проверить сейчас», 202, итог идёт в журнал и в счёт; `POST /api/tunnels/{id}/test/connectivity` → `{"ok","latencyMs"?,"reason"?}`, разовая проба мимо счёта и журнала, туннель не работает — 409 `tunnel_not_running`. Каждая запись журнала приходит и в `GET /api/events` потоком `pingcheck`: `{"entry","check"}`;
-- ключи событий — union в `resources.ts`, тест сверяет его с `resources`/`streams` манифеста в обе стороны. Список добавляется в `MODULE_RESOURCE_KEYS` (`lib/modules/resources.ts`): без этого реестр инвалидации ключ не примет (после обрыва потока событий перечитываются все подписчики);
+- ключи событий — union в `resources.ts`, тест сверяет его с `resources`/`streams` манифеста в обе стороны. Список добавляется в `MODULE_RESOURCE_KEYS` (`lib/modules/resources.ts`): без этого подписка не пройдёт проверку типов (после обрыва потока событий перечитываются все подписчики);
 - несохранённый ввод перечитывание не затирает, поздний ответ прежнего запроса отбрасывается — образец в странице `hello`;
 - соединение WebSocket (`apiFor(…).ws`), `navigator.sendBeacon` и вопрос «вошёл ли» (`$lib/stores/coreAuth`) — только у терминала и только в `lib/modules/terminal/link.ts`;
 - вид — стили компонента и общие классы панели (`src/app.css`, `src/lib/styles/`), без утилит Tailwind (`flex gap-3`): их правила рождаются из исходников панели, и у бандла их может не оказаться. Сторож — `utilityGuard.test.ts`;
@@ -940,7 +940,7 @@ export const mount = pages({
 export const overview = feed(() => import('./OverviewProxies.svelte'));
 ```
 
-Открывает их `src/routes/<адрес>/[...path]/+page.svelte` с `<ComponentPage name="<имя>" base="/<адрес>" />`, по одному на каждый адрес `ui.routes`.
+Своего файла в `src/routes/` странице не нужно. Адрес, которого нет у самой панели, открывает `src/routes/[...path]/+page.svelte`: чей он, говорят `ui.routes` установленных (`GET /api/modules`), а о неустановленных — `routes` каталога; из двух подходящих выигрывает длинный. При сборке панель о компонентах не знает ничего.
 
 Страница пишется как обычная страница SvelteKit. То, что на вкладке одно на всех, при сборке подменяет `src/lib/modkit`: `$app/state`, `$app/stores`, `$app/navigation` (`goto`, `beforeNavigate`, `afterNavigate`), `$app/environment` (`browser`), `$lib/api/core`, `$lib/api/events`, сторы уведомлений, входа и инвалидации, часы роутера, название из меню. Список — `SWAPS` в `frontend/vite.component.ts`. Чего в замене нет, на том сборка останавливается. Код верхнего уровня модуля выполняется один раз и раньше первого `mount`, а бандл живёт дольше страницы: к `ctx` там ещё не обратиться, подписка же через `onResourceInvalidated` или `registerStore` сама откроется с каждой страницей.
 
@@ -1207,7 +1207,6 @@ crates/awgm-mod-hello/
   src/data.rs     #[serde(deny_unknown_fields)] struct Data { schema: u32, note: String, demo: Option<String> }
   tests/binary.rs SIGTERM и `uninstall` настоящему бинарю
 frontend/src/lib/modules/hello/{entry.ts,pages/Hello.svelte,api.ts,resources.ts,index.ts}
-frontend/src/routes/hello/[...path]/+page.svelte
 ```
 
 Что участник сдаёт в PR: `BEHAVIOR.md` в крейте модуля (сначала оно, потом код), крейт модуля, страницы, тесты по описанию, манифест. Бинарь обязан отвечать на `uninstall` (§4). Архив и сборку под роутеры делает сопровождающий.

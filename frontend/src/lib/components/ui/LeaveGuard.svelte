@@ -2,6 +2,7 @@
 <script lang="ts">
 	import { beforeNavigate, goto } from '$app/navigation';
 	import { m } from '$lib/i18n';
+	import { pathIn } from '$lib/utils/pathIn';
 	import ConfirmModal from './ConfirmModal.svelte';
 
 	interface Props {
@@ -16,9 +17,11 @@
 		typedText?: string;
 		/** Согласие уйти к списку или в другое правило: не нужно только недописанное. */
 		ondrop?: () => void;
+		/** Страница — все адреса под этим; нет — тот же маршрут с тем же id. */
+		within?: string;
 	}
 
-	let { dirty, text, ondiscard, cancelLabel, typed = false, typedText, ondrop }: Props = $props();
+	let { dirty, text, ondiscard, cancelLabel, typed = false, typedText, ondrop, within }: Props = $props();
 
 	/** Продолжение ухода, пока открыт вопрос; `inside` — в пределах страницы. */
 	let leave = $state.raw<{ go: () => void; inside: boolean } | null>(null);
@@ -29,8 +32,10 @@
 		if (nav.type === 'leave') return nav.cancel();
 		if (!nav.to) return;
 		const { url } = nav.to;
-		// Вкладка или правило открываются на этой же странице; тот же маршрут с другим id или именем — уже другая.
-		const inside = nav.to.route.id === nav.from?.route.id && nav.to.params?.id === nav.from?.params?.id && nav.to.params?.name === nav.from?.params?.name;
+		// Вкладка или правило открываются на этой же странице; тот же маршрут с другим id — уже другая.
+		const inside = within
+			? pathIn(within, url.pathname) !== undefined
+			: nav.to.route.id === nav.from?.route.id && nav.to.params?.id === nav.from?.params?.id;
 		const rule = url.searchParams.get('rule');
 		if (inside && (!typed || rule === nav.from?.url.searchParams.get('rule'))) return;
 		const delta = nav.type === 'popstate' ? nav.delta : undefined;

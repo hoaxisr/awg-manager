@@ -3,5 +3,5 @@ import { pages } from '$lib/modkit';
 
 export const mount = pages({
 	'/policies': () => import('./PoliciesPage.svelte'),
-	'/policies/[name]': () => import('./pages/Policy.svelte'),
+	'/policies/[id]': () => import('./pages/Policy.svelte'),
 });

@@ -15,6 +15,7 @@ const row = (over: Partial<ModuleRow> = {}): ModuleRow => ({
 	state: 'running',
 	actions: [],
 	menu: [],
+	ui: { routes: [] },
 	...over,
 });
 const cardCalls = () => fetchMock.mock.calls.filter(([url]) => String(url).endsWith('/card')).length;

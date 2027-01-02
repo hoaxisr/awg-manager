@@ -2,7 +2,7 @@
 	import { page } from '$app/stores';
 	import { PolicyPage } from '$lib/modules/policies';
 
-	const name = $derived($page.params.name ?? '');
+	const name = $derived($page.params.id ?? '');
 </script>
 
 {#key name}<PolicyPage {name} />{/key}

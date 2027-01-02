@@ -154,7 +154,7 @@
 			</p>
 
 			<div class="kv-fields">
-				{@render text('headerProtectionKey', 'HeaderProtectionKey', forServer ? m.m_awgserver_key_kept() : m.asc_header_key_placeholder())}
+				{@render text('headerProtectionKey', 'HeaderProtectionKey', forServer ? m.asc_server_key_kept() : m.asc_header_key_placeholder())}
 				<div class="asc-grid">
 					{#each awg3RangeFields as f (f.key)}
 						{@render text(f.key, f.label, (f.placeholder ?? m.asc_timer_placeholder)())}
@@ -168,7 +168,7 @@
 		<section class="kv-section">
 			<h2 class="kv-title">AmneziaWG 3.1</h2>
 			<p class="kv-desc">
-				{forServer ? m.m_awgserver_flags_note() : m.asc_awg31_note()}
+				{forServer ? m.asc_server_flags_note() : m.asc_awg31_note()}
 			</p>
 
 			{#each ext31Flags as f (f.key)}

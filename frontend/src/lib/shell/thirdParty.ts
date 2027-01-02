@@ -5,6 +5,7 @@ import { onStream } from '$lib/api/events';
 import type { Locale } from '$lib/i18n';
 import { notifications } from '$lib/stores/notifications';
 import { onResourceInvalidated, type Reasons, type ResourceKey } from '$lib/stores/storeRegistry';
+import { pathIn } from '$lib/utils/pathIn';
 import { serverNow } from '$lib/utils/serverClock';
 import { coreApi, goInPanel, readableKey, type GoOptions, type Leaving } from './ctxCore';
 
@@ -108,12 +109,6 @@ export interface Mounted {
 	/** Язык сменился; `false` — сама страница его не сменит, её надо открыть заново. */
 	translated(locale: Locale): boolean;
 	unmount(): void;
-}
-
-/** Часть адреса после `base`; корень — `/`. */
-function pathIn(base: string, pathname: string): string | undefined {
-	if (pathname === base) return '/';
-	return pathname.startsWith(`${base}/`) ? pathname.slice(base.length) : undefined;
 }
 
 export function mountThirdParty(target: HTMLElement, { name, base, entry, pick = (bundle) => bundle.mount, locale, title, url, onfail, onheader, onunsaved, onask }: Deps): Mounted {
