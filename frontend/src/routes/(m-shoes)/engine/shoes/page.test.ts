@@ -49,19 +49,30 @@ describe('shoes page', () => {
 		expect(h.enable).toHaveBeenCalledTimes(1);
 	});
 
-	it('the save bar appears only with changes and carries the note only while enabled', async () => {
+	// Мутация: предупреждать о любой правке или при выключенных маршрутах; не предупреждать вовсе → красный.
+	it('the save bar appears only with changes; the note, only when saving restarts a working shoes', async () => {
+		const copies = async () => {
+			await tab('Настройки');
+			await fireEvent.click(screen.getByRole('checkbox', { name: m.m_shoes_copies() }));
+			await flush();
+		};
 		const { unmount } = await open(OFF);
 		expect(button('Сохранить')).toBeNull();
 		await edit();
+		await copies();
 		expect([button('Сохранить')?.disabled, note()]).toEqual([false, null]);
 		await press('Отмена');
 		expect(button('Сохранить')).toBeNull();
 		unmount();
 
+		goTo(HOME);
 		await open(shoesState());
-		expect(note()).toBeNull();
 		await edit();
+		expect([button('Сохранить')?.disabled, note()]).toEqual([false, null]);
+		await copies();
 		expect(note()).toBeInTheDocument();
+		await copies();
+		expect(note()).toBeNull();
 	});
 
 	it('a foreign change blocks saving until the user chooses', async () => {

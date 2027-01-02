@@ -1288,7 +1288,7 @@
 	"m_shoes_tunnel_failed_sites": "туннель не работает, сайты не откроются",
 	"m_shoes_tunnel_deleted": "туннель удалён",
 	"m_shoes_save_at": "{place}: {reason}",
-	"m_shoes_save_note": "Открытые через туннели соединения прервутся и установятся заново.",
+	"m_shoes_save_note": "Shoes перезапустится: соединения через него прервутся и установятся заново.",
 	"m_shoes_place_rule": "Правило {rule}",
 	"m_shoes_place_group": "Группа «{title}»",
 	"m_shoes_place_list": "Список «{title}»",

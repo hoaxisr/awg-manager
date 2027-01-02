@@ -6,6 +6,7 @@
 	import ConflictNotice from '$lib/components/routing/ConflictNotice.svelte';
 	import Notice from '$lib/components/routing/Notice.svelte';
 	import { errorText } from './errors';
+	import { restarts } from './model';
 	import type { ShoesPage } from './state.svelte';
 
 	interface Props {
@@ -19,13 +20,14 @@
 	let { page, place, problem = '' }: Props = $props();
 
 	const reason = $derived(page.saveError ? errorText(page.saveError, 'save') : '');
+	const restart = $derived(!!page.state?.right.held && !!page.base && !!page.draft && restarts(page.base, page.draft.model));
 </script>
 
 <SaveBar
 	dirty={page.dirty}
 	saving={page.saving}
 	disabled={page.conflict || problem !== ''}
-	note={page.state?.right.held ? m.m_shoes_save_note() : ''}
+	note={restart ? m.m_shoes_save_note() : ''}
 	onsave={() => page.save()}
 	oncancel={() => page.cancel()}
 >

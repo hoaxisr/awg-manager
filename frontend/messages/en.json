@@ -1249,7 +1249,7 @@
 	"m_shoes_tunnel_failed_sites": "the tunnel does not work, sites will not open",
 	"m_shoes_tunnel_deleted": "the tunnel is deleted",
 	"m_shoes_save_at": "{place}: {reason}",
-	"m_shoes_save_note": "Connections open through the tunnels will break and be set up again.",
+	"m_shoes_save_note": "Shoes will restart: connections through it will break and be set up again.",
 	"m_shoes_place_rule": "Rule {rule}",
 	"m_shoes_place_group": "Group “{title}”",
 	"m_shoes_place_list": "List “{title}”",

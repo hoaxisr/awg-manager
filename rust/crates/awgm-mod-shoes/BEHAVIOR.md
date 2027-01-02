@@ -109,7 +109,8 @@ tunnel interfaces that already exist, and never passes through the module itself
   shoes `src/process.rs`, `src/control/runtime.rs`, `src/dns/fake_ip`. Equal:
   nothing happens. The controller, the Fake DNS pools, the TUN device or the
   rule cache directory differ: stop and start, because shoes changes these only on a restart. Anything else:
-  SIGHUP, during which the TUN device stays open but its connections close.
+  SIGHUP, during which the TUN device stays open and so do its connections, each by the rule it began with
+  (shoes `src/tun/live.rs`; one of them is ended by B103). The page warns beside "Save" only before a restart.
   Stopped: start. Failure: after a failed start shoes is stopped; after a failed
   signal the next apply repeats the reload. A refused reload is undone in the
   file (B37).
