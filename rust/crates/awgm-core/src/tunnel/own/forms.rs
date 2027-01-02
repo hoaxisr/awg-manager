@@ -8,6 +8,8 @@ use awgm_proto::ndms::iface;
 use awgm_proto::ndms::route;
 use serde_json::{Value, json};
 
+use crate::ndms::bound::Entry;
+
 /// Тело своей записи `n`: настройки общих форм (`awgm_proto::ndms::iface`) id не несут.
 fn own(n: &str, settings: Value) -> Value {
     json!({"interface": {n: settings}})
@@ -56,6 +58,14 @@ pub(super) fn name_server(n: &str, addr: IpAddr, no: bool) -> Value {
         v["no"] = json!(true);
     }
     json!({"ip": {"name-server": v}})
+}
+
+/// Такая же запись, как `e` на другом интерфейсе. Доменные маршруты — списком: эту форму роутер
+/// принимал от 2.x.
+pub(super) fn bind(n: &str, e: &Entry) -> Value {
+    let (section, list) = e.list;
+    let fields = Value::Object(e.moved(n));
+    json!({section: {list: if section == "dns-proxy" { json!([fields]) } else { fields }}})
 }
 
 pub(super) fn default_route(n: &str, no: bool) -> Value {

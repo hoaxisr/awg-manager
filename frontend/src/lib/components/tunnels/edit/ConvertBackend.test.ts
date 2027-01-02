@@ -18,7 +18,7 @@ const plan = (over: Partial<ConvertPlan> = {}): ConvertPlan => ({
 	policies: [],
 	hiddenFromExits: false,
 	children: [],
-	manual: [],
+	moved: [],
 	...over,
 });
 const system = (nativewg: boolean, available: boolean) => ({ backends: { nativewg, kernel: { available } } }) as SystemInfo;
@@ -65,7 +65,7 @@ describe('перевод на средства Keenetic', () => {
 	it('короткий план: только перерыв связи', async () => {
 		await open(plan());
 		expect(items()).toEqual([m.tunnel_convert_outage()]);
-		expect(screen.queryByText(m.tunnel_convert_manual())).toBeNull();
+		expect(screen.queryByText(m.tunnel_convert_moved())).toBeNull();
 		expect(h.plan).toHaveBeenCalledWith('t1');
 	});
 
@@ -77,7 +77,7 @@ describe('перевод на средства Keenetic', () => {
 				hiddenFromExits: true,
 				children: [{ id: 't-b', name: 'Дочерний' }],
 				keepalive: { was: '25-35', becomes: '25' },
-				manual: [
+				moved: [
 					{ kind: 'route', value: '10.20.0.0/16' },
 					{ kind: 'route', value: 'default' },
 					{ kind: 'dnsRoute', value: 'video' },
@@ -96,6 +96,7 @@ describe('перевод на средства Keenetic', () => {
 			m.tunnel_convert_dns_route({ value: 'video' }),
 			m.tunnel_convert_name_server({ value: '10.9.9.9' }),
 		]);
+		expect(screen.getByRole('heading', { name: m.tunnel_convert_moved() })).toBeTruthy();
 	});
 
 	it('одна политика — в единственном числе', async () => {

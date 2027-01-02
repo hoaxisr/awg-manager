@@ -1,5 +1,6 @@
 //! Туннели (P3): запись в core.json, связь с системой (`link`), метка владения (ADR-0010).
 
+mod carry;
 pub mod check;
 pub(crate) mod check_words;
 pub mod checks;

@@ -18,14 +18,12 @@ async fn placed(edit: impl FnOnce(&mut TunnelCreate)) -> Sx {
         p.insert("Policy2".into(), json!({"description": "Держит", "permit": [on("PPPoE0")]}));
         p.insert("Policy3".into(), json!({"description": "Мимо", "permit": [on("PPPoE0")]}));
     });
-    for p in ["show/rc/ipv6/route", "show/rc/dns-proxy/route"] {
-        x.f.get_rule(&format!("/rci/{p}"), Reply::Raw("[]"));
-    }
-    x.f.get_rule(
-        "/rci/show/rc/ip/route",
-        Reply::Raw(r#"[{"network":"192.168.77.0","mask":"255.255.255.0","interface":"OpkgTun3"},{"default":true,"interface":"OpkgTun3"}]"#),
-    );
-    x.f.get_rule("/rci/show/rc/ip/name-server", Reply::Raw(r#"[{"address":"10.9.9.9","interface":"OpkgTun3"},{"address":"1.1.1.1","interface":"OpkgTun3"}]"#));
+    x.f.bound(|[v4, _, domains, servers]| {
+        v4.extend([json!({"network": "192.168.77.0", "mask": "255.255.255.0", "interface": OLD}), json!({"default": true, "interface": OLD})]);
+        domains.push(json!({"group": "video", "interface": OLD, "auto": true}));
+        servers.extend(["10.9.9.9", "1.1.1.1"].map(|a| json!({"address": a, "domain": "", "interface": OLD})));
+        servers.push(json!({"address": "1.1.1.1", "domain": "corp.example", "interface": OLD}));
+    });
     x.owned(A, |d, id| record::set_dns(d, id, vec!["1.1.1.1".parse().unwrap()])).await;
     x.go();
     x.sync().await;
@@ -42,7 +40,7 @@ impl Sx {
 }
 
 // Ответ целиком: по нему пишется подтверждение в панели. Мутации: удержание не учтено; свой DNS или маршрут по
-// умолчанию показан чужим; чужой маршрут по умолчанию скрыт; `hiddenFromExits` наоборот; ребёнок не назван → красный.
+// умолчанию показан чужим; чужой DNS своего домена скрыт; чужой маршрут по умолчанию скрыт; `hiddenFromExits` наоборот; ребёнок не назван → красный.
 #[tokio::test(start_paused = true)]
 async fn tunnels_b52_plan_lists_consequences() {
     for (exit, keepalive) in [(false, "25-35"), (true, "25")] {
@@ -57,12 +55,17 @@ async fn tunnels_b52_plan_lists_consequences() {
             "policies": ["Гости", "Policy1", "Держит"],
             "hiddenFromExits": !exit,
             "children": [],
-            "manual": [{"kind": "route", "value": "192.168.77.0/24"}, {"kind": "nameServer", "value": "10.9.9.9"}],
+            "moved": [
+                {"kind": "route", "value": "192.168.77.0/24"},
+                {"kind": "dnsRoute", "value": "video"},
+                {"kind": "nameServer", "value": "10.9.9.9"},
+                {"kind": "nameServer", "value": "1.1.1.1"},
+            ],
         });
         if !exit {
             want["children"] = json!([{"id": B, "name": "ребёнок"}]);
             want["keepalive"] = json!({"was": "25-35", "becomes": "25"});
-            want["manual"].as_array_mut().unwrap().insert(1, json!({"kind": "route", "value": "default"}));
+            want["moved"].as_array_mut().unwrap().insert(1, json!({"kind": "route", "value": "default"}));
         }
         assert_eq!(x.plan().await, want);
         assert_eq!(x.posts(), Vec::<Value>::new());
@@ -76,7 +79,7 @@ async fn tunnels_b52_plan_refusal_and_silent_router() {
     let mut x = family(Backend::Kernel).await;
     x.reset();
     let refusal = "туннель идёт через «tun», а тот работает через модуль ядра: сначала переведите его";
-    assert_eq!(x.plan().await, json!({"possible": false, "refusal": refusal, "policies": [], "hiddenFromExits": false, "children": [], "manual": []}));
+    assert_eq!(x.plan().await, json!({"possible": false, "refusal": refusal, "policies": [], "hiddenFromExits": false, "children": [], "moved": []}));
     assert!(x.f.requests().is_empty(), "{:?}", x.f.requests());
     let mut x = sx().await;
     x.add(A, Backend::Kernel, 3, "disabled", None, |_| {}).await;
