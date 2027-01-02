@@ -57,6 +57,32 @@ describe.each(names)('%s', (name) => {
 		expect(addresses.filter((a) => base(a) === '')).toEqual([]);
 	});
 
+	// Вход `overview` — у движков: его прокси в карточке «Обзора».
+	it.runIf(source.includes('export const overview'))('overview встаёт и снимается', async () => {
+		vi.stubGlobal('fetch', vi.fn(silent));
+		const target = document.body.appendChild(document.createElement('div'));
+		const report = vi.fn();
+		const failed: Problem[] = [];
+		mounted = mountThirdParty(target, {
+			name,
+			base: '',
+			entry: entry(name),
+			pick: ({ overview }) => (el: HTMLElement, ctx: unknown) => (overview as (...a: unknown[]) => unknown)(el, ctx, report),
+			locale: 'ru',
+			title: () => '',
+			url: new URL('/', location.origin),
+			onfail: (problem) => failed.push(problem),
+			onheader: () => {},
+			onunsaved: () => {},
+			onask: async () => false,
+		});
+		await vi.waitFor(() => expect(failed.length + report.mock.calls.length).toBeGreaterThan(0), 20_000);
+		expect(failed).toEqual([]);
+		mounted.unmount();
+		await flush();
+		expect(loud.mock.calls).toEqual([]);
+	}, 30_000);
+
 	describe.each(addresses)('%s', (address) => {
 		it.each([['ядро молчит', silent], ['ядро отказывает', refusing]])('%s', async (_, answer) => {
 			vi.stubGlobal('fetch', vi.fn(answer));
