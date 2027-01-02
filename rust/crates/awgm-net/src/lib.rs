@@ -19,7 +19,7 @@ pub mod wgnl;
 
 pub use dns::{QTYPE_A, QTYPE_AAAA, Record, read_message, record, resolve_v4_via_dns, resolve_via_dns, skip_name, write_message};
 pub use guard::{device_addrs, is_outside, own_addrs};
-pub use lookup::{ptr, reversed, txt};
+pub use lookup::{name, ptr, reversed, txt};
 pub use ping::ping_v4;
 #[cfg(any(test, feature = "testkit"))]
 pub use replies::{build_dns_reply, build_records_reply, serve_dns};

@@ -77,11 +77,3 @@ fn table_is_cut_at_the_ceiling() {
     }
     assert!(read(io::BufReader::new(Broken), |_| {}).is_err(), "обрыв чтения — не конец таблицы");
 }
-
-#[test]
-fn mac_in_any_case_and_only_whole() {
-    assert_eq!(mac("B0:4a:B4:74:80:F8"), mac("b0:4a:b4:74:80:f8"));
-    for bad in ["", "b0:4a:b4:74:80", "b0:4a:b4:74:80:f8:00", "b0:4a:b4:74:80:fz", "192.168.1.1", "fe80::1"] {
-        assert_eq!(mac(bad), None, "{bad}");
-    }
-}

@@ -7,12 +7,12 @@ use std::net::IpAddr;
 use std::time::Duration;
 
 use awgm_proto::core::{Core, CoreError};
+use awgm_proto::hotspot::{self, Mac};
 use awgm_proto::log;
 use awgm_proto::ndms::IfaceOut;
 use awgm_proto::tunnel::Tunnel;
 use tokio::time::timeout;
 
-use crate::proc::Mac;
 use crate::flows::{self, Flows};
 use crate::rules::{self, Hit};
 use crate::{groups, names};
@@ -45,12 +45,12 @@ impl Sources {
 }
 
 pub async fn read(core: &Core) -> Sources {
-    let hotspot = async { names::devices(rci(core, names::HOTSPOT).await?).map_err(malformed) };
+    let devices = async { hotspot::names(rci(core, hotspot::HOTSPOT).await?).map_err(malformed) };
     let rules = async { rules::by_address(rci(core, rules::OBJECT_GROUPS).await?).map_err(malformed) };
     let (tunnels, ifaces, devices, peers, rules, groups, flows) = tokio::join!(
         bounded("туннели", core.tunnels()),
         bounded("интерфейсы", core.ndms_interfaces(false)),
-        bounded("устройства домашней сети", hotspot),
+        bounded("устройства домашней сети", devices),
         bounded("клиенты сервера AmneziaWG", neighbour(names::peers(core))),
         bounded("группы доменов роутера", rules),
         bounded("группы FIRC", neighbour(groups::names(core))),

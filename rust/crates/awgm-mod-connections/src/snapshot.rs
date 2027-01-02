@@ -8,12 +8,13 @@ use std::net::{IpAddr, Ipv6Addr, SocketAddr};
 
 use awgm_proto::card::Text;
 use awgm_proto::clock::unix_now;
+use awgm_proto::hotspot::Mac;
 use serde::Serialize;
 
 use crate::classify::{Devices, Kind, Route, Routes};
 use crate::flows::{Exit, Flow, entry};
 use crate::groups;
-use crate::proc::{self, Line, MAX, Mac, STATES};
+use crate::proc::{self, Line, MAX, STATES};
 use crate::rules::Hit;
 use crate::sources::Sources;
 
