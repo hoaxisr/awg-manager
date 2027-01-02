@@ -29,7 +29,7 @@ const view = (patch: Partial<CoreUpdate> = {}): CoreUpdate => ({
 	...patch,
 });
 
-async function open(data: CoreUpdate, props: { operation?: 'install' | 'core' } = {}) {
+async function open(data: CoreUpdate, props: { operation?: 'install' | 'core'; unlisted?: boolean } = {}) {
 	api.getUpdate.mockResolvedValue(data);
 	coreUpdate.applyMutationResponse(data);
 	const view = render(CoreSection, { props });
@@ -225,6 +225,13 @@ describe('CoreSection', () => {
 		expect(screen.getByRole('alert').querySelector('details')!.textContent).toContain('opkg: код 255');
 		expect(screen.getByRole('button', { name: 'Повторить' })).toBeTruthy();
 		expect(screen.queryByRole('button', { name: 'Проверить ещё раз' })).toBeNull();
+	});
+
+	it('список компонентов не получен — проверить ещё раз можно и после отказа', async () => {
+		await open(view({ latest, lastResult: failure() }), { unlisted: true });
+		await fireEvent.click(screen.getByRole('button', { name: 'Проверить ещё раз' }));
+		expect(api.checkUpdate).toHaveBeenCalledOnce();
+		expect(screen.getByRole('button', { name: 'Повторить' })).toBeTruthy();
 	});
 
 	it('итог о другой версии не показывается: предлагается новая', async () => {

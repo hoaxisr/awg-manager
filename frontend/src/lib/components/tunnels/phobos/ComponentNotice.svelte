@@ -4,6 +4,8 @@
 	import Notice from '$lib/components/routing/Notice.svelte';
 	import { Button } from '$lib/components/ui';
 	import FailureNotice from '$lib/components/updates/FailureNotice.svelte';
+	import VersionBlock from '$lib/components/updates/VersionBlock.svelte';
+	import { blockOf } from '$lib/components/updates/versions';
 	import { failures, titleOf } from '$lib/components/updates/view';
 	import { locale, m } from '$lib/i18n';
 	import { catalog } from '$lib/stores/moduleCatalog';
@@ -18,7 +20,9 @@
 
 	const data = $derived($catalog.data);
 	const list = $derived($modules.data ?? []);
-	const size = $derived(data?.modules.find((c) => c.name === MODULE)?.diskBytes);
+	const entry = $derived(data?.modules.find((c) => c.name === MODULE));
+	const size = $derived(entry?.diskBytes);
+	const block = $derived(absent ? blockOf(entry) : null);
 	const installing = $derived(data?.operation?.name === MODULE);
 	const failed = $derived(data && failures(list, data, locale.current).find((f) => f.name === MODULE));
 	let sending = $state(false);
@@ -38,7 +42,9 @@
 </script>
 
 {#snippet actions()}
-	{#if absent}
+	{#if block}
+		<span><VersionBlock {block} /></span>
+	{:else if absent}
 		<Button variant="primary" size="md" loading={sending || installing} disabled={!!data?.operation} onclick={() => void install()}>
 			{m.components_third_install()}
 		</Button>

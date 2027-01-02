@@ -32,7 +32,8 @@
 	</button>
 	<span class="fate fate-{item.mark}">{MARK[item.mark]()}</span>
 	<!-- `checked` ведёт окно: отметка может потянуть за собой другие строки. -->
-	<Checkbox label={item.title} hideLabel checked={item.checked} onchange={ontoggle} />
+	<Checkbox label={item.title} hideLabel checked={item.checked} disabled={item.blocked !== null} onchange={ontoggle} />
+	{#if item.blocked}<p class="about">{item.blocked}</p>{/if}
 	{#if note}<p class="about">{note}</p>{/if}
 	{#if open}
 		<p class="about">

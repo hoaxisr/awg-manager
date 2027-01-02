@@ -92,7 +92,7 @@ describe('module_gate_rows', () => {
 		['waiting', { state: 'waiting', actions: ['stop', 'reset'], waitingFor: { kind: 'module', id: 'hello' } }, () => 'Ждёт: Заметка', ['Остановить', 'Сбросить настройки'], []],
 		['failed', { state: 'failed', actions: ['start', 'install'] }, m.components_state_failed, ['Запустить', 'Переустановить'], ['Запустить']],
 		['outdated, есть в выпуске', { state: 'outdated', actions: ['install', 'uninstall'] }, m.components_state_outdated, ['Обновить', 'Удалить'], ['Обновить']],
-		['outdated, нет в выпуске', { state: 'outdated', actions: ['uninstall'], reason: { code: 'not_in_release', message: 'в этом выпуске компонента нет' } }, () => 'В этом выпуске компонента нет', ['Удалить'], []],
+		['outdated, нет в выпуске', { state: 'outdated', actions: ['uninstall'], reason: { code: 'not_in_release', message: 'в этом выпуске компонента нет' } }, () => 'Компонента больше нет в списке', ['Удалить'], []],
 	])('%s', async (_, over, said, labels, main) => {
 		await show([hello(over)]);
 		expect(screen.getByRole('heading', { name: 'Заметка' })).toBeTruthy();
@@ -113,6 +113,18 @@ describe('module_gate_rows', () => {
 		await click('Установить');
 		expect(h.api.installModule).toHaveBeenCalledWith('hello');
 		expect(h.goto).not.toHaveBeenCalled();
+	});
+
+	it('absent, нужен более новый AWG Manager: строка вместо кнопки', async () => {
+		await show([], { modules: [entry('hello', { needsCore: '4.0.0' })] });
+		expect(text()).toContain('Нужен AWG Manager 4.0.0');
+		expect(screen.getByRole('link', { name: 'AWG Manager 4.0.0' }).getAttribute('href')).toBe('/updates#core');
+		expect(buttons()).toEqual([]);
+	});
+
+	it('остановлен, а вышла новее — «Обновить», а не «Переустановить»', async () => {
+		await show([hello({ state: 'failed', actions: ['start', 'install'] })], { modules: [entry('hello', { update: true })] });
+		expect(buttons()).toEqual(['Запустить', 'Обновить']);
 	});
 
 	it('absent, сторонний из списка: только ссылка на «Обновления»', async () => {

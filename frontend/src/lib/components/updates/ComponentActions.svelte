@@ -26,12 +26,14 @@
 		operating: boolean;
 		/** Главная кнопка на странице — «Установить»/«Обновить», иначе «Запустить»; в окне главной нет. */
 		page?: boolean;
+		/** Вышла версия новее: установка — «Обновить», а не «Переустановить». */
+		update?: boolean;
 		onaction: (action: string, settings: KeepSettings) => void;
 		/** У стороннего нет ссылки: «Обновить» заменяет выбор файла. */
 		fromFile?: (file: File) => void;
 	}
 
-	let { row, title, busy, operating, page = false, onaction, fromFile }: Props = $props();
+	let { row, title, busy, operating, page = false, update = false, onaction, fromFile }: Props = $props();
 
 	/** Необратимое действие ждёт подтверждения. */
 	let asking = $state<'reset' | 'uninstall' | null>(null);
@@ -39,7 +41,7 @@
 
 	const actions = $derived(
 		row.actions.flatMap((id) => {
-			const label = actionLabel(id, row);
+			const label = actionLabel(id, row, update);
 			return label === null ? [] : [{ id, label }];
 		}),
 	);

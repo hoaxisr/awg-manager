@@ -79,11 +79,19 @@ describe('строки', () => {
 
 it('an unread catalog is told about', async () => {
 	await show();
-	expect(screen.queryByText(/не прочитан/)).toBeNull();
+	expect(screen.queryByText(/ещё не получен/)).toBeNull();
 	cleanup();
 	await show({ modules: [] });
-	expect(screen.getByText('Список компонентов этого выпуска не прочитан. Новые сейчас не поставить, установленные можно удалить.')).toBeTruthy();
+	expect(screen.getByText('Список компонентов ещё не получен. Новые сейчас не поставить, установленные можно удалить.')).toBeTruthy();
 	expect(mark('FIRC')).toBe('Установлен');
+});
+
+it('a version for another AWG Manager cannot be ticked, nor can what needs it', async () => {
+	await show({ modules: [entry('bot', { title: both('Бот'), requires: ['tg'] }), entry('tg', { title: both('Телеграм'), needsCore: '4.0.0' }), entry('ok', { title: both('Годный') })] });
+	expect([box('Бот').disabled, box('Телеграм').disabled, box('Годный').disabled]).toEqual([true, true, false]);
+	expect(screen.getAllByText('Нужен AWG Manager 4.0.0')).toHaveLength(2);
+	// Установленный снять можно, какой бы ни была версия в списке.
+	expect(box('FIRC').disabled).toBe(false);
 });
 
 it('says whose rules may stay when an unreadable one is unticked', async () => {

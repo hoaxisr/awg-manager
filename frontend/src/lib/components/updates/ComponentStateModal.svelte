@@ -33,7 +33,7 @@
 	<ComponentReason {row} status={shown.status} />
 	<div class="error"><SaveError title={m.failure_not_done()} {error} {note} /></div>
 	<div class="actions">
-		<ComponentActions {row} title={shown.title} {busy} {operating} {onaction} {fromFile} />
+		<ComponentActions {row} title={shown.title} {busy} {operating} update={shown.version.update} {onaction} {fromFile} />
 	</div>
 </Modal>
 

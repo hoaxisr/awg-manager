@@ -4,6 +4,7 @@ import { locale as currentLocale, m } from '$lib/i18n';
 import { formatBytes } from '$lib/utils/format';
 import { reasonView } from './componentReason';
 import { swapFailure, type FailedSwap } from './swapFailure';
+import { blockOf, blockText, versionOf, type VersionView } from './versions';
 
 type Lang = keyof L10n;
 
@@ -13,6 +14,7 @@ export interface TableRow {
 	description: string;
 	href: string | null;
 	thirdParty: boolean;
+	version: VersionView;
 	tone: 'ok' | 'err' | 'warn' | 'off' | 'busy';
 	status: string;
 	more: 'reason' | 'details' | null;
@@ -82,7 +84,7 @@ function waitingText(dep: ModuleRow['waitingFor'], title: (name: string) => stri
 export function stateStatus(row: ModuleRow, title: (name: string) => string, tunnel?: string): Status {
 	switch (row.state) {
 		case 'running':
-			// Своё обновляется с выпуском и снимается в наборе, а стороннее обновить больше негде.
+			// Своё обновляется в строке таблицы и снимается в наборе, а стороннее обновить больше негде.
 			return { tone: 'ok', status: m.components_state_running(), more: row.source === 'thirdParty' ? 'details' : null };
 		case 'starting':
 			return { tone: 'off', status: m.components_state_starting(), more: 'details' };
@@ -93,7 +95,7 @@ export function stateStatus(row: ModuleRow, title: (name: string) => string, tun
 		case 'failed':
 			return { tone: 'err', status: isBroken(row) ? m.components_state_broken() : m.components_state_failed(), more: 'reason' };
 		case 'outdated': {
-			// Причины нет только у того, что обновится из этого выпуска.
+			// Причины нет только у того, что обновится из списка.
 			const status = row.actions.includes('install') || !row.reason ? m.components_state_outdated() : reasonView(row.reason).text;
 			return { tone: 'warn', status, more: 'details' };
 		}
@@ -107,6 +109,10 @@ export function tableRows(list: ModuleRow[], cat: CatalogView, progress: Progres
 	const rows = list.map((row): TableRow => {
 		const step = steps.find((s) => s.name === row.name);
 		const thirdParty = row.source === 'thirdParty';
+		const version = versionOf(row, entryOf(cat, row.name), locale);
+		const shown = stateStatus(row, title);
+		// Причину рядом уже говорит столбец версии или плашка о списке.
+		const told = row.state === 'outdated' && (version.block || row.reason?.code === 'catalog_unread');
 		return {
 			name: row.name,
 			title: row.title[locale],
@@ -114,7 +120,8 @@ export function tableRows(list: ModuleRow[], cat: CatalogView, progress: Progres
 			// Страницы стороннего в панели пока нет.
 			href: thirdParty ? null : (row.menu[0]?.href ?? null),
 			thirdParty,
-			...(step ? stepStatus(step, progress) : stateStatus(row, title)),
+			version,
+			...(step ? stepStatus(step, progress) : told ? { ...shown, status: m.components_state_outdated() } : shown),
 			diskBytes: cat.installed[row.name]?.diskBytes ?? null,
 		};
 	});
@@ -126,6 +133,7 @@ export function tableRows(list: ModuleRow[], cat: CatalogView, progress: Progres
 			description: entryOf(cat, step.name)?.description[locale] ?? '',
 			href: null,
 			thirdParty: entryOf(cat, step.name) === undefined,
+			version: { now: entryOf(cat, step.name)?.version ?? null, next: null, update: false, size: 0, notes: [], block: null },
 			...stepStatus(step, progress),
 			diskBytes: null,
 		})),
@@ -169,6 +177,7 @@ export function explain(e: OpError, title: (name: string) => string, about: Abou
 		const names = d.dependents.map((n) => title(String(n))).join(', ');
 		return { text: about === 'set' ? m.components_fail_set_dependents({ names }) : m.components_fail_dependents({ names }), hint: '' };
 	}
+	if (typeof d.core === 'string') return { text: m.components_fail_needs_core({ version: d.core }), hint: '' };
 	switch (e.code) {
 		// Остальное под этим кодом — «не сейчас», а здесь повтор не поможет.
 		case 'conflict':
@@ -220,7 +229,7 @@ export function failures(list: ModuleRow[], cat: CatalogView, locale: Lang): Fai
 		// `force` обходит два отказа: компонент не убрал за собой либо ядро не убрало его интерфейсы и скрипты.
 		const traces = force && e.code !== 'hook_failed';
 		const half = swapFailure(name, list, cat, title);
-		// Ставится повторно только то, что есть в выпуске: сторонний взял бы прежнюю ссылку. Отсутствующее не удалить.
+		// Ставится повторно только то, что есть в списке: сторонний взял бы прежнюю ссылку. Отсутствующее не удалить.
 		if (e.kind === 'install' ? entryOf(cat, name) !== undefined : row && (!half || half.swap)) actions.push('retry');
 		if (force) actions.push('force');
 		const { text, hint } = explain(e, title, row?.source === 'thirdParty' ? 'third' : 'own');
@@ -273,8 +282,8 @@ export function refusal(e: unknown, title: (name: string) => string, about: Abou
 	return { error: text === message ? cause : new Error(text, { cause }), note: hint || undefined };
 }
 
-/** Подпись действия; незнакомое (панель старше ядра) — `null`. */
-export function actionLabel(action: string, row: ModuleRow): string | null {
+/** Подпись действия; незнакомое (панель старше ядра) — `null`. `update` — установка поставит версию новее. */
+export function actionLabel(action: string, row: ModuleRow, update = false): string | null {
 	switch (action) {
 		case 'start':
 			return m.common_start();
@@ -285,7 +294,7 @@ export function actionLabel(action: string, row: ModuleRow): string | null {
 		case 'uninstall':
 			return m.common_delete();
 		case 'install':
-			return row.state === 'outdated' || row.source === 'thirdParty' ? m.common_update() : m.components_action_reinstall();
+			return update || row.state === 'outdated' || row.source === 'thirdParty' ? m.common_update() : m.components_action_reinstall();
 		default:
 			return null;
 	}
@@ -300,6 +309,8 @@ export interface PickItem {
 	installed: boolean;
 	checked: boolean;
 	mark: 'installed' | 'absent' | 'willInstall' | 'willRemove';
+	/** Поставить нельзя: версия его или нужного ему — не для этого AWG Manager. */
+	blocked: string | null;
 }
 
 const LAST_GROUP = 'system';
@@ -330,7 +341,7 @@ export function carryChecked(prev: ModuleRow[], list: ModuleRow[], checked: Set<
 }
 
 /**
- * Установленный, которого нет в этом выпуске, — в последнем разделе: своего ядро не называет, а снять его больше
+ * Установленный, которого в списке нет, — в последнем разделе: своего ядро не называет, а снять его больше
  * негде, у работающего ссылки в таблице нет.
  */
 export function pickGroups(
@@ -343,6 +354,7 @@ export function pickGroups(
 	const item = (src: { name: string; title: L10n; description: L10n }, diskBytes: number | null): PickItem => {
 		const installed = list.some((r) => r.name === src.name);
 		const on = checked.has(src.name);
+		const block = installed ? undefined : toLay(list, cat, [src.name]).map(blockOf).find(Boolean);
 		return {
 			name: src.name,
 			title: src.title[locale],
@@ -351,6 +363,7 @@ export function pickGroups(
 			installed,
 			checked: on,
 			mark: installed ? (on ? 'installed' : 'willRemove') : on ? 'willInstall' : 'absent',
+			blocked: block ? blockText(block) : null,
 		};
 	};
 	const sorted = (items: PickItem[]) => items.sort((a, b) => collator.compare(a.title, b.title));

@@ -12,6 +12,8 @@
 	import { handOver } from '$lib/components/updates/thirdPartyUpload.svelte';
 	import { DOT } from '$lib/components/ui/tones';
 	import FailureNotice from '$lib/components/updates/FailureNotice.svelte';
+	import VersionBlock from '$lib/components/updates/VersionBlock.svelte';
+	import { blockOf } from '$lib/components/updates/versions';
 	import { Request } from '$lib/utils/request.svelte';
 	import { activeSteps, failures, progressText, refusal, stateStatus, stepStatus, titleOf, type Status } from '$lib/components/updates/view';
 	import { locale, m } from '$lib/i18n';
@@ -77,6 +79,8 @@
 	});
 
 	const operating = $derived(Boolean(data?.operation));
+	/** Версия из списка не для этого AWG Manager: ставить нечего. */
+	const block = $derived(gate.view === 'absent' ? blockOf(gate.entry) : null);
 	/** Есть кнопка, которую гасит чужая операция. */
 	const lays = $derived(
 		gate.view === 'absent' ? !gate.external : Boolean(row?.actions.some((a) => a === 'install' || a === 'uninstall')),
@@ -141,7 +145,9 @@
 			{:else if operating && lays}
 				<p class="muted">{m.components_gate_operating()}</p>
 			{/if}
-			{#if gate.view === 'absent'}
+			{#if block}
+				<p><VersionBlock {block} /></p>
+			{:else if gate.view === 'absent'}
 				<div class="kv-actions">
 					{#if gate.external}
 						<Button variant="primary" size="md" href={UPDATES_HREF}>{m.components_third_install()}</Button>
@@ -162,6 +168,7 @@
 					busy={acts.busy}
 					{operating}
 					page
+					update={data?.modules.some((e) => e.name === row.name && e.update)}
 					onaction={(a, s) => void act(a, s)}
 					fromFile={data?.installed[row.name]?.relink ? updateFromFile : undefined}
 				/>

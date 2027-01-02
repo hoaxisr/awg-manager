@@ -14,9 +14,11 @@
 	interface Props {
 		/** Что сейчас делают с компонентами (`catalog.operation.kind`). */
 		operation?: Operation['kind'];
+		/** Список компонентов не получен: проверить ещё раз можно только здесь. */
+		unlisted?: boolean;
 	}
 
-	let { operation }: Props = $props();
+	let { operation, unlisted = false }: Props = $props();
 
 	const u = $derived($coreUpdate.data);
 	// Пустое значение — «Напрямую»: id туннеля пустым не бывает.
@@ -39,7 +41,7 @@
 	}
 </script>
 
-<section class="kv-section">
+<section class="kv-section" id="core">
 	<h2 class="kv-title">AWG Manager</h2>
 	<p class="kv-desc">{m.update_desc()}</p>
 
@@ -50,7 +52,7 @@
 
 	{#if u}
 		<KvRow label={m.update_installed()} value={u.current} />
-		<CoreInstall {u} {operation} />
+		<CoreInstall {u} {operation} {unlisted} />
 		<div class="fields">
 			<Dropdown
 				label={m.update_channel()}
@@ -84,6 +86,11 @@
 </section>
 
 <style>
+	/* Сюда ведёт «Нужен AWG Manager»: заголовок не прячется под шапку. */
+	section {
+		scroll-margin-top: calc(var(--app-header-height) + 16px);
+	}
+
 	.fields {
 		display: flex;
 		flex-wrap: wrap;
