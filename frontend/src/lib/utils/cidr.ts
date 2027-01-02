@@ -12,6 +12,9 @@ export function isIPv4(str: string): boolean {
     });
 }
 
+/** Правило на один адрес. */
+export const cidrOf = (address: string) => `${address}/${address.includes(':') ? 128 : 32}`;
+
 /** Адрес или подсеть. */
 export function isNet(token: string): boolean {
     if (token.includes(':')) return isIPv6Entry(token) && !isMapped(token.split('/')[0]);

@@ -2,6 +2,7 @@
 // Слов здесь нет (кроме имени неизвестного прокси): виды и числа, слова — в компонентах.
 // `tunnels` — туннели, подключения роутера и прокси (`withProxies`).
 import { m } from '$lib/i18n';
+import { destinations, titleOf } from '$lib/components/routing/shoesRule';
 import type { CoreTunnel, Group, Model, Nodes, Rule, RuleSet, ShoesState, Target } from './api';
 import { ruleIcons } from './icons';
 import { groupTunnels, ifaceOf, listUsers, memberKey, noTarget, proxyOf, targets, type Draft } from './model';
@@ -102,9 +103,7 @@ export function ifaceNote(id: string, tunnels: CoreTunnel[] | null): string | un
 	return iface === null || iface === tunnelName(id, tunnels) ? undefined : iface;
 }
 
-export function titleOf(x: { tag: string; title?: string }): string {
-	return x.title || x.tag;
-}
+export { titleOf };
 
 /** Движок не отвечает — прежний ответ о его узлах устарел. */
 const answering = (s: ShoesState | null, nodes: Nodes | null) => (s?.ready === false ? null : nodes);
@@ -150,13 +149,7 @@ export function ruleRow(
 	nodes: Nodes | null,
 	tunnels: CoreTunnel[] | null,
 ): RuleRow {
-	const lists = r.ruleSets.map((tag) => titleOf(m.ruleSets.find((x) => x.tag === tag) ?? { tag }));
-	const conditions = [
-		{ kind: 'lists', values: lists },
-		{ kind: 'sites', values: [...r.domainSuffixes, ...r.domains] },
-		{ kind: 'nets', values: r.ipCidrs },
-	] as const;
-	const [first, ...others] = conditions.filter((c) => c.values.length > 0);
+	const [first, ...others] = destinations(r, m.ruleSets);
 	const marks: RuleRow['marks'] = [];
 	if (r.quic) marks.push('quic');
 	if (r.sources.length > 0) marks.push('sources');

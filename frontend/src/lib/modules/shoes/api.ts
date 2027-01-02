@@ -1,29 +1,12 @@
 // Запросы модуля shoes и его типы (rust/crates/awgm-mod-shoes/BEHAVIOR.md, «API and events»).
 import { apiFor, coreFetch } from '$lib/api/core';
 import type { Tunnel } from '$lib/api/tunnels';
+import type { Member, Rule, Target } from '$lib/components/routing/shoesRule';
 import { memberKey } from './model';
 
 const api = apiFor('shoes');
 
-/** Участник группы; `iface` — подключение роутера, id его интерфейса (B89). */
-export type Member = { tunnel: string } | { iface: string } | { proxy: string };
-
-export type Target = 'direct' | 'block' | Member | { group: string };
-
-export interface Rule {
-	/** Название, которое дал пользователь; без него правило называется по содержимому. */
-	title?: string;
-	/** Условие по устройству: страница его не предлагает, но сохраняет. */
-	sources: string[];
-	/** Точные имена, без поддоменов. */
-	domains: string[];
-	domainSuffixes: string[];
-	ipCidrs: string[];
-	/** Теги `Model.ruleSets`. */
-	ruleSets: string[];
-	quic: boolean;
-	target: Target;
-}
+export type { Member, Rule, Target };
 
 export interface Group {
 	tag: string;
