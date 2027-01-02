@@ -45,6 +45,8 @@
 		grid-template-columns: repeat(auto-fit, minmax(min(340px, 100%), 1fr));
 		align-items: start;
 		gap: 12px;
+		/* От плашки над ними; заголовок страницы отстоит дальше и так. */
+		margin-top: 12px;
 	}
 
 	.go {

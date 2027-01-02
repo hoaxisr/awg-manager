@@ -119,10 +119,10 @@ describe('formatWhen', () => {
 	const sec = (...at: [number, number, number, number, number]) => new Date(...at).getTime() / 1000;
 	const now = new Date(2027, 0, 1, 15, 0).getTime();
 
-	it('today and yesterday with the time, earlier the day, another year with it', () => {
+	it('today and yesterday with the time, earlier the day, a year ago with the year', () => {
 		expect(formatWhen(sec(2027, 0, 1, 14, 12), now)).toBe('сегодня, 14:12');
 		expect(formatWhen(sec(2026, 11, 31, 21, 15), now)).toBe('вчера, 21:15');
-		expect(formatWhen(sec(2026, 11, 30, 23, 59), now)).toBe('30 декабря 2026');
-		expect(formatWhen(sec(2026, 4, 3, 1, 0), new Date(2026, 5, 1).getTime())).toBe('3 мая');
+		expect(formatWhen(sec(2026, 11, 30, 23, 59), now)).toBe('30 декабря');
+		expect(formatWhen(sec(2026, 0, 3, 1, 0), now)).toBe('3 января 2026');
 	});
 });

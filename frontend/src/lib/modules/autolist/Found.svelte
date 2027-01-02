@@ -55,7 +55,7 @@
 			{/if}
 		</SectionBar>
 	</div>
-	{#if error && !site}<Notice tone="error">{error}</Notice>{/if}
+	{#if error && !site}<div class="refused"><Notice tone="error">{error}</Notice></div>{/if}
 	<table class="kv-table found">
 		<thead>
 			<tr>
@@ -100,6 +100,10 @@
 <style>
 	.found {
 		margin-top: 0;
+	}
+
+	.refused {
+		margin-bottom: 12px;
 	}
 
 	/* Кнопки выбора таблицу не сдвигают. */

@@ -41,7 +41,7 @@
 		<SectionBar {text}>
 			<div class="find"><Input type="search" ariaLabel={m.m_autolist_find()} placeholder={m.m_autolist_find()} bind:value={query} fullWidth /></div>
 		</SectionBar>
-		{#if request.error}<Notice tone="error">{refusal(m.m_autolist_remove_failed(), request.error, 'hidden')}</Notice>{/if}
+		{#if request.error}<div class="refused"><Notice tone="error">{refusal(m.m_autolist_remove_failed(), request.error, 'hidden')}</Notice></div>{/if}
 		{#if rows.length}
 			<table class="kv-table added">
 				<thead>
@@ -68,6 +68,10 @@
 <style>
 	.added {
 		margin-top: 0;
+	}
+
+	.refused {
+		margin-bottom: 12px;
 	}
 
 	.find {

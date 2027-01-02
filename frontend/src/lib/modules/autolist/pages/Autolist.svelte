@@ -52,10 +52,8 @@
 		<Trouble state={s} choosing={false} />
 	{:else if s && first !== null}
 		{#if first}
-			<div class="first">
-				<Trouble state={s} choosing />
-				{#if draft.form}<First {page} form={draft.form} request={starting} />{/if}
-			</div>
+			<Trouble state={s} choosing />
+			{#if draft.form}<First {page} form={draft.form} request={starting} />{/if}
 		{:else}
 			<EngineBar on={s.enabled} title={s.enabled ? m.m_autolist_on() : m.m_autolist_off()} label={m.m_autolist_toggle()} {badge} busy={toggling.busy} ontoggle={(on) => void toggle(on)} />
 			<Trouble state={s} choosing={tab === 'settings'} />
@@ -79,10 +77,5 @@
 <style>
 	.tabs {
 		margin-top: 18px;
-	}
-
-	.first {
-		display: grid;
-		gap: 12px;
 	}
 </style>

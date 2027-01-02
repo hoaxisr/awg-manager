@@ -2,6 +2,7 @@ import '$lib/test-utils/dom';
 import '@testing-library/jest-dom/vitest';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, screen, within } from '@testing-library/svelte';
+import { get } from 'svelte/store';
 
 vi.mock('$app/navigation', () => ({ goto: vi.fn(async () => {}), beforeNavigate: vi.fn() }));
 vi.mock('$app/stores', async () => (await import('$lib/test-utils/kitStores')).pageAt('http://router/autolist'));
@@ -127,7 +128,7 @@ describe('autolist: found sites', () => {
 	it('several are added at once', async () => {
 		const { sent } = await open(FOUND);
 		await fireEvent.click(screen.getByRole('checkbox', { name: 'Выбрать все' }));
-		await fireEvent.click(screen.getByRole('checkbox', { name: 'photos.example' }));
+		for (const name of ['photos.example', 'chat.example', 'chat.example']) await fireEvent.click(screen.getByRole('checkbox', { name }));
 		await press('Добавить (2)');
 		expect(sent).toEqual([['POST', '/add', { domains: ['forum.example', 'chat.example'] }]]);
 	});
@@ -205,6 +206,7 @@ describe('autolist: the search switch', () => {
 		await flush();
 		expect(sent).toEqual([['PUT', '/settings', { enabled: false }]]);
 		expect(box).toBeChecked();
+		expect(get(notificationCenter).map((n) => n.message)).toEqual(['Не удалось выключить «Поиск сайтов»: диск полон']);
 	});
 });
 

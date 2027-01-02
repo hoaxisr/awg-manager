@@ -6,9 +6,10 @@
 	import PageCard from '$lib/components/routing/PageCard.svelte';
 	import { Button, Input } from '$lib/components/ui';
 	import { m } from '$lib/i18n';
-	import { formatDay } from '$lib/utils/format';
+	import { formatWhen } from '$lib/utils/format';
 	import { siteName, siteText } from '$lib/utils/hostName';
 	import { Request } from '$lib/utils/request.svelte';
+	import { serverNow } from '$lib/utils/serverClock';
 	import { hideSites, unhideSites, type Lists } from './api';
 	import More, { PART } from './More.svelte';
 	import type { AutolistPage } from './state.svelte';
@@ -51,7 +52,7 @@
 			{#each sites.slice(0, shown) as s, i (s.domain)}
 				{@const name = siteText(s.domain)}
 				<div data-row>
-					<CardRow title={name} note={s.byHand ? m.m_autolist_by_hand() : m.m_autolist_hidden_on({ day: formatDay(s.at) })}>
+					<CardRow title={name} note={s.byHand ? m.m_autolist_by_hand() : m.m_autolist_hidden_on({ when: formatWhen(s.at, serverNow()) })}>
 						<Button variant="link-danger" disabled={removing.busy} ariaLabel={m.m_autolist_unhide_site({ site: name })} onclick={() => void remove(s.domain, i)}>{m.m_autolist_unhide()}</Button>
 					</CardRow>
 				</div>
