@@ -21,6 +21,13 @@ impl Tunnel {
         self.relay_port.map_or(Cow::Borrowed(&self.peer.endpoint), |p| Cow::Owned(SocketAddr::from((Ipv4Addr::LOCALHOST, p)).to_string()))
     }
 
+    /// Обычный nativewg с WAN «Авто»: выход прошивке называет ядро (B54). Пир за реле дальше роутера не ходит, а
+    /// сервера с частным адресом через WAN может и не быть: он бывает и в своей сети.
+    pub(in crate::tunnel) fn names_wan(&self) -> bool {
+        let outside = self.peer.endpoint.parse::<SocketAddr>().map_or(true, |a| awgm_proto::net::is_public(a.ip()));
+        self.backend == Backend::NativeWg && self.relay_port.is_none() && self.wan == WanRef::Auto && outside
+    }
+
     /// Сервер, до которого стоит маршрут (B38): адрес маршрута и порт записи, с которой туннель работает.
     pub(in crate::tunnel) fn relayed_server(&self) -> Option<SocketAddr> {
         let route = self.endpoint_route()?;

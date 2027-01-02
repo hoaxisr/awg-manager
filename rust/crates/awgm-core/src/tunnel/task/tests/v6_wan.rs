@@ -93,7 +93,9 @@ async fn tunnels_q4_v6_address_moves_to_other_wan() {
 async fn tunnels_q4_v6_other_or_bound_wan_down_is_left_alone() {
     for (wan, fell) in [(WanRef::Auto, "ISP2"), (WanRef::Iface("PPPoE0".into()), "PPPoE0")] {
         let (x, _dns) = bound(wan).await;
-        x.isp2(fell == "ISP2");
+        if fell == "PPPoE0" {
+            x.isp2(false);
+        }
         x.wg.set("nwg2", stub());
         x.on(Event::Wan(WanChange::Down(fell.into()))).await;
         assert_eq!((x.sent(), x.reason()), ((0, 0), None), "{fell}: {:?} {:?}", x.posts(), x.lines());

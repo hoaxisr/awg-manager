@@ -94,6 +94,10 @@ pub(super) async fn fx(be: Be, conf: &str, dev: Option<&str>, edit: impl FnOnce(
     edit(&mut c);
     if be == Be::N {
         x.f.set_peer(be.ndms(), &c.peer.public_key, "192.0.2.1");
+        if c.relay_port.is_none() {
+            // Каким «Авто» оставил прошлый старт.
+            x.f.bind_peers(be.ndms(), "PPPoE0");
+        }
     }
     let l = Link::from_system(be.backend(), be.ndms().into(), be.kernel().into());
     x.owned(move |d, id| enrol(d, id, c, Some(l))).await;

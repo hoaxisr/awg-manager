@@ -45,6 +45,14 @@ impl Fx {
         self.sync().await;
     }
 
+    /// Роутер молчал, причина об этом, и он заговорил. Супервизор шлёт `World` только тем, кто ждёт NDMS.
+    pub(super) async fn router_speaks(&self) {
+        assert!(matches!(self.reason(), Some(Reason::Ndms(_))), "{:?}", self.reason());
+        self.f.clear_rules();
+        self.after_window().await;
+        self.on(Event::World).await;
+    }
+
     pub(super) fn gets(&self) -> usize {
         self.f.gets("/rci/show/interface")
     }

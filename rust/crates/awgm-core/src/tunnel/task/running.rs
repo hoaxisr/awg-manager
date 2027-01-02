@@ -26,11 +26,12 @@ impl Task {
             // nativewg: запись и есть конфигурация — принимать нечего.
             Event::Boot if kernel && !t.restart_pending() => self.start(t, map, DevKind::Amneziawg, true, false, false).await,
             // DDNS мог смениться, пока ядро не работало: один перерезолв (финальное ревью).
-            // Активный WAN nativewg ядру после рестарта неизвестен — текущий выбор, иначе
-            // failback (I4) не с чем сравнить (ре-ревью). Сюда же — kernel, чья правка ждёт
-            // DNS: приём поставил бы запись, которой туннель ещё не соответствует.
+            // Активный WAN nativewg после рестарта — его привязка (`read_binding`), иначе текущий
+            // выбор. Сюда же — kernel, чья правка ждёт DNS: приём поставил бы запись, которой
+            // туннель ещё не соответствует.
             Event::Boot => {
                 let picked = self.wan.lock().unwrap_or_else(PoisonError::into_inner).pick(t.wan()).ok();
+                let picked = via::shown(t, &self.bound, picked);
                 self.change_mem(|m| {
                     let fill = m.active_wan.is_none() && picked.is_some();
                     if fill {
@@ -41,7 +42,7 @@ impl Task {
                 self.reresolve(t, map).await
             }
             Event::Wan(WanChange::Down(id)) if kernel => self.wan_down(id, t, map).await,
-            Event::Wan(WanChange::Down(id)) => self.v6_wan_down(id, t, map).await,
+            Event::Wan(WanChange::Down(_)) => self.leave_fallen(t, map).await,
             // Q8, Р6: перерезолв по смене WAN; kernel — только авто-режим или привязка к этому
             // WAN (ре-ревью: маршрут туннеля на другом WAN событие не касается).
             Event::Wan(WanChange::Up(id) | WanChange::Addr(id)) => {
@@ -77,18 +78,6 @@ impl Task {
         }
     }
 
-    /// Q4 у nativewg с сервером IPv6: на другой WAN пира уводит прошивка, но с заглушкой вместо адреса, а своего хука не
-    /// шлёт. Путь повторяется сразу, без сверки с устройством: к этому хуку прошивка могла до пира ещё не дойти. DNS не
-    /// ждём — с упавшим WAN лежит и он. Другого поднятого нет — адрес вернёт подъём (`v6_lost`).
-    async fn v6_wan_down(&mut self, id: &str, t: &Tunnel, map: &BTreeMap<String, Iface>) {
-        if *t.wan() != WanRef::Auto || self.active_wan(t).as_deref() != Some(id) || !self.wan_picked(t) {
-            return;
-        }
-        if let Some(ep) = self.known_endpoint(t).await.filter(SocketAddr::is_ipv6) {
-            self.retarget(t, map, ep).await;
-        }
-    }
-
     /// Туннелю есть через что идти.
     fn wan_picked(&self, t: &Tunnel) -> bool {
         self.wan.lock().unwrap_or_else(PoisonError::into_inner).pick(t.wan()).is_ok()
@@ -99,8 +88,8 @@ impl Task {
     ///
     /// Кроме того перенацеливание идёт и на том же IP: у kernel — всегда (финальное ревью
     /// C1: устройство WAN пересоздано — строка маршрута ушла вместе с ним, а хуки пачки
-    /// дают `Up`/`Addr`); в авто-режиме — когда выбор WAN сменился (I4: вернулся
-    /// предпочтительный, failback); у nativewg — когда ядро потеряло адрес IPv6 (`v6_lost`). Резолв не удался —
+    /// дают `Up`/`Addr`); у nativewg в авто-режиме — когда выбор WAN сменился
+    /// (I4: вернулся предпочтительный, failback) и когда ядро потеряло адрес IPv6 (`v6_lost`). Резолв не удался —
     /// тогда на известном адресе. Повтор на живом связь не рвёт (строка заменяется, а не снимается) и на флеш
     /// не пишет.
     pub(super) async fn reresolve(&mut self, t: &Tunnel, map: &BTreeMap<String, Iface>) {
@@ -109,12 +98,7 @@ impl Task {
             return;
         }
         let kernel = t.backend() == Backend::Kernel;
-        let failback = *t.wan() == WanRef::Auto && {
-            let picked = self.wan.lock().unwrap_or_else(PoisonError::into_inner).pick(t.wan()).ok();
-            // Активный неизвестен (nativewg после рестарта ядра) — сравнивать не с чем.
-            let active = self.active_wan(t);
-            picked.is_some() && active.is_some() && picked != active
-        };
+        let failback = self.astray(t);
         // Память пуста (рестарт ядра): kernel — адрес маршрута до endpoint; nativewg — адрес
         // пира в ядре (без DNS), он же — в память.
         let mut known = self.mem.borrow().endpoint.map(|e| e.ip());

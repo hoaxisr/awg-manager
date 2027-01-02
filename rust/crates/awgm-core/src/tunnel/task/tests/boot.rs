@@ -65,13 +65,14 @@ async fn tunnels_b6_boot_adopt_syncs_without_recreate() {
     }
 }
 
-// Ре-ревью: nativewg после рестарта ядра — активный WAN из текущего выбора, failback
-// работает. Мутация: `Boot` без заполнения → активный неизвестен, `connect` нет, красный.
+// Ре-ревью: nativewg после рестарта ядра — активный WAN из привязки пира, failback
+// работает. Мутация: `Boot` без заполнения → активный неизвестен, красный.
 #[tokio::test(start_paused = true)]
 async fn tunnels_boot_native_fills_active_wan_failback_works() {
     let mut x = fx(Be::N, "running", None, |_| {}).await;
     x.wg.set("nwg2", vec![live("192.0.2.1:51820", true)]);
     x.isp2(false);
+    x.f.bind_peers("Wireguard2", "ISP2");
     x.go();
     x.ev(Event::Boot);
     x.sync().await;
@@ -84,10 +85,9 @@ async fn tunnels_boot_native_fills_active_wan_failback_works() {
     map.get_mut("PPPoE0").unwrap().priority = 10;
     let ch = x.wan.lock().unwrap().update(&map, &BTreeSet::new(), &|_| Some("eth3".into()));
     assert_eq!(ch, [WanChange::Up("PPPoE0".into())]);
-    x.ev(Event::Wan(WanChange::Up("PPPoE0".into())));
-    x.sync().await;
+    x.on(Event::Wan(WanChange::Up("PPPoE0".into()))).await;
     assert_eq!(x.mem().active_wan.as_deref(), Some("PPPoE0"));
-    assert!(x.posts().iter().any(|p| p.to_string().contains("\"connect\":true")), "{:?}", x.posts());
+    assert!(x.batch_text().contains(r#""connect":{"via":"PPPoE0"}"#), "{}", x.batch_text());
 }
 
 // Ре-ревью: kernel, привязанный к другому WAN, на `Wan(Up|Addr)` чужого WAN не трогается;

@@ -168,7 +168,7 @@ pub(super) async fn by_peers(w: &World, family: Family, dev: &str) -> Option<(Op
 }
 
 /// Память пуста (рестарт ядра) — kernel: WAN маршрута до endpoint; nativewg: явная привязка.
-/// У nativewg с `Auto` WAN выбирает прошивка, ядро его не знает — `None`.
+/// У nativewg с `Auto` привязку прочтёт старт задачи (B54), до него — `None`.
 fn active_wan(t: &Tunnel, mem: &Mem) -> Option<String> {
     mem.active_wan.clone().or_else(|| match t.backend() {
         Backend::Kernel => t.endpoint_route().and_then(|r| r.wan.clone()),

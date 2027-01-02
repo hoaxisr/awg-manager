@@ -141,11 +141,12 @@ pub(super) fn placeholder() -> SocketAddr {
     conf::NDMS_ENDPOINT_PLACEHOLDER.parse().expect("заглушка — ip:port")
 }
 
-/// `connect` пира по привязке записи: `Iface` — через него, `Auto` — через любой WAN, `Tunnel` — через
-/// запись родителя (B18). Записи у родителя нет — отказ, а не «через любой»: трафик ушёл бы мимо родителя.
-pub(super) fn via_of(d: &CoreData, t: &Tunnel) -> Result<Option<String>, Reason> {
+/// `connect` пира по привязке записи: `Iface` — через него, `Auto` — через WAN, который назвало ядро (`auto`): сама
+/// прошивка выбрала бы и туннель, чей маршрут накрыл адрес сервера (B54), `Tunnel` — через запись родителя (B18).
+/// Записи у родителя нет — отказ, а не «через любой»: трафик ушёл бы мимо родителя. Пира за реле не ведёт никто (B36).
+pub(super) fn via_of(d: &CoreData, t: &Tunnel, auto: Option<&str>) -> Result<Option<String>, Reason> {
     match t.wan() {
-        WanRef::Auto => Ok(None),
+        WanRef::Auto => Ok(auto.filter(|_| t.names_wan()).map(str::to_owned)),
         WanRef::Iface(v) => Ok(Some(v.clone())),
         WanRef::Tunnel(p) => {
             let l = d.tunnels.get(p).and_then(Tunnel::link).ok_or(Reason::ParentGone)?;

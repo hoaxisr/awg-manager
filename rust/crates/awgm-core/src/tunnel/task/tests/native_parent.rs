@@ -42,7 +42,7 @@ async fn tunnels_b18_native_down_record_is_rebound() {
     x.go();
     x.on(Event::Boot).await;
     let auto = record::TunnelEdit { wan: Some(WanRef::Auto), ..Default::default() };
-    for (e, connect) in [(via(&parent()), json!({"via": "Wireguard4"})), (auto, json!(true))] {
+    for (e, connect) in [(via(&parent()), json!({"via": "Wireguard4"})), (auto, json!({"via": "PPPoE0"}))] {
         x.f.clear();
         x.edit(e).await;
         let peer = json!({"interface": {"Wireguard2": {"wireguard": {"peer": [{"key": KEY, "connect": connect}]}}}});

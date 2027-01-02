@@ -45,7 +45,10 @@ impl Task {
     /// Старт ядра: к чему привязан пир, говорят настройки роутера — прошлое ядро могло не дождаться ответа. Не
     /// прочитаны — ни к чему: поднятый привяжется заново, повтор той же привязки связь не рвёт.
     pub(super) async fn read_binding(&mut self, t: &Tunnel) {
-        let (Some((on, _)), Some(l)) = (self.led(t), t.link()) else { return };
+        let on = t.on_router().unwrap_or_else(|| t.clone());
+        // Лежащего «Авто» привяжет старт.
+        let ours = self.led(t).is_some() || (on.names_wan() && t.enabled());
+        let Some(l) = t.link().filter(|_| ours) else { return };
         self.bound = self.w.ndms.peer_via(l.ndms(), &on.peer().public_key).await.unwrap_or_else(|e| {
             crate::log::warn(format_args!("туннель {}: привязка пира не прочитана: {e}", self.id));
             None
@@ -65,7 +68,7 @@ impl Task {
 
     /// Привязка выключенного к нынешней записи родителя, одной командой. Не встала — строка в журнал, причины нет.
     async fn bind(&mut self, on: &Tunnel, p: &TunnelId) -> Sent {
-        let Ok(via) = via_of(&self.w.store.get(), on) else { return Sent::default() };
+        let Ok(via) = self.via(on) else { return Sent::default() };
         let r = native::bind(&self.w, &self.id, on, via.as_deref()).await;
         match r.result {
             Ok(()) => self.bound = via,
@@ -149,12 +152,9 @@ impl Task {
 
     /// Привязка к нынешней записи родителя `p`, на прежнем адресе. `Some` — не встала, и почему.
     async fn rebind(&mut self, on: &Tunnel, p: &TunnelId, map: &BTreeMap<String, Iface>) -> Option<Reason> {
-        let ep = match self.known_endpoint(on).await {
-            Some(ep) => ep,
-            None => match peer::server(&self.w, on).await {
-                Ok(ep) => ep,
-                Err(r) => return Some(r),
-            },
+        let ep = match self.peer_address(on).await {
+            Ok(ep) => ep,
+            Err(r) => return Some(r),
         };
         // Молчание или отказ прошлой попытки уходит с удачной; у `stale` это повод применить запись.
         let failed = matches!(self.mem.borrow().reason, Some(Reason::Ndms(_) | Reason::Rejected(_)));
@@ -210,8 +210,7 @@ impl Task {
         map.is_ok_and(|m| !listed(&self.w.store.get(), p, &m))
     }
 
-    /// Привязка пира и WAN для памяти. WAN выбирает прошивка (`connect`); в память — выбор модели, как у
-    /// старта (`started`): иначе failback (I4) повторялся бы на каждый `Wan(Up)`. Поднятых нет — прежний.
+    /// Привязка пира и WAN для памяти. Поднятых нет — прежний.
     pub(super) fn native_path(
         &self,
         t: &Tunnel,
@@ -222,6 +221,8 @@ impl Task {
             Err(Reason::ParentGone) => return Err(Reason::ParentGone),
             Err(_) => self.mem.borrow().active_wan.clone(),
         };
-        Ok((via_of(&self.w.store.get(), t)?, wan))
+        let via = self.via(t)?;
+        let wan = via::shown(t, &via, wan);
+        Ok((via, wan))
     }
 }

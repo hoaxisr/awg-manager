@@ -18,22 +18,25 @@ impl Task {
     pub(super) async fn native_edit(&mut self, old: &Tunnel, t: &Tunnel) -> Result<(), Reason> {
         let from = self.base(old, t);
         let known = self.known_endpoint(t).await;
-        let r = native::apply_edit(&self.w, &self.id, &from, t, known, false).await;
-        self.put(&from, t, r).await.result
+        let auto = self.auto_wan();
+        let r = native::apply_edit(&self.w, &self.id, &from, t, known, auto.as_deref(), false).await;
+        self.put(&from, t, auto.as_deref(), r).await.result
     }
 
-    /// Итог постановки `t` вместо `from`.
-    async fn put(&mut self, from: &Tunnel, t: &Tunnel, r: Report<Option<SocketAddr>>) -> Report<()> {
+    /// Итог постановки `t` вместо `from`; `auto` — с каким WAN «Авто» её слали.
+    async fn put(&mut self, from: &Tunnel, t: &Tunnel, auto: Option<&str>, r: Report<Option<SocketAddr>>) -> Report<()> {
         self.stepped(r.sent, t);
         if let Ok(ep) = r.result {
-            if t.wan() != from.wan() {
-                self.bound = via_of(&self.w.store.get(), t).ok().flatten();
+            // Новый пир привязан заново и при прежнем WAN.
+            let moved = ep.is_some() || t.wan() != from.wan();
+            if moved {
+                self.bound = via_of(&self.w.store.get(), t, auto).ok().flatten();
             }
             // Новый адрес — в память: прежний сравнивал бы перерезолв не с тем (minor).
             if let Some(ep) = ep {
                 self.change_mem(|m| m.endpoint.replace(ep) != Some(ep));
             }
-            if t.wan() != from.wan() && self.conf_up(t).await == Some(true) {
+            if moved && self.conf_up(t).await == Some(true) {
                 self.rebound(t);
             }
             self.applied = Some(t.clone());
@@ -59,12 +62,13 @@ impl Task {
         // Одно на смену и возврат: между ними пир стоит без сетей.
         let _hold = self.w.ndms.saver().hold_for_edit().await;
         let was = self.old_endpoint(&from, t).await;
+        let auto = self.auto_wan();
         let ready = if self.leads_nowhere(t).await { Err(Reason::ParentGone) } else { self.relay_ready(ev, &from, t).await };
         let (r, ip) = match ready {
-            Ok(ip) => (native::apply_edit(&self.w, &self.id, &from, t, was, !first).await, ip),
+            Ok(ip) => (native::apply_edit(&self.w, &self.id, &from, t, was, auto.as_deref(), !first).await, ip),
             Err(e) => (Report { result: Err(e), sent: Sent::default() }, None),
         };
-        let r = self.put(&from, t, r).await;
+        let r = self.put(&from, t, auto.as_deref(), r).await;
         let refused = match r.result {
             Ok(()) => {
                 // Запись могли сменить, пока шёл повтор: тогда прежняя для неё — эта.
@@ -84,8 +88,8 @@ impl Task {
         // роутер ни успел применить.
         if r.sent.any || t.stale() {
             let Some(back) = self.w.store.get().tunnels.get(&self.id).map(|t| t.with(&from.config())) else { return Some(false) };
-            let r = native::restore(&self.w, &self.id, t, &back, was).await;
-            let mut done = self.put(t, &back, r).await.result;
+            let r = native::restore(&self.w, &self.id, t, &back, was, auto.as_deref()).await;
+            let mut done = self.put(t, &back, auto.as_deref(), r).await.result;
             // Остатки прошлого неудавшегося возврата — не только в различиях этой правки.
             if done.is_ok() && t.stale() {
                 done = self.reapply(&back).await;

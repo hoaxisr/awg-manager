@@ -38,13 +38,14 @@ impl Task {
     }
 
     /// Смена WAN у поднятого nativewg применена: в память — новый, иначе состояние показывало бы
-    /// прежний, а в авто-режиме первое событие WAN дало бы лишнее перенацеливание (I4). `Auto` — выбор
-    /// модели, как у старта; поднятых нет — прежний, как у `retarget`: `Wan(Up)` его заменит. Через
+    /// прежний, а в авто-режиме первое событие WAN дало бы лишнее перенацеливание (I4). `Auto` — WAN
+    /// привязки, у реле — выбор модели, как у старта; поднятых нет — прежний, как у `retarget`: `Wan(Up)` его заменит. Через
     /// родителя — никакого.
     pub(super) fn rebound(&mut self, t: &Tunnel) {
         let wan = match t.wan() {
             WanRef::Tunnel(_) => None,
             WanRef::Iface(w) => Some(w.clone()),
+            WanRef::Auto if self.bound.is_some() => self.bound.clone(),
             auto => match self.wan.lock().unwrap_or_else(PoisonError::into_inner).pick(auto) {
                 Ok(w) => Some(w),
                 Err(_) => return,

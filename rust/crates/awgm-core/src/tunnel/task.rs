@@ -62,6 +62,7 @@ mod swap;
 mod parent;
 mod orphan;
 mod relay;
+mod via;
 
 use orphan::listed;
 
@@ -394,6 +395,7 @@ mod tests {
     mod hold_parent;
     mod relay;
     mod v6_wan;
+    mod via;
     mod addresses;
     mod convert;
     mod convert_bound;

@@ -38,15 +38,15 @@ use edit::retarget_steps;
 /// имени. Не отменять (не класть в `select!`): брошенный после POST импорта шаг оставит
 /// запись без настроек и без сноса (контракт `Ndms::import_wireguard`).
 /// `applied` — запись, ушедшая импортом: от неё задача считает следующую правку. Не импортировали —
-/// прежнее.
-pub async fn ensure_record(w: &World, id: &TunnelId, applied: &mut Option<Tunnel>) -> Report<()> {
+/// прежнее. `auto` здесь и ниже — WAN для «Авто» (`via_of`).
+pub async fn ensure_record(w: &World, id: &TunnelId, auto: Option<&str>, applied: &mut Option<Tunnel>) -> Report<()> {
     let mut op = Op::new(w, id);
     // Туннель только что создан — своей записи с меткой быть не может: без списка (П3).
-    let r = ensure_steps(&mut op, None, false, applied).await;
+    let r = ensure_steps(&mut op, None, false, auto, applied).await;
     op.report(r)
 }
 
-/// Старт. `via` — id WAN или записи родителя (`via_of`); `None` — через любой (`connect: true`). `applied` — как у
+/// Старт. `via` — id WAN или записи родителя (`via_of`); `None` — выбирает прошивка (`connect: true`). `applied` — как у
 /// `ensure_record`: у лежащей записи старт пира с прежним ключом не снимает, и помнить новую нельзя —
 /// его снимет правка. `wan` — выход маршрута до сервера за реле; без реле — `None`.
 pub async fn start(w: &World, id: &TunnelId, via: Option<&str>, wan: Option<WanDev<'_>>, applied: &mut Option<Tunnel>) -> Report<Started> {
@@ -107,18 +107,26 @@ pub async fn apply_edit(
     old: &Tunnel,
     t: &Tunnel,
     known: Option<SocketAddr>,
+    auto: Option<&str>,
     again: bool,
 ) -> Report<Option<SocketAddr>> {
     let mut op = Op::new(w, id);
-    let r = edit_steps(&mut op, old, t, known, if again { Pass::Again } else { Pass::First }).await;
+    let r = edit_steps(&mut op, old, t, known, auto, if again { Pass::Again } else { Pass::First }).await;
     op.report(r)
 }
 
 /// Возврат записи `t` после отвергнутой `new` (R092): что из `new` встало, неизвестно, её пира в записи
 /// может и не быть. `known` — адрес прежнего сервера: на него пир встаёт без DNS.
-pub async fn restore(w: &World, id: &TunnelId, new: &Tunnel, t: &Tunnel, known: Option<SocketAddr>) -> Report<Option<SocketAddr>> {
+pub async fn restore(
+    w: &World,
+    id: &TunnelId,
+    new: &Tunnel,
+    t: &Tunnel,
+    known: Option<SocketAddr>,
+    auto: Option<&str>,
+) -> Report<Option<SocketAddr>> {
     let mut op = Op::new(w, id);
-    let r = edit_steps(&mut op, new, t, known, Pass::Back).await;
+    let r = edit_steps(&mut op, new, t, known, auto, Pass::Back).await;
     op.report(r)
 }
 
@@ -168,7 +176,7 @@ async fn claim(op: &Op<'_>, l: &Link) -> Result<Option<OwnedIface>, Reason> {
 
 /// `ep` — уже разрешённый адрес (старт); `None` — разрешить здесь. `resume` — искать свою
 /// запись без `link` (Р22): у старта — да, у только что созданного туннеля — нет (П3).
-async fn ensure_steps(op: &mut Op<'_>, ep: Option<SocketAddr>, resume: bool, applied: &mut Option<Tunnel>) -> Result<(), Reason> {
+async fn ensure_steps(op: &mut Op<'_>, ep: Option<SocketAddr>, resume: bool, auto: Option<&str>, applied: &mut Option<Tunnel>) -> Result<(), Reason> {
     let w = op.w;
     let snap = w.store.get();
     let t = tunnel(&snap, op.id)?;
@@ -189,7 +197,7 @@ async fn ensure_steps(op: &mut Op<'_>, ep: Option<SocketAddr>, resume: bool, app
         op.save(linked).await?;
         let snap = w.store.get();
         let t = tunnel(&snap, op.id)?;
-        edit::reapply_steps(op, t, None).await?;
+        edit::reapply_steps(op, t, None, auto).await?;
         op.save(|d, id| record::set_stale(d, id, false)).await?;
         *applied = Some(t.clone());
         return Ok(());
@@ -199,7 +207,7 @@ async fn ensure_steps(op: &mut Op<'_>, ep: Option<SocketAddr>, resume: bool, app
         // туннель без обфускации (Q6).
         return Err(Reason::Unsupported("nativewg — с прошивки 5.02.A.11".into()));
     }
-    let (l, own) = import_record(op, t, ep).await?;
+    let (l, own) = import_record(op, t, ep, auto).await?;
     // Запись сменили, пока шёл импорт: на роутере — импортированная.
     let config = t.config();
     let linked = move |d: &mut _, id: &_| {
@@ -216,11 +224,11 @@ async fn ensure_steps(op: &mut Op<'_>, ep: Option<SocketAddr>, resume: bool, app
 
 /// Новая запись прошивки по `t`, выключенная, с меткой и настройками; `link` пишет вызывающий. `ep` — как у
 /// `ensure_steps`. Отказ своей записи не оставляет.
-pub(super) async fn import_record(op: &mut Op<'_>, t: &Tunnel, ep: Option<SocketAddr>) -> Result<(Link, OwnedIface), Reason> {
+pub(super) async fn import_record(op: &mut Op<'_>, t: &Tunnel, ep: Option<SocketAddr>, auto: Option<&str>) -> Result<(Link, OwnedIface), Reason> {
     let w = op.w;
     // Привязывать не к чему (у родителя ещё нет записи) — не заводим и своей: включённая в веб-морде, она пошла
     // бы мимо него. Заведёт старт.
-    let via = via_of(&w.store.get(), t)?;
+    let via = via_of(&w.store.get(), t, auto)?;
     let ep = match ep {
         Some(ep) => Some(ep),
         None => route::resolve_endpoint(&*w.dns, &t.peer_endpoint()).await.ok(),
@@ -312,7 +320,7 @@ async fn start_steps(op: &mut Op<'_>, via: Option<&str>, wan: Option<WanDev<'_>>
     }
     // `link` нет — запись создаётся здесь, при любом поводе старта (`Enable`, повтор
     // причины по таблице задачи 12 и т. д.).
-    ensure_steps(op, Some(ep), true, applied).await?;
+    ensure_steps(op, Some(ep), true, via, applied).await?;
     let snap = w.store.get();
     let t = tunnel(&snap, op.id)?;
     let l = t.link().ok_or_else(|| Reason::Kernel("link пропал после создания".into()))?;

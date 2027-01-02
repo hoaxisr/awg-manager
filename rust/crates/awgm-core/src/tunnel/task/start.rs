@@ -5,7 +5,7 @@ use super::*;
 impl Task {
     /// Старт; `up` — интерфейс уже поднят (повтор причины у работающего, ревью T6): kernel —
     /// `start(Adopt)` без POST, nativewg — `retarget`. `cold` — повод требует холодного
-    /// старта kernel (`Enable`, правка, модуль). `moving` — маршрут до сервера за реле переносится без DNS.
+    /// старта kernel (`Enable`, правка, модуль). `moving` — переносится один путь: DNS не ждём.
     pub(super) async fn start(
         &mut self,
         t: &Tunnel,
@@ -19,10 +19,11 @@ impl Task {
             Ok(tg) => tg,
             Err(r) => return self.set_reason(Some(r)),
         };
-        let via = match via_of(&self.w.store.get(), t) {
+        let via = match self.via(t) {
             Ok(v) => v,
             Err(r) => return self.set_reason(Some(r)),
         };
+        let wan_id = via::shown(t, &via, tg.wan_id.clone());
         let report = match t.backend() {
             Backend::Kernel => {
                 let cold = cold || dev != DevKind::Amneziawg;
@@ -33,7 +34,11 @@ impl Task {
             Backend::NativeWg if up => {
                 let ep = match peer::server(&self.w, t).await {
                     Ok(ep) => ep,
-                    Err(r) => return self.set_reason(Some(r)),
+                    // С упавшим WAN лежит и DNS. Правка не применена — известен адрес прежнего сервера.
+                    Err(r) => match self.known_endpoint(t).await.filter(|_| self.astray(t) && !t.stale()) {
+                        Some(ep) => ep,
+                        None => return self.set_reason(Some(r)),
+                    },
                 };
                 let ip = self.known_server(t).filter(|_| moving);
                 if t.relay_port().is_some() && !self.reroute(t, map, ip).await {
@@ -55,7 +60,7 @@ impl Task {
                 native::put_extra(&self.w, &self.id).await;
             }
         }
-        self.started(t, report, tg.wan_id).await;
+        self.started(t, report, wan_id).await;
     }
 
     /// Предпроверка старта: есть куда вести (`target`) и адрес свободен (B24).

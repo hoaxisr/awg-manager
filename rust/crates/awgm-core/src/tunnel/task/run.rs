@@ -181,7 +181,7 @@ impl Task {
             }
             // Р13: запись nativewg — сразу при создании туннеля; kernel — при первом запуске.
             Event::Created if t.backend() == Backend::NativeWg => {
-                let r = native::ensure_record(&self.w, &self.id, &mut self.applied).await;
+                let r = native::ensure_record(&self.w, &self.id, self.auto_wan().as_deref(), &mut self.applied).await;
                 self.stepped(r.sent, t);
                 self.set_reason(r.result.err());
             }
@@ -226,6 +226,9 @@ impl Task {
                 // Подъём мог поставить и ждущую правку.
                 let Some(t) = self.w.store.get().tunnels.get(&self.id).cloned() else { return ControlFlow::Break(()) };
                 self.step(&ev, &t).await;
+                if matches!(ev, Event::Boot) {
+                    self.drop_line(&t).await;
+                }
                 if let Event::ParentUp(p) = &ev {
                     self.follow_down(p, &t).await;
                 }

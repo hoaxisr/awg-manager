@@ -148,28 +148,15 @@ async fn tunnels_q4_failover_moves_route_at_once() {
 
 #[tokio::test(start_paused = true)]
 async fn tunnels_q4_no_wan_left_keeps_interface_up() {
-    let mut x = fx(Be::K, "running", Some("amneziawg"), |_| {}).await;
-    x.adopted().await;
-    x.no_wan();
-    x.ev(Event::Wan(WanChange::Down("PPPoE0".into())));
-    x.sync().await;
-    assert_eq!(x.reason(), Some(Reason::WanDown));
-    assert_eq!(x.sent(), (0, 0), "{:?} {:?}", x.posts(), x.lines());
     // Явная привязка ждёт свой WAN, даже при поднятом другом.
-    let mut x = fx(Be::K, "running", Some("amneziawg"), |c| c.wan = WanRef::Iface("PPPoE0".into())).await;
-    x.adopted().await;
-    x.isp2(false);
-    x.ev(Event::Wan(WanChange::Down("PPPoE0".into())));
-    x.sync().await;
-    assert_eq!(x.reason(), Some(Reason::WanDown));
-    assert_eq!(x.sent(), (0, 0), "{:?} {:?}", x.posts(), x.lines());
-    // nativewg — маршрут ведёт прошивка.
-    let mut x = fx(Be::N, "running", None, |_| {}).await;
-    x.adopted().await;
-    x.isp2(false);
-    x.ev(Event::Wan(WanChange::Down("PPPoE0".into())));
-    x.sync().await;
-    assert_eq!((x.reason(), x.sent()), (None, (0, 0)));
+    for wan in [WanRef::Auto, WanRef::Iface("PPPoE0".into())] {
+        let auto = wan == WanRef::Auto;
+        let mut x = fx(Be::K, "running", Some("amneziawg"), |c| c.wan = wan).await;
+        x.adopted().await;
+        if auto { x.no_wan() } else { x.isp2(false) };
+        x.on(Event::Wan(WanChange::Down("PPPoE0".into()))).await;
+        assert_eq!((x.reason(), x.sent()), (Some(Reason::WanDown), (0, 0)), "{auto}: {:?} {:?}", x.posts(), x.lines());
+    }
 }
 
 // Финальное ревью C1: PPPoE переподнялся (устройство `ppp0` пересоздано — строка
@@ -231,7 +218,7 @@ async fn tunnels_i4_auto_failback_to_preferred_wan() {
         assert!(x.ups().is_empty(), "{be:?}: {:?}", x.posts());
         match be {
             Be::K => assert!(has(&x.lines(), "route replace 192.0.2.1/32 via 10.1.1.1 dev ppp0"), "{:?}", x.lines()),
-            Be::N => assert!(x.posts().iter().any(|p| p.to_string().contains("\"connect\":true")), "{:?}", x.posts()),
+            Be::N => assert!(x.posts().iter().any(|p| p.to_string().contains(r#""connect":{"via":"PPPoE0"}"#)), "{:?}", x.posts()),
         }
         // Ещё один `Wan(Up)` того же: выбор равен активному — у nativewg команд нет.
         if be == Be::N {
