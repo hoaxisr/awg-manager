@@ -36,6 +36,13 @@ pub fn cache_failure(line: &str) -> Option<(&str, &str)> {
     Some((name, error))
 }
 
+/// Whether the error of [`bootstrap_failure`] is a route that refuses the way
+/// to the server or leads back into shoes (`src/loop_guard.rs`).
+pub fn route_refused(error: &str) -> bool {
+    error.contains("the route to ")
+        && (error.contains(" is refused") || error.contains("leads into shoes' own TUN"))
+}
+
 /// Free space a cache needs beside its largest copy, which a refresh writes a
 /// second time.
 const CACHE_RESERVE: u64 = 16 << 20;

@@ -19,6 +19,11 @@ pub use launch::{CheckError, LaunchSpec};
 #[cfg(test)]
 use launch::{DIAGNOSTIC_LINES, LaunchRefused};
 
+/// `RUST_LOG` of shoes. Alone it prints errors, and that it could not keep a
+/// list on disk (B56) is a warning. Not `warn` for all: that is a line with the
+/// address for every connection that fails.
+const LOG_LEVELS: &str = "error,shoes::rule_updater=warn";
+
 /// The line of shoes (`src/process.rs`) once it serves, after the start and
 /// after each reload that was applied.
 const SERVING: &str = "Servers ready";
@@ -81,7 +86,8 @@ impl ShoesProcess {
             .arg("--no-reload")
             .arg("--ready-fd")
             .arg(fd.to_string())
-            .arg(spec.config.path());
+            .arg(spec.config.path())
+            .env("RUST_LOG", LOG_LEVELS);
         // SAFETY: between fork and exec only fcntl runs, which is
         // async-signal-safe. It clears close-on-exec in the child alone.
         unsafe {
