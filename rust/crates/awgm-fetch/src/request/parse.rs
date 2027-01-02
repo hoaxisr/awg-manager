@@ -11,6 +11,7 @@ use awgm_proto::fetch::{
 use hyper::Method;
 use hyper::header::{HeaderName, HeaderValue};
 
+use super::via::Via;
 use super::{BoundNet, RequestError, ValidatedRequest};
 use crate::fetch::{self, FetchError, port_ok};
 
@@ -108,6 +109,8 @@ pub(crate) fn validate_request(raw: HttpRequest) -> Result<ValidatedRequest, Req
         Some(_) => return Err(RequestError::Usage("неверное число перенаправлений".into())),
     };
 
+    let via = Via::parse(raw.address.as_deref(), raw.socks_port, raw.interface.is_some(), raw.dns.is_some())?;
+
     let bound = match (raw.interface, raw.dns) {
         (None, None) => None,
         (None, Some(_)) => return Err(RequestError::Usage("dns без interface не задаётся".into())),
@@ -174,5 +177,6 @@ pub(crate) fn validate_request(raw: HttpRequest) -> Result<ValidatedRequest, Req
         timeout: Duration::from_secs(timeout_sec),
         redirects,
         bound,
+        via,
     })
 }

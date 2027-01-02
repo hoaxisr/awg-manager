@@ -181,6 +181,8 @@ impl FetchClient {
             redirects,
             interface,
             dns,
+            address: None,
+            socks_port: None,
         };
         let mut payload = serde_json::to_vec(&wire)
             .map_err(|_| FetchError::InvalidRequest("не удалось сформировать запрос".to_owned()))?;

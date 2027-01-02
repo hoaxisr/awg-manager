@@ -3,8 +3,9 @@
 
 use awgm_proto::SHARED_PATH;
 use awgm_proto::error::Code;
-use awgm_proto::events::ModuleState;
+use awgm_proto::events::{CoreEvent, ModuleState};
 use awgm_proto::manifest::Manifest;
+use awgm_proto::name::ModuleName;
 use axum::body::Body;
 use axum::extract::{Path as UrlPath, Request, State};
 use axum::response::{IntoResponse, Response};
@@ -14,6 +15,12 @@ use super::{Caller, St};
 use crate::guard::Entry;
 use crate::http::ApiError;
 use crate::module::{Modules, proxy};
+
+/// Смена состояния соседа `owner` — смена открытого им: по событию на каждый ключ читающего.
+pub(super) fn of<'a>(reader: &'a Manifest, owner: &'a ModuleName) -> impl Iterator<Item = CoreEvent> + 'a {
+    let theirs = move |k: &&String| k.split_once('.').is_some_and(|(name, _)| name == owner.as_str());
+    reader.reads.iter().filter(theirs).map(|k| CoreEvent::SharedChanged { key: k.clone() })
+}
 
 pub(super) async fn get(State(st): State<St>, c: Caller, UrlPath(key): UrlPath<String>) -> Response {
     read(&st.s.modules, &c.manifest, &key).await

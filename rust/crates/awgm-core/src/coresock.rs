@@ -253,11 +253,12 @@ async fn exclusive_free(State(st): State<St>, c: Caller) -> Result<StatusCode, A
 }
 
 /// Поток модуля: `connected`, текущее `viewers`, затем события ядра, кроме `module.changed`
-/// о самом модуле, и адресованные ему. Переполнение подписки — конец потока.
+/// о самом модуле и `shared.changed` не из его `reads`, и адресованные ему. Переполнение подписки — конец потока.
 struct ModuleEvents {
     head: VecDeque<CoreEvent>,
     sub: Sub,
     me: ModuleName,
+    manifest: Arc<Manifest>,
 }
 
 impl futures_core::Stream for ModuleEvents {
@@ -272,7 +273,14 @@ impl futures_core::Stream for ModuleEvents {
             let Some(e) = ready!(Pin::new(&mut self.sub).poll_next(cx)) else { return Poll::Ready(None) };
             match &*e {
                 Event::Core(CoreEvent::ModuleChanged { name, .. }) if *name == self.me => {}
-                Event::Core(c) => return Poll::Ready(frame(c)),
+                Event::Core(CoreEvent::SharedChanged { key }) if !self.manifest.reads.contains(key) => {}
+                Event::Core(c) => {
+                    if let CoreEvent::ModuleChanged { name, .. } = c {
+                        let this = &mut *self;
+                        this.head.extend(shared::of(&this.manifest, name));
+                    }
+                    return Poll::Ready(frame(c));
+                }
                 Event::Module { to, event } if *to == self.me => return Poll::Ready(frame(event)),
                 Event::Module { .. } | Event::Invalidated { .. } | Event::Stream { .. } => {}
             }
@@ -288,7 +296,7 @@ async fn events_get(State(st): State<St>, c: Caller) -> Response {
         CoreEvent::Connected { core_version: crate::VERSION.to_owned(), instance_id: bus.instance_id().to_owned() },
         CoreEvent::Viewers { present: bus.viewers() },
     ]);
-    Sse::new(ModuleEvents { head, sub, me: c.name }).into_response()
+    Sse::new(ModuleEvents { head, sub, me: c.name, manifest: c.manifest }).into_response()
 }
 
 async fn events_post(State(st): State<St>, c: Caller, Raw(b): Raw<EVENT_BODY_MAX>) -> Result<StatusCode, ApiError> {
@@ -300,6 +308,8 @@ async fn events_post(State(st): State<St>, c: Caller, Raw(b): Raw<EVENT_BODY_MAX
         }
         Publish::Stream { stream, data } if c.manifest.streams.contains(&stream) => Event::Stream { name: stream, data },
         Publish::Stream { stream, .. } => return Err(unknown(&stream)),
+        Publish::Shared { shared } if c.manifest.shares.contains(&shared) => Event::Core(CoreEvent::SharedChanged { key: shared }),
+        Publish::Shared { shared } => return Err(unknown(&shared)),
     };
     st.s.bus.publish(e);
     Ok(StatusCode::NO_CONTENT)

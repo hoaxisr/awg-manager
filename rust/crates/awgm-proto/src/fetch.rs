@@ -78,6 +78,12 @@ pub struct HttpRequest {
     /// DNS-серверы для `interface`; без них имя разрешает система. Без `interface` не задаётся.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dns: Option<Vec<String>>,
+    /// IP, к которому подключаться вместо разрешения домена из `url`; SNI, `Host` и сертификат — по домену.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub address: Option<String>,
+    /// Порт входа SOCKS5 на 127.0.0.1, через который идти; без `address` домен передаётся входу.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub socks_port: Option<u16>,
 }
 
 // Секреты (ссылка, заголовки, тело) не должны попадать в Debug.
@@ -93,6 +99,8 @@ impl fmt::Debug for HttpRequest {
             .field("redirects", &self.redirects)
             .field("interface", &self.interface)
             .field("dns", &self.dns)
+            .field("address", &self.address)
+            .field("socks_port", &self.socks_port)
             .finish()
     }
 }
@@ -258,6 +266,9 @@ pub mod exit {
     pub const ARCHIVE: u8 = 12;
     pub const NO_SPACE: u8 = 13;
     pub const TLS: u8 = 14;
+    // 15–17 — `phobos-package`.
+    /// `request`: отказал вход SOCKS из `socksPort`, до узла дело не дошло.
+    pub const SOCKS: u8 = 18;
 }
 
 #[cfg(test)]
@@ -341,8 +352,9 @@ mod tests {
         assert_eq!((r.max, r.timeout_sec, r.redirects, r.interface.as_deref(), r.dns.as_ref()), (None, None, None, None, None));
         assert_eq!(serde_json::to_string(&r).unwrap(), minimal);
 
-        let full = r#"{"method":"POST","url":"https://h/a?t=SECRET_URL","headers":{"Authorization":"Bearer SECRET_HDR"},"body":"SECRET_BODY","max":2048,"timeoutSec":45,"redirects":0,"interface":"opkgtun0","dns":["10.2.0.1"]}"#;
+        let full = r#"{"method":"POST","url":"https://h/a?t=SECRET_URL","headers":{"Authorization":"Bearer SECRET_HDR"},"body":"SECRET_BODY","max":2048,"timeoutSec":45,"redirects":0,"interface":"opkgtun0","dns":["10.2.0.1"],"address":"192.0.2.1","socksPort":1080}"#;
         let r: HttpRequest = serde_json::from_str(full).unwrap();
+        assert_eq!((r.address.as_deref(), r.socks_port), (Some("192.0.2.1"), Some(1080)));
         assert_eq!(r.max, Some(2048));
         assert_eq!(r.timeout_sec, Some(45));
         assert_eq!(r.redirects, Some(0));

@@ -113,3 +113,44 @@ async fn coresock_post_events_body_limited() {
     let (s, v) = c.call("POST", "/ndms/write", "hello", json!({"cmds": [], "tolerate": ["x".repeat(EVENT_BODY_MAX)]})).await;
     assert_eq!((s, err(&v)), (400, "invalid_body"), "{v}");
 }
+
+// Мутации: без отбора по `reads` у `shared.changed`; без `shared::of` на `module.changed` либо без отбора
+// по имени соседа; `shares` при объявлении не сверять → красный.
+#[tokio::test]
+async fn coresock_shared_changed_reaches_only_readers() {
+    let keys = |name: &str, f: fn(&mut Manifest) -> &mut Vec<String>, keys: &[&str]| {
+        let mut i = installed(name, &[], &[], &[]);
+        *f(Arc::make_mut(&mut i.manifest)) = keys.iter().map(|k| k.to_string()).collect();
+        (i, me())
+    };
+    let mods = vec![
+        keys("hello", |m| &mut m.reads, &["other.x", "ro.x"]),
+        keys("other", |m| &mut m.shares, &["other.x", "other.y"]),
+        keys("ro", |m| &mut m.reads, &[]),
+    ];
+    let c = cx_on(FakeNdms::start(KN1810).await, None, mods).await;
+    let (mut hello, mut ro) = (c.core("hello").events().await.unwrap(), c.core("ro").events().await.unwrap());
+    for ev in [&mut hello, &mut ro] {
+        next(ev).await;
+        next(ev).await;
+    }
+    let other = c.core("other");
+    for key in ["other.y", "other.x"] {
+        other.publish(&Publish::Shared { shared: key.into() }).await.unwrap();
+    }
+    let x = CoreEvent::SharedChanged { key: "other.x".into() };
+    assert_eq!(next(&mut hello).await, x);
+    let stopped = CoreEvent::ModuleChanged { name: "other".parse().unwrap(), state: ModuleState::Stopped };
+    c.w.bus.publish(Event::Core(stopped.clone()));
+    c.w.bus.publish(changed(1));
+    for want in [stopped.clone(), x] {
+        assert_eq!(next(&mut hello).await, want);
+    }
+    assert_eq!(Event::Core(next(&mut hello).await), changed(1));
+    assert_eq!(next(&mut ro).await, stopped);
+    assert_eq!(Event::Core(next(&mut ro).await), changed(1));
+    for (who, key) in [("other", "other.z"), ("hello", "other.x")] {
+        let (s, v) = c.call("POST", "/events", who, json!({ "shared": key })).await;
+        assert_eq!((s, err(&v)), (400, "unknown_resource"), "{who} {key}: {v}");
+    }
+}
