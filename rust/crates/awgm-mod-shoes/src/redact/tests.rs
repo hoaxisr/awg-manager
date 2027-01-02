@@ -87,3 +87,15 @@ fn b87_credentials_of_anytls_naive_and_shadow_tls() {
     let line = "anytls-secret cover.example naive-user naive-secret ss-secret tls-secret front.example";
     assert_eq!(hidden.hide(line), "*** px.p1.a *** *** *** *** px.p1.s");
 }
+
+// Mutations: the address left whole, the path by itself left, the query kept,
+// or a server without a path touched: red.
+#[test]
+fn b87_the_path_of_a_dns_server_goes() {
+    let mut hidden = Hidden::default();
+    hidden.resolvers(&["https://dns.example:8443/q/personal-id?t=token".to_owned(), "udp://9.9.9.9".to_owned()]);
+    assert_eq!(
+        hidden.hide("invalid DNS URL 'https://dns.example:8443/q/personal-id?t=token': Https { path: \"/q/personal-id\" }, udp://9.9.9.9"),
+        "invalid DNS URL 'https://dns.example:8443': Https { path: \"***\" }, udp://9.9.9.9"
+    );
+}
