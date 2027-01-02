@@ -14,7 +14,7 @@ cp "$ROOT/scripts/lib/fetch-pinned.sh" "$R/scripts/lib/"
 # Настоящие строки закрепления версий, остальной build-rust.sh — заглушка.
 {
     grep -E '^(NIGHTLY|STABLE)=' "$ROOT/scripts/build-rust.sh"
-    echo 'echo "build-rust $1" >>"$CALLS"; mkdir -p "$(dirname "$0")/../build/rust/$1"; echo x >"$(dirname "$0")/../build/rust/$1/awgm-core"; chmod 755 "$(dirname "$0")/../build/rust/$1/awgm-core"'
+    echo 'echo "build-rust $*" >>"$CALLS"; mkdir -p "$(dirname "$0")/../build/rust/$1"; echo x >"$(dirname "$0")/../build/rust/$1/awgm-core"; chmod 755 "$(dirname "$0")/../build/rust/$1/awgm-core"'
 } >"$R/scripts/build-rust.sh"
 nightly="$(sed -n 's/^NIGHTLY="${NIGHTLY:-\(.*\)}"$/\1/p' "$ROOT/scripts/build-rust.sh")"
 # Версия сборки — та же, что у проверок.
@@ -56,6 +56,12 @@ run aarch64 "$T/out" || fail "aarch64: $(cat "$LOG")"
 has "$(cat "$CALLS")" "rustup toolchain install $stable --profile minimal --target aarch64-unknown-linux-musl" "aarch64"
 has "$(cat "$CALLS")" "out/awgm-warpscout-arm64" "aarch64: warpscout"
 grep -q '^docker' "$CALLS" && fail "aarch64: docker не нужен"
+# Один компонент: имя доезжает до build-rust.sh, warpscout — только тому, чей он. Мутации: не передавать имя;
+# собирать warpscout всегда или никогда при названном компоненте → красный.
+run aarch64 "$T/out" firc || fail "firc: $(cat "$LOG")"
+eq "firc: вызовы" "$(awk '$1 == "make" || $1 == "build-rust"' "$CALLS")" 'build-rust aarch64 firc'
+run aarch64 "$T/out" freevpn || fail "freevpn: $(cat "$LOG")"
+eq "freevpn: порядок" "$(awk '$1 == "make" || $1 == "build-rust" {print $1}' "$CALLS" | tr '\n' ' ')" "make build-rust "
 
 # Закрепление nightly переписали — отказ, а не сборка неизвестно чем.
 sed -i 's/^NIGHTLY=.*/NIGHTLY=nightly/' "$R/scripts/build-rust.sh"
@@ -66,5 +72,35 @@ sed -i 's/^STABLE=.*/STABLE=stable/' "$R/scripts/build-rust.sh"
 if run aarch64 "$T/out"; then fail "незакреплённый stable принят"; fi
 has "$(cat "$LOG")" 'no STABLE pin' "без версии"
 eq "без версии: вызовы" "$(cat "$CALLS")" ""
+
+# build-rust.sh с компонентом собирает его одного: ни ядра, ни соседей, ни чужих исполнителей. Мутации: не сужать
+# MODS или BINS; звать fetch-shoes всегда; не отказывать имени вне MODS → красный.
+. "$ROOT/scripts/lib/fake-elf.sh"
+B="$T/one"
+mkdir -p "$B/scripts/lib" "$B/rust" "$B/c-core/warpscout/out"
+cp "$ROOT/scripts/"{build-rust.sh,version.sh,rust-size-gate.sh} "$B/scripts/"
+cp "$ROOT/scripts/lib/elf.sh" "$B/scripts/lib/"
+cp "$ROOT/VERSION" "$B/"
+printf '#!/bin/sh\nexit 0\n' >"$B/scripts/rust-dev-gate.sh"
+printf '#!/bin/sh\necho "shoes $1" >>"$CALLS"\n' >"$B/scripts/fetch-shoes.sh"
+chmod 755 "$B/scripts/"*.sh
+fake_elf aarch64 "$T/bin.elf"
+printf '#!/bin/sh\necho aarch64-unknown-linux-musl\n' >"$T/bin/rustup"
+cat >"$T/bin/cargo" <<SH
+#!/bin/sh
+for a; do case "\$a" in
+    --package=*) echo "cargo \${a#--package=}" >>"\$CALLS"; install -D "$T/bin.elf" "$B/rust/target/aarch64-unknown-linux-musl/release/\${a#--package=}" ;;
+esac; done
+SH
+chmod 755 "$T/bin/cargo" "$T/bin/rustup"
+one() { : >"$CALLS"; PATH="$T/bin:$PATH" bash "$B/scripts/build-rust.sh" "$@" >"$LOG" 2>&1; }
+one aarch64 firc || fail "один компонент: $(cat "$LOG")"
+eq "firc: собрано" "$(cat "$CALLS")" 'cargo awgm-mod-firc'
+eq "firc: результат" "$(ls "$B/build/rust/aarch64")" awgm-mod-firc
+one aarch64 shoes || fail "shoes: $(cat "$LOG")"
+eq "shoes: собрано" "$(cat "$CALLS")" $'cargo awgm-mod-shoes\nshoes aarch64'
+if one aarch64 hello; then fail "образец принят в выпуск"; fi
+has "$(cat "$LOG")" 'not a release component' "hello"
+eq "hello: вызовы" "$(cat "$CALLS")" ""
 
 [[ "$BAD" == 0 ]] && echo "ci-build-rust: ok"
