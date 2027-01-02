@@ -5,7 +5,7 @@ use std::net::IpAddr;
 use awgm_devkit::fetch::{FakeReply, FetchServer};
 use awgm_devkit::rig::{Rig, ask};
 use awgm_devkit::within;
-use awgm_devkit::wired::{foreign_core, manifest, refuses_bad_data, wired};
+use awgm_devkit::wired::{manifest, refuses_bad_data, wired};
 use awgm_net::{build_dns_reply, serve_dns};
 use awgm_proto::core::Core;
 use awgm_proto::events::{CoreEvent, HookName};
@@ -132,25 +132,6 @@ fn domains(v: &Value) -> Vec<&str> {
 #[tokio::test]
 async fn autolist_b19_is_wired() {
     wired(async || rig("wired").await, run, api::STATE_PATH).await;
-}
-
-// B19. Мутация: `api::router` без `same_version` → красный.
-#[tokio::test]
-async fn autolist_b19_refuses_a_foreign_core() {
-    let h = rig("foreign").await;
-    let list = r#"{"domains":["a.example.com"]}"#;
-    // Последнее, что модуль делает при старте: говорит, что Shoes нет.
-    let mut said = h.hits_where("POST", "/events", |r| r.body["resource"] == card::RESOURCE);
-    let m = h.started(run).await;
-    within("первое состояние", said.recv()).await.unwrap();
-    foreign_core(&h, m, api::STATE_PATH, &[
-        ("PUT", "/api/m/autolist/settings", r#"{"enabled":true}"#),
-        ("POST", "/api/m/autolist/add", list),
-        ("POST", "/api/m/autolist/remove", list),
-        ("POST", "/api/m/autolist/hide", list),
-        ("POST", "/api/m/autolist/unhide", list),
-    ])
-    .await;
 }
 
 // B12. Мутация: продолжать старт при отказе загрузки → красный.

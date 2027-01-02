@@ -8,7 +8,7 @@ use awgm_proto::clock::unix_now;
 use awgm_proto::error::Code;
 use awgm_proto::fail::Fail;
 use awgm_proto::hotspot::{self, HOTSPOT, Mac, mac_text};
-use awgm_proto::routes::{refusals, same_version};
+use awgm_proto::routes::refusals;
 use awgm_proto::whole::whole;
 use awgm_proto::{DIAGNOSTICS_PATH, SHARED_PATH, body, log};
 use awgm_store::UpdateError;
@@ -48,7 +48,7 @@ pub fn router(st: St) -> Router {
         .route("/api/m/autolist/card", get(card::get))
         .route(DIAGNOSTICS_PATH, get(diagnostics))
         .route(&format!("{SHARED_PATH}/{SITES}"), get(sites));
-    same_version(refusals(app)).with_state(st)
+    refusals(app).with_state(st)
 }
 
 #[derive(Serialize)]
