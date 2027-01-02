@@ -12,7 +12,7 @@ vi.mock('$lib/stores/modules', async () => {
 
 import { notifications } from '$lib/stores/notifications';
 import type { Group, Row, Summary } from '$lib/modules/connections/api';
-import Page from './+page.svelte';
+import Page from './Connections.svelte';
 
 const row = (over: Partial<Row> = {}): Row => ({
 	proto: 'tcp',

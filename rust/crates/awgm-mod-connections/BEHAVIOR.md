@@ -1,7 +1,7 @@
 # connections — описание поведения
 
 Было в 2.22.x: `internal/connections`, `internal/api/connections.go` (Go). Страница `/connections` —
-`frontend/src/routes/(m-connections)/connections/`, `frontend/src/lib/modules/connections/`.
+`frontend/src/lib/modules/connections/` (страница — `pages/`).
 
 ## Назначение
 
