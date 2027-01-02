@@ -88,7 +88,7 @@ pub(super) async fn prepare(ctx: &Ctx, view: &Mutex<View>, todo: &[Todo], old: &
 
 /// Скачать и проверить, пока прежний стоит. `None` — на оба нет места: прежний снимается первым.
 async fn beside(ctx: &Ctx, name: &ModuleName, stop: &mut watch::Receiver<()>) -> Result<Option<Fetched>, OpError> {
-    let (version, a) = offer(&ctx.catalog, name).ok_or_else(|| action_error(name.as_str(), ActionError::NotFound))?;
+    let (version, a) = offer(&ctx.catalog, name).map_err(|e| refused(name.as_str(), e))?;
     let interface = route(ctx, &source(&a.url)).await?;
     let (space, modules, n, ar) = (ctx.cfg.space, ctx.cfg.modules.clone(), name.clone(), a.clone());
     let roomy = files(move || {

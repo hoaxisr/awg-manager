@@ -41,7 +41,7 @@ pub(super) async fn settle(ctx: &Ctx, m: &Manifest, new: PathBuf, claim: &mut Op
 
 /// Установить или переустановить один модуль и запустить его (B12). Файл данных и право на группу
 /// не трогаются (B13). После отказа занятый модуль получает запись по тому, что осталось на диске:
-/// прежняя версия цела — работает снова, срезана — «файлы повреждены» или `outdated` (П9).
+/// прежняя версия цела — работает снова, срезана — `outdated`, «обновление не закончено» (П9).
 async fn install(ctx: &Ctx, view: &Mutex<View>, name: &ModuleName, stop: &mut watch::Receiver<()>) -> Result<(), OpError> {
     put(ctx, view, name, None, stop).await
 }

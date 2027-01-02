@@ -75,9 +75,9 @@ fn fit(dir: &Path, name: &ModuleName, i: &Installed) -> Result<(), String> {
     if m.name != *name {
         return Err(format!("{}: имя {}", dir.join("manifest.json").display(), m.name));
     }
-    // У прежней версии файлов может и не быть: перед обновлением от неё остаётся один манифест
-    // (П9). Она не запускается, но в списке обязана остаться `outdated`, иначе её не обновят.
-    if i.misfit().is_none() {
+    // Файлов может и не быть: ради места от версии перед заменой остаётся один манифест (П9). Это не порча:
+    // модуль не запускается, но в списке он `outdated` и ждёт новой версии. Сторонних не срезают.
+    if i.misfit().is_none() && (m.name.is_third_party() || !(i.bare && stripped(dir))) {
         let bin = dir.join(&m.bin);
         if !std::fs::symlink_metadata(&bin).map_err(|e| format!("{}: {e}", bin.display()))?.is_file() {
             return Err(format!("{} — не файл", bin.display()));

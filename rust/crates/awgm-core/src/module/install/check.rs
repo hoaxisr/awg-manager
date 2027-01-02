@@ -25,45 +25,51 @@ pub(super) async fn files<T: Send + 'static>(f: impl FnOnce() -> io::Result<T> +
     })
 }
 
-/// Что каталог предлагает этому роутеру: версия модуля и её архив.
-pub(super) fn offer<'a>(c: &'a Catalog, name: &ModuleName) -> Option<(&'a str, &'a Archive)> {
-    let e = c.get(name.as_str())?;
-    Some((&e.version, e.archives.get(disk::ARCH)?))
+/// Что каталог предлагает этому роутеру: версия модуля и её архив. `NotFound` — модуля или архива под это
+/// железо нет, `Misfit` — версия не для этого ядра.
+pub(crate) fn offer<'a>(c: &'a Catalog, name: &ModuleName) -> Result<(&'a str, &'a Archive), Refused> {
+    let e = c.get(name.as_str()).ok_or(Refused::NotFound)?;
+    let a = e.archives.get(disk::ARCH).ok_or(Refused::NotFound)?;
+    match e.misfit(crate::VERSION) {
+        None => Ok((&e.version, a)),
+        Some(why) => Err(Refused::Misfit(name.clone(), why)),
+    }
 }
 
 pub(super) fn archive<'a>(c: &'a Catalog, name: &ModuleName) -> Option<&'a Archive> {
-    offer(c, name).map(|(_, a)| a)
+    offer(c, name).ok().map(|(_, a)| a)
 }
 
-/// Модуль годен и стоит в версии каталога; в каталоге его нет — заменить нечем. Модуль из `--module` — всегда:
-/// файлы не наши.
-fn ready(c: &Catalog, m: &ModuleInfo) -> bool {
-    m.source != Source::Disk || m.fits && c.get(m.name.as_str()).is_none_or(|e| m.version.as_ref() == Some(&e.version))
-}
-
-/// Что ставить ради `roots`: они сами и зависимости, кроме уже стоящих в этой версии; нужный раньше
-/// зависящего (B11).
+/// Что ставить ради `roots`: они сами и зависимости, кроме уже стоящих и годных — какой бы ни была их версия;
+/// нужный раньше зависящего (B11). Модуль из `--module` годен всегда: файлы не наши.
 pub(super) fn plan(c: &Catalog, list: &[ModuleInfo], roots: &[ModuleName]) -> Vec<ModuleName> {
     let mut v = c.order(roots);
-    v.retain(|n| roots.contains(n) || !list.iter().any(|m| m.name == *n && ready(c, m)));
+    v.retain(|n| roots.contains(n) || !list.iter().any(|m| m.name == *n && (m.fits || m.source != Source::Disk)));
     v
 }
 
-/// Что ставить после обновления ядра (B18): модули каталога прежних версий и недостающее им,
-/// зависимости первыми. Манифест прежней версии новое ядро может не разобрать — тогда версию
-/// называет ссылка `current`. Повреждённый модуль версии каталога не входит: его переустанавливает
-/// пользователь.
-pub(super) async fn outdated(ctx: &Ctx) -> Vec<ModuleName> {
+/// Ставить ли версию каталога вместо стоящей: негодную ядру — да, годную, но старшую каталога — по просьбе (`all`).
+/// Понижать годную — только кнопкой у неё самой. Негодный в версии каталога не входит: новая установка дала бы то
+/// же, а повреждённый чинит пользователь; недоделанное обновление (`stripped`) доделывается. Манифест ядро может не
+/// разобрать — тогда версию называет ссылка `current`. Блокирующее.
+pub(super) fn behind(c: &Catalog, modules: &Path, m: &ModuleInfo, all: bool) -> bool {
+    if m.source != Source::Disk {
+        return false;
+    }
+    let Ok((offered, _)) = offer(c, &m.name) else { return false };
+    if m.fits {
+        return all && m.version.as_ref().is_some_and(|v| compare_versions(offered, v).is_gt());
+    }
+    let linked = || Some(std::fs::read_link(modules.join(m.name.as_str()).join("current")).ok()?.to_string_lossy().into_owned());
+    m.stripped() || m.version.clone().or_else(linked).as_deref() != Some(offered)
+}
+
+/// Что обновить (B18): `behind` и недостающее им, зависимости первыми.
+pub(super) async fn outdated(ctx: &Ctx, all: bool) -> Vec<ModuleName> {
     let (c, root, list) = (ctx.catalog.clone(), ctx.cfg.modules.clone(), ctx.modules.list());
     let read = move || {
-        let linked = |m: &ModuleInfo| {
-            let to = std::fs::read_link(root.join(m.name.as_str()).join("current"));
-            c.get(m.name.as_str()).is_some_and(|e| to.is_ok_and(|to| to == Path::new(&e.version)))
-        };
-        let (own, old): (Vec<_>, Vec<_>) = list.into_iter().partition(|m| ready(&c, m) || m.manifest.is_none() && linked(m));
-        // Нет архива под это ядро — модуля в выпуске нет (B20).
-        let old: Vec<_> = old.into_iter().map(|m| m.name).filter(|n| archive(&c, n).is_some()).collect();
-        let mut todo = c.order(&old);
+        let (old, own): (Vec<_>, Vec<_>) = list.into_iter().partition(|m| behind(&c, &root, m, all));
+        let mut todo = c.order(&old.into_iter().map(|m| m.name).collect::<Vec<_>>());
         todo.retain(|n| !own.iter().any(|m| m.name == *n));
         todo
     };

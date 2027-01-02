@@ -18,7 +18,7 @@ pub struct Installed {
     pub manifest: Arc<Manifest>,
     pub dir: PathBuf,
     pub source: Source,
-    /// От прежней версии остался один манифест (П9): запускать нечего.
+    /// От версии остался один манифест (П9): её срезали ради новой, а та не встала. Запускать нечего.
     pub bare: bool,
     /// Страницы модуля — куски одной сборки с оболочкой (входа `ui/index.js` нет): открываются только под ядром того же
     /// выпуска.
@@ -30,6 +30,11 @@ impl Installed {
     pub(crate) fn misfit(&self) -> Option<Misfit> {
         let parted = self.shell_pages && self.manifest.version != crate::VERSION;
         self.manifest.misfit(crate::VERSION).or(parted.then_some(Misfit::Contract))
+    }
+
+    /// Запускается под этим ядром.
+    pub(super) fn fits(&self) -> bool {
+        !self.bare && self.misfit().is_none()
     }
 }
 

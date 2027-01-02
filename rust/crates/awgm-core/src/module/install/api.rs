@@ -22,9 +22,8 @@ impl Installer {
         let name = &c.get(name).ok_or(Refused::NotFound)?.name;
         let todo = plan(&c, &list, std::slice::from_ref(name));
         vacant(&c, &list, &todo, |_| false)?;
-        let todo = todo.into_iter().map(|n| Some((archive(&c, &n)?.clone(), n)));
-        // Нет архива под это ядро — модуля для него нет.
-        let todo: Vec<_> = todo.collect::<Option<_>>().ok_or(Refused::NotFound)?;
+        let todo = todo.into_iter().map(|n| Ok((offer(&c, &n)?.1.clone(), n)));
+        let todo: Vec<_> = todo.collect::<Result<_, Refused>>()?;
         let (space, root) = (x.space, x.root.clone());
         let fits = spawn_blocking(move || todo.iter().try_for_each(|(a, n)| fit(space, &root, n, a).map(drop))).await;
         let hand = lock(&x.hand);
@@ -254,10 +253,7 @@ impl Installer {
         let settings = |n: &ModuleName| uninstall.iter().find(|r| r.name == n.as_str()).map(|r| r.settings);
         let mut todo: Vec<Todo> = dependents_first(gone).into_iter().map(|m| (m.name.clone(), settings(&m.name))).collect();
         for n in put {
-            // Нет архива под это ядро — модуля для него нет.
-            if archive(c, &n).is_none() {
-                return Err(Refused::Unknown(n.to_string()));
-            }
+            offer(c, &n).map_err(|e| if e == Refused::NotFound { Refused::Unknown(n.to_string()) } else { e })?;
             todo.push((n, None));
         }
         Ok(todo)
@@ -284,10 +280,10 @@ impl Installer {
         take(&mut v, h)
     }
 
-    /// Поставить свои версии всем модулям прежних (B18). Идёт операция — заявка запоминается, одна
+    /// «Обновить все» (B18): и годные, чья версия старше каталога. Идёт операция — заявка запоминается, одна
     /// на все поводы за это время (П15).
     pub fn update(&self) {
-        self.0.want.send_replace(());
+        self.0.want.send_modify(|n| *n += 1);
     }
 
     pub fn view(&self) -> View {
@@ -304,12 +300,13 @@ impl Installer {
             let ubifs = free.is_some_and(|(_, u)| u);
             let bytes = |n: &ModuleName| disk::current_dir(&root.join(n.as_str())).map_or((0, 0), |d| (disk::occupied(&d, ubifs), disk::freed(&d, ubifs)));
             let unlinked = mods.iter().filter(|m| m.name.is_third_party() && link(&root, m).is_none()).map(|m| m.name.clone()).collect();
+            let updates = mods.iter().filter(|m| behind(&c, &root, m, true)).map(|m| m.name.clone()).collect();
             let light = c.modules.iter().filter_map(|e| {
                 let a = e.archives.get(disk::ARCH)?;
                 let n = download_size(space, &root, &e.name, a);
                 (n != a.size).then(|| (e.name.clone(), n))
             });
-            Usage { free: free.map(|(n, _)| n), ubifs, unlinked, light: light.collect(), installed: mods.into_iter().map(|m| (m.name.clone(), bytes(&m.name))).collect() }
+            Usage { free: free.map(|(n, _)| n), ubifs, updates, unlinked, light: light.collect(), installed: mods.into_iter().map(|m| (m.name.clone(), bytes(&m.name))).collect() }
         };
         spawn_blocking(read).await.unwrap_or_default()
     }
@@ -338,6 +335,6 @@ impl Installer {
     pub(crate) fn idle(listing: Listing) -> Installer {
         let (modules, bus) = (Modules::fixed(Vec::new()), Bus::new("idle".into()));
         let (listing, root) = (watch::channel(listing).1, PathBuf::new());
-        Installer(Arc::new(Inner { modules, bus, listing, root, space: |_| None, want: watch::channel(()).0, view: Arc::default(), hand: Mutex::new(None) }))
+        Installer(Arc::new(Inner { modules, bus, listing, root, space: |_| None, want: watch::channel(0).0, view: Arc::default(), hand: Mutex::new(None) }))
     }
 }

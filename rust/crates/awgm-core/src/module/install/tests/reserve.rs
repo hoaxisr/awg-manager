@@ -70,10 +70,12 @@ async fn shutdown_waits_for_reserved() {
 }
 
 // Повод обновить модули при занятом слоте ждёт его конца, а не перечитывает диск по кругу. Мутации: `end` теряет
-// `due` → висит; повод при занятом слоте сразу взводится снова → `due` не дождаться, висит.
+// `due` → висит; повод при занятом слоте сразу взводится снова → `due` не дождаться, висит; конец слота — как просьба
+// «Обновить все» → скачан и отставший годный `bb`, красный.
 #[tokio::test]
 async fn update_waits_for_reserved_slot() {
-    let mut x = ux(&[("aa", &[])], |d| vec![stale(d, "aa")]).await;
+    let fit = |d: &Path| Found::Ok(put_at(d, "bb", "1.4", "exit 0", |m| (m.version, m.exclusive) = ("1.4".into(), None)));
+    let mut x = ux(&[("aa", &[]), ("bb", &[])], |d| vec![stale(d, "aa"), fit(d)]).await;
     let slot = x.inst.reserve("backup").unwrap();
     within(async {
         while !lock(&x.inst.0.view).due {
@@ -86,5 +88,6 @@ async fn update_waits_for_reserved_slot() {
     within(x.finished()).await;
     assert_eq!(within(x.done("aa")).await, None);
     x.fresh("aa");
+    assert_eq!(x.fetched(), ["aa"]);
     x.fin().await;
 }

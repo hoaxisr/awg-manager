@@ -6,6 +6,9 @@ impl Owner {
     /// Старт ядра и «Запустить» из `stopped`/`failed`: годность ядру, `requires`, затем запуск.
     pub(super) fn begin(&mut self) {
         let m = self.manifest();
+        if self.me.bare && !m.name.is_third_party() {
+            return self.set(ModuleState::Outdated, Some(reason::unfinished()));
+        }
         if let Some(why) = self.me.misfit() {
             return self.set(ModuleState::Outdated, outdated_reason(&m.name, &why));
         }

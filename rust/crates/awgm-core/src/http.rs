@@ -98,7 +98,7 @@ use crate::module::ports::{PortKey, Ports};
 use crate::module::publications::{Overview, Publications};
 #[cfg(test)]
 use crate::ndms::firmware::Release;
-use crate::module::{ActionError, Modules, proxy};
+use crate::module::{ActionError, Modules, no_version, proxy};
 use crate::ndms::save::Saver;
 use crate::tunnel::guest::Guests;
 use crate::tunnel::observe::State as TunnelState;

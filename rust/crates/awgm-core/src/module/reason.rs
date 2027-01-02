@@ -48,6 +48,10 @@ pub enum ReasonCode {
     PriorGone,
     NotInRelease,
     CatalogUnread,
+    /// Список назвал компонент, но не под этот AWG Manager.
+    NoVersion,
+    /// Прежнюю версию срезали ради новой, а та не загрузилась.
+    UpdateUnfinished,
     /// Внешние файлы записаны не все (`Unrestored`).
     RestoreIncomplete,
 }
@@ -56,12 +60,26 @@ impl WireCode for ReasonCode {}
 
 /// Причина `outdated`. Модулю каталога под другой контракт её даёт каталог выпуска (`http::module_out`).
 pub(super) fn outdated_reason(name: &ModuleName, why: &Misfit) -> Option<Reason> {
-    let (code, details) = match why {
-        Misfit::Core(v) => (ReasonCode::NeedsCore, json!({ "core": v })),
-        Misfit::Contract if name.is_third_party() => (ReasonCode::WrongContract, json!({ "contract": CONTRACT })),
-        Misfit::Contract => return None,
-    };
-    Some(Reason::new(code, misfit_text(why)).with_details(details))
+    match why {
+        Misfit::Core(v) => Some(needs_core(v)),
+        Misfit::Contract => name.is_third_party().then(|| Reason::new(ReasonCode::WrongContract, misfit_text(why)).with_details(json!({ "contract": CONTRACT }))),
+    }
+}
+
+/// Почему версию каталога не поставить: она не для этого ядра.
+pub(crate) fn no_version(why: &Misfit) -> Reason {
+    match why {
+        Misfit::Core(v) => needs_core(v),
+        Misfit::Contract => Reason::new(ReasonCode::NoVersion, "нет версии для этого AWG Manager"),
+    }
+}
+
+fn needs_core(v: &str) -> Reason {
+    Reason::new(ReasonCode::NeedsCore, misfit_text(&Misfit::Core(v.to_owned()))).with_details(json!({ "core": v }))
+}
+
+pub(super) fn unfinished() -> Reason {
+    Reason::new(ReasonCode::UpdateUnfinished, "обновление не закончено: новая версия не загрузилась; настройки целы, нажмите «Обновить» ещё раз")
 }
 
 /// Процесс кончился сам, не кодом 0.

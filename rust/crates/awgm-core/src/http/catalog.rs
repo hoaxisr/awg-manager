@@ -255,6 +255,11 @@ pub(crate) fn refused(name: &str, e: Refused) -> ApiError {
         Refused::Unknown(n) => action_error(&n, ActionError::NotFound).with_details(serde_json::json!({ "name": n })),
         Refused::Installed(n) => ApiError::new(Code::Conflict, format!("компонент {n} уже установлен")).with_details(serde_json::json!({ "name": n })),
         Refused::Needed { name: n, by } => ApiError::new(Code::Conflict, format!("компонент {n} нужен компоненту {by}: снять его нельзя")).with_details(serde_json::json!({ "name": n })),
+        Refused::Misfit(n, why) => {
+            let r = no_version(&why);
+            let e = ApiError::new(Code::Conflict, format!("компонент {n}: {}", r.message));
+            if let Some(d) = r.details { e.with_details(d) } else { e }
+        }
         Refused::Occupied(n) => ApiError::new(Code::Conflict, format!("место занято: сначала удалите компонент {n} или замените его")).with_details(serde_json::json!({ "occupied": n })),
         Refused::Dependents(v) => dependents(&format!("компонент {name} нужен"), &v),
         Refused::NoSpace { need, have } => no_space(need, have),

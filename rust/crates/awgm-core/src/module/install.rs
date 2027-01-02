@@ -19,6 +19,7 @@ pub use reserve::Reserved;
 pub use upload::Upload;
 use check::*;
 use download::*;
+pub(crate) use check::offer;
 pub use download::{fetch_exit, fetch_overdue};
 use apply::*;
 use remove::*;
@@ -36,7 +37,8 @@ use std::time::Duration;
 use awgm_proto::catalog::{Archive, Catalog};
 use awgm_proto::error::Code;
 use awgm_proto::fetch::{self, Progress};
-use awgm_proto::manifest::{L10n, Manifest};
+use awgm_proto::manifest::{L10n, Manifest, Misfit};
+use awgm_proto::opkg::compare_versions;
 use awgm_proto::name::ModuleName;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -124,8 +126,8 @@ struct Inner {
     /// Каталог модулей.
     root: PathBuf,
     space: Space,
-    /// Заявка обновления (`update`).
-    want: watch::Sender<()>,
+    /// Сколько раз просили обновить всё (`update`); повод без просьбы числа не меняет.
+    want: watch::Sender<u64>,
     view: Arc<Mutex<View>>,
     /// `None` — `shutdown` вызван. Берётся раньше `view`.
     hand: Mutex<Option<Hand>>,
@@ -159,7 +161,7 @@ fn launch(ctx: Ctx, listing: watch::Receiver<Listing>, listed: watch::Receiver<u
     let view = Arc::new(Mutex::new(View { id: first_id(), ..View::default() }));
     let (tx, rx) = mpsc::unbounded_channel();
     let (halt, stop) = watch::channel(());
-    let (want, wanted) = watch::channel(());
+    let (want, wanted) = watch::channel(0);
     let (modules, bus) = (ctx.modules.clone(), ctx.bus.clone());
     let (root, space) = (ctx.cfg.modules.clone(), ctx.cfg.space);
     let task = tokio::spawn(run(ctx, view.clone(), rx, stop, wanted, listing.clone(), listed));
@@ -174,10 +176,12 @@ async fn run(
     view: Arc<Mutex<View>>,
     mut rx: mpsc::UnboundedReceiver<Op>,
     mut stop: watch::Receiver<()>,
-    mut want: watch::Receiver<()>,
+    mut want: watch::Receiver<u64>,
     listing: watch::Receiver<Listing>,
     mut listed: watch::Receiver<u64>,
 ) {
+    // Исполненные просьбы обновить всё.
+    let mut served = 0;
     loop {
         let op = tokio::select! {
             biased;
@@ -248,11 +252,14 @@ async fn run(
             }
             Op::Update => {
                 // Этот проход — на все поводы до него; пришедшие позже дадут следующий.
-                want.mark_unchanged();
+                let asked = *want.borrow_and_update();
                 listed.mark_unchanged();
                 ctx.catalog = listing.borrow().catalog.clone();
-                let todo = outdated(&ctx).await;
-                let Some(first) = todo.first() else { continue };
+                let todo = outdated(&ctx, asked != served).await;
+                let Some(first) = todo.first() else {
+                    served = asked;
+                    continue;
+                };
                 {
                     let mut v = lock(&view);
                     if v.operation.is_some() {
@@ -262,6 +269,7 @@ async fn run(
                     }
                     v.begin(first, "install");
                 }
+                served = asked;
                 update_all(&ctx, &view, todo, &mut stop).await;
             }
         }
@@ -282,6 +290,7 @@ mod tests {
     mod reinstall;
     mod space;
     mod update;
+    mod versions;
     mod apply;
     mod abort;
     mod probe;

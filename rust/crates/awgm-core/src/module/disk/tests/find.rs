@@ -103,7 +103,7 @@ fn find_foreign_contract_not_broken() {
 }
 
 // B14. Мутации: `metadata` вместо `symlink_metadata` у цели `current` → `ee` найден; проверять
-// `bin` у любой версии → `old` повреждён; не проверять вовсе → `cut` исправен; без сверки
+// `bin` у любой версии → `old` повреждён; не проверять вовсе → `cut` исправен; один манифест — порча → `bare` повреждён; без сверки
 // одного компонента или имени → `cc`, `dd`, `hh` исправны — красный.
 #[test]
 fn find_broken_forms_b14() {
@@ -123,8 +123,11 @@ fn find_broken_forms_b14() {
     link(&t, "gg", "1.0");
     put(&t, "hh", "cc", "1.0", true);
     link(&t, "hh", "1.0");
-    put(&t, "cut", "cut", crate::VERSION, false);
-    link(&t, "cut", crate::VERSION);
+    for n in ["cut", "bare"] {
+        put(&t, n, n, crate::VERSION, false);
+        link(&t, n, crate::VERSION);
+    }
+    std::fs::create_dir(t.join("cut").join(crate::VERSION).join("ui")).unwrap();
     put(&t, "old", "old", "0.9", false);
     link(&t, "old", "0.9");
     // Не ссылка: установлен, но негоден — не мусор.
@@ -135,7 +138,9 @@ fn find_broken_forms_b14() {
     assert_eq!(versions, BTreeMap::from([("cut".to_owned(), crate::VERSION.to_owned()), ("hh".to_owned(), "1.0".to_owned())]));
     let mut got = found(&t);
     assert_eq!(got.remove("ok"), Some(Ok(t.join("ok/current"))));
-    assert_eq!(got.remove("old"), Some(Ok(t.join("old/current"))));
+    for n in ["old", "bare"] {
+        assert_eq!(got.remove(n), Some(Ok(t.join(n).join("current"))), "{n}");
+    }
     assert_eq!(got.keys().collect::<Vec<_>>(), ["bb", "cc", "cut", "dd", "ee", "gg", "hh", "real"]);
     for (n, r) in got {
         let why = r.expect_err(&n);
