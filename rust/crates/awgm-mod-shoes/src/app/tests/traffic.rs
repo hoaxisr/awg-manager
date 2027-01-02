@@ -16,7 +16,7 @@ fn carried(h: &H, ways: &[(&[&str], u64, u64)]) {
 async fn lines(h: &H) -> Value {
     let (status, got) = h.call("GET", TRAFFIC_PATH, "").await;
     assert_eq!(status, 200, "{got}");
-    let manifest = stamp(include_bytes!("../../../manifest.json"), VERSION).expect("stamps");
+    let manifest = stamp(include_bytes!("../../../manifest.json")).expect("stamps");
     let manifest = Manifest::parse(&manifest).expect("a manifest");
     assert!(manifest.traffic, "the core does not ask");
     ProxyTraffic::parse(got.to_string().as_bytes(), &manifest).expect("the core takes it");
