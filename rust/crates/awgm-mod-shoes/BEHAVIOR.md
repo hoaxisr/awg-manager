@@ -23,8 +23,11 @@ is built for `mipsel`, `mips` and `aarch64`
 (https://github.com/AYastrebov/shoes/releases/tag/awgm-0.3.8-5); each binary
 takes a configuration of the module, starts and carries a connection, the MIPS
 ones under QEMU.
-`0.3.8-awgm.6` (branch `awgm` of `hoaxisr/shoes`, read at `74dbb123`) says on
-`GET /shoes/health` what does not work while it serves (B102). It is the oldest
+`0.3.8-awgm.6` (`98274cc1`, branch `awgm` of our fork `hoaxisr/shoes`, which is
+the author's `1665c5b0` with fixes on top) says on `GET /shoes/health` what does
+not work while it serves (B102), and a reload that changes only the rules keeps
+the connections of the TUN
+(https://github.com/hoaxisr/shoes/releases/tag/awgm-0.3.8-6). It is the oldest
 the module runs; the two were run together in network namespaces on Linux, no
 router.
 Status: Q1-Q26 are decided (2026-12-21 to 2026-12-24); the route of Q21 is the

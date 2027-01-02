@@ -1,13 +1,9 @@
-# shoes 0.3.8-awgm.5+g1665c5b0e741
-# RUST_LOG=error,shoes::rule_updater=warn
-[2027-01-02T07:31:28.960 WARN shoes::rule_updater::bootstrap] Remote rule cache unavailable for ads: No such file or directory (os error 2); fetching fresh rules
-[2027-01-02T07:31:29.002 WARN shoes::rule_updater] Remote rule cache not saved for ads: Permission denied (os error 13); validated rules remain available in memory
+# shoes 0.3.8-awgm.6+g98274cc1e7ca
 Starting SOCKS TCP server at /w/socks.sock
 Servers ready
-[2027-01-02T07:31:29.064 WARN shoes::rule_updater::bootstrap] Remote rule cache unavailable for missing: No such file or directory (os error 2); fetching fresh rules
 Reload rejected; current servers retained: Could not validate config files ["shoes.yaml"]: rule bootstrap missing: HTTP status 404 rejected; no direct fallback
 Starting SOCKS TCP server at /w/socks.sock
 Servers ready
 shoes: Could not validate config files ["refused.yaml"]: rule bootstrap refused: the route to 203.0.113.9:80 is refused: Host is unreachable (os error 113); no direct fallback
-[2027-01-02T07:31:28.867 ERROR shoes::loop_guard::linux] Refused a direct TCP connection to 203.0.113.9:80: its route leads into shoes' own TUN opkgtun0 and no default route avoids it
+[2027-01-02T10:02:52.511 ERROR shoes::loop_guard::linux] Refused a direct TCP connection to 203.0.113.9:80: its route leads into shoes' own TUN opkgtun0 and no default route avoids it
 shoes: Could not validate config files ["looped.yaml"]: rule bootstrap looped: the route to 203.0.113.9:80 leads into shoes' own TUN and no default route avoids it; no direct fallback
