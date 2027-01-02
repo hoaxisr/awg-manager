@@ -2,6 +2,7 @@
 
 use super::*;
 
+mod bound;
 mod hotspot;
 mod peers;
 mod policies;
@@ -78,6 +79,7 @@ pub(super) struct FakeState {
     /// Политики доступа по имени — как в `show/rc/ip/policy` (`FakeNdms::policies`).
     pub(super) policies: serde_json::Map<String, Value>,
     hotspot: Hotspot,
+    bound: bound::Bound,
     /// `booked` и `domain` из `show/ndns` (`FakeNdms::ndns`).
     pub(super) ndns: Option<(String, String)>,
 }
@@ -89,7 +91,7 @@ type OnCreated = Arc<dyn Fn(&str) + Send + Sync>;
 /// `up` в POST меняет его вместе с `state`.
 /// Фейк пишет принятое, отвечает по правилам и ведёт список интерфейсов и их пиров (ключ и
 /// адрес) ровно в объёме, описанном у `apply`, строки списков доступа (`acl_cmd`), записи
-/// `ip http proxy` (`proxy_cmd`), политики доступа (`policy_cmd`), их устройства (`hotspot_cmd`) и имя KeenDNS; остального NDMS не моделирует.
+/// `ip http proxy` (`proxy_cmd`), политики доступа (`policy_cmd`), их устройства (`hotspot_cmd`), маршруты с серверами DNS (`bound_cmd`) и имя KeenDNS; остального NDMS не моделирует.
 #[derive(Clone)]
 pub struct FakeNdms {
     addr: SocketAddr,
@@ -148,6 +150,7 @@ impl FakeState {
         self.proxy_cmd(cmd);
         self.policy_cmd(cmd);
         self.hotspot_cmd(cmd);
+        self.bound_cmd(cmd);
         for (id, v) in cmd.get("interface")?.as_object()? {
             if v["no"] == true {
                 self.drop_iface(id);
@@ -174,6 +177,7 @@ impl FakeState {
             self.list.remove(&k);
         }
         self.policies_of_gone(id);
+        self.bound_of_gone(id);
         self.peers_of_gone(id);
     }
 
