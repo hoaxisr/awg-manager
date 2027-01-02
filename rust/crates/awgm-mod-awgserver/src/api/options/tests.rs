@@ -40,9 +40,12 @@ async fn options_b13_for_the_second_server() {
     assert_eq!(h.rig.call("GET", OPTIONS, "").await, (200, want));
     assert_eq!(h.rig.fake.requests()[before].query, "fresh=true");
     // Политики не прочитались — форма есть, причина названа.
-    h.stand().rci.remove("show/ip/policy");
-    let (status, answer) = h.rig.call("GET", OPTIONS, "").await;
-    assert_eq!(json!([status, answer["policies"], answer["policiesReason"]["code"], answer["port"]]), json!([200, [], "not_found", 51822]));
+    for (answer, code) in [(Some(awgm_devkit::unread()), "unavailable"), (None, "not_found")] {
+        h.stand().rci.remove("show/ip/policy");
+        h.stand().rci.extend(answer.map(|a| ("show/ip/policy", a)));
+        let (status, answer) = h.rig.call("GET", OPTIONS, "").await;
+        assert_eq!(json!([status, answer["policies"], answer["policiesReason"]["code"], answer["port"]]), json!([200, [], code, 51822]));
+    }
     // Порты не прочитались — подсказывать нечего.
     h.stand().refuse = vec![("GET /ndms/wireguard", 503)];
     assert_eq!(h.rig.call("GET", OPTIONS, "").await.0, 503);

@@ -51,9 +51,10 @@ pub async fn get(State(st): State<St>) -> Result<Json<Options>, Fail> {
     let list = core.ndms_interfaces(true).await?;
     let wireguard = core.ndms_wireguard().await?;
     let routes = core.ndms_rci("show/ip/route").await?;
-    let (policies, policies_reason) = match core.ndms_rci("show/ip/policy").await {
-        Ok(answer) => (policy::all(&answer), None),
-        Err(e) => (Vec::new(), Some(Fail::from(e).1)),
+    let policies = core.ndms_rci("show/ip/policy").await.map_err(Fail::from).and_then(|answer| policy::all(&answer));
+    let (policies, policies_reason) = match policies {
+        Ok(all) => (all, None),
+        Err(e) => (Vec::new(), Some(e.1)),
     };
     // KeenDNS может и не быть; без него адрес берётся с WAN.
     let ndns = core.ndms_rci("show/ndns").await.ok();

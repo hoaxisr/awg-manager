@@ -77,10 +77,7 @@ fn no_proxy(msg: &str) -> bool {
 impl Ndms {
     /// Записи и включён ли SSL веб-сервера роутера.
     pub async fn proxy_records(&self) -> Result<(Vec<Record>, bool), RciError> {
-        const PATH: &str = "show/rc/ip/http";
-        let v = self.rci.get(PATH).await?;
-        let list = records(&v).map_err(|msg| RciError::Body { op: format!("GET /rci/{PATH}"), msg })?;
-        Ok((list, v["ssl"]["enable"] == true))
+        self.rc("show/rc/ip/http", |v| Ok((records(&v)?, v["ssl"]["enable"] == true))).await
     }
 
     /// 404 — на прошивке нет подсистемы: имени нет.

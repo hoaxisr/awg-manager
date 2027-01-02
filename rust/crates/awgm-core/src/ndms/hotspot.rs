@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 
+use awgm_proto::ndms::answer::listed;
 use serde_json::Value;
 
 use super::facade::Ndms;
@@ -17,9 +18,7 @@ pub struct Bindings {
 
 impl Ndms {
     pub async fn policy_bindings(&self) -> Result<Bindings, RciError> {
-        const PATH: &str = "show/rc/ip/hotspot";
-        let v = self.rci.get(PATH).await?;
-        bindings(&v).map_err(|msg| RciError::Body { op: format!("GET /rci/{PATH}"), msg })
+        self.rc("show/rc/ip/hotspot", |v| bindings(&v)).await
     }
 }
 
@@ -35,14 +34,9 @@ pub(super) fn text(row: &Value, key: &str) -> Option<String> {
     row.get(key).and_then(Value::as_str).map(str::to_owned)
 }
 
-/// Строки ветви настроек. Пустая — `null` или `{}`; иная форма — отказ, а не «строк нет».
+/// Строки ветви настроек; ветви нет (`null`) — ни одной.
 pub(super) fn rows<'a>(v: &'a Value, what: &str) -> Result<&'a [Value], String> {
-    match v {
-        Value::Array(rows) => Ok(rows),
-        Value::Null => Ok(&[]),
-        Value::Object(o) if o.is_empty() => Ok(&[]),
-        _ => Err(format!("{what}: не список")),
-    }
+    if v.is_null() { Ok(&[]) } else { listed(v).map_err(|why| format!("{what}: {why}")) }
 }
 
 #[cfg(test)]
@@ -51,7 +45,7 @@ mod tests {
 
     use super::*;
 
-    // Фикстура — с роутера (5.2.2). Мутации: устройство без политики — строка; чужая форма — «строк нет» → красный.
+    // Фикстура — с роутера (5.2.2). Мутации: устройство без политики — строка; чужая форма или отказ вместо строки — «строк нет» → красный.
     #[test]
     fn bindings_from_router_settings() {
         let mut v: Value = serde_json::from_str(include_str!("testdata/rc_ip_hotspot.json")).unwrap();
@@ -62,7 +56,7 @@ mod tests {
         assert_eq!(b.segments, [("Wireguard5", "Policy0"), ("Bridge1", "Policy1")].map(own));
         let none = bindings(&json!({"policy": {}})).unwrap();
         assert!(none.hosts.is_empty() && none.segments.is_empty());
-        for bad in [json!({"host": {"02:00:00:00:00:0a": {}}}), json!({"policy": "Policy0"})] {
+        for bad in [json!({"host": {"02:00:00:00:00:0a": {}}}), json!({"policy": "Policy0"}), json!({"policy": [{"status": [{"status": "error"}]}]})] {
             assert!(bindings(&bad).is_err(), "{bad}");
         }
     }

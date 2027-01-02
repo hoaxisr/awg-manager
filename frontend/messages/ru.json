@@ -4450,6 +4450,7 @@
 	"m_policies_devices": "Устройства",
 	"m_policies_devices_desc": "Остальные устройства выходят по политике «по умолчанию».",
 	"m_policies_devices_empty": "В этой политике нет устройств.",
+	"m_policies_devices_unread": "Не удалось прочитать устройства роутера",
 	"m_policies_add_devices": "Добавить устройства",
 	"m_policies_add_count": "Добавить {count}",
 	"m_policies_show_offline": "Показывать тех, кто не в сети",

@@ -2,9 +2,8 @@
 //! П15). Снос и создание интерфейса модулю доступны только через `create_guest`/`remove_guest`.
 
 use awgm_proto::ndms::LABEL_OPEN;
+use awgm_proto::ndms::answer::walk;
 use serde_json::Value;
-
-use super::write::walk;
 
 mod policies;
 

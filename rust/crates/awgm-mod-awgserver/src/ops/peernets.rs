@@ -2,20 +2,22 @@
 //! «Было» читается с роутера, а не из записи: остаток прошлого неудачного отката убирает следующая правка.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Display;
 use std::net::Ipv4Addr;
 
 use awgm_proto::core::{Core, CoreError};
 use awgm_proto::error::Code;
 use awgm_proto::fail::Fail;
+use awgm_proto::ndms::answer::{accepted, listed};
 use awgm_proto::ndms::{AclSet, IfaceOut, WriteReq};
 use awgm_proto::ndms::peer::{peer_allow_no, peer_nets, with_comment};
-use awgm_proto::ndms::route::{GONE, configured, destination, route_add, route_no};
+use awgm_proto::ndms::route::{GONE, route_add, route_no};
 use awgm_proto::net::Net;
 use serde_json::Value;
 
 use crate::data::{Peer, Server};
 use crate::{acl, forms};
-use crate::occupied::unreadable_static;
+use crate::occupied::{static_net, static_routes};
 use crate::ops::at;
 use crate::ops::discard::{reached, uncertain};
 use crate::owned::OwnedIface;
@@ -219,7 +221,7 @@ pub fn allow_ips(peer: &Value) -> Result<BTreeSet<Net>, Fail> {
 /// Всё, что стоит у пира в `allow-ips`.
 pub fn nets_on(peer: &Value) -> Result<BTreeSet<Net>, Fail> {
     let mut allow = BTreeSet::new();
-    let nets = if peer["allow-ips"].is_null() { &[] } else { configured(&peer["allow-ips"]) };
+    let nets = if peer["allow-ips"].is_null() { &[] } else { listed(&peer["allow-ips"]).map_err(unread)? };
     for net in nets {
         let (address, mask) = (net["address"].as_str().unwrap_or_default(), net["mask"].as_str().unwrap_or_default());
         // Маска — точками, у IPv6 — длиной префикса.
@@ -252,12 +254,18 @@ pub fn reroute(own: &OwnedIface, from: &Routes, to: &Routes) -> (Vec<Value>, Vec
 }
 
 fn unreadable() -> Fail {
-    at("read", Fail::common(Code::Unavailable, "настройки интерфейса роутера не разобраны"))
+    unread("незнакомая форма")
 }
 
-/// Настройки своего интерфейса.
+fn unread(why: impl Display) -> Fail {
+    at("read", Fail::common(Code::Unavailable, format!("настройки интерфейса роутера не прочитаны: {why}")))
+}
+
+/// Настройки своего интерфейса. Отказ внутри ответа — не прочитаны, а не «ничего не настроено».
 pub async fn settings_of(core: &Core, own: &OwnedIface) -> Result<Value, Fail> {
-    core.ndms_rci(&format!("show/rc/interface/{}", own.id())).await.map_err(|e| at("read", e))
+    let settings = core.ndms_rci(&format!("show/rc/interface/{}", own.id())).await.map_err(|e| at("read", e))?;
+    accepted(&settings).map_err(unread)?;
+    Ok(settings)
 }
 
 /// Пиры в настройках интерфейса. Незнакомая форма — отказ, а не «пиров нет».
@@ -277,14 +285,9 @@ pub async fn peer_on(core: &Core, own: &OwnedIface, key: &str) -> Result<Option<
 pub async fn routes_via(core: &Core, own: &OwnedIface) -> Result<Routes, Fail> {
     let routes = core.ndms_rci("ip/route").await.map_err(|e| at("read", e))?;
     let mut all = BTreeMap::new();
-    for route in configured(&routes) {
-        if !route.is_object() {
-            return Err(at("read", unreadable_static()));
-        }
-        if route["interface"] == own.id() && route["default"] != true {
-            let net = destination(route).ok_or_else(|| at("read", unreadable_static()))?;
-            all.insert(net, route["comment"].as_str().unwrap_or_default().to_owned());
-        }
+    for route in static_routes(&routes).map_err(|e| at("read", e))?.filter(|r| r["interface"] == own.id()) {
+        let net = static_net(route).map_err(|e| at("read", e))?;
+        all.insert(net, route["comment"].as_str().unwrap_or_default().to_owned());
     }
     Ok(all)
 }

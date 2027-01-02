@@ -25,7 +25,7 @@
 			d.name ? '' : m.m_policies_unnamed(),
 			d.registered ? '' : m.m_policies_unregistered(),
 		];
-		return { key: d.mac, title: d.name || d.mac, note: deviceNote(d, ...more), online: d.online, disabled: !d.registered };
+		return { key: d.mac, title: d.name || d.mac, note: deviceNote(data, d, ...more), online: d.online, disabled: !d.registered };
 	}
 
 	const add = (added: string[]) => writes.devices(Object.fromEntries(added.map((mac) => [mac, policy.name])));

@@ -57,6 +57,16 @@ pub fn port_line(acl: &str, module: &str, n: u16) -> Value {
         "destination-mask": "0.0.0.0", "dst-port-operator": "eq", "destination-port": n.to_string(), "description": format!("{module}: порт {n} [awgm:{module}/port-tcp-{n}]")})
 }
 
+/// Отказ внутри ответа 200 на чтение настроек: так `show/rc/ip/route` отвечает сразу после сноса интерфейса (KN-1810,
+/// 5.02.C.2, 02.01.2027).
+pub const UNREAD: &str =
+    r#"{"route":[],"status":[{"status":"error","code":"5046282","message":"unable to resolve interface names."}]}"#;
+
+/// [`UNREAD`] разобранным.
+pub fn unread() -> Value {
+    serde_json::from_str(UNREAD).expect("JSON")
+}
+
 /// Команда сохранения конфигурации NDMS.
 pub fn is_save(v: &Value) -> bool {
     *v == json!({"system": {"configuration": {"save": {}}}})

@@ -78,7 +78,7 @@ impl Ndms {
     pub async fn remove(&self, name: &str, _hold: &RemovalHold) -> Result<Removed, WriteError> {
         let r = self.write(&forms::remove(name), forms::tolerate_missing_interface).await?;
         // Терпимый отказ — единственный `status: error`, доходящий сюда как `Ok`.
-        Ok(if write::status_errors(&r).is_empty() { Removed::Gone } else { Removed::AlreadyAbsent })
+        Ok(if status_errors(&r).is_empty() { Removed::Gone } else { Removed::AlreadyAbsent })
     }
 
     /// `ifcreated` записи `id` пришёл в полёте импорта (см. `Watch::imported`).

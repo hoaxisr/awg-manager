@@ -1,5 +1,6 @@
 //! Сети за клиентом через ручки модуля: порядок команд, чужие маршруты, откат. Случаи — `peersubnet` 2.x.
 
+use awgm_devkit::unread;
 use awgm_proto::exit;
 use awgm_proto::log::take_lines;
 use awgm_proto::net::Net;
@@ -366,6 +367,28 @@ async fn peernets_b41_delete_takes_the_routes_first() {
     assert!(removals.iter().all(|r| r.body["tolerate"].as_array().unwrap().contains(&json!("file exists"))));
     assert_eq!(h.stand().routes(), &kept);
     assert_eq!(h.file()["servers"][0]["peers"], json!([]));
+    assert_eq!(m.stop().await, exit::OK);
+}
+
+// B41: отказ внутри ответа 200 — «не прочитано»: без своих маршрутов и без пира клиент ушёл бы из записи, а на роутере
+// остался. Чужой непонятный маршрут удалению не мешает. Мутации: отказ в `ip/route` — «маршрутов нет»; в настройках
+// интерфейса — «пиров нет»; сеть требуют у любого маршрута: красный.
+#[tokio::test]
+async fn peernets_b41_an_unread_router_keeps_the_client() {
+    let h = behind("net-unread", &["192.168.77.0/24"]).await;
+    h.stand().routes().push(json!({"interface": "PPPoE0", "gateway": "10.0.0.1"}));
+    let m = h.started().await;
+    let (file, statics) = (h.file(), h.stand().rci.insert("ip/route", unread()).unwrap());
+    assert_eq!(h.rig.call("DELETE", ONE, "").await.0, 503);
+    h.stand().rci.insert("ip/route", statics);
+    let peers = h.stand().peers.remove("Wireguard2").unwrap();
+    h.stand().conf.insert("Wireguard2".into(), unread());
+    assert_eq!(h.rig.call("DELETE", ONE, "").await.0, 503);
+    assert_eq!((told(&h), h.file(), state(&h).await), (vec![], file, json!("running")));
+    h.stand().conf.clear();
+    h.stand().peers.insert("Wireguard2".into(), peers);
+    assert_eq!(h.rig.call("DELETE", ONE, "").await.0, 204);
+    assert_eq!(told(&h), ["route- 192.168.77.0/24", "peer-"]);
     assert_eq!(m.stop().await, exit::OK);
 }
 

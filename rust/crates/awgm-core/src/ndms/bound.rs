@@ -4,13 +4,14 @@
 
 use std::fmt;
 
+use awgm_proto::ndms::answer::listed;
 use awgm_proto::ndms::route::destination;
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 
 use super::facade::Ndms;
 use super::transport::RciError;
-use super::write::{escape, status_errors};
+use super::write::escape;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", content = "value", rename_all = "camelCase")]
@@ -88,32 +89,21 @@ pub(crate) fn place_domain(index: &str, place: usize) -> Value {
 /// Место в списке и поля записи.
 type Row = (Option<usize>, Map<String, Value>);
 
-/// Записи списка с местами. Обычно — массив; `{}` — пусто; одна запись бывает объектом, а доменные маршруты —
-/// объектом, где группа — ключ: порядок групп в нём не виден. `Err` — список не прочитан: отказ внутри ответа 200 или
-/// незнакомая форма.
+/// Записи списка с местами. Доменные маршруты бывают и объектом, где группа — ключ: порядок групп в нём не виден.
+/// `Err` — список не прочитан ([`listed`]).
 fn rows(list: List, v: &Value) -> Result<Vec<Row>, String> {
-    if let Some(why) = status_errors(v).into_iter().next() {
-        return Err(if why.is_empty() { "отказ без причины".into() } else { why });
-    }
-    let strange = || "незнакомая форма списка".to_owned();
-    let flat = |e: &Value| e.as_object().cloned().ok_or_else(strange);
-    match v {
-        Value::Array(all) => all.iter().enumerate().map(|(i, e)| Ok((Some(i), flat(e)?))).collect(),
-        Value::Object(by) if list == DOMAINS => {
-            let mut out = Vec::new();
-            for (group, e) in by {
-                for e in e.as_array().map_or(std::slice::from_ref(e), Vec::as_slice) {
-                    let mut e = flat(e)?;
-                    e.entry("group").or_insert_with(|| json!(group));
-                    out.push(((by.len() == 1).then_some(out.len()), e));
-                }
-            }
-            Ok(out)
+    let fields = |e: &Value| e.as_object().cloned().unwrap_or_default();
+    let Some(by) = v.as_object().filter(|_| list == DOMAINS) else {
+        return Ok(listed(v)?.iter().map(fields).enumerate().map(|(i, e)| (Some(i), e)).collect());
+    };
+    let mut out = Vec::new();
+    for (group, all) in by {
+        for mut e in listed(all)?.iter().map(fields) {
+            e.entry("group").or_insert_with(|| json!(group));
+            out.push(((by.len() == 1).then_some(out.len()), e));
         }
-        Value::Object(one) if one.is_empty() => Ok(Vec::new()),
-        Value::Object(one) if !one.values().any(|v| v.is_array() || v.is_object()) => Ok(vec![(Some(0), one.clone())]),
-        _ => Err(strange()),
     }
+    Ok(out)
 }
 
 fn what(list: List, e: &Value) -> Option<Bound> {
@@ -143,8 +133,11 @@ impl Ndms {
         let mut all = Vec::new();
         for list in LISTS {
             let path = format!("show/rc/{}/{}", list.0, list.1);
-            let v = self.rci.get(&path).await?;
-            all.extend(entries(list, &v, on).map_err(|msg| RciError::Body { op: format!("GET /rci/{path}"), msg })?);
+            match self.rc(&path, |v| entries(list, &v, on)).await {
+                // Раздела в прошивке нет (компонент IPv6 не установлен) — нет и записей.
+                Err(RciError::Http { status: 404, .. }) => {}
+                read => all.extend(read?),
+            }
         }
         Ok(all)
     }
@@ -153,6 +146,7 @@ impl Ndms {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testutil::{Reply, ndms_on_fake};
 
     const ID: &str = "OpkgTun9";
     const ROUTES: List = LISTS[0];
@@ -190,13 +184,35 @@ mod tests {
         assert_eq!(serde_json::to_value(Bound::DnsRoute("video".into())).unwrap(), json!({"kind": "dnsRoute", "value": "video"}));
     }
 
+    // Раздел, которого в прошивке нет, — 404 с пустым телом (стенд 02.01: `show/rc/crypto/map`). Мутации: 404 — отказ;
+    // любой отказ HTTP — «нет раздела»; после 404 дальше не читают → красный.
+    #[tokio::test]
+    async fn bound_section_absent_from_firmware_is_empty() {
+        let (f, n, _d) = ndms_on_fake("bound").await;
+        f.bound(|[v4, _, _, servers]| {
+            v4.push(json!({"host": "203.0.113.7", "interface": ID}));
+            servers.push(json!({"address": "10.9.9.9", "domain": "", "interface": ID}));
+        });
+        let want = [Bound::Route("203.0.113.7/32".into()), Bound::NameServer("10.9.9.9".into())];
+        for absent in ["ipv6/route", "dns-proxy/route"] {
+            let answer = |status| {
+                f.clear_rules();
+                f.get_rule(&format!("/rci/show/rc/{absent}"), Reply::Http { status, detail: "" });
+            };
+            answer(404);
+            let all: Vec<_> = n.bound(&[ID]).await.unwrap().into_iter().map(|e| e.what).collect();
+            assert_eq!(all, want, "{absent}");
+            answer(500);
+            assert!(matches!(n.bound(&[ID]).await, Err(RciError::Http { status: 500, .. })), "{absent}");
+        }
+    }
+
     // Отказ внутри ответа 200 (стенд: сразу после сноса интерфейса) и незнакомое — «не прочитано», а не «пусто». Мутации:
     // `status` не смотрят; вложенное принято за одну запись; своя запись без сети — маршрут по умолчанию → красный.
     #[test]
     fn unread_list_is_not_empty() {
-        let refused = json!({"route": [], "status": [{"status": "error", "code": "5046282", "message": "unable to resolve interface names."}]});
         for list in LISTS {
-            assert_eq!(read(list, refused.clone()), Err("unable to resolve interface names.".into()), "{list:?}");
+            assert_eq!(read(list, awgm_devkit::unread()), Err("unable to resolve interface names.".into()), "{list:?}");
             assert!(read(list, json!("x")).is_err() && read(list, json!(["x"])).is_err(), "{list:?}");
         }
         assert!(read(ROUTES, json!({"route": []})).is_err());
