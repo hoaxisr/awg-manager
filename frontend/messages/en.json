@@ -1158,6 +1158,23 @@
 	"m_shoes_rule_moved": "This is now rule {rule} of {of}",
 	"m_shoes_quoted": "“{name}”",
 	"m_shoes_rule_all_quic": "All QUIC",
+	"m_shoes_rule_autolist": "Autolist",
+	"m_shoes_autolist_gone": [
+		{
+			"declarations": [
+				"input count",
+				"local countPlural = count: plural"
+			],
+			"selectors": [
+				"countPlural"
+			],
+			"match": {
+				"countPlural=one": "The Autolist component has been removed: {count} site still follows the last list",
+				"countPlural=*": "The Autolist component has been removed: {count} sites still follow the last list"
+			}
+		}
+	],
+	"m_shoes_autolist_open": "Open the autolist",
 	"m_shoes_rule_no_sites": "No sites or addresses",
 	"m_shoes_one_site": "Site",
 	"m_shoes_count_sites": [

@@ -1,7 +1,10 @@
 // Черновик модели маршрутизации: правки меняют только свои ключи, остальное уходит обратно как пришло.
+import { memberKey, noTarget, proxyOf } from '$lib/components/routing/shoesTargets';
 import { isNet } from '$lib/utils/cidr';
-import { ascii, hostName } from '$lib/utils/hostName';
-import type { Group, Member, Model, Rewrite, Rule, RuleSet, Target } from './api';
+import { ascii, hostName, siteName } from '$lib/utils/hostName';
+import type { Group, Model, Rewrite, Rule, RuleSet, Target } from './api';
+
+export { ifaceOf, kindOf, memberKey, memberOf, noTarget, proxyOf, type MemberKind } from '$lib/components/routing/shoesTargets';
 
 export interface Draft {
 	model: Model;
@@ -114,35 +117,7 @@ function parse(text: string, read: (token: string) => string | null): Parsed {
 }
 
 export function parseSites(text: string): Parsed {
-	return parse(text, site);
-}
-
-const PROXY = 'proxy:';
-/** Так же подключение роутера называет и модуль: в `via`, `uplink`, узлах и состоянии. */
-const IFACE = 'iface:';
-
-/** Участник одной строкой: туннель — его id, подключение роутера — `iface:` и id, прокси — `proxy:` и id. */
-export function memberKey(x: Member): string {
-	if ('tunnel' in x) return x.tunnel;
-	return 'iface' in x ? IFACE + x.iface : PROXY + x.proxy;
-}
-
-export function memberOf(key: string): Member {
-	const [proxy, iface] = [proxyOf(key), ifaceOf(key)];
-	if (proxy !== null) return { proxy };
-	return iface === null ? { tunnel: key } : { iface };
-}
-
-const after = (key: string, prefix: string) => (key.startsWith(prefix) ? key.slice(prefix.length) : null);
-
-export const proxyOf = (key: string): string | null => after(key, PROXY);
-export const ifaceOf = (key: string): string | null => after(key, IFACE);
-
-export type MemberKind = 'tunnel' | 'iface' | 'proxy';
-
-export function kindOf(key: string): MemberKind {
-	if (proxyOf(key) !== null) return 'proxy';
-	return ifaceOf(key) === null ? 'tunnel' : 'iface';
+	return parse(text, siteName);
 }
 
 /** Туннели и подключения роутера группы. */
@@ -159,16 +134,6 @@ export function putGroup(d: Draft, group: Group): Draft {
 /** Текст поля → значения. Нетронутое — как пришло: страница такого могла и не принять бы. */
 export function edited(text: string, before: string[], read: (text: string) => Parsed): Parsed {
 	return text === before.join('\n') ? { values: before, errors: [] } : read(text);
-}
-
-function site(token: string): string | null {
-	const host = token
-		.replace(/^([a-z][a-z0-9+.-]*:)?\/\//i, '')
-		.replace(/[/?#].*$/, '')
-		.replace(/:\d+$/, '')
-		.replace(/^(\*?\.)/, '')
-		.replace(/\.$/, '');
-	return hostName(host);
 }
 
 export function parseNets(text: string): Parsed {
@@ -190,7 +155,7 @@ export function parseEntries(text: string, known: { sites: string[]; nets: strin
 			nets.add(token);
 			return token;
 		}
-		const value = known.sites.includes(token) ? token : site(token);
+		const value = known.sites.includes(token) ? token : siteName(token);
 		if (value !== null) sites.add(value);
 		return value;
 	});
@@ -216,7 +181,7 @@ export function parsePattern(text: string): string | null {
 
 /** Правило без условий; «только QUIC» условием здесь не считается: такое правило ловит весь QUIC. */
 export function emptyRule(r: Rule): boolean {
-	return [r.sources, r.domains, r.domainSuffixes, r.ipCidrs, r.ruleSets].every((x) => x.length === 0);
+	return !r.autolist && [r.sources, r.domains, r.domainSuffixes, r.ipCidrs, r.ruleSets].every((x) => x.length === 0);
 }
 
 const indexes = <T>(list: T[], is: (x: T) => boolean): number[] => list.flatMap((x, i) => (is(x) ? [i] : []));
@@ -386,11 +351,6 @@ export function problems(m: Model): { place: Place; kind: ProblemKind }[] {
 	// Выключенные диапазоны модуль не читает.
 	if (m.fakeIp.enabled && m.fakeIp.ipv4Range === '') found.push({ place: { section: 'settings', field: 'fakeIp.ipv4Range' }, kind: 'noPool' });
 	return found;
-}
-
-/** Направление ещё не выбрано — пустой id или тег группы. */
-export function noTarget(t: Target): boolean {
-	return typeof t === 'object' && Object.values(t)[0] === '';
 }
 
 const UNIT: Record<string, number> = { s: 1, m: 60, h: 3600, d: 86400 };

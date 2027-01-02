@@ -18,3 +18,14 @@ export function ascii(host: string): string | null {
 		return null;
 	}
 }
+
+/** Домен сайта из того, что вставили: ссылка, `*.имя`, порт и точка на конце — лишнее; `null` — не домен. */
+export function siteName(text: string): string | null {
+	const host = text
+		.replace(/^([a-z][a-z0-9+.-]*:)?\/\//i, '')
+		.replace(/[/?#].*$/, '')
+		.replace(/:\d+$/, '')
+		.replace(/^(\*?\.)/, '')
+		.replace(/\.$/, '');
+	return hostName(host);
+}

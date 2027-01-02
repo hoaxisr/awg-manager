@@ -1,12 +1,11 @@
 // Запросы модуля shoes и его типы (rust/crates/awgm-mod-shoes/BEHAVIOR.md, «API and events»).
-import { apiFor, coreFetch } from '$lib/api/core';
-import type { Tunnel } from '$lib/api/tunnels';
+import { apiFor } from '$lib/api/core';
 import type { Member, Rule, Target } from '$lib/components/routing/shoesRule';
-import { memberKey } from './model';
 
 const api = apiFor('shoes');
 
 export type { Member, Rule, Target };
+export { listTunnels, type CoreTunnel } from '$lib/components/routing/shoesTargets';
 
 export interface Group {
 	tag: string;
@@ -107,6 +106,8 @@ export interface ShoesState {
 	silentDns?: SilentDns[];
 	unrouted: Unrouted[];
 	blocked: string[];
+	/** Автосписок (B107): сколько в нём сайтов; `absent` — компонент удалён. `null` — такого правила нет; прежние версии поля не дают. */
+	autolist?: { sites: number; absent: boolean } | null;
 }
 
 export interface Nodes {
@@ -117,9 +118,6 @@ export interface Nodes {
 }
 
 export type DelayResult = { outcome: 'ok' | 'timeout' | 'failed'; delayMs?: number } | { members: Record<string, number> };
-
-/** Туннель ядра или подключение роутера (`id` — ключ участника) — поля, нужные странице. */
-export type CoreTunnel = Pick<Tunnel, 'id' | 'name' | 'enabled' | 'state' | 'reason'>;
 
 export function getState(): Promise<ShoesState> {
 	return api.get('/state');
@@ -158,16 +156,4 @@ export function testDelay(target: Member | { group: string }): Promise<DelayResu
 /** Выбор в группе «вручную». */
 export function select(group: string, member: Member): Promise<void> {
 	return api.post('/select', { group, ...member });
-}
-
-/**
- * Во что можно направить: туннели ядра и подключения роутера, пригодные или уже выбранные (B90).
- * `fresh` — список роутера читается заново: интернет-признак и описание подключения он меняет молча.
- */
-export async function listTunnels(fresh = false): Promise<CoreTunnel[]> {
-	const [tunnels, ifaces] = await Promise.all([
-		coreFetch<CoreTunnel[]>('/api/tunnels'),
-		api.get<Pick<CoreTunnel, 'id' | 'name' | 'state'>[]>(fresh ? '/ifaces?fresh=true' : '/ifaces'),
-	]);
-	return [...tunnels, ...ifaces.map((x) => ({ ...x, id: memberKey({ iface: x.id }), enabled: true }))];
 }

@@ -4,46 +4,15 @@ import { formatMs } from '$lib/utils/format';
 import type { CoreTunnel, Group, Model, ShoesState } from './api';
 import type { DropdownOption, StatusDotVariant } from '$lib/components/ui';
 import type { Parsed, Place, ProblemKind } from './model';
-import { kindOf, type MemberKind } from './model';
+import { kindOf } from './model';
 import { inSections } from './targets';
-import { ifaceNote, titleOf, tunnelIds, tunnelName, tunnelUse, type TunnelUse } from './view';
+import { ifaceNote, titleOf, tunnelIds, type TunnelUse } from './view';
+import { tunnelLabel } from '$lib/components/routing/shoesTargets';
 
-const LABELS: Partial<Record<TunnelUse, (x: { name: string }) => string>> = {
-	starting: m.m_shoes_target_starting,
-	stopped: m.m_shoes_target_stopped,
-	failed: m.m_shoes_target_failed,
-	deleted: m.m_shoes_target_deleted,
-	off: m.m_shoes_target_off,
-};
+export { tunnelLabel, useNote } from '$lib/components/routing/shoesTargets';
 
 /** Задержка по замеру движка; пусто — замера нет. */
 export const delayText = (ms: number | null) => (ms === null ? '' : formatMs(ms));
-
-/** О туннеле, через который сейчас не пройти; о работающем и неизвестном говорить нечего. */
-const TUNNEL_NOTES: Partial<Record<TunnelUse, () => string>> = {
-	starting: m.m_shoes_tunnel_starting,
-	stopped: m.m_shoes_tunnel_stopped,
-	failed: m.m_shoes_tunnel_failed,
-	deleted: m.m_shoes_tunnel_deleted,
-};
-
-/** То же о прокси: он бывает только выключен или удалён. */
-const PROXY_NOTES: Partial<Record<TunnelUse, () => string>> = {
-	off: m.m_shoes_proxy_off,
-	deleted: m.m_shoes_proxy_deleted,
-};
-
-/** И о подключении роутера: включают и чинят его там же. */
-const IFACE_NOTES: Partial<Record<TunnelUse, () => string>> = {
-	starting: m.m_shoes_iface_starting,
-	stopped: m.m_shoes_iface_stopped,
-	failed: m.m_shoes_iface_failed,
-	deleted: m.m_shoes_iface_deleted,
-};
-
-const NOTES: Record<MemberKind, Partial<Record<TunnelUse, () => string>>> = { tunnel: TUNNEL_NOTES, iface: IFACE_NOTES, proxy: PROXY_NOTES };
-
-export const useNote = (use: TunnelUse, id: string) => NOTES[kindOf(id)][use]?.();
 
 /** Точка у туннеля; о неизвестном её нет. */
 export const USE_DOTS: Partial<Record<TunnelUse, StatusDotVariant>> = {
@@ -54,15 +23,6 @@ export const USE_DOTS: Partial<Record<TunnelUse, StatusDotVariant>> = {
 	deleted: 'error',
 	off: 'muted',
 };
-
-/** Туннель в выборе: имя, а у неработающего — и почему. */
-export function tunnelLabel(id: string, s: ShoesState | null, tunnels: CoreTunnel[] | null): string {
-	const name = tunnelName(id, tunnels);
-	const use = tunnelUse(id, s, tunnels);
-	if (kindOf(id) !== 'iface') return LABELS[use]?.({ name }) ?? name;
-	const note = useNote(use, id);
-	return note ? `${name} (${note})` : name;
-}
 
 export const KINDS: Record<Group['kind'], () => string> = {
 	selector: m.m_shoes_kind_selector,

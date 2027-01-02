@@ -1189,6 +1189,25 @@
 	"m_shoes_rule_moved": "Теперь это правило {rule} из {of}",
 	"m_shoes_quoted": "«{name}»",
 	"m_shoes_rule_all_quic": "Весь QUIC",
+	"m_shoes_rule_autolist": "Автосписок",
+	"m_shoes_autolist_gone": [
+		{
+			"declarations": [
+				"input count",
+				"local countPlural = count: plural"
+			],
+			"selectors": [
+				"countPlural"
+			],
+			"match": {
+				"countPlural=one": "Компонент «Автосписок» удалён: {count} сайт идёт по последнему списку",
+				"countPlural=few": "Компонент «Автосписок» удалён: {count} сайта идут по последнему списку",
+				"countPlural=many": "Компонент «Автосписок» удалён: {count} сайтов идут по последнему списку",
+				"countPlural=*": "Компонент «Автосписок» удалён: {count} сайта идут по последнему списку"
+			}
+		}
+	],
+	"m_shoes_autolist_open": "Открыть автосписок",
 	"m_shoes_rule_no_sites": "Без сайтов и адресов",
 	"m_shoes_one_site": "Сайт",
 	"m_shoes_count_sites": [
