@@ -14,7 +14,7 @@ use std::net::SocketAddr;
 use std::process::ExitCode;
 use std::time::Duration;
 
-use awgm_proto::fetch::{HttpResponseHead, exit};
+use awgm_proto::fetch::{HttpResponseHead, TOO_LARGE, exit};
 use http_body_util::BodyExt;
 use hyper::Method;
 use hyper::header::{HeaderMap, HeaderName, HeaderValue, SET_COOKIE};
@@ -224,7 +224,7 @@ pub(crate) async fn run(
             .and_then(|v| v.parse::<u64>().ok())
         && cl > req.max
     {
-        return Err(RequestError::Network("ответ больше предела".into()));
+        return Err(RequestError::Network(TOO_LARGE.into()));
     }
 
     let head = HttpResponseHead {
@@ -252,7 +252,7 @@ pub(crate) async fn run(
             if let Ok(data) = frame.into_data() {
                 let next = written.saturating_add(data.len() as u64);
                 if next > req.max {
-                    return Err(RequestError::Network("ответ больше предела".into()));
+                    return Err(RequestError::Network(TOO_LARGE.into()));
                 }
                 out.write_all(&data)
                     .map_err(|e| RequestError::Io(format!("stdout: {}", e.kind())))?;

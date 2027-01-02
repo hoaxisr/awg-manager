@@ -12,12 +12,15 @@ export const SET_ICONS: ExtraIcon[] = CATALOG.filter(
 /** Значок списка: у готового набора, узнанного по адресу, — свой. */
 export const listIcon = (url: string): string => setOfUrl(url)?.icon ?? 'file';
 
+/** У автосписка — как у своего списка. */
+export const AUTOLIST_ICON = 'file';
+
 /** Столько значков помещается в строке правила. */
 const SHOWN = 3;
 
 /** Значки правила: его списков, а без них — общий. */
-export function ruleIcons({ target, ruleSets }: Rule, { ruleSets: lists }: Model): string[] {
+export function ruleIcons({ target, ruleSets, autolist }: Rule, { ruleSets: lists }: Model): string[] {
 	if (target === 'block') return ['ban'];
-	const icons = ruleSets.flatMap((tag) => lists.find((x) => x.tag === tag) ?? []).map((x) => listIcon(x.url));
+	const icons = [...(autolist ? [AUTOLIST_ICON] : []), ...ruleSets.flatMap((tag) => lists.find((x) => x.tag === tag) ?? []).map((x) => listIcon(x.url))];
 	return icons.length === 0 ? ['globe'] : [...new Set(icons)].slice(0, SHOWN);
 }

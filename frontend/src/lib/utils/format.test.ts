@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { formatBytes, formatDate, formatRelativeTime, glueUnits, formatEvery, formatHoursMinutes } from './format';
+import { formatBytes, formatDate, formatRelativeTime, glueUnits, formatEvery, formatHoursMinutes, formatWhen } from './format';
 import { locale } from '$lib/i18n';
 
 afterEach(() => {
@@ -112,5 +112,17 @@ describe('formatHoursMinutes', () => {
 		expect(formatHoursMinutes(7183 * 60 + 20)).toBe('119 часов 43 минуты');
 		expect(formatHoursMinutes(7200)).toBe('2 часа');
 		expect(formatHoursMinutes(431)).toBe('7 минут');
+	});
+});
+
+describe('formatWhen', () => {
+	const sec = (...at: [number, number, number, number, number]) => new Date(...at).getTime() / 1000;
+	const now = new Date(2027, 0, 1, 15, 0).getTime();
+
+	it('today and yesterday with the time, earlier the day, a year ago with the year', () => {
+		expect(formatWhen(sec(2027, 0, 1, 14, 12), now)).toBe('сегодня, 14:12');
+		expect(formatWhen(sec(2026, 11, 31, 21, 15), now)).toBe('вчера, 21:15');
+		expect(formatWhen(sec(2026, 11, 30, 23, 59), now)).toBe('30 декабря');
+		expect(formatWhen(sec(2026, 0, 3, 1, 0), now)).toBe('3 января 2026');
 	});
 });

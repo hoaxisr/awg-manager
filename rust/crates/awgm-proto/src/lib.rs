@@ -24,6 +24,7 @@ pub mod flock;
 pub mod guest_tunnel;
 pub mod hookfile;
 pub mod hop;
+pub mod hotspot;
 #[cfg(feature = "start")]
 pub mod invalidate;
 pub mod keys;
