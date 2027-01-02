@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::net::IpAddr;
 
-use awgm_proto::ndms::{IfaceOut, LABEL_OPEN, vpn_by_kernel_name};
+use awgm_proto::ndms::{IfaceOut, LABEL_OPEN, owner_of, vpn_by_kernel_name};
 use awgm_proto::tunnel::{Tunnel, TunnelState};
 use serde::Serialize;
 
@@ -30,6 +30,8 @@ pub struct Route {
     pub iface: Option<String>,
     /// Показывается и без соединений: работающий туннель.
     pub always: bool,
+    /// TUN движка Shoes.
+    pub shoes: bool,
 }
 
 /// Устройства роутера: номер и имя, адрес и имя.
@@ -50,7 +52,7 @@ pub struct Routes {
 
 impl Routes {
     pub fn new(tunnels: &[Tunnel], ifaces: &[IfaceOut], devices: Devices) -> Routes {
-        let local = Route { key: "local".into(), kind: Kind::Local, name: "Роутер".into(), iface: None, always: false };
+        let local = Route { key: "local".into(), kind: Kind::Local, name: "Роутер".into(), iface: None, always: false, shoes: false };
         let mut r = Routes {
             list: vec![local],
             by_device: HashMap::new(),
@@ -66,6 +68,7 @@ impl Routes {
                 name: t.name.clone(),
                 iface: Some(link.kernel.clone()),
                 always: t.state == TunnelState::Running,
+                shoes: false,
             });
         }
         for i in ifaces {
@@ -73,7 +76,8 @@ impl Routes {
             // `ip global` ставят и на туннели: провайдер — то, что туннелем не бывает.
             let kind = if i.global && !vpn_by_kernel_name(device) { Kind::Direct } else { Kind::Iface };
             let name = named(&i.description).unwrap_or(&i.id).to_owned();
-            r.add(device, Route { key: device.clone(), kind, name, iface: Some(device.clone()), always: false });
+            let shoes = owner_of(&i.description).is_some_and(|(module, _)| module.as_str() == "shoes");
+            r.add(device, Route { key: device.clone(), kind, name, iface: Some(device.clone()), always: false, shoes });
         }
         for (device, ip) in devices.addrs {
             let Some(&n) = r.by_device.get(&device) else { continue };
@@ -110,7 +114,7 @@ impl Routes {
         let device = self.names.get(&line.ifw).cloned().unwrap_or_else(|| format!("if{}", line.ifw));
         match self.by_device.get(&device) {
             Some(&n) => n,
-            None => self.add(&device, Route { key: device.clone(), kind: Kind::Iface, name: device.clone(), iface: Some(device.clone()), always: false }),
+            None => self.add(&device, Route { key: device.clone(), kind: Kind::Iface, name: device.clone(), iface: Some(device.clone()), always: false, shoes: false }),
         }
     }
 }

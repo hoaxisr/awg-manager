@@ -81,6 +81,11 @@ fn shoes_names_the_site_the_rule_and_the_exit() {
     let s = with(|_| {});
     assert_eq!(names(&s), (json!("film.example"), Some(json!("Видео и музыка"))));
     assert_eq!(groups(&s, "by=dst")["groups"][0]["name"], "film.example");
+    // Домен ищется показанный, написанный как угодно.
+    let loud = with(|c| c["host"] = json!("Film.Example"));
+    for (q, found) in [("film", 1), ("FILM.ex", 1), ("video", 0)] {
+        assert_eq!(rows(&loud, &format!("q={q}"))["total"], found, "{q}");
+    }
     let rest = with(|c| c["rule"] = json!(2));
     assert_eq!(names(&rest).1, Some(json!({"ru": "Всё остальное", "en": "Everything else"})));
     for none in [with(|c| c["rule"] = Value::Null), with(|c| c["rule"] = json!(3))] {
@@ -99,6 +104,28 @@ fn shoes_names_the_site_the_rule_and_the_exit() {
         answer["connections"][0].as_object_mut().unwrap().remove("exit");
     });
     assert_eq!((names(&old).1, exit(&old)), (Some(json!("Видео и музыка")), None));
+}
+
+// B13. Мутации: адрес — клиента, а не после SNAT; порт — клиента; есть у соединения мимо движка или через интерфейс другого модуля; нет у того, о котором движок
+// не ответил; нет у известного движку, чьё устройство не узнано → красный.
+#[test]
+fn connection_through_shoes_has_its_source_there() {
+    let at = |text: &str, known: Sources| {
+        let names = [(59, "nwg1".to_owned()), (60, "opkgtun10".to_owned())].into();
+        let s = Snapshot::read(text.as_bytes(), Devices { names, addrs: Vec::new() }, known).unwrap();
+        rows(&s, "")["rows"][0].get("shoesSrc").cloned()
+    };
+    let routed = || Sources { ifaces: crate::fixtures::ifaces(), ..Sources::default() };
+    let told = Sources { flows: serde_json::from_value(shoes()).unwrap(), ..Sources::default() };
+    let entry = Some(json!("172.16.0.2:51012"));
+    assert_eq!(at(&TCP.replace("ifw=59", "ifw=60"), routed()), entry);
+    assert_eq!(at(TCP, told), entry);
+    assert_eq!(at(TCP, routed()), None);
+    let guest = crate::fixtures::iface("OpkgTun11", "Выход [awgm:x-foo/tun]", Some("nwg1"), false);
+    assert_eq!(at(TCP, Sources { ifaces: vec![guest], ..Sources::default() }), None);
+    assert_eq!(at(&V6.replace("ifl=28", "ifw=60 ifl=28"), routed()), Some(json!("[fe80::85b2:42a1:1ffb:996e]:5353")));
+    // У ICMP порта нет, и рвать нечего.
+    assert_eq!(at(&ICMP.replace("sc=0", "sc=0 ifw=60"), routed()), None);
 }
 
 // Мутации: `public` у частного, у адреса Fake DNS или без ключа у внешнего; по источнику → красный.
@@ -142,7 +169,7 @@ fn order_is_by_number_and_stable() {
     assert_eq!(s.recs.iter().map(|r| r.bytes()).collect::<Vec<_>>(), [10, 500, 10, 1000, 0, 10]);
 }
 
-// Мутации: любой из отборов пропущен; icmp без icmpv6; поиск с учётом регистра, без порта или без имени → красный.
+// Мутации: любой из отборов пропущен; icmp без icmpv6; поиск с учётом регистра, без порта, без имени или без домена → красный.
 #[test]
 fn filters_narrow_the_list() {
     let s = snap(&[
@@ -172,6 +199,9 @@ fn filters_narrow_the_list() {
         ("q=%3A443+", &[laptop, tablet]),
         ("q=FB:5353", &[ping6]),
         ("q=%D0%BD%D0%BE%D1%83%D1%82%D0%B1%D1%83%D0%BA+%D0%B0%D0%BD%D0%B8", &[laptop]),
+        ("q=ViDeo.Example", &[laptop]),
+        // Ищется показанный домен, а не все, под которыми адрес есть в группах.
+        ("q=cdn.example", &[]),
         ("q=нет+такого", &[]),
         ("proto=tcp&state=ESTABLISHED&q=", &[laptop]),
         ("route=&proto=&state=&q=&client=&dst=&sort=&dir=&offset=&limit=", &[laptop, ping6, router, ping, tablet]),

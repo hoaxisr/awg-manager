@@ -354,6 +354,12 @@ export function setCache(d: Draft, on: boolean, base: Model): Draft {
 	return patch(d, { ruleCacheDir: on ? (d.model.ruleCacheDir ?? base.ruleCacheDir ?? CACHE_DIR) : null });
 }
 
+/** Сохранение перезапустит движок, и соединения через него прервутся; прочее он берёт на ходу — `apply_kind` модуля. */
+export function restarts(from: Model, to: Model): boolean {
+	const pools = (m: Model) => m.fakeIp.enabled && m.fakeIp;
+	return from.ruleCacheDir !== to.ruleCacheDir || !same(pools(from), pools(to));
+}
+
 /** Подсказки до отправки; остальное называет модуль (`details.field`). */
 export function problems(m: Model): { place: Place; kind: ProblemKind }[] {
 	const found: { place: Place; kind: ProblemKind }[] = [];

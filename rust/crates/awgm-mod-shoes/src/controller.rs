@@ -24,7 +24,7 @@ use crate::http::{self, Request};
 mod flows;
 mod stream;
 
-pub(crate) use flows::Flow;
+pub(crate) use flows::{Ends, Flow};
 pub use stream::StreamCloser;
 pub(crate) use stream::{Notices, follow};
 

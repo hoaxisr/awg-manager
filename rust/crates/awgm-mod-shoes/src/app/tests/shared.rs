@@ -11,12 +11,13 @@ fn rules(texts: &[&str]) -> String {
     json!({"rules": texts.iter().map(rule).collect::<Vec<_>>()}).to_string()
 }
 
-/// A shoes with a connection of each chain, all by its first rule.
-fn carries(h: &H, chains: &[&[&str]]) {
+/// A shoes with a connection of each chain, `c0` and on, all by its first rule
+/// and between the same ends.
+pub(super) fn carries(h: &H, chains: &[&[&str]]) {
     let metadata = json!({"network": "tcp", "sourceIP": "172.18.0.1", "sourcePort": "5", "host": "a.example",
                           "shoesOriginalDestination": "198.18.0.5:443"});
-    let one = |chain: &&[&str]| json!({"metadata": metadata, "chains": chain, "rulePayload": "one"});
-    let all: Vec<Value> = chains.iter().map(one).collect();
+    let one = |(n, chain): (usize, &&[&str])| json!({"id": format!("c{n}"), "metadata": metadata, "chains": chain, "rulePayload": "one"});
+    let all: Vec<Value> = chains.iter().enumerate().map(one).collect();
     std::fs::write(h.path("rules"), rules(&["private", "one", "any"])).expect("written");
     std::fs::write(h.path("connections"), json!({ "connections": all }).to_string()).expect("written");
 }

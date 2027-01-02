@@ -109,6 +109,8 @@ pub enum Msg {
     Unserved,
     /// Write the next batch of routes.
     Routes,
+    /// Answered when no change is on its way into the shoes that runs (B103).
+    Taken(oneshot::Sender<()>),
     Settled(u64),
     Exited(u64),
     /// A DNS query had no answer, for this is what shoes was.
@@ -257,6 +259,8 @@ pub struct Manager {
     net: PathBuf,
     /// [`Setup::selecting`].
     selecting: Arc<tokio::sync::Mutex<()>>,
+    /// Who waits for [`Msg::Taken`].
+    taking: Vec<oneshot::Sender<()>>,
     /// What went wrong last, unless it is why `failed` did.
     last_error: Option<LastError>,
 }
@@ -363,6 +367,7 @@ pub fn spawn(setup: Setup, tx: Sender<Msg>, rx: Receiver<Msg>) -> std::io::Resul
         unavailable: Vec::new(),
         net: setup.net,
         selecting: setup.selecting,
+        taking: Vec::new(),
         last_error: None,
     };
     std::thread::Builder::new()
@@ -418,6 +423,7 @@ impl Manager {
                     self.routes.queued = false;
                     self.route_step();
                 }
+                Msg::Taken(done) => self.taking.push(done),
                 Msg::Settled(run) => self.settled(run),
                 Msg::Exited(run) => self.exited(run),
                 Msg::DnsUnserved(word) => self.dns_unserved(word),
@@ -431,6 +437,11 @@ impl Manager {
             // The state is there before the answer to the command.
             self.show(command, touched);
             reply();
+            if !self.supervisor.as_ref().is_some_and(Supervisor::waits) {
+                for done in self.taking.drain(..) {
+                    let _ = done.send(());
+                }
+            }
         }
     }
 

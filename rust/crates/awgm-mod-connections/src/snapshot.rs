@@ -11,7 +11,7 @@ use awgm_proto::clock::unix_now;
 use serde::Serialize;
 
 use crate::classify::{Devices, Kind, Route, Routes};
-use crate::flows::{Exit, Flow};
+use crate::flows::{Exit, Flow, entry};
 use crate::groups;
 use crate::proc::{self, Line, MAX, Mac, STATES};
 use crate::rules::Hit;
@@ -66,6 +66,9 @@ pub struct Rec {
     hits: u16,
     group: u16,
     flow: u16,
+    /// Откуда соединение вошло в TUN Shoes.
+    entry: u16,
+    entry_port: u16,
     pub proto: u8,
     state: u8,
 }
@@ -124,6 +127,8 @@ pub struct Snapshot {
     hits: Vec<Vec<Hit>>,
     groups: Vec<String>,
     flows: Vec<Flow>,
+    /// Адреса, с которых соединения вошли в TUN Shoes.
+    entries: Vec<Addr>,
     /// Правила Shoes: в [`Flow`] — номер отсюда.
     engine_rules: Vec<Text>,
     /// Выходы Shoes: так же.
@@ -137,17 +142,23 @@ impl Snapshot {
         const { assert!(MAX < NONE as usize) };
         let mut routes = Routes::new(&known.tunnels, &known.ifaces, devices);
         let (mut recs, mut clients) = (Vec::new(), Table::new());
-        let (mut hits, mut groups, mut flows) = (Table::new(), Table::new(), Table::new());
+        let (mut hits, mut groups, mut flows, mut entries) = (Table::new(), Table::new(), Table::new(), Table::new());
         let truncated = proc::read(from, |line| {
             // Имя устройства домашней сети главнее имени клиента сервера.
             let device = line.mac.and_then(|mac| known.devices.get(&mac).map(|name| (name, Some(mac))));
             let client = device.or_else(|| known.peers.get(&line.src).map(|name| (name, None)));
+            let route = routes.of(&line);
+            let flow = known.flows.of(&line);
+            // Движок о соединении мог и не ответить — его TUN узнаётся и так.
+            let entry = entry(&line).filter(|_| flow.is_some() || routes.list[usize::from(route)].shoes);
             recs.push(Rec {
-                route: routes.of(&line),
+                route,
                 client: client.map_or(NONE, |(name, mac)| clients.put(&Client { name: name.clone(), mac })),
                 hits: known.rules.get(&line.dst).map_or(NONE, |h| hits.put(h)),
                 group: known.groups.get(&groups::part(line.mark)).map_or(NONE, |g| groups.put(g)),
-                flow: known.flows.of(&line).map_or(NONE, |f| flows.put(f)),
+                flow: flow.map_or(NONE, |f| flows.put(f)),
+                entry: entry.map_or(NONE, |a| entries.put(&Addr::from(a.ip()))),
+                entry_port: entry.map_or(0, |a| a.port()),
                 ..rec(&line)
             });
         })?;
@@ -162,6 +173,7 @@ impl Snapshot {
             hits: hits.list,
             groups: groups.list,
             flows: flows.list,
+            entries: entries.list,
             engine_rules: known.flows.rules,
             engine_exits: known.flows.exits,
             missing: known.missing,
@@ -183,6 +195,11 @@ impl Snapshot {
     /// Сайт соединения, который знает движок.
     pub fn site(&self, r: &Rec) -> Option<&str> {
         self.flows.get(usize::from(r.flow))?.host.as_deref()
+    }
+
+    /// Откуда соединение вошло в TUN Shoes; не через него — `None`.
+    pub fn entry(&self, r: &Rec) -> Option<SocketAddr> {
+        Some(SocketAddr::new(self.entries.get(usize::from(r.entry))?.ip(), r.entry_port))
     }
 
     /// Правило движка, по которому идёт соединение.
@@ -271,6 +288,8 @@ fn rec(l: &Line) -> Rec {
         hits: NONE,
         group: NONE,
         flow: NONE,
+        entry: NONE,
+        entry_port: 0,
         proto: l.proto,
         state: l.state.unwrap_or(NO_STATE),
     }

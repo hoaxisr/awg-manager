@@ -4,7 +4,7 @@ use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::fmt::Write;
-use std::net::IpAddr;
+use std::net::{IpAddr, SocketAddr};
 
 use awgm_proto::card::Text;
 use awgm_proto::error::Code;
@@ -150,6 +150,9 @@ impl Query {
                     let name = names.get(usize::from(r.client)).map_or("", String::as_str);
                     // В строку пишется всегда.
                     let _ = write!(buf, "{}:{} {}:{} {name}", r.src.ip(), r.sport, r.dst.ip(), r.dport);
+                    if let Some(host) = host(snap, r) {
+                        let _ = write!(buf, " {}", host.to_lowercase());
+                    }
                     buf.contains(t.as_str())
                 })
         };
@@ -300,6 +303,9 @@ struct Row<'a> {
     engine_rule: Option<&'a Text>,
     #[serde(skip_serializing_if = "Option::is_none")]
     engine_exit: Option<&'a Exit>,
+    /// Соединение через Shoes: там его знают с этим адресом источника, разрывать надо и там.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    shoes_src: Option<SocketAddr>,
 }
 
 /// Имя протокола; без имени — его номером.
@@ -343,6 +349,7 @@ impl<'a> Row<'a> {
             engine_group: snap.group(r),
             engine_rule: snap.engine_rule(r),
             engine_exit: snap.engine_exit(r),
+            shoes_src: snap.entry(r),
         }
     }
 }

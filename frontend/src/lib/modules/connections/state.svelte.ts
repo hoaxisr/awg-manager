@@ -5,6 +5,7 @@ import { m } from '$lib/i18n';
 import { notifications } from '$lib/stores/notifications';
 import { notifyFailure } from '$lib/utils/failure';
 import {
+	closeInShoes,
 	getGroups,
 	getRows,
 	killConnection,
@@ -237,6 +238,14 @@ export class Connections {
 		if (this.busy.has(key)) return false;
 		this.busy.add(key);
 		try {
+			// Сначала в движке: весть о разрыве идёт к программе, пока роутер помнит соединение.
+			if (r.shoesSrc) await closeInShoes(r);
+		} catch (e) {
+			this.busy.delete(key);
+			notifyFailure(() => m.m_connections_kill_shoes_failed(), e);
+			return false;
+		}
+		try {
 			await killConnection(r);
 		} catch (e) {
 			const errno = e instanceof ApiError && e.code === 'connections.kill_failed' ? e.details?.errno : undefined;
@@ -246,9 +255,8 @@ export class Connections {
 		} finally {
 			this.busy.delete(key);
 		}
-		notifications.success(
-			m.m_connections_killed({ from: r.client?.name ?? r.src, to: hostPort(r.host ?? r.dst, r.dstPort) }),
-		);
+		const ends = { from: r.client?.name ?? r.src, to: hostPort(r.host ?? r.dst, r.dstPort) };
+		notifications.success(r.shoesSrc ? m.m_connections_killed_shoes(ends) : m.m_connections_killed(ends));
 		if (this.snap && this.snap.id === id) this.snap = without(this.snap, r);
 		await this.load();
 		return true;
