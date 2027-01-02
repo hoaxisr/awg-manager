@@ -102,6 +102,7 @@ pub fn shoes_word(shoes: &Shoes) -> &'static str {
     match shoes {
         Shoes::Absent => "absent",
         Shoes::Waiting => "waiting",
+        Shoes::NoDns => "noDns",
         Shoes::NoRule => "noRule",
         Shoes::Ready(_) => "ready",
     }

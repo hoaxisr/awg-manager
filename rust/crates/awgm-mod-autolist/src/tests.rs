@@ -225,7 +225,7 @@ async fn autolist_b11_policy_is_asked_before_the_site() {
 }
 
 // B1, B9: состояния страницы. Мутации: смена `shoes.entry` или моста не перечитана; мост не из домашней сети
-// слушается → красный.
+// слушается; слово карточки другого состояния → красный.
 #[tokio::test]
 async fn autolist_b9_follows_shoes_and_the_bridges() {
     let up = Up::new("states", file("ask")).await;
@@ -239,10 +239,17 @@ async fn autolist_b9_follows_shoes_and_the_bridges() {
     let mut no_rule = entry.clone();
     no_rule["exit"] = Value::Null;
     let gone = json!({"code": "not_found", "message": "нет"});
-    for (status, body, want) in [(200, json!({"serving": false}), "waiting"), (200, no_rule, "noRule"), (404, gone.clone(), "absent"), (503, gone, "waiting")] {
+    for (status, body, want, word) in [
+        (200, json!({"serving": false}), "waiting", "Ждёт Shoes"),
+        (200, json!({"serving": true}), "noDns", "Нужен Fake DNS"),
+        (200, no_rule, "noRule", "Не выбран выход"),
+        (404, gone.clone(), "absent", "Ждёт Shoes"),
+        (503, gone, "waiting", "Ждёт Shoes"),
+    ] {
         up.h.fake.rule("GET", "/shared/shoes.entry", status, body);
         changed();
         see(want, Value::Null).await;
+        assert_eq!(up.get(CARD).await["rows"][0]["value"]["ru"], word);
     }
 
     up.h.fake.rule("GET", "/shared/shoes.entry", 200, entry.clone());

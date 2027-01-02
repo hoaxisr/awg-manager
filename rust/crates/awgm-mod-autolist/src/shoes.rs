@@ -17,6 +17,8 @@ pub enum Shoes {
     Absent,
     /// Модуль не работает либо не маршрутизирует.
     Waiting,
+    /// Работает, но на запросы DNS устройств не отвечает: Fake DNS выключен либо запросы к нему не приходят.
+    NoDns,
     /// Правила «Автосписок» нет или оно выключено.
     NoRule,
     Ready(Exit),
@@ -71,9 +73,12 @@ pub async fn read(core: &Core) -> Shoes {
 
 impl From<Entry> for Shoes {
     fn from(e: Entry) -> Shoes {
+        if !e.serving {
+            return Shoes::Waiting;
+        }
         let fake: Option<Vec<Net>> = e.fake_ips.iter().map(|n| Net::parse(n)).collect();
         // Без подменных сетей не отличить сайт, который уже идёт через выход.
-        let (true, Some(fake), Some(dns)) = (e.serving, fake.filter(|f| !f.is_empty()), e.dns) else { return Shoes::Waiting };
+        let (Some(fake), Some(dns)) = (fake.filter(|f| !f.is_empty()), e.dns) else { return Shoes::NoDns };
         match (e.exit, e.check_port) {
             (Some(Out { title }), Some(port)) => Shoes::Ready(Exit { title, port, dns, fake }),
             _ => Shoes::NoRule,
@@ -115,9 +120,11 @@ pub mod tests {
         assert_eq!(shoes(json!({"serving": false})), Shoes::Waiting);
         assert_eq!(of(|v| v["serving"] = json!(false)), Shoes::Waiting);
         for bad in [json!([]), json!(["нет"])] {
-            assert_eq!(of(|v| v["fakeIps"] = bad), Shoes::Waiting);
+            assert_eq!(of(|v| v["fakeIps"] = bad), Shoes::NoDns);
         }
-        assert_eq!(of(|v| v["dns"] = Value::Null), Shoes::Waiting);
+        assert_eq!(of(|v| v["dns"] = Value::Null), Shoes::NoDns);
+        // Так отвечает Shoes с выключенным Fake DNS.
+        assert_eq!(shoes(json!({"serving": true, "exit": {"title": "Нидерланды"}, "checkPort": 41080})), Shoes::NoDns);
         for field in ["exit", "checkPort"] {
             assert_eq!(of(|v| v[field] = Value::Null), Shoes::NoRule);
         }

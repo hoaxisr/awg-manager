@@ -19,6 +19,8 @@ pub async fn get(State(st): State<St>) -> Json<Card> {
         (l10n("Не работает", "Not working"), Tone::Err)
     } else if v.shoes == Shoes::NoRule {
         (l10n("Не выбран выход", "No exit chosen"), Tone::Warn)
+    } else if v.shoes == Shoes::NoDns {
+        (l10n("Нужен Fake DNS", "Needs Fake DNS"), Tone::Warn)
     } else {
         (l10n("Ждёт Shoes", "Waiting for Shoes"), Tone::Warn)
     };
