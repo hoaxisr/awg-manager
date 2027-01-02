@@ -21,6 +21,8 @@ let mounted: Mounted | undefined;
 let styles: MutationObserver;
 
 beforeEach(() => {
+	// Потоки страниц (`api.sse`): jsdom `EventSource` не знает.
+	vi.stubGlobal('EventSource', class extends EventTarget { close() {} });
 	for (const kind of ['error', 'warn'] as const) vi.spyOn(console, kind).mockImplementation(loud);
 	process.on('unhandledRejection', loud);
 	// jsdom стили не грузит; наше дело — что бандл просит файл, который есть.
