@@ -1,5 +1,6 @@
 //! Манифест модуля (MODULES.md §3). Неизвестное поле — отказ (`deny_unknown_fields` на
-//! каждом уровне); правила, которых не выражает serde, проверяет `Manifest::parse`.
+//! каждом уровне); правила, которых не выражает serde, проверяет `Manifest::parse`. Новое поле или значение — ещё и
+//! строка в `SINCE` (`stamp.rs`).
 
 use std::fmt;
 use std::path::{Component, Path};
@@ -9,10 +10,12 @@ use serde_json::Value;
 
 use crate::backup::BackupDecl;
 use crate::card::CardDecl;
-use crate::name::{ModuleName, THIRD_PARTY};
+use crate::name::ModuleName;
 
 mod fit;
+mod stamp;
 pub use fit::{Foreign, Misfit};
+pub use stamp::stamp;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
@@ -424,26 +427,6 @@ fn version_ok(version: &str) -> bool {
         && v[0].is_ascii_alphanumeric()
         && v.iter().all(|b| b.is_ascii_alphanumeric() || b".+_~-".contains(b))
         && version != "current"
-}
-
-/// Дописывает `version` и `contract` в исходный манифест (упаковка, решение В2). Поле уже есть — отказ: их ставит
-/// только упаковка. У стороннего модуля наоборот: оба свои (Q11), версии нет — отказ, `version` не нужна.
-/// Результат — канонический вид: ключи по алфавиту, с отступами; порядок ключей в контракт не входит.
-pub fn stamp(source: &[u8], version: &str) -> Result<Vec<u8>, ManifestError> {
-    let mut v: Value = serde_json::from_slice(source).map_err(|e| ManifestError::Json(e.to_string()))?;
-    let Some(obj) = v.as_object_mut() else {
-        return Err(ManifestError::Invalid("манифест — не объект JSON".into()));
-    };
-    let third = obj.get("name").and_then(Value::as_str).is_some_and(|n| n.starts_with(THIRD_PARTY));
-    if third && !obj.contains_key("version") {
-        return Err(ManifestError::Invalid("version: сторонний модуль (имя x-…) указывает свою версию в исходнике".into()));
-    }
-    for (field, v) in [("version", version.into()), ("contract", crate::CONTRACT.into())].into_iter().filter(|_| !third) {
-        if obj.insert(field.into(), v).is_some() {
-            return Err(ManifestError::Invalid(format!("{field} уже есть в исходнике: его дописывает упаковка")));
-        }
-    }
-    serde_json::to_vec_pretty(&v).map_err(|e| ManifestError::Json(e.to_string()))
 }
 
 #[cfg(test)]
