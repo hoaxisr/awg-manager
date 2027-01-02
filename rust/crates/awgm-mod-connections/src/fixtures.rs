@@ -77,7 +77,7 @@ pub fn known(fake: &FakeCore) {
     fake.rule("GET", "/ndms/interfaces", 200, serde_json::to_value(ifaces()).unwrap());
     fake.rule("GET", "/ndms/rci/show/ip/hotspot", 200, json!({"host": [{"mac": "b0:4a:b4:74:80:f8", "name": "Ноутбук", "hostname": ""}]}));
     let entry = json!([{"fqdn": "video.example.net", "parent": "example.net", "ipv4": [{"address": "203.0.113.133"}]}]);
-    fake.rule("GET", "/ndms/rci/show/object-group/fqdn", 200, json!({"group": [{"group-name": "Видео", "entry": entry}]}));
+    fake.rule("GET", "/ndms/rci/show/object-group/fqdn", 200, json!({"policy": [{"policy-name": "default", "group": [{"group-name": "Видео", "entry": entry}]}]}));
     fake.rule("GET", "/shared/firc.groups", 200, json!({"groups": [{"name": "Зарубежное", "mark": 0x4005_0000}, {"name": "Без метки", "mark": 0}]}));
     fake.rule("GET", "/shared/awgserver.clients", 200, json!({"clients": [{"name": "Планшет", "address": "10.8.0.3"}]}));
     fake.rule("GET", "/shared/shoes.connections", 200, shoes());
