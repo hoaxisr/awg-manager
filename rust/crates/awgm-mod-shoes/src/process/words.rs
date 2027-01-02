@@ -36,6 +36,13 @@ impl Words {
     }
 }
 
+/// Whether `line` is a failure of a connection from this router, through the entry for
+/// checks (B107): `[…] 127.0.0.1:<port> finished with error: …` (`src/tcp/tcp_server.rs`).
+pub(super) fn of_a_check(line: &str) -> bool {
+    let text = line.strip_prefix('[').and_then(|record| record.split_once("] "));
+    text.is_some_and(|(_, text)| text.starts_with("127.0.0.1:") && text.contains(" finished with error: "))
+}
+
 /// What `line`, as the host is given it, says of the end of shoes, if that is
 /// what it is about. An error of the logger is of one connection or query.
 pub fn last_words(line: &str) -> Option<&str> {

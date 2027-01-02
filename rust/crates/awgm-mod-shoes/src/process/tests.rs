@@ -246,6 +246,30 @@ fn b37_b58_the_line_that_ends_a_reload_is_told() {
     );
 }
 
+// B107: that a site does not open is the answer of a check, not news of shoes, and
+// the journal is not told which site it was.
+#[test]
+fn b107_a_failed_check_is_not_in_the_journal() {
+    let dir = TmpDir::new("process");
+    let script = dir.script(
+        "shoes",
+        "echo '[t ERROR shoes::tcp::tcp_server] 127.0.0.1:50000 finished with error: Custom { error: \"a.example\" }'\n\
+         echo '[t ERROR shoes::tcp::tcp_server] 192.168.1.2:50000 finished with error: x'\n\
+         echo '[t ERROR shoes::dns] 127.0.0.1:53 did not answer'",
+    );
+    let (process, events) = start(&spec(&dir, &script));
+    process.wait().expect("wait works");
+    assert_eq!(
+        events.try_iter().collect::<Vec<_>>(),
+        [
+            Event::Line("E shoes: [t ERROR shoes::tcp::tcp_server] 192.168.1.2:50000 finished with error: x".to_owned()),
+            Event::Line("E shoes: [t ERROR shoes::dns] 127.0.0.1:53 did not answer".to_owned()),
+            not_ready(),
+            Event::Exited(7),
+        ]
+    );
+}
+
 // B8: a missing binary is a spawn error naming the path.
 #[test]
 fn b8_spawn_reports_a_missing_binary() {

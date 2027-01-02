@@ -104,7 +104,7 @@ tunnel interfaces that already exist, and never passes through the module itself
 
 - **B9 - Output goes to the journal.** Source: `MODULES.md` §1. Every line of
   stdout and stderr is passed on as `<level> shoes: <text>` (B104), cut at 1024
-  bytes, with the secret replaced. After the last line the host is told once that the run
+  bytes, with the secret replaced; failures of checks are left out (B107). After the last line the host is told once that the run
   ended.
 
   The module sets no `RUST_LOG`: by itself shoes logs errors only, and nothing
@@ -1838,6 +1838,8 @@ tunnel interfaces that already exist, and never passes through the module itself
     exit of the autolist rule. The home network does not reach it; a program on the router does. It uses the DNS of the TUN.
     The port is 41080, or a free one when another program has it: shoes refuses the whole configuration for a port it
     cannot have. It is chosen while shoes does not have it, and then stays. Its connections are not in B27.
+    What shoes says of one that failed (`127.0.0.1:<port> finished with error: …`) is not passed to the journal: it is the answer of a
+    check, and it names the site.
   - Tried with `0.3.8-awgm.6` on `x86_64` in network namespaces, 2027-01-02, with files of this module and 2000 sites. The entry led to a tunnel, a group and a
     SOCKS node, past the rules: a site of another rule, one of this one, one of none and an address. It listened on 127.0.0.1 only. It came and
     went, and 2000 sites came, with a reload while a connection through the TUN stayed open. `shoes check` passes while the port is taken;
