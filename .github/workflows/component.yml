@@ -1,0 +1,183 @@
+name: Component
+
+# Отдельный выпуск одного компонента: тег c-<имя>-<версия> → вложения выпуска GitHub. Ручной запуск — кандидат:
+# те же вложения артефактом, без публикации. Версия — из manifest.json компонента; ядро и соседи не собираются.
+on:
+  push:
+    tags:
+      - 'c-*'
+  workflow_dispatch:
+    inputs:
+      component:
+        description: 'Имя компонента (rust/crates/awgm-mod-<имя>)'
+        required: true
+        type: string
+
+concurrency:
+  # Кандидаты разных компонентов с одной ветки друг друга не ждут и не вытесняют.
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ inputs.component }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  resolve:
+    name: Resolve component
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      name: ${{ steps.n.outputs.name }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          # Тегу: контракт выпущенного ядра читается по его тегу.
+          fetch-depth: 0
+
+      # До сборки: все отказы публикации.
+      - name: Refusals before build
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          # Выписывая тег, checkout кладёт в него коммит: вернуть сам тег с его сообщением.
+          git fetch --force origin "refs/tags/$GITHUB_REF_NAME:refs/tags/$GITHUB_REF_NAME"
+          bash scripts/publish-component.sh --check "$GITHUB_REF_NAME"
+
+      - name: Component name
+        id: n
+        env:
+          INPUT: ${{ inputs.component }}
+        run: |
+          set -euo pipefail
+          name="$INPUT"
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            name="${GITHUB_REF_NAME#c-}"
+            name="${name%%-[0-9]*}"
+          fi
+          [[ "$name" =~ ^[a-z][a-z0-9-]*$ && -f "rust/crates/awgm-mod-$name/manifest.json" ]] ||
+            { echo "::error::нет такого компонента"; exit 1; }
+          echo "name=$name" >>"$GITHUB_OUTPUT"
+
+  checks:
+    name: Checks
+    # Кандидат их не ждёт: нужны они только публикации.
+    if: github.event_name == 'push'
+    uses: ./.github/workflows/ci.yml
+    with:
+      go: false
+
+  rust:
+    name: Rust (${{ matrix.arch }})
+    needs: resolve
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      matrix:
+        arch: [mipsel, mips, aarch64]
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+
+      - name: Build
+        env:
+          COMPONENT: ${{ needs.resolve.outputs.name }}
+        run: bash scripts/ci-build-rust.sh ${{ matrix.arch }} dist "$COMPONENT"
+
+      - name: Upload binaries
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: rust-${{ matrix.arch }}
+          path: dist/rust-${{ matrix.arch }}.tar
+          if-no-files-found: error
+
+  assets:
+    name: Pages and archives
+    needs: [resolve, rust]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      COMPONENT: ${{ needs.resolve.outputs.name }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+
+      - name: Download binaries
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          pattern: 'rust-*'
+          path: parts
+          merge-multiple: true
+
+      - name: Setup Node.js
+        uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Tools
+        run: |
+          set -euo pipefail
+          mkdir -p build/rust
+          for a in mipsel mips aarch64; do tar -xf "parts/rust-$a.tar" -C build/rust; done
+          (cd frontend && npm ci)
+          rustup toolchain install 1.96.0 --profile minimal
+          cargo +1.96.0 build --locked --manifest-path rust/Cargo.toml -p awgm-devkit
+
+      # Отдельно от упаковки: проверяется бандл до сжатия.
+      - name: Check page bundle
+        run: |
+          set -euo pipefail
+          [[ -f "frontend/src/lib/modules/$COMPONENT/entry.ts" ]] || exit 0
+          cd frontend
+          npm run build:component "$COMPONENT"
+          npm run check:component
+
+      - name: Package and verify
+        run: |
+          set -euo pipefail
+          bash scripts/package-component.sh "$COMPONENT" --out dist
+          version="$(jq -er .version "rust/crates/awgm-mod-$COMPONENT/manifest.json")"
+          bash scripts/verify-component.sh dist "$COMPONENT" "$version"
+
+      - name: Upload component assets
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: component-assets
+          path: dist
+          if-no-files-found: error
+
+  publish:
+    name: Publish release
+    if: github.event_name == 'push'
+    needs: [checks, assets]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          fetch-depth: 0
+
+      - name: Download component assets
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          name: component-assets
+          path: dist
+
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          git fetch --force origin "refs/tags/$GITHUB_REF_NAME:refs/tags/$GITHUB_REF_NAME"
+          bash scripts/publish-component.sh "$GITHUB_REF_NAME" dist
