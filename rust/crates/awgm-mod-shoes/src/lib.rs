@@ -35,6 +35,7 @@ pub mod sub;
 mod supervise;
 #[cfg(test)]
 mod testdir;
+mod traffic;
 mod tun;
 mod uninstall;
 

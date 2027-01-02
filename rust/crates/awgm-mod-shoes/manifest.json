@@ -20,6 +20,7 @@
      "label": {"ru": "Прокси", "en": "Proxies"}, "order": 200}
   ],
   "ui": {"routes": ["/engine/shoes"]},
+  "traffic": true,
   "diagnostics": true,
   "release": true,
   "schema": 3

@@ -7,7 +7,7 @@ use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use awgm_proto::{DIAGNOSTICS_PATH, SHARED_PATH};
+use awgm_proto::{DIAGNOSTICS_PATH, SHARED_PATH, TRAFFIC_PATH};
 use awgm_proto::body;
 use awgm_proto::core::Core;
 use awgm_proto::error::Code;
@@ -86,6 +86,7 @@ pub fn router(st: St) -> Router {
         .route(DIAGNOSTICS_PATH, get(state))
         .route("/api/m/shoes/card", get(crate::card::get))
         .route(&format!("{SHARED_PATH}/{}", shared::CONNECTIONS), get(shared::connections))
+        .route(TRAFFIC_PATH, get(crate::traffic::get))
         .route("/api/m/shoes/enable", post(enable))
         .route("/api/m/shoes/disable", post(disable))
         .route("/api/m/shoes/model", get(model::get).put(model::put))
@@ -229,7 +230,7 @@ async fn disable(State(st): State<St>) -> Result<StatusCode, Fail> {
     command(&st, Msg::Disable).await
 }
 
-fn client(st: &St) -> Result<Arc<Client>, Fail> {
+pub(crate) fn client(st: &St) -> Result<Arc<Client>, Fail> {
     lock(&st.shared)
         .client
         .clone()

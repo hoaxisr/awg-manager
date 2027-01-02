@@ -23,10 +23,12 @@ use crate::http::{self, Request};
 
 mod flows;
 mod stream;
+mod traffic;
 
 pub(crate) use flows::{Ends, Flow};
 pub use stream::StreamCloser;
 pub(crate) use stream::{Notices, follow};
+pub(crate) use traffic::Carried;
 
 /// How long shoes may stay silent before a request is given up.
 pub(crate) const PATIENCE: Duration = Duration::from_secs(5);
