@@ -14,7 +14,7 @@ TARGET_DIR="$ROOT/rust/target"
 OUT="$ROOT/build/rust"
 BINS=(awgm-core awgm-fetch)
 # Список компонентов: по нему сборка без компонента (и проверка PR) и package-component.test.sh.
-MODS=(awgm-mod-awgserver awgm-mod-backup awgm-mod-connections awgm-mod-firc awgm-mod-freevpn awgm-mod-phobos awgm-mod-policies awgm-mod-shoes awgm-mod-terminal)
+MODS=(awgm-mod-autolist awgm-mod-awgserver awgm-mod-backup awgm-mod-connections awgm-mod-firc awgm-mod-freevpn awgm-mod-phobos awgm-mod-policies awgm-mod-shoes awgm-mod-terminal)
 if [[ "${2:-}" == core ]]; then
     MODS=()
 elif [[ -n "${2:-}" ]]; then

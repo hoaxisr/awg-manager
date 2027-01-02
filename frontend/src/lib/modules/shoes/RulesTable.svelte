@@ -9,7 +9,7 @@
 	import SectionBar from '$lib/components/routing/SectionBar.svelte';
 	import type { Rule, ShoesState } from './api';
 	import type { Draft, Spot } from './model';
-	import { ruleContent, targetNote, targetNow, targetText, whatNote, whatText } from './ruleWords';
+	import { autolistGone, ruleContent, targetNote, targetNow, targetText, whatNote, whatText } from './ruleWords';
 	import Unrouted from './Unrouted.svelte';
 	import type { RuleRow, TargetView } from './view';
 	import { USE_DOTS } from './words';
@@ -78,13 +78,15 @@
 	});
 
 	const indexOf = (rule: Rule) => draft.model.rules.indexOf(rule);
+	/** Есть куда вести: компонент на месте и правило сохранено. */
+	const listed = $derived(rows.some((row) => row.autolist?.absent === false));
 	const lines = $derived(
 		rows.map((row, i): RouteRow<Rule> => ({
 			key: draft.model.rules[i],
 			icons: row.icons,
 			title: draft.model.rules[i].title ?? whatText(row),
 			note: draft.model.rules[i].title ? ruleContent(row) : whatNote(row),
-			bad: error?.index === i ? error.text : undefined,
+			bad: error?.index === i ? error.text : autolistGone(row),
 			target: { ...placeOf(row.target), title: targetText(row.target) },
 		})),
 	);
@@ -101,6 +103,7 @@
 
 {#snippet missing(line: RouteRow<Rule>)}
 	{@const missed = unrouted.get(indexOf(line.key))}
+	{#if line.key.autolist && listed}<a class="kv-link" href="/autolist">{m.m_shoes_autolist_open()}</a>{/if}
 	{#if missed}<Unrouted {missed} {listTitle} />{/if}
 {/snippet}
 

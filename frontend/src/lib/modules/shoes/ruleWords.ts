@@ -7,6 +7,12 @@ import { delayText, useNote } from './words';
 const ONE = { sites: m.m_shoes_one_site, lists: m.m_shoes_col_list, nets: m.common_address };
 const MANY = { sites: m.m_shoes_count_sites, lists: m.m_shoes_count_lists, nets: m.m_shoes_count_nets };
 
+/** Число сайтов автосписка; об удалённом компоненте его называет `autolistGone`. */
+export const autolistSites = ({ autolist }: RuleRow): string[] => (autolist && !autolist.absent ? [m.m_shoes_count_sites({ count: autolist.sites })] : []);
+
+/** Компонент удалён, а правило ещё ведёт его последний список. */
+export const autolistGone = ({ autolist }: RuleRow): string | undefined => (autolist?.absent ? m.m_shoes_autolist_gone({ count: autolist.sites }) : undefined);
+
 export function whatText(row: RuleRow): string {
 	if (row.whatKind !== 'none') return row.what.join(', ');
 	return row.marks.includes('quic') ? m.m_shoes_rule_all_quic() : m.m_shoes_rule_no_sites();
@@ -23,13 +29,13 @@ function hidden(row: RuleRow): string[] {
 
 export function whatNote(row: RuleRow): string {
 	const count =
-		row.whatKind === 'none' ? [] : [row.count === 1 ? ONE[row.whatKind]() : MANY[row.whatKind]({ count: row.count })];
+		row.whatKind === 'none' ? [] : row.whatKind === 'autolist' ? autolistSites(row) : [row.count === 1 ? ONE[row.whatKind]() : MANY[row.whatKind]({ count: row.count })];
 	return [...count, ...hidden(row)].join(' · ');
 }
 
 /** Что в правиле — под его названием. */
 export function ruleContent(row: RuleRow): string {
-	return [whatText(row), ...hidden(row)].join(' · ');
+	return [whatText(row), ...autolistSites(row), ...hidden(row)].join(' · ');
 }
 
 const LABELS = { direct: m.m_shoes_target_direct, block: m.m_shoes_target_block, none: m.m_shoes_target_none };

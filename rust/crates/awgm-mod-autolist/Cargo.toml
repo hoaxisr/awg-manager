@@ -1,0 +1,23 @@
+[package]
+name = "awgm-mod-autolist"
+version.workspace = true
+edition.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
+libc = "0.2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", default-features = false, features = ["rt", "net", "sync", "time", "macros"] }
+awgm-net = { path = "../awgm-net" }
+awgm-proto = { path = "../awgm-proto", features = ["start", "client"] }
+awgm-store = { path = "../awgm-store" }
+
+[dev-dependencies]
+awgm-net = { path = "../awgm-net", features = ["testkit"] }
+awgm-proto = { path = "../awgm-proto", features = ["testkit"] }
+awgm-devkit = { path = "../awgm-devkit", features = ["rig"] }
+tokio = { version = "1", features = ["macros", "rt", "test-util"] }

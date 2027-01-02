@@ -55,6 +55,8 @@ rust/
   crates/awgm-mod-shoes/     `shoes` engine module: model, TUN interface and routes, runs the `shoes`
                              executor; page `/engine/shoes`: state, tabs for rules, groups (with icons),
                              lists with ready sets, settings
+  crates/awgm-mod-autolist/  finds sites that do not open directly: packet filter on the home bridges, checks
+                         from the router, the list read by the `shoes` module; page `/autolist`
   crates/awgm-mod-awgserver/  AmneziaWG server on the router: servers, clients with networks behind them, access,
                          restore, taking over a server created in Keenetic; page `/servers/wireguard`
   crates/awgm-mod-backup/  backup file of settings: format, order and result of a restore; parts are read and
@@ -104,7 +106,7 @@ also GNU tar and `jq`.
 ```
 cargo +1.96.0 test   --locked --manifest-path rust/Cargo.toml --features awgm-core/dev
 cargo +1.96.0 clippy --locked --manifest-path rust/Cargo.toml --all-targets --features awgm-core/dev -- -D warnings
-cargo +1.96.0 build  --locked --manifest-path rust/Cargo.toml -p awgm-core -p awgm-fetch -p awgm-mod-hello -p awgm-mod-firc -p awgm-mod-freevpn -p awgm-mod-terminal -p awgm-mod-mcp -p awgm-mod-awgserver -p awgm-mod-backup -p awgm-mod-connections -p awgm-mod-phobos -p awgm-mod-policies -p awgm-devkit --features awgm-core/dev
+cargo +1.96.0 build  --locked --manifest-path rust/Cargo.toml -p awgm-core -p awgm-fetch -p awgm-mod-hello -p awgm-mod-firc -p awgm-mod-freevpn -p awgm-mod-terminal -p awgm-mod-mcp -p awgm-mod-autolist -p awgm-mod-awgserver -p awgm-mod-backup -p awgm-mod-connections -p awgm-mod-phobos -p awgm-mod-policies -p awgm-devkit --features awgm-core/dev
 bash scripts/pack-modules.test.sh
 bash scripts/package-component.test.sh
 bash scripts/fetch-shoes.test.sh
