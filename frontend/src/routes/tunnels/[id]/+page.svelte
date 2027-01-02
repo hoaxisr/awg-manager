@@ -14,6 +14,7 @@
 	import TunnelBasicForm from '$lib/components/tunnels/edit/TunnelBasicForm.svelte';
 	import TunnelRoutingForm from '$lib/components/tunnels/edit/TunnelRoutingForm.svelte';
 	import TunnelCheckForm from '$lib/components/tunnels/edit/TunnelCheckForm.svelte';
+	import RouterMtu from '$lib/components/tunnels/edit/RouterMtu.svelte';
 	import CheckLog from '$lib/components/tunnels/edit/CheckLog.svelte';
 	import TunnelTraffic from '$lib/components/tunnels/edit/TunnelTraffic.svelte';
 	import TunnelStatusPanel from '$lib/components/tunnels/edit/TunnelStatusPanel.svelte';
@@ -205,6 +206,7 @@
 		/>
 
 		<TunnelStatusPanel {tunnel} {info} ondeleted={deleted} />
+		{#if tunnel.routerMtu}<RouterMtu {tunnel} mtu={tunnel.routerMtu} />{/if}
 		{#if phobos && tunnel.enabled && component.current !== 'unknown'}
 			<PhobosTrouble component={component.current} state={phobosData} {row} onsetkey={() => (activeTab = 'obfuscation')} />
 		{/if}

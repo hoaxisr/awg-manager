@@ -3,6 +3,7 @@
 	import { ApiError } from '$lib/api/core';
 	import { Button } from '$lib/components/ui';
 	import Plate from '$lib/components/ui/Plate.svelte';
+	import RouterChange from '$lib/components/ui/RouterChange.svelte';
 	import { m } from '$lib/i18n';
 	import { notifications } from '$lib/stores/notifications';
 	import { failureText } from '$lib/utils/failure';
@@ -59,14 +60,13 @@
 
 {#if drift}
 	<!-- Расхождение с Keenetic объясняет и «Не совпадает»: вторая плашка повторила бы «Применить заново». -->
-	<Plate tone="warn">
-		<p>{m.m_awgserver_drift({ changes: drift })}</p>
-		{#if failed}<p role="alert">{failed}</p>{/if}
-		<div class="links">
-			<Button variant="link" disabled={request.busy} onclick={() => void take()}>{m.m_awgserver_take()}</Button>
-			<Button variant="link" disabled={request.busy} onclick={() => void apply()}>{m.m_awgserver_apply()}</Button>
-		</div>
-	</Plate>
+	<RouterChange
+		text={m.m_awgserver_drift({ changes: drift })}
+		{failed}
+		busy={request.busy}
+		take={{ label: m.m_awgserver_take(), run: take }}
+		restore={{ label: m.m_awgserver_apply(), run: apply }}
+	/>
 {:else if missing || server.state === 'mismatch'}
 	<Plate tone={missing ? 'error' : 'warn'}>
 		<div class="state">
@@ -135,12 +135,6 @@
 	.words {
 		flex: 1 1 320px;
 		min-width: 0;
-	}
-
-	.links {
-		display: flex;
-		flex-wrap: wrap;
-		gap: 4px 18px;
 	}
 
 	.actions {
