@@ -204,6 +204,7 @@
 	<ComponentStateModal
 		row={openRow}
 		shown={openShown}
+		entry={catalog?.modules.find((e) => e.name === openName)}
 		busy={acts.busy}
 		operating={Boolean(catalog?.operation)}
 		{...refusal(actedHere ? acts.error : null, title)}

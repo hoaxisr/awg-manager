@@ -39,6 +39,8 @@ struct ModuleOut<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     stderr_tail: Option<&'a [String]>,
     actions: Vec<&'static str>,
+    /// «Обновить все» поставит версию из списка вместо стоящей — как в каталоге.
+    update: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     exclusive: Option<ExclusiveState>,
     /// Хук удаления запустить нечем: удаление его пропустит. Обычно ключа нет.
@@ -88,9 +90,9 @@ fn outdated(i: &ModuleInfo, offered: Result<(), Refused>, unread: bool) -> Optio
     }
 }
 
-/// B20: прежняя версия модуля, которого в этом выпуске нет (или нет под это ядро), — только удалить.
+/// B20: прежняя версия модуля, которого в списке с сервера нет (или нет под это железо), — только удалить.
 fn not_in_release() -> Reason {
-    Reason::new(ReasonCode::NotInRelease, "в этом выпуске компонента нет")
+    Reason::new(ReasonCode::NotInRelease, "компонента нет в списке с сервера")
 }
 
 /// Каталог выпуска пуст — не прочитан (нет файла, битый, П10): «модуля нет» было
@@ -100,7 +102,7 @@ fn catalog_unread() -> Reason {
 }
 
 /// `busy` — над модулем идёт операция: действий у него нет (В1).
-fn module_out<'a>(i: &'a ModuleInfo, busy: bool, exclusive: Option<ExclusiveState>, catalog: &'a Catalog, entry: Option<String>) -> ModuleOut<'a> {
+fn module_out<'a>(i: &'a ModuleInfo, busy: bool, update: bool, exclusive: Option<ExclusiveState>, catalog: &'a Catalog, entry: Option<String>) -> ModuleOut<'a> {
     use ModuleState::*;
     static NO_TEXT: L10n = L10n { ru: String::new(), en: String::new() };
     static NO_UI: Ui = Ui { routes: Vec::new() };
@@ -152,6 +154,7 @@ fn module_out<'a>(i: &'a ModuleInfo, busy: bool, exclusive: Option<ExclusiveStat
         waiting_for: i.waiting_for.as_ref().filter(|_| i.state == Waiting),
         stderr_tail: failed.then_some(i.stderr_tail.as_slice()),
         actions,
+        update,
         exclusive,
         hookless: i.hookless,
         backup_stops: m.is_some_and(|m| m.backup.is_some()),
@@ -169,7 +172,8 @@ pub(super) async fn modules_list(State(a): State<App>) -> Response {
     let mut out = Vec::with_capacity(list.len());
     for i in &list {
         let busy = op.as_ref().is_some_and(|(n, _)| n.as_ref() == Some(&i.name));
-        out.push(module_out(i, busy, a.exclusive.view(&i.name).await, &catalog, entry(i).await));
+        let update = a.installer.behind(&catalog, i).await;
+        out.push(module_out(i, busy, update, a.exclusive.view(&i.name).await, &catalog, entry(i).await));
     }
     Json(out).into_response()
 }

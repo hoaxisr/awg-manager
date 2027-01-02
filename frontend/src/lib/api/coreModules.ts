@@ -37,6 +37,8 @@ export interface ModuleRow {
 	backupStops?: boolean;
 	/** Пусто, пока над ним идёт операция. */
 	actions: string[];
+	/** «Обновить все» поставит версию новее; какую — в каталоге. */
+	update?: boolean;
 	menu: MenuItem[];
 	/** Файл страницы: у модуля, который принёс её сам; в адресе — версия. */
 	entry?: string;

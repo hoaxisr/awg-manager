@@ -290,6 +290,17 @@ impl Installer {
         lock(&self.0.view).clone()
     }
 
+    /// Поставит ли `m` новую версию «Обновить все» — то же, что `update` каталога. Диск — только ради версии, которую
+    /// не назвал манифест (`behind`).
+    pub async fn behind(&self, c: &Arc<Catalog>, m: &ModuleInfo) -> bool {
+        let root = &self.0.root;
+        if m.version.is_some() {
+            return behind(c, root, m, true);
+        }
+        let (c, root, m) = (c.clone(), root.clone(), m.clone());
+        spawn_blocking(move || behind(&c, &root, &m, true)).await.unwrap_or_default()
+    }
+
     /// Читает диск при каждом вызове: файлов у модуля десятки, кэша нет.
     pub async fn usage(&self, c: Arc<Catalog>) -> Usage {
         let x = &self.0;

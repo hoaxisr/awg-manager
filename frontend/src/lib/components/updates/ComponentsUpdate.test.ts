@@ -90,6 +90,14 @@ describe('строка', () => {
 		expect(cells('Shoes')).toEqual(['Shoes', `1.0.0 ${text}`, 'Ждёт обновления Подробнее', '—']);
 	});
 
+	it('стоит новее списка — переустановка из окна сначала спрашивает', async () => {
+		await show([entry('shoes', { version: '1.1.0' })], {}, [{ ...shoes, state: 'stopped' }]);
+		await click('Shoes: подробнее');
+		await click('Переустановить');
+		expect(screen.getByText('Стоит 1.2.0, а в списке — более старая 1.1.0: она встанет вместо 1.2.0.')).toBeTruthy();
+		expect(api.installModule).not.toHaveBeenCalled();
+	});
+
 	it('ставится новый — видно, какая версия', async () => {
 		await show([entry('shoes', { title: both('Shoes'), version: '1.3.0' })], { operation: single('shoes', 'install') }, []);
 		expect(cells('Shoes')).toEqual(['Shoes', '1.3.0', 'Устанавливается', '—']);

@@ -30,8 +30,8 @@ describe('tableRows', () => {
 			'Ждёт обновления',
 			'details',
 		]);
-		const gone = row('a', { state: 'outdated', actions: ['reset', 'uninstall'], reason: { code: 'not_in_release', message: 'в этом выпуске компонента нет' } });
-		expect(shown(gone)).toEqual(['warn', 'Компонента больше нет в списке', 'details']);
+		const gone = row('a', { state: 'outdated', actions: ['reset', 'uninstall'], reason: { code: 'not_in_release', message: 'компонента нет в списке с сервера' } });
+		expect(shown(gone)).toEqual(['warn', 'Компонента нет в списке с сервера', 'details']);
 	});
 
 	it('damaged files are told from a stopped component, whatever is offered', () => {

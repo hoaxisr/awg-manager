@@ -26,6 +26,10 @@ export const blockOf = (e: CatalogEntry | undefined): Block | null => (e && (e.n
 export const blockText = ({ needsCore }: Block): string =>
 	needsCore ? `${m.components_needs()} AWG Manager ${needsCore}` : m.components_reason_no_version();
 
+/** Версия из списка, если стоит новее и годная: переустановка её понизит. */
+export const olderOf = (row: ModuleRow, e: CatalogEntry | undefined): string | null =>
+	e && row.version && !e.update && compare(e.version, row.version) < 0 ? e.version : null;
+
 /** Нет отличий от списка или стоит новее — только то, что стоит: сказать не о чем. */
 export function versionOf(row: ModuleRow, e: CatalogEntry | undefined, locale: keyof L10n): VersionView {
 	const now = row.version ?? e?.installedVersion ?? null;

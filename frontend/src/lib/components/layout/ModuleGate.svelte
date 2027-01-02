@@ -168,7 +168,7 @@
 					busy={acts.busy}
 					{operating}
 					page
-					update={data?.modules.some((e) => e.name === row.name && e.update)}
+					entry={data?.modules.find((e) => e.name === row.name)}
 					onaction={(a, s) => void act(a, s)}
 					fromFile={data?.installed[row.name]?.relink ? updateFromFile : undefined}
 				/>

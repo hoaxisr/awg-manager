@@ -2,7 +2,7 @@ import { fireEvent, render, screen } from '@testing-library/svelte';
 import { describe, expect, it, vi } from 'vitest';
 import type { ModuleRow } from '$lib/api/coreModules';
 import ComponentStateModal from './ComponentStateModal.svelte';
-import { both, catalog, row } from './fixtures.test-helper';
+import { both, catalog, entry, row } from './fixtures.test-helper';
 import { tableRows } from './view';
 
 function open(over: Partial<ModuleRow>, props = {}) {
@@ -39,6 +39,22 @@ describe('ComponentStateModal', () => {
 		expect(screen.getByText('Сбросить настройки «Терминал»?')).toBeTruthy();
 		await click('Сбросить настройки');
 		expect(onaction).toHaveBeenCalledExactlyOnceWith('reset', 'keep');
+	});
+
+	// Мутации: спрашивать всегда; не спрашивать; сравнить строками (`1.10.0` < `1.9.0`) → красный.
+	it.each([
+		['стоит новее списка', { version: '1.10.0' }, { version: '1.9.0' }, true],
+		['та же', { version: '1.9.0' }, { version: '1.9.0' }, false],
+		['стоящая негодна: меняют не ради отката', { version: '1.10.0', state: 'outdated', update: true }, { version: '1.9.0', update: true }, false],
+		['версия не прочитана', { version: undefined }, { version: '1.9.0' }, false],
+	] as const)('переустановка: %s', async (_, over, e, asks) => {
+		const onaction = open({ actions: ['install'], ...over }, { entry: entry('terminal', e) });
+		const name = 'update' in over ? 'Обновить' : 'Переустановить';
+		await click(name);
+		expect(screen.queryByText('Стоит 1.10.0, а в списке — более старая 1.9.0: она встанет вместо 1.10.0.') !== null).toBe(asks);
+		expect(onaction).toHaveBeenCalledTimes(asks ? 0 : 1);
+		if (asks) await click(name);
+		expect(onaction).toHaveBeenCalledExactlyOnceWith('install', 'keep');
 	});
 
 	it('uninstall asks and keeps the settings unless told otherwise', async () => {

@@ -282,8 +282,8 @@ export function refusal(e: unknown, title: (name: string) => string, about: Abou
 	return { error: text === message ? cause : new Error(text, { cause }), note: hint || undefined };
 }
 
-/** Подпись действия; незнакомое (панель старше ядра) — `null`. `update` — установка поставит версию новее. */
-export function actionLabel(action: string, row: ModuleRow, update = false): string | null {
+/** Подпись действия; незнакомое (панель старше ядра) — `null`. */
+export function actionLabel(action: string, row: ModuleRow): string | null {
 	switch (action) {
 		case 'start':
 			return m.common_start();
@@ -294,7 +294,7 @@ export function actionLabel(action: string, row: ModuleRow, update = false): str
 		case 'uninstall':
 			return m.common_delete();
 		case 'install':
-			return update || row.state === 'outdated' || row.source === 'thirdParty' ? m.common_update() : m.components_action_reinstall();
+			return row.update || row.state === 'outdated' || row.source === 'thirdParty' ? m.common_update() : m.components_action_reinstall();
 		default:
 			return null;
 	}

@@ -5,13 +5,13 @@ import type { CoreUpdate } from '$lib/api/coreUpdate';
 
 const api = vi.hoisted(() => ({ getUpdate: vi.fn() }));
 vi.mock('$lib/api/coreUpdate', () => api);
-const core = vi.hoisted(() => ({ getCatalog: vi.fn() }));
+const core = vi.hoisted(() => ({ listModules: vi.fn() }));
 vi.mock('$lib/api/coreModules', () => core);
 
 import UpdateNote from '$lib/components/overview/UpdateNote.svelte';
 import { coreUpdate } from '$lib/stores/coreUpdate';
-import { catalog as catalogStore } from '$lib/stores/moduleCatalog';
-import { catalog, entry } from '$lib/components/updates/fixtures.test-helper';
+import { modules } from '$lib/stores/modules';
+import { row } from '$lib/components/updates/fixtures.test-helper';
 import UpdateIndicator from './UpdateIndicator.svelte';
 
 function set(patch: Partial<CoreUpdate>) {
@@ -22,9 +22,9 @@ function set(patch: Partial<CoreUpdate>) {
 
 /** Сколько компонентов обновится; ещё один — нет. */
 function components(count: number) {
-	const data = catalog({ modules: [entry('same'), ...Array.from({ length: count }, (_, i) => entry(`c${i}`, { update: true }))] });
-	core.getCatalog.mockResolvedValue(data);
-	catalogStore.applyMutationResponse(data);
+	const data = [row('same'), ...Array.from({ length: count }, (_, i) => row(`c${i}`, { update: true }))];
+	core.listModules.mockResolvedValue(data);
+	modules.applyMutationResponse(data);
 }
 
 const latest = { version: '3.0.1', size: 1 };

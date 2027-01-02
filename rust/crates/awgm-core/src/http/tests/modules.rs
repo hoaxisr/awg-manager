@@ -3,7 +3,7 @@
 use super::*;
 
 // B14, B20. Повреждённый модуль — название из каталога выпуска, нет там — имя; `outdated`
-// вне каталога или без архива под это ядро — «в этом выпуске компонента нет» и без «Обновить», с
+// вне каталога или без архива под это ядро — «компонента нет в списке с сервера» и без «Обновить», с
 // архивом — без причины. Мутации: название всегда имя; причина всем `outdated`; причина никому;
 // причина только по имени в каталоге → красный.
 #[tokio::test]
@@ -40,7 +40,7 @@ async fn modules_list_broken_and_outdated_rows() {
     assert_eq!((&aa["title"], &aa["state"], aa.get("version")), (&json!({"ru": "Альфа", "en": "aa"}), &json!("failed"), None), "{aa}");
     assert_eq!(&zz["title"], &json!({"ru": "zz", "en": "zz"}), "{zz}");
     for r in [row("oo"), row("qq")] {
-        assert_eq!((&r["state"], &r["reason"], &r["actions"]), (&json!("outdated"), &json!({"code": "not_in_release", "message": "в этом выпуске компонента нет"}), &json!(["reset", "uninstall"])), "{r}");
+        assert_eq!((&r["state"], &r["reason"], &r["actions"]), (&json!("outdated"), &json!({"code": "not_in_release", "message": "компонента нет в списке с сервера"}), &json!(["reset", "uninstall"])), "{r}");
     }
     assert_eq!((&pp["state"], pp.get("reason"), &pp["actions"]), (&json!("outdated"), None, &json!(["reset", "install", "uninstall"])), "{pp}");
     // Файлы страниц — всех, кроме `outdated` (panel B2). Мутация: отдавать и их → красный.
@@ -84,7 +84,7 @@ async fn modules_list_third_party_rows() {
     // Что не прочитано, не выдумано: название — имя, версии нет.
     let bare = json!({
         "name": "x-two", "source": "thirdParty", "title": {"ru": "x-two", "en": "x-two"}, "description": {"ru": "", "en": ""},
-        "state": "outdated", "reason": {"code": "wrong_contract", "message": "нужна версия компонента для контракта 1", "details": {"contract": 1}}, "actions": ["install", "uninstall"], "hookless": true, "menu": [], "ui": {"routes": []}
+        "state": "outdated", "reason": {"code": "wrong_contract", "message": "нужна версия компонента для контракта 1", "details": {"contract": 1}}, "actions": ["install", "uninstall"], "update": false, "hookless": true, "menu": [], "ui": {"routes": []}
     });
     assert_eq!(v[6], bare);
     m.shutdown().await;
@@ -153,7 +153,7 @@ async fn modules_list_entry_only_with_index_js() {
 }
 
 // M5: каталог не прочитан — `outdated` получает «список компонентов не получен», а не «модуля
-// нет». Мутация: причина всегда «в этом выпуске компонента нет» → красный.
+// нет». Мутация: причина всегда «компонента нет в списке с сервера» → красный.
 #[tokio::test]
 async fn modules_list_outdated_with_unread_catalog() {
     let mut x = hx().await;

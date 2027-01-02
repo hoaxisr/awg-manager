@@ -4,11 +4,11 @@
 	import { IconButton } from '$lib/components/ui';
 	import { m } from '$lib/i18n';
 	import { coreUpdate } from '$lib/stores/coreUpdate';
-	import { catalog } from '$lib/stores/moduleCatalog';
+	import { modules } from '$lib/stores/modules';
 	import { UPDATES_HREF } from '$lib/utils/settingsLink';
 
 	const latest = $derived($coreUpdate.data?.latest);
-	const components = $derived($catalog.data?.modules.filter((e) => e.update).length ?? 0);
+	const components = $derived($modules.data?.filter((r) => r.update).length ?? 0);
 	const label = $derived(
 		latest && !components ? m.update_indicator({ version: latest.version }) : m.update_indicator_count({ count: components + Number(Boolean(latest)) }),
 	);

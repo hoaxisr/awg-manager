@@ -148,16 +148,22 @@ describe('gate_does_not_render_page_when_not_running', () => {
 		expect(screen.queryByRole('heading')).toBeNull();
 		reply();
 		await waitFor(() => expect(shown()).toBeInTheDocument());
+		expect(asked('/api/modules/catalog')).toBe(0);
 	});
 });
 
-it('страница ядра не ждёт списка компонентов; каталог спрашивает один раз значок в шапке', async () => {
+it('страница ядра не ждёт списка компонентов и не спрашивает каталог', async () => {
 	kit.path = '/tunnels';
+	rows = [row('running', { update: true })];
 	const reply = holdModules();
 	open();
 	await waitFor(() => expect(shown()).toBeInTheDocument());
-	expect(asked('/api/modules/catalog')).toBe(1);
 	reply();
+	// Значок обновлений считает по списку компонентов.
+	await waitFor(() => expect(screen.getByRole('link', { name: 'Доступно обновлений: 1' })).toBeInTheDocument());
+	hint('modules');
+	await waitFor(() => expect(asked('/api/modules')).toBe(2));
+	expect(asked('/api/modules/catalog')).toBe(0);
 });
 
 it('соглашение без входа: ядро о компонентах не спрашивают', async () => {
@@ -165,7 +171,7 @@ it('соглашение без входа: ядро о компонентах �
 	h.core.mockImplementation(async () => json({ authenticated: false, methods: ['router'] }));
 	open();
 	await waitFor(() => expect(shown()).toBeInTheDocument());
-	expect([asked('/api/modules'), asked('/api/modules/catalog')]).toEqual([0, 0]);
+	expect(asked('/api/modules')).toBe(0);
 });
 
 describe('gate_switches_on_invalidation', () => {
@@ -193,7 +199,7 @@ describe('gate_switches_on_invalidation', () => {
 		expect(mounted).toHaveBeenCalledTimes(1);
 	});
 
-	it('ход установки: каталог читается только по подсказке', async () => {
+	it('ход установки: каталог читается, пока он нужен, и только по подсказке', async () => {
 		rows = [];
 		open();
 		await waitFor(() => expect(screen.getByText(m.components_mark_absent())).toBeInTheDocument());
@@ -208,7 +214,7 @@ describe('gate_switches_on_invalidation', () => {
 		expect(shown()).toBeInTheDocument();
 		const before = asked('/api/modules/catalog');
 		await to(row('running'));
-		expect(asked('/api/modules/catalog')).toBe(before + 1);
+		expect(asked('/api/modules/catalog')).toBe(before);
 	});
 });
 
