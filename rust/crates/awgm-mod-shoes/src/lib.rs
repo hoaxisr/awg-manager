@@ -19,6 +19,7 @@ mod engine;
 mod engine_lines;
 mod exits;
 mod firc;
+mod health;
 mod http;
 pub mod link;
 mod lists;

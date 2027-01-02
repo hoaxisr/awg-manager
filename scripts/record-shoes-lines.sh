@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Строки shoes, которые ищет модуль, — с настоящего движка, под RUST_LOG модуля (awgm-mod-shoes, B9):
+# Строки shoes, которые ищет модуль, — с настоящего движка (awgm-mod-shoes, B9):
 # record-shoes-lines.sh <команда запуска shoes…>, например `… qemu-aarch64-static build/x/bin/shoes`.
-# Пишет src/engine_lines.txt модуля. Переснять — с новым выпуском (fetch-shoes.sh) и с другим RUST_LOG.
-# Нужны python3, iproute2 и пространства имён пользователя; root не нужен и мешает: каталог без права записи ему открыт.
+# Пишет src/engine_lines.txt модуля. Переснять — с новым выпуском (fetch-shoes.sh).
+# Нужны python3, iproute2 и пространства имён пользователя.
 set -euo pipefail
 
 if [[ "${1:-}" == --route ]]; then
@@ -26,20 +26,17 @@ Y
 fi
 
 (( $# )) || { sed -n '2,5s/^# //p' "$0" >&2; exit 2; }
-(( EUID )) || { echo "$0: не от root" >&2; exit 1; }
 self="$(realpath "$0")"
 crate="$(dirname "$self")/../rust/crates/awgm-mod-shoes/src"
-RUST_LOG="$(sed -n 's/^const LOG_LEVELS: &str = "\(.*\)";$/\1/p' "$crate/process.rs")"
-[[ -n $RUST_LOG ]] || { echo "$0: LOG_LEVELS не найден" >&2; exit 1; }
-export RUST_LOG
+unset RUST_LOG # модуль его не задаёт
 shoes=("${@:1:$#-1}" "$(realpath "${!#}")")
 work="$(mktemp -d)"
-trap 'kill $(jobs -p) 2>/dev/null || :; chmod -f 700 "$work/cache" || :; rm -rf "$work"' EXIT
+trap 'kill $(jobs -p) 2>/dev/null || :; rm -rf "$work"' EXIT
 cd "$work"
 
 for way in refused looped; do unshare -Urn "$self" --route "$way" "${shoes[@]}" & routes+=($!); done
 
-mkdir -m 700 www cache
+mkdir www
 echo '{"version":1,"rules":[{"domain_suffix":["a.example"]}]}' >www/ads.json
 python3 -u -m http.server -b 127.0.0.1 -d www 0 >http 2>/dev/null &
 # wait_for <файл> <образец> <сколько>: до 20 с.
@@ -51,8 +48,6 @@ wait_for http 'port [0-9]+' 1
 port="$(sed -n 's/.* port \([0-9]*\) .*/\1/p' http)"
 config() {
   cat >shoes.yaml <<Y
-- global_settings:
-    rule_cache_dir: "$work/cache"
 - path: $work/socks.sock
   protocol: {type: socks}
   rules:
@@ -60,9 +55,6 @@ config() {
       action: block
 Y
 }
-# Каталог копий без права записи; свою блокировку движок в нём уже имеет.
-install -m 600 /dev/null cache/owner.lock
-chmod 500 cache
 config ads
 "${shoes[@]}" --no-reload shoes.yaml >served.log 2>&1 &
 pid=$!
@@ -76,6 +68,5 @@ for route in "${routes[@]}"; do wait "$route"; done
 
 {
   echo "# $("${shoes[@]}" -V)"
-  echo "# RUST_LOG=$RUST_LOG"
   cat served.log refused.log looped.log
 } | sed "s|$work|/w|g" >"$crate/engine_lines.txt"

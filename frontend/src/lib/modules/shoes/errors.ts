@@ -1,7 +1,7 @@
 // Коды модуля → слова панели. Английский `message` модуля в тексты не идёт: его показывают в «Подробнее».
 import { ApiError } from '$lib/api/core';
 import { m } from '$lib/i18n';
-import type { Problem, ShoesState } from './api';
+import type { Problem, ShoesState, SilentDns } from './api';
 import { fieldPlace, ifaceOf } from './model';
 import { mode } from './view';
 
@@ -172,6 +172,23 @@ export function cacheErrorText(p: Problem, titleOf: (tag: string) => string): st
 	if (p.code === 'noSpace') return m.m_shoes_cache_no_space();
 	if (p.code === 'notSaved' && p.list) return m.m_shoes_cache_not_saved({ title: titleOf(p.list) });
 	return m.m_shoes_cache_other();
+}
+
+const CAUSES: Record<string, () => string> = {
+	timed_out: m.m_shoes_cause_timed_out,
+	connection_refused: m.m_shoes_cause_refused,
+	connection_lost: m.m_shoes_cause_lost,
+	network_unreachable: m.m_shoes_cause_no_way,
+	host_unreachable: m.m_shoes_cause_no_way,
+	address_not_available: m.m_shoes_cause_no_way,
+	invalid_data: m.m_shoes_cause_unreadable,
+};
+
+/** Какие серверы DNS не отвечают и почему (`silentDns`); о незнакомой причине — без неё. */
+export function silentDnsText({ servers, cause }: SilentDns): string {
+	const text = servers === 'router' ? m.m_shoes_dns_silent_router() : m.m_shoes_dns_silent();
+	const why = CAUSES[cause]?.();
+	return why ? `${text}: ${why}` : text;
 }
 
 /** Почему маршруты не такие, как нужно (`routesError`). */

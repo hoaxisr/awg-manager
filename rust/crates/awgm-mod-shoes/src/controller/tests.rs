@@ -95,12 +95,22 @@ fn answered<T>(answer: Vec<u8>, call: impl FnOnce(&Client) -> T) -> T {
     served(answer, call).0
 }
 
+const CHANGES: &str = "/shoes/rule-sets/changes";
+
+fn revision(changes: &mut Notices) -> Result<String, ControllerError> {
+    #[derive(Deserialize)]
+    struct Notice {
+        revision: String,
+    }
+    Ok(changes.next::<Notice>()?.revision)
+}
+
 // B21: the secret goes into the header, and no Origin is sent: shoes
 // refuses origins it was not told about.
 #[test]
 fn b21_requests_carry_the_secret_and_no_origin() {
     let (_, plain) = served(json(200, r#"{"proxies":{}}"#), Client::nodes);
-    let (_, stream) = served(upgraded(&[]), |client| client.rule_set_changes().map(drop));
+    let (_, stream) = served(upgraded(&[]), |client| client.notices(CHANGES).map(drop));
     assert!(plain.starts_with("GET /proxies HTTP/1.1\r\n"), "{plain}");
     assert!(
         stream.starts_with("GET /shoes/rule-sets/changes HTTP/1.1\r\n"),
@@ -152,7 +162,7 @@ fn b21_errors_are_told_apart() {
         Err(ControllerError::Refused { status: 401, message }) if message == "Unauthorized"
     ));
     assert!(matches!(
-        answered(unauthorized, |client| client.rule_set_changes().map(drop)),
+        answered(unauthorized, |client| client.notices(CHANGES).map(drop)),
         Err(ControllerError::Refused { status: 401, .. })
     ));
     let mut cut = json(200, r#"{"proxies":{}}"#);
@@ -388,8 +398,8 @@ fn b26_select_names_the_member() {
 fn b30_the_end_of_a_stream_has_a_reason() {
     let next = |frames: &[Vec<u8>]| {
         answered(upgraded(frames), |client| {
-            let (mut changes, _closer) = client.rule_set_changes().expect("opens");
-            changes.next_revision()
+            let (mut changes, _closer) = client.notices(CHANGES).expect("opens");
+            revision(&mut changes)
         })
     };
     assert_eq!(next(&[text(r#"{"revision":"a"}"#)]).expect("a notice"), "a");
@@ -426,9 +436,7 @@ fn b30_the_end_of_a_stream_has_a_reason() {
 fn b30_the_handshake_is_checked() {
     let answer = b"HTTP/1.1 101 Switching Protocols\r\nsec-websocket-accept: x\r\n\r\n";
     assert!(matches!(
-        answered(answer.to_vec(), |client| client
-            .rule_set_changes()
-            .map(drop)),
+        answered(answer.to_vec(), |client| client.notices(CHANGES).map(drop)),
         Err(ControllerError::Malformed(_))
     ));
 }
@@ -448,9 +456,9 @@ fn b30_a_stream_can_be_ended() {
         stream.read_to_end(&mut rest).expect("an orderly end");
         rest
     });
-    let (mut changes, closer) = client.rule_set_changes().expect("opens");
-    changes.next_revision().expect("a first notice");
-    let waiting = thread::spawn(move || changes.next_revision());
+    let (mut changes, closer) = client.notices(CHANGES).expect("opens");
+    revision(&mut changes).expect("a first notice");
+    let waiting = thread::spawn(move || revision(&mut changes));
     closer.close();
     assert!(matches!(
         waiting.join().expect("the reader finishes"),

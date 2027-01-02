@@ -31,6 +31,7 @@ pub(crate) fn key(s: &Snapshot) -> impl PartialEq + '_ {
         s.ready,
         s.last_error.as_ref().map(|e| e.code),
         s.applied,
+        s.silent_dns.is_empty(),
         &s.unavailable_tunnels,
     )
 }
@@ -40,6 +41,8 @@ pub(crate) fn key(s: &Snapshot) -> impl PartialEq + '_ {
 fn status(held: bool, locked: bool, s: &Snapshot) -> (Text, Tone) {
     let (ru, en, tone) = if !held {
         ("Выключена", "Off", Tone::Off)
+    } else if !locked && s.ready && !s.silent_dns.is_empty() {
+        ("DNS не отвечает", "DNS is not answering", Tone::Warn)
     } else if !locked && s.ready {
         ("Работает", "Working", Tone::Ok)
     } else if !locked

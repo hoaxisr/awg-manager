@@ -70,25 +70,3 @@ async fn b56_a_full_disk_runs_without_the_cache() {
     assert!(h.yaml().contains("rule_cache_dir"), "{}", h.yaml());
     assert_eq!(m.stop().await, exit::OK);
 }
-
-// B56: what shoes says it could not keep is in the state. Said on a reload: the
-// lines of one are read in order, and the readiness of a start comes by another
-// way than its lines (B58).
-#[tokio::test]
-async fn b56_a_list_not_kept_is_said() {
-    let mut h = H::holder().await;
-    let said = crate::engine_lines::recorded("Remote rule cache not saved for ads");
-    std::fs::write(h.path("unsaved"), format!("{said}\n")).expect("written");
-    let m = h.started().await;
-    h.serving().await;
-    assert_eq!(h.put_model(&one_rule()).await.0, 204);
-    // One read of the start, two of the reload.
-    h.settled(3).await;
-    let state = h.get("state").await.1;
-    assert_eq!(
-        state["ruleCacheError"],
-        json!({"code": "notSaved", "list": "ads",
-               "message": "the rule list ads was not kept on disk: Permission denied (os error 13)"})
-    );
-    assert_eq!(m.stop().await, exit::OK);
-}

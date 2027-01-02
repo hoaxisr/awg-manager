@@ -8,7 +8,6 @@ use std::collections::BTreeMap;
 use std::error::Error;
 use std::fmt::{self, Write as _};
 use std::io::{self, BufReader};
-use std::net::Shutdown;
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -20,11 +19,14 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
 use crate::config::{Controller, Secret};
-use crate::http::{self, Message, Request};
+use crate::http::{self, Request};
 
 mod flows;
+mod stream;
 
 pub(crate) use flows::Flow;
+pub use stream::StreamCloser;
+pub(crate) use stream::{Notices, follow};
 
 /// How long shoes may stay silent before a request is given up.
 pub(crate) const PATIENCE: Duration = Duration::from_secs(5);
@@ -198,25 +200,6 @@ pub(crate) struct RuleSetEntry {
     pub(crate) ipv6: Vec<String>,
 }
 
-/// The change notices of the rule sets; after an error the stream is over.
-#[derive(Debug)]
-pub(crate) struct RuleSetChanges {
-    reader: BufReader<UnixStream>,
-}
-
-impl RuleSetChanges {
-    /// Waits for the next notice; the first comes at once.
-    pub(crate) fn next_revision(&mut self) -> Result<String, ControllerError> {
-        #[derive(Deserialize)]
-        struct Notice {
-            revision: String,
-        }
-        let mut message = Message::next(&mut self.reader)?;
-        let notice: Notice = serde_json::from_reader(&mut message)?;
-        Ok(notice.revision)
-    }
-}
-
 /// Client of one controller. Share it: the limit on delay tests is per client.
 #[derive(Debug)]
 pub struct Client {
@@ -345,18 +328,6 @@ impl Client {
         self.get("/shoes/rule-sets", PATIENCE)
     }
 
-    pub(crate) fn rule_set_changes(
-        &self,
-    ) -> Result<(RuleSetChanges, StreamCloser), ControllerError> {
-        let target = "/shoes/rule-sets/changes";
-        let reader = http::websocket(&self.socket, &self.secret, target, PATIENCE)?;
-        let closer = reader
-            .get_ref()
-            .try_clone()
-            .map_err(ControllerError::Lost)?;
-        Ok((RuleSetChanges { reader }, StreamCloser(closer)))
-    }
-
     fn test<T: DeserializeOwned>(
         &self,
         kind: &str,
@@ -423,18 +394,6 @@ impl Drop for TestPlace<'_> {
             .lock()
             .unwrap_or_else(PoisonError::into_inner) += 1;
         self.0.test_done.notify_one();
-    }
-}
-
-/// Ends a [`RuleSetChanges`] stream from another thread, a waiting read
-/// included.
-#[derive(Debug)]
-pub struct StreamCloser(UnixStream);
-
-impl StreamCloser {
-    pub fn close(self) {
-        // Fails only when the connection is gone already.
-        let _ = self.0.shutdown(Shutdown::Both);
     }
 }
 

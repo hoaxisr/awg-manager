@@ -54,7 +54,8 @@ impl Manager {
                     message,
                     list: None,
                 })
-                .or_else(|| self.not_kept.clone()),
+                .or_else(|| self.not_kept()),
+            silent_dns: self.silent_dns(),
             unrouted: self.unrouted.clone(),
             blocked: self.blocked(ready),
             dns_redirect: self.dns_shown(),

@@ -44,7 +44,7 @@ impl H {
             .await;
     }
 
-    fn signal(&self, signal: libc::c_int) {
+    pub(super) fn signal(&self, signal: libc::c_int) {
         let pid = self.starts().pop().expect("a shoes");
         // SAFETY: the shoes of this test.
         unsafe { libc::kill(pid.parse().expect("a pid"), signal) };

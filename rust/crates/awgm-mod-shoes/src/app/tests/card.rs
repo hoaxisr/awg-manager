@@ -81,7 +81,7 @@ async fn card_carries_no_secrets() {
 }
 
 /// What is published until nothing is for half a second: the resources.
-async fn quiet(posted: &mut tokio::sync::mpsc::UnboundedReceiver<awgm_proto::testkit::Recorded>) -> Vec<Value> {
+pub(super) async fn quiet(posted: &mut tokio::sync::mpsc::UnboundedReceiver<awgm_proto::testkit::Recorded>) -> Vec<Value> {
     let mut told = Vec::new();
     let silence = std::time::Duration::from_millis(500);
     while let Ok(Some(event)) = tokio::time::timeout(silence, posted.recv()).await {
@@ -90,7 +90,7 @@ async fn quiet(posted: &mut tokio::sync::mpsc::UnboundedReceiver<awgm_proto::tes
     told
 }
 
-fn cards(told: &[Value]) -> usize {
+pub(super) fn cards(told: &[Value]) -> usize {
     told.iter().filter(|r| *r == "shoes.card").count()
 }
 

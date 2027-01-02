@@ -15,14 +15,21 @@ network namespaces; no router.
 The names of the lists and their ranges are from `0aa3b8a7`, the released
 `0.3.8-awgm.3` (B48, B59), checked through the module in the devkit.
 `0.3.8-awgm.4` (`8ead05f9`) keeps the dials of shoes out of its own TUN (Q24)
-and makes the TUN before the first downloads (Q25). It is the oldest the module
-runs, and the module was run with it in the devkit and in network namespaces.
+and makes the TUN before the first downloads (Q25). The module was run with it
+in the devkit and in network namespaces.
 `0.3.8-awgm.5` (`1665c5b0`) adds one fix, for big-endian `mips` only: there
 `0.3.8-awgm.4` can take a dead default route as the way around its TUN (Q24). It
 is built for `mipsel`, `mips` and `aarch64`
 (https://github.com/AYastrebov/shoes/releases/tag/awgm-0.3.8-5); each binary
 takes a configuration of the module, starts and carries a connection, the MIPS
 ones under QEMU.
+`0.3.8-awgm.6` (`98274cc1`, branch `awgm` of our fork `hoaxisr/shoes`, which is
+the author's `1665c5b0` with fixes on top) says on `GET /shoes/health` what does
+not work while it serves (B102), and a reload that changes only the rules keeps
+the connections of the TUN
+(https://github.com/hoaxisr/shoes/releases/tag/awgm-0.3.8-6). It is the oldest
+the module runs; the two were run together in network namespaces on Linux, no
+router.
 Status: Q1-Q26 are decided (2026-12-21 to 2026-12-24); the route of Q21 is the
 core's and not there yet. The module was run on a KN-1810 (`mipsel`, 5.02.C.2)
 with `0.3.8-awgm.5` on 2026-12-24: enable, disable, Fake DNS, each kind of
@@ -56,7 +63,8 @@ tunnel interfaces that already exist, and never passes through the module itself
   `-awgm.<N>` with N of 1 or more marks a build made for AWG Manager. States:
   absent, ready (version and build string), unsupported (cannot be executed,
   unrecognized output, no marker whatever the number, version below the minimum
-  `0.3.8-awgm.4`: `0.3.8-awgm.3` sends its own dials back into its TUN (Q24)
+  `0.3.8-awgm.6`: `0.3.8-awgm.5` has no `/shoes/health` (B102),
+  `0.3.8-awgm.3` sends its own dials back into its TUN (Q24)
   and fetches the lists before the TUN exists (Q25), `0.3.8-awgm.2` has no
   `--ready-fd` (B58), and `0.3.8-awgm.1` also refuses `close_on_failure` (B34) and `dns_https_records`
   (B17) as unknown fields). Versions compare by number, the marker's last; the build part
@@ -92,16 +100,10 @@ tunnel interfaces that already exist, and never passes through the module itself
   the secret replaced. After the last line the host is told once that the run
   ended.
 
-  What shoes prints through its log is an error, or a warning of its rule lists:
-  the module starts it with `RUST_LOG=error,shoes::rule_updater=warn`. By itself
-  it logs errors only, and the line B56 waits for is a warning. Beside that line
-  these come: no copy of a list on disk yet, once for a list at a start or a
-  reload that needs it, and a refresh that failed, about ten in the first hour
-  without the network and then one an hour for each list. They name a list by
-  its tag, not by its URL. `warn` for all of shoes is not used: it is a line with
-  the address for each connection that fails. `src/engine_lines.txt` has what
-  the pinned shoes prints at these levels, and the tests read the lines from it;
-  a new release or other levels need `scripts/record-shoes-lines.sh`.
+  The module sets no `RUST_LOG`: by itself shoes logs errors only, and nothing
+  the module waits for is a line of that log. `src/engine_lines.txt` has what the
+  pinned shoes prints where the module reads its lines (B37, B48, B58), and the
+  tests read them from it; a new release needs `scripts/record-shoes-lines.sh`.
 
 - **B10 - A new configuration is applied with the least disturbance.** Source:
   shoes `src/process.rs`, `src/control/runtime.rs`, `src/dns/fake_ip`. Equal:
@@ -262,10 +264,11 @@ tunnel interfaces that already exist, and never passes through the module itself
   back with the page that shows them (Q9, Q12), from `clash.go`
   (`GetConnections`) and `internal/singbox/traffic.go`.
 
-- **B30 - End of a stream.** Source: `traffic.go` (`Run`). The stream of the
-  rule list notices (B59) ends when shoes stops, or when its owner closes it
-  from another thread, which also wakes a waiting read. The client does not
-  reconnect: Go's 3 s pause is dropped.
+- **B30 - End of a stream.** Source: `traffic.go` (`Run`). The streams of
+  notices, of the rule lists (B59) and of the health (B102), are read the same
+  way, each by a thread of its own. One ends when shoes stops, or when its owner
+  closes it from another thread, which also wakes a waiting read. The client does
+  not reconnect: Go's 3 s pause is dropped.
 
 - **B31 - Groups and 2.x features of shoes.** Source: shoes
   `src/config/types/groups.rs`, `src/control/url_test.rs`, checked live. shoes has
@@ -627,7 +630,8 @@ tunnel interfaces that already exist, and never passes through the module itself
   address for clients (`clientDns`, B52, always there), the tunnels and the
   connections of the router without a link (B47) and the last error, the number of routes still to be written and why some
   cannot be (B61), what became of each rule list that sends its addresses
-  somewhere (B60, B62) and why the lists are not followed, if they are not (B59), or not kept (B56), the lists the route limit leaves out
+  somewhere (B60, B62) and why the lists are not followed, if they are not (B59), or not kept (B56), the DNS servers that do not
+  answer (`silentDns`, B102), the lists the route limit leaves out
   (`listsOverLimit`, B62) and the limit (`listRouteLimit`),
   the addresses of rules that get no route (`unrouted`, B65) and
   the destinations rejected while shoes does not run (`blocked`, B63), and whether
@@ -822,12 +826,12 @@ tunnel interfaces that already exist, and never passes through the module itself
     disk that short a start without the network fails although they exist, and
     `ruleCacheError` says so. Reading them without writing is not something the
     configuration of shoes can ask for.
-    When shoes says that it could not save a list, `ruleCacheError` names it
-    until the next start or reload; the list works from memory and the old copy
-    stays.
+    While a list is not saved `ruleCacheError` names it, by what shoes says
+    (B102): until a later refresh is saved, or the list is not needed any more.
+    The list works from memory and the old copy stays.
   - Codes of `ruleCacheError` (B49): `noSpace`, too little free space, so no list
-    is kept; `notSaved`, shoes could not save the list `list`. While there is no
-    space only that is said.
+    is kept; `notSaved`, shoes could not save the list `list`; of several the
+    first is named. While there is no space only that is said.
   - A list that leaves the model: shoes deletes nothing. The module removes its
     files from `shoes-rules` when shoes has settled on the model without it, at
     the next start at the latest. When the model keeps no lists there, `null` or
@@ -1208,7 +1212,7 @@ tunnel interfaces that already exist, and never passes through the module itself
   less than an hour gives no try.
 
 - **B70 - The card of the overview.** Source: `MODULES.md` §6. `GET card`: the
-  state of the page (off, working, starting, not working) with its tone and, with
+  state of the page (off, working, DNS not answering (B102), starting, not working) with its tone and, with
   the right, the number of rules and, while shoes serves, a row per group. The
   proxies are not here: the overview has a card of theirs (R105). A group has
   the server it uses and its delay, none for a tunnel without a connection; of a
@@ -1221,7 +1225,7 @@ tunnel interfaces that already exist, and never passes through the module itself
   (B34, B85), a saved change of proxies or sources, a command, a change or a
   removal of a tunnel of the model while shoes
   serves, and a change of what the card shows of the state (running, starting,
-  ready, the code of the last error, a reload, the tunnels without a connection).
+  ready, the code of the last error, a reload, the tunnels without a connection, whether DNS servers answer).
   Nothing is polled: a choice an url-test group makes by itself and a new delay
   are shown at the next of these, and a lock of another service that appears or
   goes has no event of its own, so it too is seen at the next of these.
@@ -1570,6 +1574,8 @@ tunnel interfaces that already exist, and never passes through the module itself
   of EDNS too), or with any record besides the question and `OPT`. Before every start of shoes the module removes both
   sockets an earlier run left: shoes retires one only with an answer of `unix_diag`, which KeeneticOS does not have,
   and would refuse to start.
+  The servers of the settings are a group of their own, `awgm-dns`, which the TUN and `fake.sock` use, and the router is
+  `awgm-judge`: by these names shoes says whose servers are silent (B102). Without Fake DNS there is only the first.
 
 - **B94 - The rules outlive a restart of shoes.** Source: R106, B12. They are set when shoes is ready for the first
   time (B58) with Fake DNS on, and stay through a crash and its restart (B12), a reload and a stop-and-start of B10.
@@ -1662,6 +1668,36 @@ tunnel interfaces that already exist, and never passes through the module itself
   comes to the module before the firmware's redirect. What no rule names is answered by the main resolver of the router
   (B93), not by that of the policy. A query to another resolver enters the TUN with the rest of the device's traffic and
   shoes answers it (`dns_hijack`).
+
+- **B102 - What does not work although shoes serves.** Source: R061, shoes `docs/.../routing/clash-controller.md` and `src/clash_api/streams.rs` at
+  `74dbb123`. Once shoes has answered, the module holds `GET /shoes/health` open as a WebSocket (B30) for as long as it
+  serves, whatever the model. The first notice is the state and each further one a change of it:
+  `{"dns":[{"name","error"}],"ruleCache":[{"name","error"}]}`. `dns` has the groups none of whose servers answers,
+  `ruleCache` the lists that are not on the disk (B56). `error` is a word of a fixed set; one the module does not know
+  is passed on, and a field it does not know is left out.
+
+  - `silentDns` of the state (B49) is `[{"servers","cause"}]`, in this order: `model`, the servers of the settings
+    (`awgm-dns`), and `router`, the router's resolver (`awgm-judge`, B93). Another group is not the module's and is not
+    shown. `cause` is the word of shoes.
+  - shoes asks nobody by itself: a group is silent from a query no server answered until one that was answered. So one
+    lost query of an idle group stays until the next one, and the page says it as something that may pass.
+  - What stops with `model`: shoes asks these servers for the address of a site that goes through a tunnel or a
+    connection of the router, so such a site does not open, by a rule with a name as well. Names of rules keep getting
+    Fake DNS addresses, for which nobody is asked, and through a proxy the name goes to its server. Without Fake DNS the
+    devices that ask shoes get no address.
+  - What stops with `router`: names outside the rules are not resolved, on the devices whose queries come here (B92).
+  - The page shows a warning and "DNS is not answering" instead of "Working", and so does the card (B70); shoes serves,
+    so neither is an error and nothing is stopped. A change is published as `shoes.state`, and `shoes.card` when
+    servers begin or cease to answer.
+  - The stream that ends while shoes serves is opened once more at once if something was told, or there was a reason to
+    converge, since the last time that was done; else at the next reason (B45), a change or a start of shoes. There is no
+    timer and no pause. While none is open nothing is said, neither silent DNS nor a list that is not kept: nobody would
+    take it back. The reason is in the journal.
+  - A restart, a stop, a disable and the loss of the right forget the state; the first notice of the next run is the state
+    of that run. A reload keeps the stream, and shoes says itself what it changed.
+  - Tried with shoes at `74dbb123` in network namespaces, 2027-01-02: both groups silent and answering again, a directory
+    of copies without the right to write and with it, a shoes killed while its DNS was silent, both with and without Fake
+    DNS. Not tried: a router, and a site through a proxy while the servers are silent.
 
 ## Start, stop, removal
 

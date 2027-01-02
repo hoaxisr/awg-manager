@@ -5,7 +5,7 @@ use super::*;
 impl Manager {
     /// Follows the lists while the model routes by them (B59).
     pub(super) fn follow_lists(&mut self) {
-        self.watch_again = true;
+        self.watch.again = true;
         self.open_watch();
     }
 
@@ -17,52 +17,42 @@ impl Manager {
         let Some((config, _)) = &self.wanted else {
             return;
         };
-        if self.watch.is_some() {
-            return;
-        }
-        self.watches += 1;
-        let watch = self.watches;
-        let tx = self.host.tx.clone();
-        let client = Arc::new(Client::new(&config.controller));
-        match lists::watch(client, move |told| {
-            let _ = tx.send(Msg::Lists { watch, told });
-        }) {
-            Ok(closer) => self.watch = Some((watch, closer)),
-            Err(e) => self.lists_lost("notOpened", e),
+        let opened = self.watch.open(|watch| {
+            let tx = self.host.tx.clone();
+            lists::watch(Arc::new(Client::new(&config.controller)), move |told| {
+                let _ = tx.send(Msg::Lists { watch, told });
+            })
+        });
+        if let Err(e) = opened {
+            self.lists_lost("notOpened", e);
         }
     }
 
     pub(super) fn unfollow_lists(&mut self) {
-        if let Some((_, closer)) = self.watch.take() {
-            closer.close();
-        }
+        self.watch.close();
         self.lists_error = None;
     }
 
     pub(super) fn lists_told(&mut self, watch: u64, told: Result<Lists, ControllerError>) {
-        if self.watch.as_ref().is_none_or(|(w, _)| *w != watch) {
+        if !self.watch.is(watch) {
             return;
         }
         match told {
             Ok(lists) => {
                 // Not for the same ones: a stream that ends each time after its
                 // first answer would be opened on and on.
-                self.watch_again |= self.lists.as_ref() != Some(&lists);
+                self.watch.again |= self.lists.as_ref() != Some(&lists);
                 self.lists = Some(lists);
                 self.lists_error = None;
             }
             // A shoes that goes on gives no reason to converge: one more try is
             // made at once.
-            Err(e) if std::mem::take(&mut self.watch_again) => {
+            Err(e) if self.watch.lost() => {
                 log::warn(format_args!("the rule lists are followed anew: {e}"));
-                self.watch = None;
                 self.open_watch();
             }
             // The next reason to converge follows them again.
-            Err(e) => {
-                self.watch = None;
-                self.lists_lost("lost", e);
-            }
+            Err(e) => self.lists_lost("lost", e),
         }
         self.sync_routes();
     }

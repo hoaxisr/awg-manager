@@ -20,52 +20,38 @@ pub(super) struct Pool<'a> {
     pub(super) entries: u64,
 }
 
-/// The settings of one DNS group, indented by `pad`; `servers_key` is what the
-/// place calls its list of resolvers.
-pub(super) fn settings(
-    pad: &str,
-    servers_key: &str,
-    servers: &str,
-    hosts: &str,
-    pool: Option<&Pool>,
-) -> String {
-    let mut out = format!("{pad}{servers_key}: [{servers}]\n");
+/// A DNS group. shoes reports the health of one by its name (B102).
+pub(super) fn dns_group(name: &str, servers: &str, hosts: &str, pool: Option<&Pool>) -> String {
+    let mut out = format!("- dns_group: {name}\n  dns_servers: [{servers}]\n");
     if !hosts.is_empty() {
-        writeln!(out, "{pad}hosts:").expect("String");
+        out.push_str("  hosts:\n");
         for line in hosts.lines() {
-            writeln!(out, "{pad}  {line}").expect("String");
+            writeln!(out, "    {line}").expect("String");
         }
     }
     let Some(pool) = pool else { return out };
-    writeln!(out, "{pad}fake_ip:\n{pad}  ipv4_range: {}", quoted(pool.ipv4)).expect("String");
+    writeln!(out, "  fake_ip:\n    ipv4_range: {}", quoted(pool.ipv4)).expect("String");
     if let Some(ipv6) = pool.ipv6 {
-        writeln!(out, "{pad}  ipv6_range: {}", quoted(ipv6)).expect("String");
+        writeln!(out, "    ipv6_range: {}", quoted(ipv6)).expect("String");
     }
     if let Some(file) = pool.state_file {
-        writeln!(out, "{pad}  state_file: {}", quoted(file)).expect("String");
+        writeln!(out, "    state_file: {}", quoted(file)).expect("String");
     }
     // Forwarding the family without a pool, or HTTPS and SVCB records with
     // their address hints, would hand out the real address and let the
     // client go around the tunnel.
     writeln!(
         out,
-        "{pad}  max_entries: {}\n{pad}  missing_family: nodata\n{pad}  https_records: suppress\n{pad}  only_rule_source_group: {FAKE_DNS_GROUP}",
+        "    max_entries: {}\n    missing_family: nodata\n    https_records: suppress\n    only_rule_source_group: {FAKE_DNS_GROUP}",
         pool.entries
     )
     .expect("String");
     out
 }
 
-pub(super) struct Rendered {
-    /// The entries ahead of the TUN entry.
-    pub(super) entries: String,
-    /// The `dns` of the TUN entry.
-    pub(super) tun: String,
-}
-
-/// With Fake DNS the settings are a named group, which the TUN shares with
-/// `fake.sock` in `run_dir`; without it they stand in the TUN entry.
-pub(super) fn dns(dns: &Dns, run_dir: &Path) -> Result<Rendered, Refused> {
+/// The entries ahead of the TUN entry: its DNS group, which with Fake DNS it
+/// shares with `fake.sock` in `run_dir`, and what judges names then.
+pub(super) fn dns(dns: &Dns, run_dir: &Path) -> Result<String, Refused> {
     if dns.servers.is_empty() {
         return Err(at("dnsServers")(ConfigError::NoDnsServers));
     }
@@ -109,11 +95,7 @@ pub(super) fn dns(dns: &Dns, run_dir: &Path) -> Result<Rendered, Refused> {
     }
 
     let Some(fake) = &dns.fake_ip else {
-        let block = settings("    ", "servers", &servers, &names, None);
-        return Ok(Rendered {
-            entries: String::new(),
-            tun: format!("  dns:\n{block}"),
-        });
+        return Ok(dns_group(DNS_GROUP, &servers, &names, None) + "\n");
     };
     let range = |value: &str, v4: bool| match cidr(value) {
         Some(range) if range.contains(':') != v4 => Ok(range),
@@ -151,10 +133,6 @@ pub(super) fn dns(dns: &Dns, run_dir: &Path) -> Result<Rendered, Refused> {
         state_file: Some(absolute(&fake.state_file)?),
         entries: size,
     };
-    let group = settings("  ", "dns_servers", &servers, &names, Some(&pool));
     let judge = entries(run_dir, &names, pool_v6.is_some())?;
-    Ok(Rendered {
-        entries: format!("- dns_group: {DNS_GROUP}\n{group}\n{judge}"),
-        tun: format!("  dns: {{servers: {DNS_GROUP}}}\n"),
-    })
+    Ok(format!("{}\n{judge}", dns_group(DNS_GROUP, &servers, &names, Some(&pool))))
 }

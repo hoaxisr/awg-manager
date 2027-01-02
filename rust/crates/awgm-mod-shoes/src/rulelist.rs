@@ -27,15 +27,6 @@ pub fn bootstrap_failure(line: &str) -> Option<(&str, &str)> {
     named.then_some((name, error))
 }
 
-/// The name of the list and the error, from the line of shoes that says it
-/// could not keep a downloaded list on disk (`src/rule_updater/mod.rs`).
-pub fn cache_failure(line: &str) -> Option<(&str, &str)> {
-    let (_, rest) = line.split_once("Remote rule cache not saved for ")?;
-    let (name, error) = rest.split_once(": ")?;
-    let error = error.split("; validated rules").next().unwrap_or(error);
-    Some((name, error))
-}
-
 /// Whether the error of [`bootstrap_failure`] is a route that refuses the way
 /// to the server or leads back into shoes (`src/loop_guard.rs`).
 pub fn route_refused(error: &str) -> bool {

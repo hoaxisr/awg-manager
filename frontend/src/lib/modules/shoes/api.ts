@@ -54,6 +54,12 @@ export interface Problem {
 	list?: string | null;
 }
 
+export interface SilentDns {
+	servers: 'model' | 'router';
+	/** Слово движка: `timed_out`, `connection_refused`… */
+	cause: string;
+}
+
 export type UnroutedCode = 'defaultRoute' | 'private' | 'dnsServer' | 'directOverlap' | 'afterDirect' | 'source' | 'quic';
 
 export interface Unrouted {
@@ -97,6 +103,8 @@ export interface ShoesState {
 	/** Маршруты не такие, как нужно, и до следующего повода не пишутся; прежние версии модуля поля не дают. */
 	routesError?: Problem | null;
 	ruleCacheError: Problem | null;
+	/** Серверы DNS, которые не отвечают Shoes: из настроек и самого роутера; прежние версии модуля поля не дают. */
+	silentDns?: SilentDns[];
 	unrouted: Unrouted[];
 	blocked: string[];
 }
