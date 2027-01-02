@@ -35,7 +35,7 @@ pub struct Wans {
 pub enum WanChange {
     Up(String),
     Down(String),
-    /// Поднятый WAN сменил адрес.
+    /// Поднятый WAN сменил адрес или стал основным: сменили приоритеты, сами WAN не падали.
     Addr(String),
 }
 
@@ -98,6 +98,7 @@ impl WanModel {
             let address = if i.address.is_empty() { prev } else { &i.address };
             next.insert(i.id.clone(), Wan { id: i.id.clone(), up: running(i), global: i.global, priority: i.priority, address: address.to_owned() });
         }
+        let main = self.global().now;
         let was_up = |id: &str| self.wans.get(id).is_some_and(|w| w.up);
         let mut changes = Vec::new();
         for (id, w) in &self.wans {
@@ -116,6 +117,12 @@ impl WanModel {
             }
         }
         self.wans = next;
+        // Прочие перемены и так повод выбрать WAN заново.
+        if changes.is_empty()
+            && let Some(now) = self.global().now.filter(|now| main.as_ref() != Some(now))
+        {
+            changes.push(WanChange::Addr(now));
+        }
         changes
     }
 
@@ -294,5 +301,22 @@ mod tests {
         map.get_mut("C").unwrap().priority = 11;
         m.update(&map, &BTreeSet::new(), &plain_kernel);
         assert_eq!(m.preferred().map(|w| w.id.as_str()), Some("C"));
+    }
+
+    // Мутации: о смене основного не сообщать; сообщать и рядом с переходом → красный.
+    #[test]
+    fn tunnels_b54_new_main_wan_is_a_change() {
+        let mut map = map_from_fixture(KN1810);
+        map.get_mut("PPPoE0").unwrap().priority = 10;
+        let mut isp2 = up_clone(&map, "PPPoE0", "ISP2");
+        isp2.priority = 20;
+        map.insert(isp2.id.clone(), isp2);
+        let mut m = WanModel::default();
+        let mut next = |map: &_| m.update(map, &BTreeSet::new(), &plain_kernel);
+        next(&map);
+        map.get_mut("ISP2").unwrap().priority = 5;
+        assert_eq!((next(&map), next(&map)), (vec![WanChange::Addr("PPPoE0".into())], vec![]));
+        map.remove("PPPoE0");
+        assert_eq!(next(&map), [WanChange::Down("PPPoE0".into())]);
     }
 }

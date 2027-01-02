@@ -108,10 +108,6 @@ async fn tunnels_r131_web_enable_under_silent_list_is_not_forgotten() {
     x.w.ndms.ifaces().mark_dirty();
     x.f.rule("", Reply::FailList);
     x.hooks(x.conf_hook("running"), true).await;
-    // Супервизор шлёт `World` только тем, кто ждёт NDMS.
-    assert!(matches!(x.reason(), Some(Reason::Ndms(_))), "{:?}", x.reason());
-    x.f.clear_rules();
-    x.after_window().await;
-    x.on(Event::World).await;
+    x.router_speaks().await;
     assert_eq!((x.ups(), x.reason()), (vec![false], Some(Reason::ParentGone)));
 }

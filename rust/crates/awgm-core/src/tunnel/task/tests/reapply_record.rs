@@ -2,7 +2,7 @@
 
 use super::*;
 use super::refusals::child_with;
-use super::reroute::PEER_KEY;
+use super::reroute::{PEER_KEY, live};
 
 // I1: признак в записи переживает рестарт; `Boot` новой задачи применяет запись целиком.
 // Мутация: `Boot` не повод полного применения → красный.
@@ -229,11 +229,12 @@ async fn tunnels_i4_retarget_clears_only_path_reasons() {
 async fn tunnels_m1_native_endpoint_from_kernel_after_restart() {
     let mut x = fx(Be::N, "running", None, |_| {}).await;
     let ep = "192.0.2.1:51820".parse().unwrap();
-    x.wg.set("nwg2", vec![PeerStat { public_key: PEER_KEY, endpoint: Some(ep), last_handshake: None, rx: 0, tx: 0, allowed_ips: vec![] }]);
+    x.wg.set("nwg2", vec![live("192.0.2.1:51820", true)]);
     x.go();
+    x.ev(Event::Boot);
     x.ev(Event::Wan(WanChange::Up("PPPoE0".into())));
     x.sync().await;
-    assert_eq!(x.posts(), Vec::<Value>::new());
+    assert_eq!(x.sent(), (0, 0), "{:?}", x.posts());
     assert_eq!(x.mem().endpoint, Some(ep));
 }
 

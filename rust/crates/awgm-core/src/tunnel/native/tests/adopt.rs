@@ -23,16 +23,16 @@ async fn tunnels_native_retarget_sets_endpoint_and_connect() {
 async fn tunnels_q6_ensure_record_refused_without_release() {
     let mut x = fresh(tun_with(|_| {})).await;
     x.w.release = Some(Release { fw: Firmware { major: 5, minor: 2 }, stage: 'A', build: 10, model: "KN-1810".into() });
-    let r = super::ensure_record(&x.w, &x.id, &mut None).await;
+    let r = super::ensure_record(&x.w, &x.id, None, &mut None).await;
     assert!(matches!(r.result, Err(Reason::Unsupported(_))), "{:?}", r.result);
     assert!(x.posts().is_empty());
     x.w.release = None;
-    let r = super::ensure_record(&x.w, &x.id, &mut None).await;
+    let r = super::ensure_record(&x.w, &x.id, None, &mut None).await;
     assert!(matches!(r.result, Err(Reason::Unsupported(_))), "{:?}", r.result);
     assert_eq!(r.sent, Sent::default());
     // Запись уже есть — проверки прошивки нет.
     let x = linked(tun_with(|_| {}), LABEL, "disabled").await;
-    assert_eq!(super::ensure_record(&x.w, &x.id, &mut None).await.result, Ok(()));
+    assert_eq!(super::ensure_record(&x.w, &x.id, None, &mut None).await.result, Ok(()));
 }
 
 pub(super) fn edit_iface(old: &Tunnel, f: impl FnOnce(&mut record::InterfaceEdit)) -> TunnelEdit {

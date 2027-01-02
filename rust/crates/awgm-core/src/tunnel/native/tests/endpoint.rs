@@ -59,7 +59,7 @@ async fn tunnels_edit_endpoint_same_key_renews_peer() {
         let want = if conf == "running" { vec![json!(batch), json!([nets])] } else { vec![json!([&batch[..], &[nets]].concat())] };
         assert_eq!(x.posts(), want, "{conf}");
         // Адрес IPv4 ставит NDMS.
-        assert!(!has(&x.rec.lines(), "wg set"), "{:?}", x.rec.lines());
+        assert!(x.rec.lines().is_empty(), "{:?}", x.rec.lines());
     }
 }
 
@@ -152,7 +152,7 @@ async fn tunnels_reapply_restores_v6_endpoint_of_live_peer() {
         let sent = Arc::new(AtomicUsize::new(0));
         let (seen, fake) = (sent.clone(), x.f.clone());
         x.rec.rule("endpoint", Run::Call(Box::new(move || seen.store(peer_reqs(&fake).len(), Ordering::SeqCst))));
-        assert_eq!(super::reapply(&x.w, &x.id, &x.t(), Some(at.parse().unwrap())).await.result.is_ok(), ok);
+        assert_eq!(super::reapply(&x.w, &x.id, &x.t(), Some(at.parse().unwrap()), None).await.result.is_ok(), ok);
         let want: Vec<String> = set.then(|| format!("{WG} set {K} peer {KEY} endpoint {at}")).into_iter().collect();
         assert_eq!(x.rec.lines(), want, "{ok} {live:?}");
         assert_eq!(sent.load(Ordering::SeqCst), usize::from(set), "после батча");

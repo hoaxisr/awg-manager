@@ -189,12 +189,9 @@ async fn tunnels_r19_running_tunnel_not_error_once_ndms_answers() {
 // Мутация: поднятым `Boot` — тоже после срока / холодный старт → красный.
 #[tokio::test(start_paused = true)]
 async fn tunnels_b23_boot_adopts_running_without_restart() {
-    let mut x = sx().await;
-    x.add(A, Backend::Kernel, 3, "running", Some("amneziawg"), |_| {}).await;
-    x.add(B, Backend::NativeWg, 2, "running", None, |_| {}).await;
+    let mut x = sx_pair().await;
     // Адрес пира в ядре — тот же, что в записи: перерезолв `Boot` команд не шлёт.
-    let ep = Some("192.0.2.1:51820".parse().unwrap());
-    x.wg.set("nwg2", vec![PeerStat { public_key: [0; 32], endpoint: ep, last_handshake: None, rx: 0, tx: 0, allowed_ips: vec![("0.0.0.0".parse().unwrap(), 0)] }]);
+    x.settled_peer("192.0.2.1:51820");
     x.go();
     x.sync().await;
     let lines = x.lines();
@@ -209,9 +206,7 @@ async fn tunnels_b23_boot_adopts_running_without_restart() {
 // Мутация: остановка шлёт задачам `Disable`/`Suspend` → команды, красный.
 #[tokio::test(start_paused = true)]
 async fn tunnels_b23_shutdown_touches_nothing() {
-    let mut x = sx().await;
-    x.add(A, Backend::Kernel, 3, "running", Some("amneziawg"), |_| {}).await;
-    x.add(B, Backend::NativeWg, 2, "running", None, |_| {}).await;
+    let mut x = sx_pair().await;
     x.dev("nwg2", "tun");
     x.go();
     x.sync().await;

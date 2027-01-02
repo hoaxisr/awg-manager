@@ -2,6 +2,7 @@
 
 use super::*;
 
+use super::hooks::stat;
 pub(super) use crate::tunnel::tests::kit::*;
 pub(super) const A: &str = "t-aaaaaa";
 pub(super) const B: &str = "t-bbbbbb";
@@ -81,6 +82,13 @@ impl Sx {
         self.w.ndms.ifaces().mark_dirty();
     }
 
+    /// Пир `Wireguard2` в ядре стоит на `ep`, на роутере привязан к `PPPoE0`.
+    pub(super) fn settled_peer(&self, ep: &str) {
+        self.f.set_peer("Wireguard2", KEY, "192.0.2.1");
+        self.f.bind_peers("Wireguard2", "PPPoE0");
+        self.wg.set("nwg2", stat(ep));
+    }
+
     pub(super) fn iface(&self, id: &str, desc: &str, conf: &str) {
         set_iface(&self.f, id, desc, conf);
     }
@@ -149,6 +157,14 @@ impl Sx {
 
 pub(super) fn id(s: &str) -> TunnelId {
     s.parse().unwrap()
+}
+
+/// Поднятые kernel `A` и nativewg `B`; супервизор не запущен.
+pub(super) async fn sx_pair() -> Sx {
+    let x = sx().await;
+    x.add(A, Backend::Kernel, 3, "running", Some("amneziawg"), |_| {}).await;
+    x.add(B, Backend::NativeWg, 2, "running", None, |_| {}).await;
+    x
 }
 
 /// Выключенный nativewg `A` со сведённым супервизором.

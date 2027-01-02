@@ -69,3 +69,30 @@ async fn tunnels_r131_lost_destroy_hook_is_found_by_list() {
     x.sync().await;
     assert_eq!((lists(), x.ups()), (was + 1, vec![false]));
 }
+
+// Приоритеты WAN хуки не несут: о смене основного скажет ближайший список, кем бы ни запрошен, — пир «Авто» уходит на
+// него. Тот же список второй раз — роутеру ничего. Мутация: модель WAN по списку не обновлять → красный.
+#[tokio::test(start_paused = true)]
+async fn tunnels_b54_new_main_wan_is_found_by_list() {
+    let mut x = sx().await;
+    x.add(A, Backend::NativeWg, 2, "running", None, |_| {}).await;
+    x.settled_peer("192.0.2.1:51820");
+    x.f.rule("\"name\":\"ISP2\"", Reply::Raw(r#"{"show":{"interface":{"system-name":"eth4"}}}"#));
+    x.f.set_iface("ISP2", json!({"state": "up", "security-level": "public", "global": true, "priority": 90000, "summary": {"layer": {"ipv4": "running"}}}));
+    x.f.set_iface("PPPoE0", json!({"priority": 10}));
+    std::fs::create_dir_all(x.w.sysfs.join("eth4")).unwrap();
+    x.go();
+    x.sync().await;
+    for (priority, at) in [(90000, "ISP2"), (1, "PPPoE0")] {
+        x.f.set_iface("ISP2", json!({"priority": priority}));
+        for posts in [1, 0] {
+            x.reset();
+            x.w.ndms.ifaces().confirm_all().await.unwrap();
+            // Вперёд проходит сам супервизор: список он видит не по хуку.
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            x.sync().await;
+            let posts = if at == "ISP2" { 0 } else { posts };
+            assert_eq!((x.posts().len(), x.w.ndms.peer_via("Wireguard2", KEY).await.unwrap().as_deref()), (posts, Some(at)), "{priority}");
+        }
+    }
+}

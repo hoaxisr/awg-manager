@@ -84,7 +84,7 @@ pub(super) async fn run(x: Arc<Inner>, mut msgs: mpsc::UnboundedReceiver<Msg>, m
                 }
             }
             Some(n) = notices.recv() => x.notice(n),
-            Ok(()) = lists.changed() => boot.lost(&x).await,
+            Ok(()) = lists.changed() => boot.listed(&x).await,
             () = stable => boot.stable(&x),
         }
     }
@@ -162,15 +162,7 @@ impl Boot {
             if before != self.router || batch.iter().any(|h| self.router.contains(&h.id)) {
                 x.router_tunnels_changed();
             }
-            let changes = x.update_wan(&map, &batch);
-            x.count_ups(&changes);
-            // Переход WAN внутри срока его перезапускает; поднятого не осталось — ждём `Up`.
-            if !changes.is_empty() && !self.waiting.is_empty() {
-                self.deadline = x.gateway_up().then(|| Instant::now() + GATEWAY_STABLE);
-            }
-            for c in changes {
-                x.send_where(|_, _| true, || Event::Wan(c.clone()));
-            }
+            self.wans(x, &map, &batch);
         }
         for h in batch {
             if let Some((id, _)) = snap.tunnels.iter().find(|(_, t)| t.link().is_some_and(|l| l.ndms() == h.id)) {
@@ -183,10 +175,26 @@ impl Boot {
         x.send_where(|id, m| matches!(m.reason, Some(Reason::Dns(_) | Reason::Ndms(_))) || x.waits(id), || Event::World);
     }
 
-    /// Прочитан список, кем бы ни был запрошен: своей записи в нём нет, а хука о сносе не было — потерян (R131). Дальше —
-    /// как по хуку: снос доказывает разбор.
-    async fn lost(&mut self, x: &Inner) {
+    /// Модель WAN — по карте, её перемены — задачам.
+    fn wans(&mut self, x: &Inner, map: &BTreeMap<String, Iface>, batch: &[Hook]) {
+        let changes = x.update_wan(map, batch);
+        x.count_ups(&changes);
+        // Переход WAN внутри срока его перезапускает; поднятого не осталось — ждём `Up`.
+        if !changes.is_empty() && !self.waiting.is_empty() {
+            self.deadline = x.gateway_up().then(|| Instant::now() + GATEWAY_STABLE);
+        }
+        for c in changes {
+            x.send_where(|_, _| true, || Event::Wan(c.clone()));
+        }
+    }
+
+    /// Прочитан список, кем бы ни был запрошен. Приоритеты WAN — только в нём, хуки их не несут. Своей записи в нём нет,
+    /// а хука о сносе не было — потерян (R131): дальше — как по хуку, снос доказывает разбор.
+    async fn listed(&mut self, x: &Inner) {
         let Ok(map) = x.w.ndms.ifaces().current().await else { return };
+        if self.started {
+            self.wans(x, &map, &[]);
+        }
         for (id, t) in x.w.store.get().tunnels.iter() {
             let Some(l) = t.link().filter(|l| self.started && !map.contains_key(l.ndms())) else { continue };
             if self.gone.insert(l.ndms().to_owned()) {

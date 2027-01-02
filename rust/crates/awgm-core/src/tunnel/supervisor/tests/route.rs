@@ -39,34 +39,23 @@ async fn blocked() -> Sx {
 
 const C: &str = "t-cccccc";
 
-impl Sx {
-    /// `UsbLte0` (устройство `eth4`) — второй WAN, тоже поднят.
-    fn second_wan(&self) {
-        self.rec.rule("route get", Run::Ok("192.0.2.1 dev ppp0 src 10.1.1.2"));
-        self.f.rule("\"name\":\"UsbLte0\"", Reply::Raw(r#"{"show":{"interface":{"system-name":"eth4"}}}"#));
-        self.f.set_iface("UsbLte0", json!({"state": "up", "security-level": "public", "summary": {"layer": {"ipv4": "running"}}}));
-        std::fs::create_dir_all(self.w.sysfs.join("eth4")).unwrap();
-    }
-
-    fn route_dev(&self, i: &str) -> Option<String> {
-        self.rec_of(i).unwrap().endpoint_route().map(|r| r.dev.clone())
-    }
-}
-
 /// Два туннеля на один сервер, их WAN упал: каждому мешает маршрут другого, и оба уходят на второй WAN.
-async fn change_wan_together(be: Backend, relay: bool) {
+async fn change_wan_together(be: Backend) {
     let mut x = sx().await;
-    x.second_wan();
+    x.rec.rule("route get", Run::Ok("192.0.2.1 dev ppp0 src 10.1.1.2"));
+    x.f.rule("\"name\":\"UsbLte0\"", Reply::Raw(r#"{"show":{"interface":{"system-name":"eth4"}}}"#));
+    x.f.set_iface("UsbLte0", json!({"state": "up", "security-level": "public", "summary": {"layer": {"ipv4": "running"}}}));
+    std::fs::create_dir_all(x.w.sysfs.join("eth4")).unwrap();
     for (i, n) in [(A, 3), (C, 5)] {
         x.add(i, be, n, "running", Some("amneziawg"), |c| {
             c.interface.addresses = vec![format!("10.0.0.{n}/32")];
-            c.relay_port = Some(13255 + u16::from(n)).filter(|_| relay);
+            c.relay_port = Some(13255 + u16::from(n)).filter(|_| be == Backend::NativeWg);
         })
         .await;
     }
     x.go();
     x.sync().await;
-    let at = |x: &Sx| [A, C].map(|i| x.route_dev(i));
+    let at = |x: &Sx| [A, C].map(|i| x.rec_of(i).unwrap().endpoint_route().map(|r| r.dev.clone()));
     assert_eq!(at(&x), [Some("ppp0".to_owned()), Some("ppp0".to_owned())]);
     x.wan(false).await;
     for _ in 0..4 {
@@ -79,51 +68,13 @@ async fn change_wan_together(be: Backend, relay: bool) {
 // Мутация: об освободившемся маршруте сообщать лишь тем, у кого отказ уже виден → один остаётся с отказом, красный.
 #[tokio::test(start_paused = true)]
 async fn tunnels_b16_kernel_pair_changes_wan_together() {
-    change_wan_together(Backend::Kernel, false).await;
+    change_wan_together(Backend::Kernel).await;
 }
 
 // То же у пары за реле (B33).
 #[tokio::test(start_paused = true)]
 async fn tunnels_b33_relayed_pair_changes_wan_together() {
-    change_wan_together(Backend::NativeWg, true).await;
-}
-
-// И у двух обычных (B54): уступивший строку берёт свою долю. Мутация: об ушедшей строке не узнать → красный.
-#[tokio::test(start_paused = true)]
-async fn tunnels_b54_plain_pair_changes_wan_together() {
-    change_wan_together(Backend::NativeWg, false).await;
-}
-
-// Обычный `A` ведёт строку до сервера через один WAN, а `C`, которому без неё не работать, — через другой: `C` её
-// забирает и поднимается, `A` работает дальше и, остановившись, чужую не снимает; `C` остановлен — строка снова у `A`.
-// Мутации: строка обычного — помеха; прежняя запись о ней цела; у остановленного её не вернуть → красный.
-#[tokio::test(start_paused = true)]
-async fn tunnels_b54_plain_one_yields_its_line() {
-    for stopped in [C, A] {
-        let mut x = sx().await;
-        x.second_wan();
-        x.add(A, Backend::NativeWg, 3, "running", None, |_| {}).await;
-        x.add(C, Backend::Kernel, 5, "disabled", None, |c| {
-            (c.interface.addresses, c.wan) = (vec!["10.0.0.5/32".into()], WanRef::Iface("UsbLte0".into()));
-        })
-        .await;
-        x.owned(C, |d, id| record::set_enabled(d, id, false)).await;
-        x.go();
-        x.sync().await;
-        assert_eq!([A, C].map(|i| x.route_dev(i)), [Some("ppp0".to_owned()), None]);
-        x.t().set_enabled(&id(C), true).await.unwrap();
-        x.sync().await;
-        assert_eq!([A, C].map(|i| x.t().x.mem(&id(i)).reason), [None, None]);
-        assert_eq!([A, C].map(|i| x.route_dev(i)), [None, Some("eth4".to_owned())]);
-        x.reset();
-        x.t().set_enabled(&id(stopped), false).await.unwrap();
-        for _ in 0..3 {
-            x.sync().await;
-        }
-        let want = if stopped == A { [None, Some("eth4".to_owned())] } else { [Some("ppp0".to_owned()), None] };
-        assert_eq!([A, C].map(|i| x.route_dev(i)), want, "{stopped}: {:?}", x.lines());
-        assert_eq!(has(&x.lines(), "route del 192.0.2.1/32 dev eth4"), stopped == C, "{:?}", x.lines());
-    }
+    change_wan_together(Backend::NativeWg).await;
 }
 
 // Держатель остановлен, удалён, оставлен пользователю или уехал к другому серверу — ждавший поднялся сам.

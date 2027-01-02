@@ -52,9 +52,7 @@ impl Runner for Gated {
 // ответов; `KmodLoaded` и nativewg → красный.
 #[tokio::test(start_paused = true)]
 async fn tunnels_q11_reload_suspends_kernel_only_then_restarts() {
-    let mut x = sx().await;
-    x.add(A, Backend::Kernel, 3, "running", Some("amneziawg"), |_| {}).await;
-    x.add(B, Backend::NativeWg, 2, "running", None, |_| {}).await;
+    let mut x = sx_pair().await;
     x.kmod_files("1.0.1");
     let (open, gate) = oneshot::channel();
     let reached = Arc::new(tokio::sync::Notify::new());

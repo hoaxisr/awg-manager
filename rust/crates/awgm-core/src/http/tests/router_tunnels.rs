@@ -218,6 +218,9 @@ async fn only_live_connection_of_the_user_is_written() {
 async fn edit_keeps_awg3() {
     let x = rx().await;
     let mut save = x.x.w.ndms.saver().status();
+    // Свой туннель при загрузке читает настройки сам (B54): его чтение — не правки.
+    let boot = x.x._f.wait_reqs(|r| r.iter().any(|r| r.method == "GET" && r.path == "/rci/show/rc/interface/"));
+    awgm_devkit::within("свой туннель не прочитал привязку", boot).await;
     x.x._f.clear();
     let body = with(fields(), json!({"jc": 7, "h1": "", "i1": "<r 1500>"}));
     assert_eq!(x.put(FR, body).await, (204, Value::Null));

@@ -60,14 +60,14 @@ impl Fx {
     }
 
     pub(super) async fn ensure(&self) -> Report<()> {
-        self.with_hook(super::ensure_record(&self.w, &self.id, &mut None)).await
+        self.with_hook(super::ensure_record(&self.w, &self.id, None, &mut None)).await
     }
 
     /// Создание записи из старта (`resume`, Р22) — без самого старта.
     pub(super) async fn ensure_resume(&self) -> Report<()> {
         self.with_hook(async {
             let mut op = Op::new(&self.w, &self.id);
-            let r = super::ensure_steps(&mut op, None, true, &mut None).await;
+            let r = super::ensure_steps(&mut op, None, true, None, &mut None).await;
             op.report(r)
         })
         .await
@@ -127,7 +127,7 @@ impl Fx {
 
 /// Правка без известного IPv6-адреса пира.
 pub(super) async fn apply_edit(w: &World, id: &TunnelId, old: &Tunnel) -> Report<Option<SocketAddr>> {
-    super::super::apply_edit(w, id, old, w.store.get().tunnels.get(id).unwrap(), None, Some(WAN), false).await
+    super::super::apply_edit(w, id, old, w.store.get().tunnels.get(id).unwrap(), None, None, false).await
 }
 
 pub(super) fn is_import(v: &Value) -> bool {

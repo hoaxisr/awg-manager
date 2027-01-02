@@ -20,7 +20,7 @@ pub(super) async fn edit_steps(
     old: &Tunnel,
     t: &Tunnel,
     known: Option<SocketAddr>,
-    wan: Option<WanDev<'_>>,
+    auto: Option<&str>,
     pass: Pass,
 ) -> Result<Option<SocketAddr>, Reason> {
     let w = op.w;
@@ -42,7 +42,7 @@ pub(super) async fn edit_steps(
     let running = own.iface().conf == "running";
     let renewed = moved || (running && t.wan() != old.wan());
     let rebound = !renewed && t.wan() != old.wan();
-    let via = if renewed || rebound { via_of(&w.store.get(), t)? } else { None };
+    let via = if renewed || rebound { via_of(&w.store.get(), t, auto)? } else { None };
     let ep = match known {
         _ if !renewed => None,
         Some(ep) if pass == Pass::Back || !(moved || peer::v6_via_tunnel(t, ep)) => Some(ep),
@@ -94,13 +94,6 @@ pub(super) async fn edit_steps(
     }
     // До конца шага: пир без сетей не должен попасть во флеш.
     let _hold = if nets.is_some() { Some(w.ndms.saver().hold_for_edit().await) } else { None };
-    // Маршрут — раньше адреса пира; лежащему его поставит старт (B54). За реле его ведёт задача (B47).
-    if !t.needs_route() && (renewed || rebound) {
-        match ep.filter(|_| running) {
-            Some(ep) => aside::put(op, t, ep.ip(), wan).await,
-            None => aside::release(op, t).await?,
-        }
-    }
     let r = op.batch(&cmds, None).await;
     let r = peer::tolerate_gone(op, r, &cmds);
     // И при отказе: батч мог примениться частью.
@@ -135,13 +128,13 @@ pub(super) async fn edit_steps(
 /// Дамп `WgRead` PSK не отдаёт, поэтому снятие шлётся и пиру без PSK; ответ NDMS на снятие
 /// отсутствующего на стенде не снят (CARRY стенда) — отказ держал бы `stale`.
 /// `known` — как у `apply_edit`; нужен только IPv6.
-pub async fn reapply(w: &World, id: &TunnelId, t: &Tunnel, known: Option<SocketAddr>) -> Report<()> {
+pub async fn reapply(w: &World, id: &TunnelId, t: &Tunnel, known: Option<SocketAddr>, auto: Option<&str>) -> Report<()> {
     let mut op = Op::new(w, id);
-    let r = reapply_steps(&mut op, t, known.filter(SocketAddr::is_ipv6)).await;
+    let r = reapply_steps(&mut op, t, known.filter(SocketAddr::is_ipv6), auto).await;
     op.report(r)
 }
 
-pub(super) async fn reapply_steps(op: &mut Op<'_>, t: &Tunnel, v6: Option<SocketAddr>) -> Result<(), Reason> {
+pub(super) async fn reapply_steps(op: &mut Op<'_>, t: &Tunnel, v6: Option<SocketAddr>, auto: Option<&str>) -> Result<(), Reason> {
     let w = op.w;
     // Записи нет в `link` — запись соберёт импорт старта из хранилища.
     let Some(l) = t.link() else { return Ok(()) };
@@ -170,7 +163,7 @@ pub(super) async fn reapply_steps(op: &mut Op<'_>, t: &Tunnel, v6: Option<Socket
     cmds.push(own.peer(own::peer_full(&p.public_key, psk, None, &allowed, p.persistent_keepalive.as_deref(), None)));
     cmds.extend(gone);
     if own.iface().conf != "running" {
-        cmds.push(own.peer(own::peer_connect(&p.public_key, via_of(&w.store.get(), t)?.as_deref(), None)));
+        cmds.push(own.peer(own::peer_connect(&p.public_key, via_of(&w.store.get(), t, auto)?.as_deref(), None)));
     }
     let r = op.batch(&cmds, None).await;
     // И при отказе, как в правке. Пира в устройстве не было — `wg set` завёл бы его мимо NDMS.

@@ -86,15 +86,14 @@ async fn tunnels_r057_recovered_does_not_hide_missing_route() {
     }
 }
 
-// Обычный nativewg живёт и без маршрута до сервера (B54): причину отказавшего лечения `recovered` снимает сам. Мутация: маршрута
+// У nativewg без реле маршрута до сервера нет: причину отказавшего лечения `recovered` снимает сам. Мутация: маршрута
 // ждать и у него → ошибка у работающего, красный.
 #[tokio::test(start_paused = true)]
 async fn tunnels_r057_recovered_needs_no_route_on_nativewg() {
     let (x, p, _dns) = moved(Be::N).await;
-    x.rec.rule(ROUTE, Run::Fail);
     x.f.rule("192.0.2.77", Reply::Status("busy"));
     x.pass(95).await;
-    assert!(matches!(x.reason(), Some(Reason::Rejected(_))) && x.t().endpoint_route().is_none(), "{:?}", x.reason());
+    assert!(matches!(x.reason(), Some(Reason::Rejected(_))), "{:?}", x.reason());
     p.answer(secs(1), None);
     x.pass(95).await;
     assert_eq!(x.reason(), None);

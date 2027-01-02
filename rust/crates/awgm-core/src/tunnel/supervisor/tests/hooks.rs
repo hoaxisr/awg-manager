@@ -58,7 +58,7 @@ async fn tunnels_q2_hooks_routed_by_link_only() {
     let mut x = sx().await;
     x.add(A, Backend::NativeWg, 2, "running", None, |c| c.peer.endpoint = V6.into()).await;
     // На `Boot` адрес в ядре верный (перерезолв молчит); затем его сбивает NDMS (B12).
-    x.wg.set("nwg2", stat(V6));
+    x.settled_peer(V6);
     x.go();
     x.sync().await;
     x.wg.set("nwg2", stat("[2001:db8::9]:51820"));

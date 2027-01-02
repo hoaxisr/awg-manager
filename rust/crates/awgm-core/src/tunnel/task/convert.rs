@@ -38,7 +38,7 @@ impl Task {
         // Место в политике считается по соседям, и пока в ней оба, считать его другим туннелям нельзя.
         let _turn = w.policy_lock.lock().await;
         let mut op = kernel::Op::new(&w, &id);
-        let (l, new) = native::import_record(&mut op, next, None).await.map_err(TunnelError::Failed)?;
+        let (l, new) = native::import_record(&mut op, next, None, self.auto_wan().as_deref()).await.map_err(TunnelError::Failed)?;
         let r = async {
             if let Some(old) = &old {
                 self.permit_like(old.id(), &new).await.map_err(TunnelError::Failed)?;

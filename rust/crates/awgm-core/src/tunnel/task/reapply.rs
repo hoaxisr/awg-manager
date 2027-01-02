@@ -81,7 +81,7 @@ impl Task {
                 },
             },
             Backend::NativeWg => {
-                let r = native::reapply(&self.w, &self.id, t, self.known_endpoint(t).await).await;
+                let r = native::reapply(&self.w, &self.id, t, self.known_endpoint(t).await, self.auto_wan().as_deref()).await;
                 self.stepped(r.sent, t);
                 self.applied = r.result.is_ok().then(|| t.clone());
                 r.result

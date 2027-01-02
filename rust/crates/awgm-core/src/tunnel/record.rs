@@ -30,7 +30,7 @@ pub use backup::TunnelBackup;
 pub(in crate::tunnel) use convert::{convert, converted};
 pub use restore::{Merged, doom, merge};
 pub use edit::{EnabledProof, create, disable_external, edit, enable_external, enabled_proof, remove, set_enabled};
-pub(in crate::tunnel) use edit::{checked, goes_via, release, set_creating, set_dns, set_endpoint_route, set_holds, set_link, set_stale, set_working, take_route};
+pub(in crate::tunnel) use edit::{checked, goes_via, release, set_creating, set_dns, set_endpoint_route, set_holds, set_link, set_stale, set_working};
 pub use validate::public_key;
 pub(in crate::tunnel) use validate::{V6_VIA_TUNNEL, check_settings, is_check_url, is_endpoint, is_keepalive, is_prefix, is_server};
 
