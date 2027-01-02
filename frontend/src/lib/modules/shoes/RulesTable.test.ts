@@ -233,3 +233,12 @@ describe('shoes rules table', () => {
 		expect(onopen.mock.calls).toEqual([['new']]);
 	});
 });
+
+describe('shoes rules table: names', () => {
+	// Мутация: подпись по содержимому и у названного правила → красный.
+	it('a named rule is called by its name, what is in it stands under', () => {
+		show(model({ rules: [rule({ title: 'Кино', domainSuffixes: ['a.example', 'b.example'] }), rule({ domainSuffixes: ['c.example'] })] }));
+		expect(cells(bodyRows()[0])[0]).toBe('Кино a.example, b.example');
+		expect(cells(bodyRows()[1])[0]).toBe('c.example Сайт');
+	});
+});

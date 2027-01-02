@@ -4512,5 +4512,7 @@
 		}
 	],
 	"m_policies_refresh": "Обновить",
-	"m_shoes_policy_open": "Открыть «Политики доступа»"
+	"m_shoes_policy_open": "Открыть «Политики доступа»",
+	"m_shoes_rule_name": "Название",
+	"m_shoes_rule_name_empty": "По содержимому"
 }

@@ -448,7 +448,8 @@ tunnel interfaces that already exist, and never passes through the module itself
   `proxies` (B72), `owned` (the interface, the routes and the time servers, B50,
   B51, B68) and `choices` (the selectors, B34). A group and a rule set may have a `title`, the name the user reads: 1-64
   characters, none of them a control one, and no key when there is none; the
-  spaces around it are taken off. A group may have an `icon`, the name of the
+  spaces around it are taken off. A rule may have a `title` by the same rule,
+  except that a blank one is none. A group may have an `icon`, the name of the
   picture the page shows: 1-64 characters of `A-Za-z0-9._+&!-`, the rule of the
   icon catalog of FIRC, and no key when there is none; the module does not know
   which names have a picture.
@@ -492,7 +493,7 @@ tunnel interfaces that already exist, and never passes through the module itself
   | a rule without a condition | `rules[i]` |
   | a wrong value or an unknown rule set in a condition | `rules[i].domains`, `.domainSuffixes`, `.ipCidrs`, `.sources`, `.ruleSets` |
   | a group without members, a member twice, a wrong or taken tag | `groups[i]`, of two with one tag the later |
-  | a title | `groups[i].title`, `ruleSets[i].title` |
+  | a title | `rules[i].title`, `groups[i].title`, `ruleSets[i].title` |
   | an icon | `groups[i].icon` |
   | a tag or a URL of a rule set, two ways to fetch one URL (B48) | `ruleSets[i]` |
   | a short interval while lists are kept (B56) | `ruleSets[i].updateInterval` |

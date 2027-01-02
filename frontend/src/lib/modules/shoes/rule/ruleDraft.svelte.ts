@@ -22,6 +22,7 @@ export class RuleDraft {
 	picked = $state.raw<string[]>([]);
 	target: Rule['target'] = $state.raw({ tunnel: '' });
 	quic = $state(false);
+	title = $state('');
 	#model: () => Model;
 
 	constructor(from: Rule, model: () => Model) {
@@ -33,6 +34,7 @@ export class RuleDraft {
 		this.ruleSets = from.ruleSets;
 		this.target = from.target;
 		this.quic = from.quic;
+		this.title = from.title ?? '';
 	}
 
 	/** Текст поля «Править текстом», пока его не трогали. */
@@ -58,6 +60,7 @@ export class RuleDraft {
 		ruleSets: this.ruleSets,
 		quic: this.quic,
 		target: this.target,
+		title: this.title.trim() || undefined,
 	}));
 
 	/** Наборы, отмеченные в правиле: ещё не списки и уже списки. */
@@ -85,7 +88,8 @@ export class RuleDraft {
 			!same(this.nets, from.ipCidrs) ||
 			!same(this.ruleSets, from.ruleSets) ||
 			this.target !== from.target ||
-			this.quic !== from.quic
+			this.quic !== from.quic ||
+			this.title.trim() !== (from.title ?? '')
 		);
 	});
 

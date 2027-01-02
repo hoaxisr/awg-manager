@@ -121,6 +121,7 @@ impl Model {
         };
         let mut rules = Vec::new();
         for (index, rule) in self.rules.iter().enumerate() {
+            check_title(rule.title.as_deref(), format!("rules[{index}].title"))?;
             let rule_sets = rule
                 .rule_sets
                 .iter()

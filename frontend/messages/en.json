@@ -4395,5 +4395,7 @@
 		}
 	],
 	"m_policies_refresh": "Refresh",
-	"m_shoes_policy_open": "Open “Access policies”"
+	"m_shoes_policy_open": "Open “Access policies”",
+	"m_shoes_rule_name": "Name",
+	"m_shoes_rule_name_empty": "Named by what is in it"
 }

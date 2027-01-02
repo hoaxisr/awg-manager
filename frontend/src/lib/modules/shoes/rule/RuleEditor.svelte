@@ -5,11 +5,11 @@
 	import Columns from '$lib/components/routing/Columns.svelte';
 	import Notice from '$lib/components/routing/Notice.svelte';
 	import PageCard from '$lib/components/routing/PageCard.svelte';
-	import { Button, Checkbox } from '$lib/components/ui';
+	import { Button, Checkbox, Input } from '$lib/components/ui';
 	import { m } from '$lib/i18n';
 	import type { CoreTunnel, Model, Nodes, Rule, ShoesState } from '../api';
 	import { newRule } from '../model';
-	import { whatNote, whatText } from '../ruleWords';
+	import { ruleContent, whatNote, whatText } from '../ruleWords';
 	import { ruleRow } from '../view';
 	import OwnSites from './OwnSites.svelte';
 	import { RuleDraft } from './ruleDraft.svelte';
@@ -74,8 +74,8 @@
 </script>
 
 <RuleFrame
-	title={rule ? whatText(row) : m.m_shoes_rule_new()}
-	description={rule ? whatNote(row) : undefined}
+	title={rule ? (rule.title ?? whatText(row)) : m.m_shoes_rule_new()}
+	description={rule ? (rule.title ? ruleContent(row) : whatNote(row)) : undefined}
 	icons={rule ? row.icons : undefined}
 	{ready}
 	{why}
@@ -85,6 +85,7 @@
 >
 <Columns>
 	{#snippet main()}
+		<Input label={m.m_shoes_rule_name()} placeholder={m.m_shoes_rule_name_empty()} bind:value={draft.title} fullWidth maxlength={64} />
 		<RuleLists {draft} tiles={!rule} {model} {base} state={s} {tunnels} {onaddlist} />
 		<OwnSites {draft} />
 	{/snippet}
@@ -114,3 +115,4 @@
 {#snippet remove()}
 	<Button size="md" variant="outline-danger" disabled={busy} onclick={() => ondelete?.()}>{m.m_shoes_rule_delete()}</Button>
 {/snippet}
+
