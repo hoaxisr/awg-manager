@@ -1,5 +1,6 @@
 // Запросы модуля connections и их формы (rust/crates/awgm-mod-connections/BEHAVIOR.md, «Ручки»).
 import { ApiError, apiFor } from '$lib/api/core';
+import type { L10n } from '$lib/api/coreModules';
 
 const api = apiFor('connections');
 
@@ -15,7 +16,7 @@ export interface Route {
 	bytesOut: number;
 }
 
-export type Missing = 'routes' | 'clients' | 'rules' | 'groups' | 'peers';
+export type Missing = 'routes' | 'clients' | 'rules' | 'groups' | 'peers' | 'sites';
 
 export interface Summary {
 	id: string;
@@ -39,6 +40,8 @@ export interface Row {
 	dstPort: number;
 	state?: string;
 	ttl?: number;
+	/** Адрес назначения — внешний: о нём есть кого спросить, и его есть смысл направлять. */
+	public?: boolean;
 	/** К открывшему соединение; `bytesOut` — от него. */
 	bytesIn: number;
 	bytesOut: number;
@@ -48,6 +51,8 @@ export interface Row {
 	host?: string;
 	rules?: { group: string; host: string }[];
 	engineGroup?: string;
+	/** Правило Shoes, названное так же, как на его странице. */
+	engineRule?: string | L10n;
 }
 
 export interface Group {
@@ -88,6 +93,15 @@ export const getGroups = (id: string, params: object) =>
 	api.get<{ total: number; groups: Group[] }>(`${path(id)}/groups?${query(params)}`);
 export const killConnection = ({ proto, src, srcPort, dst, dstPort }: Row) =>
 	api.post<void>('/kill', { proto, src, srcPort, dst, dstPort });
+
+/** Что известно о внешнем адресе; `country` — двухбуквенный код. */
+export interface Whois {
+	name?: string;
+	owner?: string;
+	country?: string;
+	net?: string;
+}
+export const whois = (ip: string) => api.get<Whois>(`/whois?${query({ ip })}`);
 
 /** Снимка, о котором спрашивают, у модуля больше нет. */
 export const snapshotGone = (e: unknown) => e instanceof ApiError && e.code === 'connections.snapshot_gone';

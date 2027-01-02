@@ -27,6 +27,8 @@ pub struct Line {
     pub dport: u16,
     /// Кому идёт ответ: при SNAT это адрес роутера на выходе.
     pub reply_dst: Option<IpAddr>,
+    /// Порт там же; у ICMP его нет.
+    pub reply_dport: Option<u16>,
     pub bytes_out: u64,
     pub bytes_in: u64,
     pub packets: u64,
@@ -71,6 +73,7 @@ pub fn line(text: &str) -> Option<Line> {
         sport: 0,
         dport: 0,
         reply_dst: None,
+        reply_dport: None,
         bytes_out: 0,
         bytes_in: 0,
         packets: 0,
@@ -96,6 +99,7 @@ pub fn line(text: &str) -> Option<Line> {
             "dst" if out.reply_dst.is_none() => out.reply_dst = value.parse().ok(),
             "sport" if sport.is_none() => sport = Some(value.parse().ok()?),
             "dport" if dport.is_none() => dport = Some(value.parse().ok()?),
+            "dport" if out.reply_dport.is_none() => out.reply_dport = value.parse().ok(),
             "packets" => out.packets = out.packets.saturating_add(value.parse().unwrap_or(0)),
             "bytes" if bytes_out.is_none() => bytes_out = Some(value.parse().unwrap_or(0)),
             "bytes" => out.bytes_in = value.parse().unwrap_or(0),

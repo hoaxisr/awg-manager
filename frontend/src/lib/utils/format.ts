@@ -40,6 +40,15 @@ export function formatDuration(sec: number): string {
     return m.format_days({ count: Math.floor(sec / 86400) });
 }
 
+/** То же без потери минут: «2 часа 5 минут». */
+export function formatHoursMinutes(sec: number): string {
+    const min = Math.floor((sec % 3600) / 60);
+    if (sec < 3600) return formatDuration(sec);
+    const hours = m.format_hours({ count: Math.floor(sec / 3600) });
+    if (min === 0) return hours;
+    return `${hours} ${m.format_minutes({ count: min })}`;
+}
+
 /** «каждые 30 секунд». */
 export function formatEvery(sec: number): string {
     if (sec === 60) return m.format_every_minute();

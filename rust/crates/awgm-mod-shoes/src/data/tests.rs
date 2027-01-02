@@ -12,6 +12,7 @@ mod policy;
 mod proxies;
 mod proxy_checks;
 mod routes;
+mod rule_name;
 mod upgrade;
 
 use harness::*;

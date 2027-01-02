@@ -1,7 +1,7 @@
 //! Строки conntrack для тестов — как их пишет прошивка, адреса из документационных сетей — и роутер вокруг них.
 
 use std::io;
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::Path;
 
 use awgm_proto::ndms::IfaceOut;
@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use crate::keeper::System;
 
 /// TCP из домашней сети через интерфейс 59, с меткой и MAC.
-pub const TCP: &str = "ipv4     2 tcp      6 1187 ESTABLISHED src=192.168.1.15 dst=203.0.113.133 sport=49158 dport=443 packets=14 bytes=3389 src=203.0.113.133 dst=172.16.0.2 sport=443 dport=49158 packets=12 bytes=6182 [ASSURED] [FASTNAT] mark=268434092 nmark=0 sc=0 ifw=59 ifl=35 mac=b0:4a:b4:74:80:f8 slan attrs= use=2";
+pub const TCP: &str = "ipv4     2 tcp      6 1187 ESTABLISHED src=192.168.1.15 dst=203.0.113.133 sport=49158 dport=443 packets=14 bytes=3389 src=203.0.113.133 dst=172.16.0.2 sport=443 dport=51012 packets=12 bytes=6182 [ASSURED] [FASTNAT] mark=268434092 nmark=0 sc=0 ifw=59 ifl=35 mac=b0:4a:b4:74:80:f8 slan attrs= use=2";
 /// UDP самого роутера: ни интерфейса, ни MAC.
 pub const UDP: &str = "ipv4     2 udp      17 98 src=198.51.100.207 dst=198.51.100.74 sport=53907 dport=53 packets=2 bytes=154 src=198.51.100.74 dst=198.51.100.207 sport=53 dport=53907 packets=2 bytes=331 [ASSURED] [FASTNAT] mark=0 nmark=256 sc=0 nomac swan no_if attrs= use=2";
 /// ICMP без срока.
@@ -39,12 +39,16 @@ pub fn addrs() -> io::Result<Vec<(String, IpAddr)>> {
     Ok(all.map(|(d, ip)| (d.to_owned(), ip.parse().unwrap())).into())
 }
 
+/// Здесь никто не отвечает.
+pub const NO_DNS: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0);
+
 /// Роутер, у которого ничего не прочесть.
 pub fn nowhere() -> System {
     System {
         conntrack: "/nonexistent/nf_conntrack".into(),
         sysfs: "/nonexistent/net".into(),
         addrs: || Err(io::Error::other("нет")),
+        dns: NO_DNS,
         kill: Box::new(|_, _, _| Err(io::Error::other("нет"))),
     }
 }
@@ -57,7 +61,13 @@ pub fn router(dir: &Path, table: &str) -> System {
     }
     std::fs::write(dir.join("net/bonding_masters"), "").unwrap();
     std::fs::write(dir.join("conntrack"), table).unwrap();
-    System { conntrack: dir.join("conntrack"), sysfs: dir.join("net"), addrs, kill: Box::new(|_, _, _| Ok(())) }
+    System { conntrack: dir.join("conntrack"), sysfs: dir.join("net"), addrs, dns: NO_DNS, kill: Box::new(|_, _, _| Ok(())) }
+}
+
+/// Ответ Shoes о соединении [`TCP`], пришедшем в TUN после SNAT: сайт и правило.
+pub fn shoes() -> Value {
+    let one = json!({"proto": "tcp", "src": "172.16.0.2:51012", "dst": "203.0.113.133:443", "host": "film.example", "rule": 1});
+    json!({"connections": [one], "rules": ["Соцсети", "Видео и музыка", {"ru": "Всё остальное", "en": "Everything else"}]})
 }
 
 /// Что ядро панели знает о роутере [`router`]: туннель, TUN движка, провайдер, домашняя сеть.
@@ -69,6 +79,7 @@ pub fn known(fake: &FakeCore) {
     fake.rule("GET", "/ndms/rci/show/object-group/fqdn", 200, json!({"group": [{"group-name": "Видео", "entry": entry}]}));
     fake.rule("GET", "/shared/firc.groups", 200, json!({"groups": [{"name": "Зарубежное", "mark": 0x4005_0000}, {"name": "Без метки", "mark": 0}]}));
     fake.rule("GET", "/shared/awgserver.clients", 200, json!({"clients": [{"name": "Планшет", "address": "10.8.0.3"}]}));
+    fake.rule("GET", "/shared/shoes.connections", 200, shoes());
 }
 
 pub fn ifaces() -> Vec<IfaceOut> {

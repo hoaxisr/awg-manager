@@ -18,6 +18,7 @@ fn tcp_line_gives_both_directions() {
         sport: 49158,
         dport: 443,
         reply_dst: Some(ip("172.16.0.2")),
+        reply_dport: Some(51012),
         bytes_out: 3389,
         bytes_in: 6182,
         packets: 26,

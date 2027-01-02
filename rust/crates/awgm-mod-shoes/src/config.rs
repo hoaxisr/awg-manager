@@ -29,7 +29,7 @@ pub use proxy::{ProxyGroup, ProxyNode};
 pub use refusal::ConfigError;
 pub(crate) use refusal::Refused;
 pub use render::render;
-pub(crate) use render::render_placed;
+pub(crate) use render::{TUN_NAME, render_placed};
 
 /// Start of the name of the group around each tunnel. Tags have no dot.
 pub(crate) const GROUP_PREFIX: &str = "via.";

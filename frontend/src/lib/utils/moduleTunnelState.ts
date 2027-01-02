@@ -2,7 +2,7 @@
 // (как `tunnelState.ts` у туннелей ядра). Берут список, карточка и «Обзор».
 import type { ModuleTunnel } from '$lib/api/moduleTunnels';
 import type { StatusDotVariant } from '$lib/components/ui';
-import { locale, m } from '$lib/i18n';
+import { localText, m } from '$lib/i18n';
 import { CHECK_CAUSE } from './checkCause';
 import { formatDuration, formatMs } from './format';
 import { serverNow } from './serverClock';
@@ -17,7 +17,7 @@ export interface ModuleTunnelStatus {
 
 /** `moduleName` — заголовок компонента на языке панели. */
 export function moduleTunnelStatus(t: ModuleTunnel, moduleName: string): ModuleTunnelStatus {
-	const note = typeof t.note === 'string' ? t.note : t.note?.[locale.current];
+	const note = t.note && localText(t.note);
 	switch (t.state) {
 		case 'running':
 			return { text: m.tunnel_state_up(), tone: 'success' };

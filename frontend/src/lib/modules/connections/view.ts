@@ -25,16 +25,18 @@ export function routeSub(r: Route): string {
 /** Одной строкой: у провайдеров имя общее, различает их описание. */
 export const routeLabel = (r: Route) => (r.kind === 'direct' ? `${routeName(r)} · ${r.name}` : routeName(r));
 
-/** Чего не получено; группы FIRC называются, только когда он стоит. */
-export function missingParts(missing: Missing[], firc: boolean): string[] {
+/** Чего не получено; про компонент сказано, только когда он стоит. */
+export function missingParts(missing: Missing[], installed: string[]): string[] {
+	const owner: Partial<Record<Missing, string>> = { groups: 'firc', sites: 'shoes' };
 	const words: Record<Missing, () => string> = {
 		routes: m.m_connections_missing_routes,
 		clients: m.m_connections_missing_clients,
 		rules: m.m_connections_missing_rules,
 		groups: m.m_connections_missing_groups,
 		peers: m.m_connections_missing_peers,
+		sites: m.m_connections_missing_sites,
 	};
-	return missing.filter((x) => x !== 'groups' || firc).map((x) => words[x]?.()).filter((x) => x !== undefined);
+	return missing.filter((x) => !owner[x] || installed.includes(owner[x])).map((x) => words[x]?.()).filter((x) => x !== undefined);
 }
 
 /** Сводка снимка без разорванного соединения: модуль её заново не считает. */

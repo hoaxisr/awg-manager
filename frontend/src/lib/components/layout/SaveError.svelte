@@ -10,16 +10,18 @@
 		title?: string;
 		/** Что ещё сказать после причины. */
 		note?: string;
+		/** Причина словами того, чей это отказ; иначе — общими. */
+		reason?: string;
 	}
 
-	let { error, title, note }: Props = $props();
+	let { error, title, note, reason }: Props = $props();
 
 	const f = $derived(error ? failure(error) : null);
 </script>
 
 {#if f}
 	<div class="field-callout-warn save-error" role="alert">
-		<p>{title ?? m.save_error_title()}: {f.reason}</p>
+		<p>{title ?? m.save_error_title()}: {reason ?? f.reason}</p>
 		{#if note}<p>{note}</p>{/if}
 		{#if f.details}
 			<!-- Без переносов в разметке: pre-wrap показал бы их перед текстом. -->

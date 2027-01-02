@@ -59,8 +59,10 @@ impl Manager {
             blocked: self.blocked(ready),
             dns_redirect: self.dns_shown(),
         };
+        let rules = if ready { self.with_model(Model::rule_names) } else { Vec::new() };
         let (changed, moved) = {
             let mut shared = lock(&self.shared);
+            shared.rules = rules;
             shared.client = match (&self.wanted, snapshot.ready) {
                 (Some((config, _)), true) => shared
                     .client

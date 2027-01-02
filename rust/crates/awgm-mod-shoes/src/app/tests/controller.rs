@@ -127,6 +127,12 @@ pub(super) fn controller(run: PathBuf, streams: Streams) -> std::sync::mpsc::Rec
             } else if path == "GET /proxies" {
                 let other = std::fs::read_to_string(run.join("../proxies"));
                 ("200 OK", other.unwrap_or_else(|_| PROXIES.to_owned()))
+            } else if path == "GET /rules" || path == "GET /connections" {
+                // Files of these names have the answers.
+                match std::fs::read_to_string(run.join("..").join(&path["GET /".len()..])) {
+                    Ok(answer) => ("200 OK", answer),
+                    Err(_) => ("503 Service Unavailable", String::new()),
+                }
             } else if path.starts_with("GET /proxies/") {
                 ("200 OK", r#"{"delay":57}"#.to_owned())
             } else if path.starts_with("PUT /proxies/")

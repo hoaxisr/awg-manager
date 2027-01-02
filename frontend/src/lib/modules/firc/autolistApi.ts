@@ -1,4 +1,5 @@
 // Поиск сайтов, которые не открываются (`fircd`, swagger: types.AutolistRes) и его настройки.
+import { cidrOf } from '$lib/utils/cidr';
 import { v1 } from './api';
 import * as fircd from './settingsApi';
 
@@ -77,8 +78,7 @@ export const dismissAddress = ({ address, proto, port }: Address) =>
 
 export const deleteRule = (group: string, rule: string) => v1.del<unknown>(`/groups/${group}/rules/${rule}?save=true`);
 
-/** Правило на один адрес. */
-export const cidrOf = (address: string) => `${address}/${address.includes(':') ? 128 : 32}`;
+export { cidrOf };
 
 export const addRule = (group: string, rule: { type: string; rule: string; proto?: string; ports?: string; comment?: string }) =>
 	v1.post<unknown>(`/groups/${group}/rules?save=true`, { ...rule, enable: true });

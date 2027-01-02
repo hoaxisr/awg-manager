@@ -4,6 +4,7 @@ use std::collections::hash_map::RandomState;
 use std::hash::BuildHasher;
 use std::io;
 use std::net::{IpAddr, SocketAddr};
+use std::ops::Range;
 use std::sync::atomic::{AtomicU16, Ordering};
 use std::time::Duration;
 
@@ -75,9 +76,9 @@ async fn resolve(
         }
         let step_deadline = Instant::now() + remaining.min(DNS_PER_SERVER_CAP);
         let (a_res, aaaa_res) = tokio::join!(
-            query_server(server, iface, host_bare, QTYPE_A, step_deadline),
+            query_server(server, iface, host_bare, QTYPE_A, step_deadline, address::<4>),
             async {
-                if v6 { query_server(server, iface, host_bare, QTYPE_AAAA, step_deadline).await } else { Ok(Vec::new()) }
+                if v6 { query_server(server, iface, host_bare, QTYPE_AAAA, step_deadline, address::<16>).await } else { Ok(Vec::new()) }
             },
         );
         // Если привязка к интерфейсу отказала, не пробуем другие серверы.
@@ -121,21 +122,34 @@ fn next_txid() -> u16 {
     (mix as u16) ^ ((mix >> 16) as u16) ^ seq
 }
 
-async fn query_server(
+/// Значение записи ответа: пакет и место её данных в нём. `None` — данные негодные, запись пропускается.
+type Read<T> = fn(&[u8], Range<usize>) -> Option<T>;
+
+/// Данные записи — адрес ровно из `N` байт.
+fn address<const N: usize>(packet: &[u8], at: Range<usize>) -> Option<IpAddr>
+where
+    IpAddr: From<[u8; N]>,
+{
+    <[u8; N]>::try_from(packet.get(at)?).ok().map(IpAddr::from)
+}
+
+/// Один вопрос одному серверу: UDP, на обрезанный ответ — повтор по TCP.
+pub(crate) async fn query_server<T>(
     server: SocketAddr,
     iface: Option<&str>,
     host: &str,
     qtype: u16,
     deadline: Instant,
-) -> Result<Vec<IpAddr>, NetError> {
+    read: Read<T>,
+) -> Result<Vec<T>, NetError> {
     let query = encode_query(next_txid(), host, qtype)?;
     let udp_reply = query_udp(server, iface, &query, deadline).await?;
-    match parse_response(&udp_reply, query.len(), qtype)? {
-        DnsReply::Answers(ips) => Ok(ips),
+    match parse_response(&udp_reply, query.len(), qtype, read)? {
+        DnsReply::Answers(found) => Ok(found),
         DnsReply::Truncated => {
             let tcp_reply = query_tcp(server, iface, &query, deadline).await?;
-            match parse_response(&tcp_reply, query.len(), qtype)? {
-                DnsReply::Answers(ips) => Ok(ips),
+            match parse_response(&tcp_reply, query.len(), qtype, read)? {
+                DnsReply::Answers(found) => Ok(found),
                 DnsReply::Truncated => Err(NetError::DnsFailed),
             }
         }
@@ -222,12 +236,12 @@ pub async fn read_message(stream: &mut (impl AsyncRead + Unpin), max: usize) -> 
 }
 
 #[derive(Debug, PartialEq, Eq)]
-enum DnsReply {
-    Answers(Vec<IpAddr>),
+enum DnsReply<T> {
+    Answers(Vec<T>),
     Truncated,
 }
 
-/// Собирает стандартный рекурсивный DNS-запрос (RFC 1035) для `A` или `AAAA`.
+/// Собирает стандартный рекурсивный DNS-запрос (RFC 1035).
 fn encode_query(id: u16, host: &str, qtype: u16) -> Result<Vec<u8>, NetError> {
     let trimmed = host.strip_suffix('.').unwrap_or(host);
     if trimmed.is_empty() {
@@ -275,7 +289,7 @@ fn is_reply_to(query: &[u8], packet: &[u8]) -> bool {
 }
 
 /// Разбирает ответ, прошедший [`is_reply_to`]; записи начинаются с `answers`, сразу за вопросом.
-fn parse_response(packet: &[u8], answers: usize, expected_qtype: u16) -> Result<DnsReply, NetError> {
+fn parse_response<T>(packet: &[u8], answers: usize, expected_qtype: u16, read: Read<T>) -> Result<DnsReply<T>, NetError> {
     let flags = u16::from_be_bytes([packet[2], packet[3]]);
     // TC = 1: ответ обрезан, нужен повтор по TCP на тот же сервер.
     if (flags & 0x0200) != 0 {
@@ -291,24 +305,16 @@ fn parse_response(packet: &[u8], answers: usize, expected_qtype: u16) -> Result<
 
     let ancount = u16::from_be_bytes([packet[6], packet[7]]);
     let mut pos = answers;
-    let mut ips = Vec::new();
+    let mut found = Vec::new();
     for _ in 0..ancount {
         let (Record { rtype, class, rdata, .. }, next) = record(packet, pos)?;
         pos = next;
 
         if class == QCLASS_IN && rtype == expected_qtype {
-            let rdlen = rdata.len();
-            if rtype == QTYPE_A && rdlen == 4 {
-                let ip = std::net::Ipv4Addr::new(rdata[0], rdata[1], rdata[2], rdata[3]);
-                ips.push(IpAddr::V4(ip));
-            } else if rtype == QTYPE_AAAA && rdlen == 16 {
-                let mut octets = [0u8; 16];
-                octets.copy_from_slice(rdata);
-                ips.push(IpAddr::V6(std::net::Ipv6Addr::from(octets)));
-            }
+            found.extend(read(packet, next - rdata.len()..next));
         }
     }
-    Ok(DnsReply::Answers(ips))
+    Ok(DnsReply::Answers(found))
 }
 
 /// Запись ресурса без имени: оно никому не нужно.
@@ -358,13 +364,13 @@ mod tests {
         let ip = IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1));
         let mut reply = build_dns_reply(&q, 0, false, &[ip]);
         reply[q.len() + 1] = q.len() as u8;
-        assert_eq!(parse_response(&reply, q.len(), QTYPE_A).unwrap(), DnsReply::Answers(vec![ip]));
+        assert_eq!(parse_response(&reply, q.len(), QTYPE_A, address::<4>).unwrap(), DnsReply::Answers(vec![ip]));
         // Недопустимый вид метки и обрезанная запись — отказ.
         reply[q.len()] = 0x80;
-        assert!(matches!(parse_response(&reply, q.len(), QTYPE_A), Err(NetError::DnsFailed)));
+        assert!(matches!(parse_response(&reply, q.len(), QTYPE_A, address::<4>), Err(NetError::DnsFailed)));
         reply[q.len()] = 0xc0;
         reply.truncate(q.len() + 1);
-        assert!(matches!(parse_response(&reply, q.len(), QTYPE_A), Err(NetError::DnsFailed)));
+        assert!(matches!(parse_response(&reply, q.len(), QTYPE_A, address::<4>), Err(NetError::DnsFailed)));
     }
 
     #[tokio::test]
@@ -397,7 +403,7 @@ mod tests {
             udp
         });
         let deadline = Instant::now() + Duration::from_secs(5);
-        let got = query_server(addr, None, "api.example.test", QTYPE_A, deadline).await.unwrap();
+        let got = query_server(addr, None, "api.example.test", QTYPE_A, deadline, address::<4>).await.unwrap();
         assert_eq!(got, vec![own]);
         let udp = server.await.unwrap();
         assert!(udp.try_recv_from(&mut [0u8; 512]).is_err(), "запрос отправлен повторно");

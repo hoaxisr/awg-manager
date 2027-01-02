@@ -14,3 +14,4 @@ export {
 	type Locale,
 } from './locale.svelte';
 export { uiText, type UiText } from './uiText';
+export { localText } from './localText';

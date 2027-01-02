@@ -28,6 +28,7 @@ mod policy;
 mod process;
 mod redact;
 mod rulelist;
+mod shared;
 mod snapshot;
 pub mod sub;
 mod supervise;

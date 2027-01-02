@@ -22,6 +22,10 @@ use serde::de::DeserializeOwned;
 use crate::config::{Controller, Secret};
 use crate::http::{self, Message, Request};
 
+mod flows;
+
+pub(crate) use flows::Flow;
+
 /// How long shoes may stay silent before a request is given up.
 pub(crate) const PATIENCE: Duration = Duration::from_secs(5);
 

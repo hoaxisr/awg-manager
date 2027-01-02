@@ -6,10 +6,12 @@ use std::hash::{BuildHasher, Hash, Hasher};
 use std::io::{self, BufRead};
 use std::net::{IpAddr, Ipv6Addr, SocketAddr};
 
+use awgm_proto::card::Text;
 use awgm_proto::clock::unix_now;
 use serde::Serialize;
 
 use crate::classify::{Devices, Kind, Route, Routes};
+use crate::flows::Flow;
 use crate::groups;
 use crate::proc::{self, Line, MAX, Mac, STATES};
 use crate::rules::Hit;
@@ -63,6 +65,7 @@ pub struct Rec {
     pub client: u16,
     hits: u16,
     group: u16,
+    flow: u16,
     pub proto: u8,
     state: u8,
 }
@@ -120,6 +123,9 @@ pub struct Snapshot {
     pub clients: Vec<Client>,
     hits: Vec<Vec<Hit>>,
     groups: Vec<String>,
+    flows: Vec<Flow>,
+    /// Правила Shoes: в [`Flow`] — номер отсюда.
+    engine_rules: Vec<Text>,
     missing: Vec<&'static str>,
 }
 
@@ -128,7 +134,8 @@ impl Snapshot {
     pub fn read(from: impl BufRead, devices: Devices, known: Sources) -> io::Result<Snapshot> {
         const { assert!(MAX < NONE as usize) };
         let mut routes = Routes::new(&known.tunnels, &known.ifaces, devices);
-        let (mut recs, mut clients, mut hits, mut groups) = (Vec::new(), Table::new(), Table::new(), Table::new());
+        let (mut recs, mut clients) = (Vec::new(), Table::new());
+        let (mut hits, mut groups, mut flows) = (Table::new(), Table::new(), Table::new());
         let truncated = proc::read(from, |line| {
             // Имя устройства домашней сети главнее имени клиента сервера.
             let device = line.mac.and_then(|mac| known.devices.get(&mac).map(|name| (name, Some(mac))));
@@ -138,6 +145,7 @@ impl Snapshot {
                 client: client.map_or(NONE, |(name, mac)| clients.put(&Client { name: name.clone(), mac })),
                 hits: known.rules.get(&line.dst).map_or(NONE, |h| hits.put(h)),
                 group: known.groups.get(&groups::part(line.mark)).map_or(NONE, |g| groups.put(g)),
+                flow: known.flows.of(&line).map_or(NONE, |f| flows.put(f)),
                 ..rec(&line)
             });
         })?;
@@ -151,6 +159,8 @@ impl Snapshot {
             clients: clients.list,
             hits: hits.list,
             groups: groups.list,
+            flows: flows.list,
+            engine_rules: known.flows.rules,
             missing: known.missing,
         })
     }
@@ -165,6 +175,16 @@ impl Snapshot {
 
     pub fn group(&self, r: &Rec) -> Option<&str> {
         self.groups.get(usize::from(r.group)).map(String::as_str)
+    }
+
+    /// Сайт соединения, который знает движок.
+    pub fn site(&self, r: &Rec) -> Option<&str> {
+        self.flows.get(usize::from(r.flow))?.host.as_deref()
+    }
+
+    /// Правило движка, по которому идёт соединение.
+    pub fn engine_rule(&self, r: &Rec) -> Option<&Text> {
+        self.engine_rules.get(usize::from(self.flows.get(usize::from(r.flow))?.rule?))
     }
 
     pub fn route(&self, r: &Rec) -> &Route {
@@ -242,6 +262,7 @@ fn rec(l: &Line) -> Rec {
         client: NONE,
         hits: NONE,
         group: NONE,
+        flow: NONE,
         proto: l.proto,
         state: l.state.unwrap_or(NO_STATE),
     }

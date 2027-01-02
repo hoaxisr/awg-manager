@@ -10,7 +10,7 @@
   "resources": [],
   "streams": [],
   "public": [],
-  "reads": ["firc.groups", "awgserver.clients"],
+  "reads": ["firc.groups", "awgserver.clients", "shoes.connections"],
   "menu": [
     {"section": "status", "id": "connections", "href": "/connections",
      "label": {"ru": "Соединения", "en": "Connections"}, "order": 300}

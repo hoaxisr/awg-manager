@@ -26,7 +26,7 @@
 	const snap = $derived(store.snap);
 	const shown = $derived(store.shown);
 	const routes = $derived(new Map(snap?.routes.map((r) => [r.key, routeLabel(r)])));
-	const missing = $derived(missingParts(snap?.missing ?? [], ($modules.data ?? []).some((x) => x.name === 'firc')));
+	const missing = $derived(missingParts(snap?.missing ?? [], ($modules.data ?? []).map((x) => x.name)));
 	const views = $derived<{ value: View; label: string }[]>([
 		{ value: 'list', label: m.m_connections_view_list() },
 		{ value: 'client', label: m.m_connections_view_client() },

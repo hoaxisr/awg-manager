@@ -1,5 +1,6 @@
 use super::*;
-use crate::fixtures::known;
+use crate::fixtures::{TCP, known};
+use crate::proc::line;
 use awgm_devkit::TmpDir;
 use awgm_proto::testkit::FakeCore;
 use serde_json::json;
@@ -22,6 +23,7 @@ async fn every_source_answers() {
     assert_eq!(s.peers, [("10.8.0.3".parse().unwrap(), "Планшет".to_owned())].into());
     assert_eq!(s.groups, [(0x4005_0000, "Зарубежное".to_owned())].into());
     assert_eq!(s.rules.len(), 1);
+    assert!(s.flows.of(&line(TCP).unwrap()).is_some());
     // Соединение несёт и чужие биты: группу называют только биты FIRC.
     assert_eq!(s.groups.get(&groups::part(1_074_069_644)).map(String::as_str), Some("Зарубежное"));
     assert_eq!(s.groups.get(&groups::part(268_434_092)), None);
@@ -43,6 +45,9 @@ async fn refusal_of_each_source_is_named() {
         ("/shared/awgserver.clients", 404, &[], false),
         ("/shared/awgserver.clients", 503, &["peers"], false),
         ("/shared/awgserver.clients", 500, &["peers"], true),
+        ("/shared/shoes.connections", 404, &[], false),
+        ("/shared/shoes.connections", 503, &["sites"], false),
+        ("/shared/shoes.connections", 502, &["sites"], true),
     ] {
         known(&fake);
         fake.rule("GET", path, status, json!({"code": "x", "message": "отказ"}));

@@ -19,7 +19,7 @@ const FAKE_DNS_PLACEHOLDER: &str = "awgm-fake.invalid";
 
 /// Name of the TUN entry in the controller. Tags have no dot, so it cannot
 /// collide with one; the name shoes would generate, `tun-<n>`, could.
-const TUN_NAME: &str = "awgm.tun";
+pub(crate) const TUN_NAME: &str = "awgm.tun";
 
 /// Checks the configuration and renders it as shoes YAML.
 ///

@@ -1,0 +1,127 @@
+//! The connections shoes carries now: the site of each and its rule (B27).
+
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::net::SocketAddr;
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+
+use super::{Client, ControllerError};
+use crate::config::TUN_NAME;
+
+/// A connection as shoes has it.
+#[derive(Debug, PartialEq, Serialize)]
+pub(crate) struct Flow {
+    proto: &'static str,
+    /// Where it came from into the TUN: after the address translation of the
+    /// router, if there was one.
+    src: SocketAddr,
+    /// Where the client sent it; an address of Fake DNS for a name.
+    dst: SocketAddr,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    host: Option<Box<str>>,
+    /// The number of the rule of the model; what no rule matches has the number
+    /// after the last one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) rule: Option<usize>,
+}
+
+/// An entry of `/connections`, which is some 700 bytes and up to 4 KiB more of
+/// rule text: what is not kept is dropped before the next one is read.
+#[derive(Deserialize)]
+#[serde(from = "Entry")]
+struct Read(Option<(Flow, u64)>);
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Entry {
+    metadata: Metadata,
+    rule_payload: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Metadata {
+    network: String,
+    #[serde(rename = "sourceIP")]
+    source_ip: String,
+    source_port: String,
+    /// The name asked of Fake DNS, else the one seen in the traffic.
+    host: String,
+    shoes_original_destination: String,
+}
+
+impl From<Entry> for Read {
+    fn from(Entry { metadata: m, rule_payload }: Entry) -> Read {
+        let proto = match m.network.as_str() {
+            "tcp" => "tcp",
+            "udp" => "udp",
+            _ => return Read(None),
+        };
+        let (Some(src), Some(dst)) = (address(&m.source_ip, &m.source_port), original(&m.shoes_original_destination)) else {
+            return Read(None);
+        };
+        let host = (!m.host.is_empty()).then(|| m.host.into());
+        Read(Some((Flow { proto, src, dst, host, rule: None }, mark(&rule_payload))))
+    }
+}
+
+fn address(ip: &str, port: &str) -> Option<SocketAddr> {
+    Some(SocketAddr::new(ip.parse().ok()?, port.parse().ok()?))
+}
+
+/// shoes writes an IPv6 address without brackets.
+fn original(text: &str) -> Option<SocketAddr> {
+    text.rsplit_once(':').and_then(|(ip, port)| address(ip, port))
+}
+
+/// Stands for the text of a rule, which is all a connection says of its rule.
+fn mark(payload: &str) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    payload.hash(&mut hasher);
+    hasher.finish()
+}
+
+impl Client {
+    /// The connections, each read waiting for `patience`, when shoes runs `rules`
+    /// rules of a model. With another count the numbers would be of another model:
+    /// then there are none.
+    ///
+    /// A connection keeps the rule it began with. One whose rule is not among
+    /// those of now has no number.
+    pub(crate) fn flows(&self, rules: usize, patience: Duration) -> Result<Vec<Flow>, ControllerError> {
+        #[derive(Deserialize)]
+        struct Body {
+            connections: Vec<Read>,
+        }
+        let marks = self.rule_marks(patience)?;
+        // Before the rules of the model is that of the private networks, after
+        // them that of the rest.
+        let own = marks.get(1..).filter(|own| own.len() == rules + 1).unwrap_or_default();
+        let body: Body = self.get("/connections", patience)?;
+        let numbered = |(flow, of): (Flow, u64)| Flow { rule: own.iter().position(|mark| *mark == of), ..flow };
+        Ok(body.connections.into_iter().filter_map(|read| read.0).map(numbered).collect())
+    }
+
+    /// The marks of the rules of the TUN, in their order.
+    fn rule_marks(&self, patience: Duration) -> Result<Vec<u64>, ControllerError> {
+        #[derive(Deserialize)]
+        struct Body {
+            rules: Vec<Rule>,
+        }
+        #[derive(Deserialize)]
+        struct Rule {
+            payload: String,
+            shoes: Place,
+        }
+        #[derive(Deserialize)]
+        struct Place {
+            inbound: String,
+        }
+        let body: Body = self.get("/rules", patience)?;
+        Ok(body.rules.iter().filter(|rule| rule.shoes.inbound == TUN_NAME).map(|rule| mark(&rule.payload)).collect())
+    }
+}
+
+#[cfg(test)]
+mod tests;
