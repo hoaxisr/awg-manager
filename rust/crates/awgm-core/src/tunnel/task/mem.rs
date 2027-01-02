@@ -16,6 +16,13 @@ impl Task {
             self.settle_at = Some((now + OWN_WINDOW, g));
             self.settle_by_hooks = false;
         }
+        if sent.mtu {
+            // Само по себе это не перемена туннеля: сообщать не о чем.
+            self.change_mem(|m| {
+                m.mtu_sent = Some(now);
+                false
+            });
+        }
         self.show_unconfirmed();
     }
 

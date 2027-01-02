@@ -142,6 +142,7 @@ impl Op<'_> {
     /// элемент принят или ответа нет — `Some(dir)`, отвергнут — прежнее.
     pub(super) async fn batch(&mut self, cmds: &[Value], updown: Option<(usize, bool)>) -> Result<Vec<Value>, WriteError> {
         self.mark();
+        self.mtu |= cmds.iter().any(own::sets_mtu);
         let r = self.w.ndms.write_batch(cmds, tolerate_none).await;
         if let Some((i, dir)) = updown
             && may_apply_at(&r, i)
@@ -347,7 +348,7 @@ async fn start_steps(op: &mut Op<'_>, via: Option<&str>, wan: Option<WanDev<'_>>
         None => own.no_asc(),
     }];
     cmds.extend(addresses(&own, t));
-    cmds.push(own.mtu_mss(i.mtu));
+    // MTU старт не шлёт: он в записи с создания или правки, а сменённый в Keenetic ждёт выбора человека (B55).
     let ns = cmds.len();
     cmds.extend(i.dns.iter().map(|a| own.name_server(*a, false)));
     // Ключ интерфейса старт не досылает (B13, F650): он в записи с импорта или правки.

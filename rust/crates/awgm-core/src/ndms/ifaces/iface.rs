@@ -21,6 +21,8 @@ pub struct Iface {
     pub security_level: String,
     /// Открытый ключ записи Wireguard из списка; хуки его не несут. Пусто — нет или не прочитан.
     pub public_key: String,
+    /// Действующий MTU из списка; хуки его не несут. `None` — поля нет или это не число.
+    pub mtu: Option<u16>,
     /// `ip global`: выход в интернет.
     pub global: bool,
     pub priority: i64,
@@ -51,6 +53,7 @@ impl Iface {
             mask: String::new(),
             security_level: String::new(),
             public_key: String::new(),
+            mtu: None,
             global: false,
             priority: 0,
             temperature: None,

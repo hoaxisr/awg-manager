@@ -11,6 +11,7 @@ use tokio::time::Instant;
 
 use super::reason::Reason;
 use super::record::{Backend, Tunnel, WanRef};
+use super::window::CONF_SETTLE;
 use super::world::World;
 use crate::ndms::ifaces::Iface;
 use crate::sys::clock::unix_now;
@@ -44,6 +45,8 @@ pub struct Observed {
     /// Правка не применена (`stale` записи): видна и после того, как причину снял
     /// следующий удачный шаг.
     pub stale: bool,
+    /// nativewg: MTU, который держит роутер, если он не тот, что в записи (B55).
+    pub router_mtu: Option<u16>,
 }
 
 /// Память задачи, видимая наружу: последняя причина отказа и наблюдаемое шагом.
@@ -55,6 +58,8 @@ pub struct Mem {
     /// Наша команда `up`/`down` ушла и не подтверждена — до конца своего окна. Карта до
     /// применения NDMS (~2 с, стенд 5.02.C.2) ещё `running`: это не подъём не нами.
     pub unconfirmed: Option<Instant>,
+    /// Когда роутеру в последний раз ушёл MTU записи.
+    pub mtu_sent: Option<Instant>,
     /// Задача не простаивает: событие в очереди или шаг идёт (ставит `TaskHandle`, не
     /// задача). Пока так — решает намерение: «Стоп» записан до того, как задача его
     /// разобрала (стенд: GET сразу после 204 показывал `external`).
@@ -127,7 +132,21 @@ pub async fn observe_on(w: &World, t: &Tunnel, mem: &Mem, map: Option<&BTreeMap<
         Some(_) => (t.endpoint_route().and_then(|r| r.wan.clone()), t.relayed_server()),
         None => (active_wan(t, mem), mem.endpoint),
     };
-    Observed { state, active_wan, endpoint, handshake, up_since, rx, tx, stale }
+    // Правка в пути или не применена: в роутере и должно быть прежнее.
+    let router_mtu = map.filter(|_| !stale && !mem.busy).and_then(|m| other_mtu(t, mem, m));
+    Observed { state, active_wan, endpoint, handshake, up_since, rx, tx, stale, router_mtu }
+}
+
+/// MTU записи nativewg в роутере по карте (B55). Список, снятый до нашей записи MTU или сразу за ней, показал бы
+/// прежний — он не в счёт.
+pub(super) fn router_mtu(t: &Tunnel, mem: &Mem, map: &BTreeMap<String, Iface>) -> Option<u16> {
+    let i = map.get(t.link().filter(|_| t.backend() == Backend::NativeWg)?.ndms())?;
+    i.mtu.filter(|_| mem.mtu_sent.is_none_or(|sent| i.fetched_at >= sent + CONF_SETTLE))
+}
+
+/// [`router_mtu`], если он не тот, что в записи.
+pub(super) fn other_mtu(t: &Tunnel, mem: &Mem, map: &BTreeMap<String, Iface>) -> Option<u16> {
+    router_mtu(t, mem, map).filter(|m| *m != t.interface().mtu)
 }
 
 /// Туннель через лежащего родителя (B18). У nativewg памяти задачи об этом нет: пира из устройства сняла прошивка

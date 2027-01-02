@@ -23,7 +23,7 @@ use super::checks::{LogEntry, shown};
 use super::kernel::{self, ParentDev, StartMode, Started, WanDev};
 use super::link;
 use super::native;
-use super::observe::{Mem, admin_up};
+use super::observe::{Mem, admin_up, router_mtu};
 use super::own::{self, Claim};
 use super::peer::{self, via_of};
 use super::probe::{Outcome, ProbeSpec};

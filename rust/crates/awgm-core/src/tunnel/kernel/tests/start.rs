@@ -22,7 +22,7 @@ async fn tunnels_b8_cold_start_order() {
     }))
     .await;
     assert!(matches!(r.result, Ok(Started::Up(Some(_)))));
-    assert_eq!(r.sent, Sent { any: true, updown: Some(true), lost: false });
+    assert_eq!(r.sent, Sent { any: true, updown: Some(true), lost: false, mtu: false });
     let n = "OpkgTun0";
     assert_eq!(
         x.ribbon(),
@@ -146,9 +146,7 @@ async fn tunnels_n2_report_says_what_was_sent() {
     // Удаление: обрыв на `no interface` после `down`.
     let x = linked(tun_with(|_| {}), LABEL, "running", Some("amneziawg")).await;
     x.f.rule(&s(remove_b("OpkgTun3")), Reply::Transport);
-    let r = super::remove(&x.w, &x.id).await;
-    assert!(matches!(r.result, Err(Reason::Ndms(_))), "{:?}", r.result);
-    assert_eq!(r.sent, Sent { any: true, updown: Some(false), lost: false });
+    cut_removal(&super::remove(&x.w, &x.id).await);
 }
 
 // Мутация: без списка — номер по старой карте / создание без проверки → красный.

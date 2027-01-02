@@ -462,13 +462,13 @@ mod tests {
         let now = Instant::now();
         for updown in UPDOWN {
             let mut w = Window { counter: true, counter_up: true, ..Window::default() };
-            assert_eq!(w.stepped(Sent { any: false, updown, lost: false }, now), None);
+            assert_eq!(w.stepped(Sent { any: false, updown, lost: false, mtu: false }, now), None);
             assert!(!w.busy(now) && w.counter && w.counter_up);
-            assert_eq!(w.stepped(Sent { any: true, updown, lost: false }, now), Some(1));
+            assert_eq!(w.stepped(Sent { any: true, updown, lost: false, mtu: false }, now), Some(1));
             assert!(w.busy(now) && !w.busy(now + OWN_WINDOW));
             assert_eq!(w.cmd, updown.map(|up| Cmd { up, confirmed: false, gone: false }));
             assert_eq!((w.counter, w.counter_up), (updown.is_none(), updown.is_none()));
-            assert_eq!(w.stepped(Sent { any: true, updown: None, lost: false }, now), Some(2));
+            assert_eq!(w.stepped(Sent { any: true, updown: None, lost: false, mtu: false }, now), Some(2));
             assert!(w.stale(1) && !w.stale(2));
         }
     }

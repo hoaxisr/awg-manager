@@ -7,6 +7,7 @@ mod forms;
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
+pub(in crate::tunnel) use forms::sets_mtu;
 pub use awgm_proto::ndms::peer::{Psk, peer_allow_no, peer_connect, peer_full, peer_nets, peer_new, peer_no};
 use awgm_proto::ndms::peer::keepalive;
 use serde_json::{Value, json};

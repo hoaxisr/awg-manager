@@ -175,7 +175,6 @@ async fn tunnels_native_start_order_asc_first_up_last() {
     let want = vec![
         iface_b(json!({"wireguard": {"asc": asc}})),
         iface_b(json!({"ip": {"address": {"address": "10.0.0.2", "mask": "255.255.255.255"}}})),
-        iface_b(json!({"ip": {"mtu": 1420, "tcp": {"adjust-mss": {"pmtu": true}}}})),
         ns_b("1.1.1.1", false),
         peer_b(json!({"key": KEY, "no": true})),
         peer_b(json!({"key": KEY, "endpoint": {"address": "192.0.2.1:51820"}})),

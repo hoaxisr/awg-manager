@@ -34,6 +34,8 @@ const intField = (min: number, max: number) => {
     return z.coerce.number({ error }).int({ error }).min(min, { error }).max(max, { error });
 };
 
+export const mtuField = () => intField(576, 1500);
+
 /** Канонический base64 от 32 байт — `is_key` ядра. */
 const isKey = (v: string) => /^[A-Za-z0-9+/]{42}[AEIMQUYcgkosw048]=$/.test(v);
 const keyField = () =>
@@ -97,7 +99,7 @@ export const editTunnelSchema = targetRules(z.object({
     // Interface fields
     ipv4: prefixList(),
     ipv6: prefixList(),
-    mtu: intField(576, 1500),
+    mtu: mtuField(),
     dns: z.string().default('').refine(val => {
         return listOf(val).every(s => /^(\d{1,3}\.){3}\d{1,3}$/.test(s) || /^[0-9a-fA-F:]+$/.test(s));
     }, { error: () => m.validation_dns_list() }),

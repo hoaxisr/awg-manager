@@ -32,6 +32,8 @@ pub struct Sent {
     /// `Ndms` (задача 13, ревью T7, I1). За ней шаг слал бы ещё (маршрут, серверы имён,
     /// снос) — `false`: причина остаётся, повтор — по таблице.
     pub lost: bool,
+    /// Записи nativewg ушёл MTU, принят он или нет (`observe::router_mtu`).
+    pub mtu: bool,
 }
 
 #[derive(Debug)]

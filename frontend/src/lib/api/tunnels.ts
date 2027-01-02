@@ -141,6 +141,8 @@ export interface Tunnel {
 	tx: number;
 	/** Правка записи ещё не применена. */
 	stale: boolean;
+	/** MTU, который задали в самом роутере; нет поля — совпадает с `interface.mtu` или неизвестен. */
+	routerMtu?: number;
 	check: TunnelCheck;
 	/** Модуль-создатель. */
 	createdBy?: string;
@@ -237,6 +239,8 @@ export const remove = (id: string) => coreFetch<void>(one(id), { method: 'DELETE
 export const start = (id: string) => coreFetch<void>(one(id, '/start'), { method: 'POST' });
 export const stop = (id: string) => coreFetch<void>(one(id, '/stop'), { method: 'POST' });
 export const restart = (id: string) => coreFetch<void>(one(id, '/restart'), { method: 'POST' });
+/** Вернуть в роутер сохранённый MTU: его изменили в Keenetic (`routerMtu`). */
+export const restoreMtu = (id: string) => coreFetch<void>(one(id, '/restore-mtu'), { method: 'POST' });
 export const convertPlan = (id: string) => coreFetch<ConvertPlan>(one(id, '/convert'));
 /** Идёт до десятков секунд; новый интерфейс после ответа ещё поднимается. */
 export const convert = (id: string) => coreFetch<void>(one(id, '/convert'), { method: 'POST' });
