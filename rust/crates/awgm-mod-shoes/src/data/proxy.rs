@@ -145,12 +145,17 @@ impl Data {
 }
 
 impl ProxyModel {
-    /// The keys of the nodes it has.
-    pub fn node_keys(&self) -> BTreeSet<String> {
+    /// The nodes it has by their keys.
+    pub fn nodes_by_key(&self) -> BTreeMap<String, &Entry> {
         let sources = self.sources.iter();
         sources
-            .flat_map(|source| source.nodes.iter().map(|node| node_key(&source.id, &node.name)))
+            .flat_map(|source| source.nodes.iter().map(|node| (node_key(&source.id, &node.name), node)))
             .collect()
+    }
+
+    /// The keys of the nodes it has.
+    pub fn node_keys(&self) -> BTreeSet<String> {
+        self.nodes_by_key().into_keys().collect()
     }
 
     /// Every node with the id of its source and its key, in the order of the

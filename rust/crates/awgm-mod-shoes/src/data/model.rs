@@ -424,6 +424,12 @@ impl Model {
             .collect()
     }
 
+    /// What the user calls the group `tag`: its title, else the tag.
+    pub fn group_title(&self, tag: &str) -> Option<&str> {
+        let group = self.groups.iter().find(|group| group.tag == tag)?;
+        Some(group.title.as_ref().unwrap_or(&group.tag))
+    }
+
     /// Whether some rule sends what a list holds somewhere.
     pub fn routes_by_lists(&self) -> bool {
         self.rules

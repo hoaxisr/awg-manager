@@ -103,13 +103,7 @@ fn groups(found: NodesOut, model: &Model, s: &Snapshot) -> Vec<Row> {
         .groups
         .into_iter()
         .map(|group| {
-            let title = model
-                .groups
-                .iter()
-                .find(|g| g.tag == group.tag)
-                .and_then(|g| g.title.clone())
-                .unwrap_or(group.tag);
-            let title = cut(&title, NAME_SHOWN);
+            let title = cut(model.group_title(&group.tag).unwrap_or(&group.tag), NAME_SHOWN);
             let label = l10n(format!("Группа «{title}»"), format!("Group “{title}”"));
             let Some(now) = group.now else {
                 return Row::new(label, "—");

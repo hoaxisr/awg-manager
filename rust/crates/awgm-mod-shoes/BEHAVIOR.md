@@ -242,9 +242,17 @@ tunnel interfaces that already exist, and never passes through the module itself
 - **B27 - The connections for other modules.** `shares`: `shoes.connections`,
   read through the core on `GET /shared/shoes.connections` (`MODULES.md` §1), by
   the connections module when the user opens its page; the panel does not reach it.
-  `{"connections":[{"proto","src","dst","host"?,"rule"?}],"rules"}`: the source as
+  `{"connections":[{"proto","src","dst","host"?,"rule"?,"exit"}],"rules","exits"}`: the source as
   it enters the TUN, the destination the client sent it to, the site shoes knows and
-  the number of the rule. Nothing else of `/connections` is told: no nodes, no secret.
+  the numbers of the rule and of the way out. Nothing else of `/connections` is told: no address of a server, no secret.
+  - `exits` is a list of `{"name","groups"?}` or `null`, each way once. shoes tells it in `chains`, in names the
+    module wrote: the client, then the groups it was chosen through, from the nearest. `["DIRECT"]` is "Direct";
+    `["<tunnel>","via.<tunnel>"]` the name of the tunnel, or of the connection of the router;
+    `["px.<id>.<key>","px.<id>"]` the name of the node, with the title of its proxy in `groups`; the title of a group of the
+    user is the last in `groups`. A nameless node is kept under its address: it is called by the title of the proxy.
+    What is not among the tunnels and proxies of now is `null`, and so are the tunnels when the core does not tell them.
+    shoes does not list a blocked connection, nor one into a tunnel without a link. Tried with `0.3.8-awgm.6` under
+    qemu in network namespaces, 2027-01-02: each of these chains, and those through a selector, url-test and fallback.
   - `rules` are the names of the page: the rule's own title, else up to three lists, else sites, else
     ranges; "All QUIC", "No sites or addresses" and, last, "Everything else" in both languages.
     They are of the model shoes runs, not of a saved one it refused.
@@ -255,7 +263,7 @@ tunnel interfaces that already exist, and never passes through the module itself
     text it has the first, as shoes does. With another count of rules than the model has nothing is numbered.
   - The answer, some 700 bytes a connection and up to 8 KiB more with long rules, is read entry by entry and the rest dropped: for
     3000 connections, 2 MB, the process grows by 2.2 MB at its peak.
-  - shoes that does not serve: empty lists. One that does not answer in 4 s: 502
+  - shoes that does not serve: three empty lists. One that does not answer in 4 s: 502
     `shoes.engine_error`.
 
 - **B28, B29 - Traffic by tunnel, closing connections.** Not in the module. Nothing
