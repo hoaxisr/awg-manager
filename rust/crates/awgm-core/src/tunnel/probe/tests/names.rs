@@ -94,7 +94,7 @@ async fn name_without_ipv4_is_not_missing() {
         let s = spec(CheckMethod::Http, format!("http://{NAME}/"));
         got.push(p.run(ProbeSpec { dns: vec![Ipv4Addr::LOCALHOST.into()], ..s }).await.error);
     }
-    assert_eq!(got, [format!("{NAME}: нет адресов IPv4"), format!("{NAME}: имя не найдено")]);
+    assert_eq!(got, [format!("{NAME}: нет адресов IPv4"), format!("{NAME}: домен не найден")]);
 }
 
 // B7а: серверы имён туннеля способу `warp` не указ. Мутация: взять их → красный.

@@ -441,8 +441,8 @@ describe('shoes page', () => {
 		await press('Добавить свой');
 		await type('Адрес', 'dns.example');
 		await press('Готово');
-		await press('Добавить имя');
-		await type('Имя', 'nas.home');
+		await press('Добавить домен');
+		await type('Домен', 'nas.home');
 		await type('Адреса', '192.168.1.20\nfd00::20');
 		await press('Готово');
 		await tab('Правила');
@@ -689,7 +689,7 @@ describe('shoes page', () => {
 		for (const [where, first, second, add] of [
 			['Группы', group('Быстрые'), group('Вторые'), 'Добавить группу'],
 			['Списки', 'Telegram', 'Реклама', 'Добавить из готовых'],
-			['Настройки', 'a.home', 'b.home', 'Добавить имя'],
+			['Настройки', 'a.home', 'b.home', 'Добавить домен'],
 			['Настройки', 'a.dns', 'b.dns', 'Добавить свой'],
 		]) {
 			await tab(where);

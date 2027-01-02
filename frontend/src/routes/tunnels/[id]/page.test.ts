@@ -219,7 +219,7 @@ describe('карточка туннеля', () => {
 		await tab('Проверка');
 		await pick('Ping');
 		expect(field(m.tunnel_card_check_target()).value).toBe('');
-		expect(screen.getByText('IP-адрес или имя узла. Пусто — узел общего адреса')).toBeTruthy();
+		expect(screen.getByText('IP-адрес или домен. Пусто — узел общего адреса')).toBeTruthy();
 		expect(screen.queryByLabelText(m.tunnel_card_check_colos())).toBeNull();
 		await save();
 		expect(sentBody()).toEqual({ check: { method: 'icmp', target: '' } });

@@ -27,18 +27,18 @@ describe('shoes own DNS answer', () => {
 
 	it('a new one needs a name and an address', async () => {
 		const { ondone } = show(null);
-		expect(document.activeElement).toBe(field('Имя'));
+		expect(document.activeElement).toBe(field('Домен'));
 		expect(button('Готово')).toBeDisabled();
-		await type('Имя', 'tv home');
+		await type('Домен', 'tv home');
 		await type('Адреса', '192.168.1.0/24');
-		expect(field('Имя')).not.toHaveAttribute('aria-invalid');
-		await fireEvent.blur(field('Имя'));
+		expect(field('Домен')).not.toHaveAttribute('aria-invalid');
+		await fireEvent.blur(field('Домен'));
 		await fireEvent.blur(field('Адреса'));
-		expect(field('Имя')).toHaveAccessibleDescription('Это не имя сайта');
+		expect(field('Домен')).toHaveAccessibleDescription('Это не домен');
 		expect(field('Адреса')).toHaveAccessibleDescription('Строка 1: «192.168.1.0/24» — не адрес');
 		await type('Адреса', '192.168.1.30');
 		expect(button('Готово')).toBeDisabled();
-		await type('Имя', 'TV.home');
+		await type('Домен', 'TV.home');
 		expect(button('Готово')).toBeEnabled();
 		await type('Адреса', '');
 		expect(button('Готово')).toBeDisabled();
@@ -50,8 +50,8 @@ describe('shoes own DNS answer', () => {
 	it('a name that is already there is refused', async () => {
 		show(null);
 		await type('Адреса', '::1');
-		await type('Имя', '*.lan.home');
-		expect(field('Имя')).toHaveAccessibleDescription('Это имя уже есть');
+		await type('Домен', '*.lan.home');
+		expect(field('Домен')).toHaveAccessibleDescription('Этот домен уже есть');
 		expect(button('Готово')).toBeDisabled();
 		cleanup();
 		// Сам себе не повтор.

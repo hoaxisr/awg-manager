@@ -259,6 +259,6 @@ describe('адрес проверки ping', () => {
     it.each(['', '1.1.1.1', ' example.com '])('берёт «%s»', (v) => expect(err(v)).toEqual([]));
 
     it.each(['http://a', 'https://a', 'host:80', 'a/b', '::1', 'a b', 'a?b'])('не берёт «%s»', (v) =>
-        expect(err(v)).toEqual(['IP-адрес или имя узла — без http://, порта и пути']),
+        expect(err(v)).toEqual(['IP-адрес или домен — без http://, порта и пути']),
     );
 });

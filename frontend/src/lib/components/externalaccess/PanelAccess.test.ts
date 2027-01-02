@@ -24,7 +24,7 @@ const show = (n: Publications) =>
 
 const settled = () => new Promise((r) => setTimeout(r));
 const dialog = () => within(screen.getByRole('dialog'));
-const field = () => dialog().getByRole<HTMLInputElement>('textbox', { name: 'Имя' });
+const field = () => dialog().getByRole<HTMLInputElement>('textbox', { name: 'Домен' });
 const submit = () => dialog().getByRole<HTMLButtonElement>('button', { name: 'Открыть доступ' });
 const cells = () => screen.getAllByRole('cell').map((c) => c.textContent?.replace(/\s+/g, ' ').trim());
 
@@ -64,10 +64,10 @@ describe('открыть доступ', () => {
 	});
 
 	it.each([
-		[new ApiError('conflict', 'занято', 409, { reason: 'foreign' }), 'Имя «awgm» уже занято на роутере. Введите другое.'],
-		[new ApiError('conflict', 'занято', 409, { holder: 'vless' }), 'Имя «awgm» занято компонентом ««vless»». Введите другое.'],
-		[new ApiError('invalid_body', 'недопустимо', 400), 'Это имя занято прошивкой. Введите другое.'],
-		[new ApiError('conflict', 'занято', 409, { reason: 'panel' }), 'Панель уже открыта по другому имени. Закройте окно: адрес появится на странице.'],
+		[new ApiError('conflict', 'занято', 409, { reason: 'foreign' }), 'Домен «awgm» уже занят на роутере. Введите другой.'],
+		[new ApiError('conflict', 'занято', 409, { holder: 'vless' }), 'Домен «awgm» занят компонентом ««vless»». Введите другой.'],
+		[new ApiError('invalid_body', 'недопустимо', 400), 'Этот домен занят прошивкой. Введите другой.'],
+		[new ApiError('conflict', 'занято', 409, { reason: 'panel' }), 'Панель уже открыта на другом домене. Закройте окно: адрес появится на странице.'],
 	])('a refusal of the name stays at the field until it is edited', async (error, text) => {
 		show(names());
 		await fireEvent.click(screen.getByRole('button', { name: 'Открыть доступ' }));
@@ -158,14 +158,14 @@ describe('состояние', () => {
 	});
 
 	it('not working: says why', () => {
-		show(own({ state: 'not_applied', reason: { code: 'foreign', message: 'имя занято записью роутера' } }));
-		expect(cells()[1]).toBe('Не работает Имя «awgm» уже занято на роутере. Отключите доступ и откройте его с другим именем.');
+		show(own({ state: 'not_applied', reason: { code: 'foreign', message: 'домен занят записью роутера' } }));
+		expect(cells()[1]).toBe('Не работает Домен «awgm» уже занят на роутере. Отключите доступ и откройте его с другим доменом.');
 	});
 
 	it('without a KeenDNS name there is nothing to open, but an open name can be removed', () => {
 		const none = { configured: false };
 		const { unmount } = show(names({ keendns: none, foreign: [{ name: 'panel', upstream: 'http://192.168.1.1:2222', public: true }] }));
-		expect(screen.getByText('У роутера нет имени KeenDNS')).toBeTruthy();
+		expect(screen.getByText('У роутера нет домена KeenDNS')).toBeTruthy();
 		expect(screen.queryByRole('button')).toBeNull();
 		expect(screen.queryByRole('link')).toBeNull();
 		unmount();

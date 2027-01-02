@@ -5,7 +5,7 @@ use super::*;
 pub(super) type Why = (PublicationReason, &'static str);
 
 pub(super) const NO_KEENDNS: Why = (PublicationReason::NoKeendns, "KeenDNS не настроен");
-pub(super) const FOREIGN: Why = (PublicationReason::Foreign, "имя занято записью роутера");
+pub(super) const FOREIGN: Why = (PublicationReason::Foreign, "домен занят записью роутера");
 pub(super) const DRIFTED: Why = (PublicationReason::Drifted, "запись в роутере удалили или изменили");
 pub(super) const UNCHECKED: Why = (PublicationReason::Unchecked, "публикация ещё не проверена");
 pub(super) const OWNERLESS: Why = (PublicationReason::Ownerless, "владельцев нет, запись ещё не снята");

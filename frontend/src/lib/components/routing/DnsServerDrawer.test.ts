@@ -69,10 +69,10 @@ describe('DNS server drawer', () => {
 
 	it('a server by name and a plain one are warned about', async () => {
 		show();
-		expect(address()).not.toHaveAccessibleDescription(/Адрес по имени/);
+		expect(address()).not.toHaveAccessibleDescription(/Адрес сервера по его домену/);
 		await type('dns.example');
 		expect(address()).toHaveAccessibleDescription(
-			'Имя сервера узнаётся у самого роутера. Если роутер сам пересылает запросы в маршрутизацию, имя не найдётся: укажите IP-адрес',
+			'Адрес сервера по его домену узнаётся у самого роутера. Если роутер сам пересылает запросы в маршрутизацию, домен не найдётся: укажите IP-адрес',
 		);
 		expect(way()).not.toHaveAccessibleDescription();
 		await pick('Обычный, TCP');

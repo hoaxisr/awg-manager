@@ -38,7 +38,7 @@ pub(in crate::tunnel) async fn leave(w: &World, id: &TunnelId, ndms: &str) -> Re
     let t = tunnel(&snap, id)?;
     let dns: Vec<String> = t.dns_set().iter().map(ToString::to_string).collect();
     release_route(&op).await?;
-    let dns = if dns.is_empty() { String::new() } else { format!("; серверы имён остались: {}", dns.join(", ")) };
+    let dns = if dns.is_empty() { String::new() } else { format!("; серверы DNS остались: {}", dns.join(", ")) };
     let holds = if t.holds().is_empty() { String::new() } else { format!("; {}", record::not_returned(t.holds())) };
     crate::log::warn(format_args!("туннель {id}: запись {ndms} оставлена пользователю{dns}{holds}"));
     Ok(())
