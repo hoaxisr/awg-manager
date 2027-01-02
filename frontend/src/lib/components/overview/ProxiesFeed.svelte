@@ -1,12 +1,13 @@
-<!-- Прокси включённого движка для «Обзора». Код модуля — отдельным куском и только когда модуль
-     работает (scripts/split-ui.mjs относит его к модулю): в общий чанк он не идёт. -->
+<!-- Прокси включённого движка для «Обзора». Код движка грузится, только когда тот работает: бандл компонента — его входом
+     `overview` (MODULES.md §6), у остальных — отдельным куском (scripts/split-ui.mjs относит его к модулю). -->
 <script lang="ts" module>
 	import type { Component } from 'svelte';
 	import type { OverviewProxies } from '$lib/components/routing/proxy/overview';
 
-	type Feed = Component<{ report: (view: OverviewProxies | null) => void }>;
+	type Report = (view: OverviewProxies | null) => void;
+	type Feed = Component<{ report: Report }>;
 
-	export const FEEDS: Record<string, () => Promise<{ default: Feed }>> = {
+	export const FEEDS: Record<string, 'bundle' | (() => Promise<{ default: Feed }>)> = {
 		firc: () => import('$lib/modules/firc/OverviewProxies.svelte'),
 		shoes: () => import('$lib/modules/shoes/OverviewProxies.svelte'),
 	};
@@ -14,14 +15,17 @@
 
 <script lang="ts">
 	import { onDestroy, onMount } from 'svelte';
+	import ComponentFeed from '$lib/shell/ComponentFeed.svelte';
 
-	let { name, report }: { name: string; report: (view: OverviewProxies | null) => void } = $props();
+	let { name, report }: { name: string; report: Report } = $props();
 
+	const feed = $derived(FEEDS[name]);
 	let Loaded = $state.raw<Feed | null>(null);
 
 	onMount(() => {
+		if (feed === 'bundle') return;
 		// Кусок не загрузился — карточки просто нет.
-		void FEEDS[name]().then(
+		void feed().then(
 			(module) => (Loaded = module.default),
 			() => {},
 		);
@@ -29,4 +33,4 @@
 	onDestroy(() => report(null));
 </script>
 
-{#if Loaded}<Loaded {report} />{/if}
+{#if feed === 'bundle'}<ComponentFeed {name} {report} />{:else if Loaded}<Loaded {report} />{/if}
