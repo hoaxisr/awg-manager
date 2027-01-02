@@ -8,6 +8,7 @@ mod failures;
 mod parse;
 mod redirects;
 mod response;
+mod via;
 
 fn split_stdout(raw: &[u8]) -> (HttpResponseHead, &[u8]) {
     let nl = raw.iter().position(|&b| b == b'\n').expect("newline after head");

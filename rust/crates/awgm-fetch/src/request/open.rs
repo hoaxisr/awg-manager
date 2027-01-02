@@ -1,5 +1,6 @@
 //! Соединение с узлом (свой DNS и интерфейс), TLS и перенаправления — до заголовков ответа.
 
+use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 
 use awgm_net::NetError;
@@ -13,6 +14,7 @@ use tokio::time::{Instant, timeout_at};
 use tokio_rustls::client::TlsStream;
 
 use super::parse::{bare_host, valid_authority};
+use super::via::{self, Via};
 use super::{BoundNet, RequestError, RunConfig, ValidatedRequest};
 use crate::fetch::{self, FetchError};
 
@@ -75,22 +77,43 @@ async fn connect_tls(
     port: u16,
     cfg: &RunConfig,
     bound: Option<&BoundNet>,
+    via: Via,
     deadline: Instant,
 ) -> Result<TlsStream<TcpStream>, RequestError> {
     let tls_cfg = fetch::build_tls_config(&cfg.roots)
         .map_err(|_| RequestError::Network("ошибка конфигурации tls".into()))?;
+    let tcp = match via.socks {
+        Some(socks) => via::connect(socks, host_bare, via.address, port, deadline).await?,
+        None => {
+            #[cfg(test)]
+            let test_override = cfg.test_dns_override.as_ref();
+            #[cfg(not(test))]
+            let test_override: Option<&(Option<String>, Vec<SocketAddr>)> = None;
 
-    #[cfg(test)]
-    let test_override = cfg.test_dns_override.as_ref();
-    #[cfg(not(test))]
-    let test_override: Option<&(Option<String>, Vec<std::net::SocketAddr>)> = None;
-
-    let (iface, servers) = match (test_override, bound) {
-        (Some((iface, servers)), _) => (iface.as_deref(), &servers[..]),
-        (None, Some(b)) => (Some(b.interface.as_str()), &b.dns[..]),
-        (None, None) => (None, &[][..]),
+            let (iface, servers) = match (test_override, bound) {
+                (Some((iface, servers)), _) => (iface.as_deref(), &servers[..]),
+                (None, Some(b)) => (Some(b.interface.as_str()), &b.dns[..]),
+                (None, None) => (None, &[][..]),
+            };
+            connect_tcp(host_bare, port, iface, servers, via.address, deadline).await?
+        }
     };
-    let addrs = if servers.is_empty() {
+
+    handshake(tls_cfg, host_bare, tcp, deadline).await
+}
+
+/// TCP напрямую: на `address`, а без него — куда разрешается домен.
+async fn connect_tcp(
+    host_bare: &str,
+    port: u16,
+    iface: Option<&str>,
+    servers: &[SocketAddr],
+    address: Option<IpAddr>,
+    deadline: Instant,
+) -> Result<TcpStream, RequestError> {
+    let addrs = if let Some(ip) = address {
+        vec![SocketAddr::new(ip, port)]
+    } else if servers.is_empty() {
         timeout_at(deadline, tokio::net::lookup_host((host_bare, port)))
             .await
             .map_err(|_| RequestError::Network("таймаут".into()))?
@@ -99,9 +122,7 @@ async fn connect_tls(
     } else {
         awgm_net::resolve_via_dns(host_bare, port, iface, servers, deadline).await.map_err(map_net_err)?
     };
-    let tcp = awgm_net::connect_tcp_addrs(&addrs, iface, deadline).await.map_err(map_net_err)?;
-
-    handshake(tls_cfg, host_bare, tcp, deadline).await
+    awgm_net::connect_tcp_addrs(&addrs, iface, deadline).await.map_err(map_net_err)
 }
 
 /// TLS поверх готового соединения.
@@ -156,7 +177,9 @@ pub(crate) async fn open(
         let path = uri.path_and_query().map_or("/", |p| p.as_str());
         let host_hdr = host_header(host_raw, port);
 
-        let tls = connect_tls(host_bare, port, cfg, req.bound.as_ref(), deadline).await?;
+        // `address` — узла из `url`: другой узел перенаправления разрешается обычным путём.
+        let via = Via { address: req.via.address.filter(|_| origin_key(&uri) == orig_origin), ..req.via };
+        let tls = connect_tls(host_bare, port, cfg, req.bound.as_ref(), via, deadline).await?;
 
         let mut builder = hyper::Request::builder()
             .method(req.method.clone())

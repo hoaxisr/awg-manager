@@ -57,7 +57,8 @@ pub(crate) fn fail(host: &str, e: RequestError) -> Fail {
     let at = |m: String| if host.is_empty() { m } else { format!("{host}: {m}") };
     match e {
         RequestError::Usage(m) => Fail::Usage(m),
-        RequestError::Network(m) => Fail::Download(at(m)),
+        // `socksPort` у `file` не задаётся, но отказ входа — всё равно «не скачалось».
+        RequestError::Network(m) | RequestError::Socks(m) => Fail::Download(at(m)),
         RequestError::Cert(m) => Fail::Cert(at(m)),
         RequestError::Io(m) => Fail::Other(m),
     }
@@ -83,6 +84,8 @@ impl Job {
         let usage = |m: &str| Err(Fail::Usage(m.to_owned()));
         // Адрес, заголовки, интерфейс и DNS — по правилам `request`.
         let http = request::validate_request(HttpRequest {
+            address: None,
+            socks_port: None,
             method: "GET".to_owned(),
             url: r.url,
             headers: r.headers,

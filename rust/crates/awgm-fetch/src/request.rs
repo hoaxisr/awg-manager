@@ -1,10 +1,11 @@
 //! `awgm-fetch request`: HTTPS-запрос с произвольным методом, заголовками и телом (MODULES.md §8).
 //!
-//! - stdin: одна строка JSON `{"method","url","headers"?,"body"?,"max"?,"timeoutSec"?,"redirects"?,"interface"?,"dns"?}`.
+//! - stdin: одна строка JSON `{"method","url","headers"?,"body"?,"max"?,"timeoutSec"?,"redirects"?,"interface"?,"dns"?,
+//!   "address"?,"socksPort"?}`.
 //! - stdout: первой строкой `{"status":n,"headers":{…}}`, затем сырое тело ответа как есть.
 //! - stderr: одна строка причины отказа без адреса, заголовков и тела.
 //! - коды выхода: 0 — получен HTTP-ответ (любой статус), 2 — неверный запрос, 10 — сеть,
-//!   14 — сертификат, 1 — прочее (stdout закрыт).
+//!   14 — сертификат, 18 — отказал вход SOCKS, 1 — прочее (stdout закрыт).
 
 use std::collections::btree_map::Entry;
 use std::collections::BTreeMap;
@@ -21,6 +22,7 @@ use tokio::time::{Instant, timeout_at};
 
 mod open;
 mod parse;
+mod via;
 
 pub(crate) use open::{NAME_UNKNOWN, handshake, host_header, map_net_err, open, send};
 pub(crate) use parse::{extract_single_line, json_error, parse_request_line, validate_request};
@@ -38,6 +40,8 @@ pub(crate) enum RequestError {
     #[error("{0}")]
     Cert(String),
     #[error("{0}")]
+    Socks(String),
+    #[error("{0}")]
     Io(String),
 }
 
@@ -47,6 +51,7 @@ impl RequestError {
             RequestError::Usage(_) => exit::USAGE,
             RequestError::Network(_) => exit::DOWNLOAD,
             RequestError::Cert(_) => exit::TLS,
+            RequestError::Socks(_) => exit::SOCKS,
             RequestError::Io(_) => 1,
         }
     }
@@ -62,6 +67,7 @@ pub(crate) struct ValidatedRequest {
     pub timeout: Duration,
     pub redirects: u8,
     pub bound: Option<BoundNet>,
+    pub via: via::Via,
 }
 
 impl std::fmt::Debug for ValidatedRequest {
@@ -75,6 +81,8 @@ impl std::fmt::Debug for ValidatedRequest {
             .field("timeout", &self.timeout)
             .field("redirects", &self.redirects)
             .field("has_bound", &self.bound.is_some())
+            .field("has_address", &self.via.address.is_some())
+            .field("socks", &self.via.socks)
             .finish()
     }
 }
