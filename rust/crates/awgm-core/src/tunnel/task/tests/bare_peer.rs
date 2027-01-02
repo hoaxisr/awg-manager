@@ -20,7 +20,7 @@ async fn tunnels_n6_boot_restores_nets_lost_between_edit_requests() {
         x.owned(move |d, id| record::edit(d, id, e, None)).await;
         let t = x.t();
         tokio::select! {
-            _ = native::apply_edit(&x.w, &x.id, &old, &t, None, None, false) => panic!("ядро должно упасть во время ожидания"),
+            _ = native::apply_edit(&x.w, &x.id, &old, &t, None, false) => panic!("ядро должно упасть во время ожидания"),
             () = x.f.wait_reqs(|r| r.iter().any(|q| q.method == "GET" && q.path.ends_with("/wireguard/peer"))) => {}
         }
         assert!(x.batch_text().contains(ep) && !x.batch_text().contains("allow-ips"), "{}", x.batch_text());

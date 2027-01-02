@@ -127,7 +127,7 @@ impl Fx {
 
 /// Правка без известного IPv6-адреса пира.
 pub(super) async fn apply_edit(w: &World, id: &TunnelId, old: &Tunnel) -> Report<Option<SocketAddr>> {
-    super::super::apply_edit(w, id, old, w.store.get().tunnels.get(id).unwrap(), None, Some(WAN), false).await
+    super::super::apply_edit(w, id, old, w.store.get().tunnels.get(id).unwrap(), None, false).await
 }
 
 pub(super) fn is_import(v: &Value) -> bool {

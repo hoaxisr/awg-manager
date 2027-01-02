@@ -155,14 +155,21 @@ async fn tunnels_q4_no_wan_left_keeps_interface_up() {
     x.sync().await;
     assert_eq!(x.reason(), Some(Reason::WanDown));
     assert_eq!(x.sent(), (0, 0), "{:?} {:?}", x.posts(), x.lines());
-    // Явная привязка ждёт свой WAN, даже при поднятом другом; у nativewg путь ведёт прошивка.
-    for (be, dev, why) in [(Be::K, Some("amneziawg"), Some(Reason::WanDown)), (Be::N, None, None)] {
-        let mut x = fx(be, "running", dev, |c| c.wan = WanRef::Iface("PPPoE0".into())).await;
-        x.adopted().await;
-        x.isp2(false);
-        x.on(Event::Wan(WanChange::Down("PPPoE0".into()))).await;
-        assert_eq!((x.reason(), x.sent()), (why, (0, 0)), "{:?} {:?}", x.posts(), x.lines());
-    }
+    // Явная привязка ждёт свой WAN, даже при поднятом другом.
+    let mut x = fx(Be::K, "running", Some("amneziawg"), |c| c.wan = WanRef::Iface("PPPoE0".into())).await;
+    x.adopted().await;
+    x.isp2(false);
+    x.ev(Event::Wan(WanChange::Down("PPPoE0".into())));
+    x.sync().await;
+    assert_eq!(x.reason(), Some(Reason::WanDown));
+    assert_eq!(x.sent(), (0, 0), "{:?} {:?}", x.posts(), x.lines());
+    // nativewg — маршрут ведёт прошивка.
+    let mut x = fx(Be::N, "running", None, |_| {}).await;
+    x.adopted().await;
+    x.isp2(false);
+    x.ev(Event::Wan(WanChange::Down("PPPoE0".into())));
+    x.sync().await;
+    assert_eq!((x.reason(), x.sent()), (None, (0, 0)));
 }
 
 // Финальное ревью C1: PPPoE переподнялся (устройство `ppp0` пересоздано — строка
@@ -305,7 +312,7 @@ async fn tunnels_q8_reresolve_on_wan_change_retargets_only_on_new_ip() {
     assert_eq!(x.reason(), None);
 }
 
-// pingcheck B11: адрес держится, пока он среди ответов, а смена WAN ставит маршрут заново и на нём (C1, B54).
+// pingcheck B11: адрес держится, пока он среди ответов, а смена WAN kernel перенацеливает и на нём (C1).
 // Мутация: первый адрес ответа вместо прежнего → `awg set` и POST с другим, красный.
 #[tokio::test(start_paused = true)]
 async fn wan_change_keeps_address_still_in_answer() {
@@ -323,7 +330,7 @@ async fn wan_change_keeps_address_still_in_answer() {
             assert_eq!(x.mem().endpoint, Some(ep), "{be:?}");
             assert_eq!(x.posts(), Vec::<Value>::new(), "{be:?}");
             let route = format!("route replace {}/32", ep.ip());
-            assert!(has(&x.lines(), &route), "{be:?}: {:?}", x.lines());
+            assert_eq!(has(&x.lines(), &route), be == Be::K, "{be:?}: {:?}", x.lines());
             assert!(!has(&x.lines(), "route del"), "{be:?}: {:?}", x.lines());
         }
     }
@@ -354,7 +361,7 @@ async fn tunnels_q8_native_retarget_opens_own_window() {
     assert!(!x.posts().is_empty());
 }
 
-// Отказ резолва: маршрут на известный адрес (C1, B54), роутеру — ничего.
+// Отказ резолва: nativewg — команд нет; kernel — маршрут на известный адрес (C1).
 #[tokio::test(start_paused = true)]
 async fn tunnels_q8_resolve_failure_keeps_running() {
     for be in [Be::N, Be::K] {
@@ -371,7 +378,7 @@ async fn tunnels_q8_resolve_failure_keeps_running() {
         assert_eq!(logged("W ", "SERVFAIL").len(), 1, "{be:?}");
         assert_eq!(x.reason(), None);
         assert_eq!(x.posts(), Vec::<Value>::new(), "{be:?}");
-        assert!(has(&x.lines(), "route replace 192.0.2.1/32"), "{be:?}: {:?}", x.lines());
+        assert_eq!(has(&x.lines(), "route replace 192.0.2.1/32"), be == Be::K, "{be:?}: {:?}", x.lines());
         assert_eq!(x.mem().endpoint, Some("192.0.2.1:51820".parse().unwrap()));
     }
 }

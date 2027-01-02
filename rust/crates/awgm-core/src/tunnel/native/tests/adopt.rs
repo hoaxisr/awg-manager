@@ -158,7 +158,7 @@ async fn tunnels_m4_native_wan_change_updates_connect() {
         for (wan, connect) in [(WanRef::Iface("PPPoE0".into()), json!({"via": "PPPoE0"})), (WanRef::Auto, json!(true))] {
             x.f.clear();
             let old = x.edit_with(move |e, _| e.wan = Some(wan)).await;
-            let r = super::super::apply_edit(&x.w, &x.id, &old, &x.t(), Some(ep), None, false).await.result;
+            let r = super::super::apply_edit(&x.w, &x.id, &old, &x.t(), Some(ep), false).await.result;
             if conf == "disabled" {
                 assert_eq!((r, x.posts()), (Ok(None), vec![json!([peer_b(json!({"key": KEY, "connect": connect}))])]));
                 continue;

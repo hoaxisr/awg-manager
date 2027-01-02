@@ -6,27 +6,19 @@ const PORT: u16 = 13255;
 const LOCAL: &str = "127.0.0.1:13255";
 const SERVER: &str = "192.0.2.1";
 
-/// Запросы POST, ушедшие к моменту `route replace`.
-pub(super) fn posts_at_route(x: &Fx) -> Arc<std::sync::Mutex<Option<Vec<Value>>>> {
-    let at = Arc::new(std::sync::Mutex::new(None));
-    let (seen, f) = (at.clone(), x.f.clone());
-    x.rec.rule("route replace", Run::Call(Box::new(move || *seen.lock().unwrap() = Some(f.posts().into_iter().filter(keep).collect()))));
-    at
-}
-
 fn relayed() -> TunnelCreate {
     tun_with(|c| c.relay_port = Some(PORT))
 }
 
-pub(super) fn route_get(x: &Fx) {
+fn route_get(x: &Fx) {
     x.rec.rule("route get", Run::Ok("192.0.2.1 via 10.1.1.1 dev ppp0 src 10.1.1.2"));
 }
 
-pub(super) fn replaced() -> String {
+fn replaced() -> String {
     format!("{IP} route replace {SERVER}/32 via 10.1.1.1 dev ppp0")
 }
 
-pub(super) fn deleted() -> String {
+fn deleted() -> String {
     format!("{IP} route del {SERVER}/32 dev ppp0 proto boot")
 }
 
@@ -36,7 +28,10 @@ pub(super) fn deleted() -> String {
 #[tokio::test]
 async fn tunnels_b30_peer_goes_to_relay_and_route_precedes_up() {
     let x = fresh(relayed()).await;
-    let at_route = posts_at_route(&x);
+    // POST, ушедшие к моменту `route replace`; `route get` — раньше него.
+    let at_route = Arc::new(std::sync::Mutex::new(None));
+    let (seen, f) = (at_route.clone(), x.f.clone());
+    x.rec.rule("route replace", Run::Call(Box::new(move || *seen.lock().unwrap() = Some(f.posts()))));
     route_get(&x);
     assert!(matches!(x.start(None).await.result, Ok(Started::Up(Some(_)))));
     assert!(imported_conf(&x).contains(&format!("Endpoint = {LOCAL}\n")), "{}", imported_conf(&x));
@@ -66,13 +61,12 @@ async fn tunnels_b33_no_route_no_up() {
     assert_eq!(x.posts(), Vec::<Value>::new());
 }
 
-// Маршрут снимают «Стоп» и удаление — и без записи на роутере, и когда снос заметил старт; снос не нами — тоже. У
-// обычного (B54) — так же. Мутация: не снимать в любом из них → красный.
+// Маршрут снимают «Стоп» и удаление — и без записи на роутере, и когда снос заметил старт; снос не нами — тоже. Мутация: не снимать в любом из них
+// → красный.
 #[tokio::test]
-async fn tunnels_b34_b54_route_is_released() {
-    let hows = [("стоп", true), ("стоп", false), ("удаление", true), ("удаление", false), ("снос", false), ("старт", false)];
-    for ((how, there), relay) in hows.into_iter().flat_map(|h| [(h, true), (h, false)]) {
-        let x = linked(if relay { relayed() } else { tun_with(|_| {}) }, LABEL, "disabled").await;
+async fn tunnels_b34_route_is_released() {
+    for (how, there) in [("стоп", true), ("стоп", false), ("удаление", true), ("удаление", false), ("снос", false), ("старт", false)] {
+        let x = linked(relayed(), LABEL, "disabled").await;
         route_get(&x);
         assert!(matches!(x.start(None).await.result, Ok(Started::Up(Some(_)))));
         if !there {

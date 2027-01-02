@@ -106,12 +106,7 @@ async fn tunnels_b52_running_kernel_becomes_native_in_order() {
     assert_eq!((t.backend(), t.link().unwrap().ndms(), t.link().unwrap().kernel(), t.default_route()), (Backend::NativeWg, NEW, "nwg2", false));
     assert_eq!((t.name(), t.enabled(), t.intent_rev()), (was.name(), was.enabled(), was.intent_rev()));
     assert!(t.interface() == was.interface() && t.peer() == was.peer() && t.check() == was.check());
-    assert!(!t.stale() && !t.restart_pending());
-    // Маршрут прежнего снят, новый ведёт свой, раньше своего `up` (B54).
-    let lines = x.lines();
-    let at = |s: &str| lines.iter().rposition(|l| l.contains(s)).unwrap_or_else(|| panic!("нет {s}: {lines:?}"));
-    assert!(at("route del 192.0.2.1/32 dev ppp0") < at("route replace 192.0.2.1/32"), "{lines:?}");
-    assert_eq!(t.endpoint_route().unwrap().dev, "ppp0");
+    assert!(t.endpoint_route().is_none() && !t.stale() && !t.restart_pending());
     let at = |l: &[&str]| l.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
     assert_eq!(x.all_permits(), [at(&[LTE, NEW, WAN]), at(&[NEW, WAN]), at(&[WAN, NEW]), at(&[WAN])]);
     assert_eq!((x.listed(OLD), x.reason()), (false, None));

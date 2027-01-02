@@ -233,7 +233,7 @@ async fn tunnels_m1_native_endpoint_from_kernel_after_restart() {
     x.go();
     x.ev(Event::Wan(WanChange::Up("PPPoE0".into())));
     x.sync().await;
-    assert_eq!(x.posts(), Vec::<Value>::new());
+    assert_eq!(x.sent(), (0, 0), "{:?}", x.posts());
     assert_eq!(x.mem().endpoint, Some(ep));
 }
 

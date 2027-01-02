@@ -3,12 +3,12 @@
 use super::*;
 
 impl Task {
-    /// Маршрут до `ip` по пути `tg` никто другой не держит. Обычному nativewg занятый не помеха (B54).
+    /// Маршрут до `ip` по пути `tg` никто другой не держит. У nativewg без реле маршрута нет.
     pub(super) fn path_free(&self, t: &Tunnel, tg: &Target, ip: IpAddr) -> Result<(), Reason> {
-        if !t.needs_route() {
-            return Ok(());
+        match t.backend() {
+            Backend::NativeWg if t.relay_port().is_none() => Ok(()),
+            _ => kernel::path_free(&self.w, &self.id, ip, tg.wan(), tg.parent()),
         }
-        kernel::path_free(&self.w, &self.id, ip, tg.wan(), tg.parent())
     }
 
     /// «Перезапустить»: после остановки есть с чем подняться. DNS отказом не служит: он бывает и за самим

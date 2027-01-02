@@ -16,10 +16,11 @@ impl Task {
         self.unproven = false;
     }
 
-    /// Маршрут, без которого туннель не работает, потерян: прежний снят, новый не встал.
+    /// Маршрут до сервера ведём мы, а его нет: прежний снят, новый не встал.
     pub(super) fn lost_route(&self) -> bool {
         let snap = self.w.store.get();
-        snap.tunnels.get(&self.id).is_some_and(|t| t.needs_route() && t.endpoint_route().is_none())
+        let led = |t: &Tunnel| t.backend() == Backend::Kernel || t.relay_port().is_some();
+        snap.tunnels.get(&self.id).is_some_and(|t| led(t) && t.endpoint_route().is_none())
     }
 
     /// Строка на переход в ошибку и обратно, по итогу события: отказ, снятый и поставленный снова тем же шагом, не

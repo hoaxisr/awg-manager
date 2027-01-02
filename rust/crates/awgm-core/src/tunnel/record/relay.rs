@@ -21,17 +21,6 @@ impl Tunnel {
         self.relay_port.map_or(Cow::Borrowed(&self.peer.endpoint), |p| Cow::Owned(SocketAddr::from((Ipv4Addr::LOCALHOST, p)).to_string()))
     }
 
-    /// Маршрут до сервера мимо туннелей ведём мы (B16, B32, B54). Остальным он не нужен: привязанного к WAN и идущего
-    /// через другой туннель прошивка ведёт меткой в таблицу этого пути, основную она не спрашивает.
-    pub(in crate::tunnel) fn leads_route(&self) -> bool {
-        self.needs_route() || self.wan == WanRef::Auto
-    }
-
-    /// Без этого маршрута туннель не работает: отказ — его ошибка. Обычный nativewg обходится и без него (B54).
-    pub(in crate::tunnel) fn needs_route(&self) -> bool {
-        self.backend == Backend::Kernel || self.relay_port.is_some()
-    }
-
     /// Сервер, до которого стоит маршрут (B38): адрес маршрута и порт записи, с которой туннель работает.
     pub(in crate::tunnel) fn relayed_server(&self) -> Option<SocketAddr> {
         let route = self.endpoint_route()?;

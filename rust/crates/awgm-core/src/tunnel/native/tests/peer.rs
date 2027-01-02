@@ -137,7 +137,7 @@ async fn tunnels_lost_batch_sends_nets_only_on_return_to_known_key() {
         let old = x.edit(move |p| if key { p.public_key = NEW_KEY.into() } else { p.endpoint = "192.0.2.7:2408".into() }).await;
         assert!(apply_edit(&x.w, &x.id, &old).await.result.is_err());
         assert_eq!(save_or_nets(&x.f), Vec::<&str>::new(), "{key}");
-        assert!(restore(&x.w, &x.id, &x.t(), &old, None, None).await.result.is_err());
+        assert!(restore(&x.w, &x.id, &x.t(), &old, None).await.result.is_err());
         let want: &[&str] = if key { &[] } else { &["nets"] };
         assert_eq!(save_or_nets(&x.f), want, "{key}");
     }
@@ -244,7 +244,7 @@ async fn tunnels_v6_wg_set_waits_for_placeholder() {
             }
             "wan" => {
                 let old = x.edit_with(|e, _| e.wan = Some(WanRef::Iface("PPPoE0".into()))).await;
-                assert!(matches!(crate::tunnel::native::apply_edit(&x.w, &x.id, &old, &x.t(), Some(V6.parse().unwrap()), None, false).await.result, Ok(Some(_))));
+                assert!(matches!(crate::tunnel::native::apply_edit(&x.w, &x.id, &old, &x.t(), Some(V6.parse().unwrap()), false).await.result, Ok(Some(_))));
             }
             "start" => assert!(matches!(x.start(None).await.result, Ok(Started::Up(Some(_))))),
             _ => assert_eq!(retarget(&x.w, &x.id, V6.parse().unwrap(), None).await.result, Ok(())),

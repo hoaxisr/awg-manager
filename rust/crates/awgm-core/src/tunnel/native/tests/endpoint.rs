@@ -13,7 +13,7 @@ async fn tunnels_edit_endpoint_and_wan_resolves_new_server() {
             p.endpoint = "192.0.2.7:2408".into();
         })
         .await;
-    let r = super::super::apply_edit(&x.w, &x.id, &old, &x.t(), Some("192.0.2.9:51820".parse().unwrap()), None, false).await.result;
+    let r = super::super::apply_edit(&x.w, &x.id, &old, &x.t(), Some("192.0.2.9:51820".parse().unwrap()), false).await.result;
     assert_eq!(r, Ok(Some("192.0.2.7:2408".parse().unwrap())));
     assert!(x.posts()[0].to_string().contains("192.0.2.7:2408"), "{:?}", x.posts());
 }
@@ -59,7 +59,7 @@ async fn tunnels_edit_endpoint_same_key_renews_peer() {
         let want = if conf == "running" { vec![json!(batch), json!([nets])] } else { vec![json!([&batch[..], &[nets]].concat())] };
         assert_eq!(x.posts(), want, "{conf}");
         // Адрес IPv4 ставит NDMS.
-        assert!(!has(&x.rec.lines(), "wg set"), "{:?}", x.rec.lines());
+        assert!(x.rec.lines().is_empty(), "{:?}", x.rec.lines());
     }
 }
 
@@ -122,7 +122,7 @@ async fn tunnels_edit_of_peer_fields_restores_v6_endpoint() {
         x.rec.rule("endpoint", Run::Call(Box::new(move || seen.store(peer_reqs(&fake).len(), Ordering::SeqCst))));
         let old = x.edit_with(f).await;
         let v6 = "[2001:db8::7]:51820".parse().unwrap();
-        assert_eq!(super::super::apply_edit(&x.w, &x.id, &old, &x.t(), Some(v6), None, false).await.result.is_ok(), ok, "{n}");
+        assert_eq!(super::super::apply_edit(&x.w, &x.id, &old, &x.t(), Some(v6), false).await.result.is_ok(), ok, "{n}");
         let want: Vec<String> = set.then(|| format!("{WG} set {K} peer {KEY} endpoint {v6}")).into_iter().collect();
         assert_eq!(x.rec.lines(), want, "{n}");
         assert_eq!(sent.load(Ordering::SeqCst), usize::from(set), "{n}: после батча");
