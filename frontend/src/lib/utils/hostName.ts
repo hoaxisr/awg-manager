@@ -29,3 +29,42 @@ export function siteName(text: string): string | null {
 		.replace(/\.$/, '');
 	return hostName(host);
 }
+
+/** Домен, каким его пишут: `xn--…` — буквами. Что обратно в то же самое не переводится, остаётся как есть. */
+export function siteText(domain: string): string {
+	return domain
+		.split('.')
+		.map((label) => {
+			const text = label.startsWith('xn--') ? letters(label.slice(4)) : null;
+			return text !== null && ascii(text) === label ? text : label;
+		})
+		.join('.');
+}
+
+/** Punycode, RFC 3492 §6.2; негодное — `null`. */
+function letters(code: string): string | null {
+	const cut = code.lastIndexOf('-');
+	const out = [...code.slice(0, Math.max(cut, 0))];
+	let [n, i, bias] = [128, 0, 72];
+	for (let at = cut + 1; at < code.length; ) {
+		const from = i;
+		for (let weight = 1, k = 36; ; k += 36) {
+			const digit = 'abcdefghijklmnopqrstuvwxyz0123456789'.indexOf(code[at++] ?? '-');
+			if (digit < 0) return null;
+			i += digit * weight;
+			const least = Math.min(Math.max(k - bias, 1), 26);
+			if (digit < least) break;
+			weight *= 36 - least;
+		}
+		const size = out.length + 1;
+		let delta = Math.floor((i - from) / (from === 0 ? 700 : 2));
+		delta += Math.floor(delta / size);
+		for (bias = 0; delta > 455; bias += 36) delta = Math.floor(delta / 35);
+		bias += Math.floor((36 * delta) / (delta + 38));
+		n += Math.floor(i / size);
+		i %= size;
+		if (n > 0x10ffff) return null;
+		out.splice(i++, 0, String.fromCodePoint(n));
+	}
+	return out.join('');
+}

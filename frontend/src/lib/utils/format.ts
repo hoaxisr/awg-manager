@@ -101,6 +101,16 @@ export function formatDay(sec: number, year = false): string {
     return parts.slice(0, last < 0 ? undefined : last + 1).map((p) => p.value).join('');
 }
 
+/** Когда это было: «сегодня, 14:12», «вчера, 21:15», раньше — «30 декабря». Секунды Unix; `now` — для штампов роутера `serverNow()`. */
+export function formatWhen(sec: number, now = Date.now()): string {
+    const [at, day] = [new Date(sec * 1000), new Date(now)];
+    const time = formatHourMinute(at);
+    if (at.toDateString() === day.toDateString()) return m.format_today({ time });
+    const thisYear = at.getFullYear() === day.getFullYear();
+    day.setDate(day.getDate() - 1);
+    return at.toDateString() === day.toDateString() ? m.format_yesterday({ time }) : formatDay(sec, !thisYear);
+}
+
 /** Время записи журнала, секунды Unix: не сегодняшняя — с датой. */
 export function formatLogTime(sec: number): string {
     const at = new Date(sec * 1000);
