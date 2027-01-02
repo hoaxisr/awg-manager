@@ -51,7 +51,7 @@ pub(super) fn may_replace(c: &Catalog, list: &[ModuleInfo], new: &Manifest, old:
 
 /// Шаг набора, который ставит движок вместо снимаемого `name`.
 pub(super) fn heir(ctx: &Ctx, todo: &[Todo], name: &ModuleName) -> Option<usize> {
-    let (c, list) = (&ctx.cfg.catalog, ctx.modules.list());
+    let (c, list) = (&ctx.catalog, ctx.modules.list());
     let group = group_of(c, list.iter().find(|m| m.name == *name)?)?;
     todo.iter().position(|(n, gone)| gone.is_none() && c.get(n.as_str()).is_some_and(|e| e.exclusive.as_deref() == Some(group)))
 }
@@ -88,7 +88,7 @@ pub(super) async fn prepare(ctx: &Ctx, view: &Mutex<View>, todo: &[Todo], old: &
 
 /// Скачать и проверить, пока прежний стоит. `None` — на оба нет места: прежний снимается первым.
 async fn beside(ctx: &Ctx, name: &ModuleName, stop: &mut watch::Receiver<()>) -> Result<Option<Fetched>, OpError> {
-    let (version, a) = offer(&ctx.cfg.catalog, name).ok_or_else(|| action_error(name.as_str(), ActionError::NotFound))?;
+    let (version, a) = offer(&ctx.catalog, name).ok_or_else(|| action_error(name.as_str(), ActionError::NotFound))?;
     let interface = route(ctx, &source(&a.url)).await?;
     let (space, modules, n, ar) = (ctx.cfg.space, ctx.cfg.modules.clone(), name.clone(), a.clone());
     let roomy = files(move || {

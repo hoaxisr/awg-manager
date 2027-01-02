@@ -46,7 +46,7 @@ fn up_release_install_end_to_end() {
         seen
     };
     assert_eq!(modules(&addr), [] as [Value; 0]);
-    let c = catalog();
+    let c = until_listed(&addr, &ev);
     assert_eq!((c["modules"][0]["name"].as_str(), &c["modules"][0]["installed"]), (Some("hello"), &json!(false)), "{c}");
 
     // Установка: ход, раскладка, модуль работает.

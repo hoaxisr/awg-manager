@@ -83,7 +83,7 @@ fn not_in_release() -> Reason {
 /// Каталог выпуска пуст — не прочитан (нет файла, битый, П10): «модуля нет» было
 /// бы ложью и подсказкой удалить живой модуль. Годный каталог без модулей не бывает.
 fn catalog_unread() -> Reason {
-    Reason::new(ReasonCode::CatalogUnread, "каталог выпуска не прочитан")
+    Reason::new(ReasonCode::CatalogUnread, "список компонентов не получен")
 }
 
 /// `busy` — над модулем идёт операция: действий у него нет (В1).
@@ -149,11 +149,12 @@ fn module_out<'a>(i: &'a ModuleInfo, busy: bool, exclusive: Option<ExclusiveStat
 
 pub(super) async fn modules_list(State(a): State<App>) -> Response {
     let list = a.modules.list();
+    let catalog = a.installer.listing().catalog;
     let op = a.installer.view().operation;
     let mut out = Vec::with_capacity(list.len());
     for i in &list {
         let busy = op.as_ref().is_some_and(|(n, _)| n.as_ref() == Some(&i.name));
-        out.push(module_out(i, busy, a.exclusive.view(&i.name).await, a.installer.catalog(), entry(i).await));
+        out.push(module_out(i, busy, a.exclusive.view(&i.name).await, &catalog, entry(i).await));
     }
     Json(out).into_response()
 }

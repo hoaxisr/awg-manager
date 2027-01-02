@@ -181,8 +181,13 @@ struct Serve {
 
 impl Serve {
     fn start(d: &TmpDir, root: &Path, rci: SocketAddr) -> Serve {
+        Serve::of(bin(), d, root, rci)
+    }
+
+    /// `core` — каким бинарём.
+    fn of(mut core: Command, d: &TmpDir, root: &Path, rci: SocketAddr) -> Serve {
         let key = seed_key(&d.join("data"));
-        let mut child = bin()
+        let mut child = core
             .args(["serve", "--listen", "127.0.0.1:0", "--rci", &rci.to_string(), "--data-dir"])
             .arg(d.join("data"))
             .arg("--sys-root")

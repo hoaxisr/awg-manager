@@ -270,7 +270,7 @@ async fn serve_core_sock_stop_bounded() {
     let http = http_server(tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap(), axum::Router::new());
     let (bus, modules) = (bus::Bus::new("x".into()), Modules::fixed(Vec::new()));
     let t0 = Instant::now();
-    let r = within("остановка без границы", halt(&bus, (http, "HTTP"), Installer::idle(disk::empty_catalog()), modules, cs, &path)).await;
+    let r = within("остановка без границы", halt(&bus, (http, "HTTP"), Installer::idle(Default::default()), modules, cs, &path)).await;
     assert_eq!(r, Ok(()));
     assert_eq!(t0.elapsed(), HTTP_DRAIN_BOUND);
     assert!(!path.exists(), "core.sock остался");
@@ -293,7 +293,7 @@ async fn serve_halt_does_not_wait_stuck_module() {
     log::take_lines();
     let t0 = Instant::now();
     let b = bus::Bus::new("x".into());
-    let halted = halt(&b, (http, "HTTP"), Installer::idle(disk::empty_catalog()), Modules::stuck(), cs, &path);
+    let halted = halt(&b, (http, "HTTP"), Installer::idle(Default::default()), Modules::stuck(), cs, &path);
     assert!(within("остановка ждёт модуль", halted).await.is_ok());
     assert_eq!(t0.elapsed(), MODULES_DOWN_BOUND);
     let warns: Vec<String> = log::take_lines().into_iter().filter(|l| l.starts_with("W ")).collect();
@@ -315,7 +315,7 @@ async fn serve_halt_hung_http_does_not_blame_core_sock() {
     log::take_lines();
     let b = bus::Bus::new("x".into());
     let core_sock = run.join(CORE_SOCK_FILE);
-    let halted = halt(&b, (http, "HTTP"), Installer::idle(disk::empty_catalog()), Modules::fixed(Vec::new()), cs, &core_sock);
+    let halted = halt(&b, (http, "HTTP"), Installer::idle(Default::default()), Modules::fixed(Vec::new()), cs, &core_sock);
     assert_eq!(within("остановка ждёт HTTP", halted).await, Ok(()));
     let warns: Vec<String> = log::take_lines().into_iter().filter(|l| l.starts_with("W ")).collect();
     assert!(matches!(&warns[..], [w] if w.contains("соединения HTTP")), "{warns:?}");
@@ -366,7 +366,7 @@ async fn serve_halt_closes_event_streams() {
     let r2 = tx2.send_request(req()).await.unwrap();
     assert_eq!((r1.status().as_u16(), r2.status().as_u16()), (200, 200));
     let t0 = Instant::now();
-    let r = soon(halt(&bus, (http, "HTTP"), Installer::idle(disk::empty_catalog()), Modules::fixed(Vec::new()), cs, &path)).await;
+    let r = soon(halt(&bus, (http, "HTTP"), Installer::idle(Default::default()), Modules::fixed(Vec::new()), cs, &path)).await;
     assert_eq!(r, Ok(()));
     assert!(t0.elapsed() < HTTP_DRAIN_BOUND, "{:?}", t0.elapsed());
     // Тела кончились штатно (конец потока), а не обрывом.

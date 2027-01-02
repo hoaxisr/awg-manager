@@ -123,7 +123,7 @@ pub(super) async fn route(ctx: &Ctx, source: &fetch::Source) -> Result<Option<St
 /// удаляется раньше, чем срезается работающая версия (В2).
 pub(super) async fn lay(ctx: &Ctx, view: &Mutex<View>, name: &ModuleName, stop: &mut watch::Receiver<()>, claim: &mut Option<Claim>) -> Result<(), OpError> {
     let cfg = &ctx.cfg;
-    let (version, a) = offer(&cfg.catalog, name).ok_or_else(|| action_error(name.as_str(), ActionError::NotFound))?;
+    let (version, a) = offer(&ctx.catalog, name).ok_or_else(|| action_error(name.as_str(), ActionError::NotFound))?;
     let mut a = a.clone();
     let interface = route(ctx, &source(&a.url)).await?;
     let home = cfg.modules.join(name.as_str());

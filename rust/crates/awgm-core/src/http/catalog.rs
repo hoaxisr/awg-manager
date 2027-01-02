@@ -91,8 +91,9 @@ fn pending_out<'a>(p: &'a Pending, mods: &Modules, ubifs: bool) -> PendingOut<'a
 
 pub(super) async fn modules_catalog(State(a): State<App>) -> Response {
     // Раньше остального: диск читается долго, а реестр и `view` должны быть об одном и том же.
-    let usage = a.installer.usage().await;
-    let modules: Vec<EntryOut> = a.installer.catalog().modules.iter().filter_map(|e| {
+    let catalog = a.installer.listing().catalog;
+    let usage = a.installer.usage(catalog.clone()).await;
+    let modules: Vec<EntryOut> = catalog.modules.iter().filter_map(|e| {
         let ar = e.archives.get(ARCH)?;
         Some(EntryOut {
             name: &e.name,
@@ -108,7 +109,7 @@ pub(super) async fn modules_catalog(State(a): State<App>) -> Response {
         })
     }).collect();
     // Сторонние из нашего списка (B29): только с архивом под это ядро. Ссылка — из репозитория, целиком.
-    let external: Vec<ExternalOut> = a.installer.catalog().external.iter().filter_map(|e| {
+    let external: Vec<ExternalOut> = catalog.external.iter().filter_map(|e| {
         Some(ExternalOut {
             url: e.archives.get(ARCH)?,
             name: &e.name,

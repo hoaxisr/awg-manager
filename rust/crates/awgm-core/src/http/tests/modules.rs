@@ -16,7 +16,7 @@ async fn modules_list_broken_and_outdated_rows() {
             "archives": {arch: {"url": "https://h/a", "size": 1, "unpackedSize": 1, "sha256": h}}})
     };
     let c = json!({"modules": [entry("aa", "Альфа", ARCH), entry("pp", "Пэ", ARCH), entry("qq", "Ку", other)]});
-    x.catalog = awgm_proto::catalog::Catalog::parse(c.to_string().as_bytes()).unwrap();
+    x.listing.catalog = Arc::new(Catalog::parse(c.to_string().as_bytes()).unwrap());
     let d = x.d.join("mods");
     let old = |name: &str| {
         let mut i = test_module(&d, name, "exec sleep 1000");
@@ -70,7 +70,7 @@ async fn modules_list_third_party_rows() {
     let rows: Vec<Value> = v.as_array().unwrap().iter().map(|r| json!([r["name"], r["source"], r["state"], r["version"], r["reason"]["message"]])).collect();
     let want = [
         json!(["aa", "catalog", "outdated", "2.0", "нужен AWG Manager не старее 9.0"]),
-        json!(["bb", "catalog", "outdated", "2.0", "каталог выпуска не прочитан"]),
+        json!(["bb", "catalog", "outdated", "2.0", "список компонентов не получен"]),
         json!(["x-bad", "thirdParty", "failed", null, "файлы компонента повреждены: x"]),
         json!(["x-foo", "thirdParty", "starting", "0.4.1", null]),
         json!(["x-new", "thirdParty", "outdated", "0.4.1", "нужна версия компонента для контракта 1"]),
@@ -152,7 +152,7 @@ async fn modules_list_entry_only_with_index_js() {
     m.shutdown().await;
 }
 
-// M5: каталог не прочитан — `outdated` получает «каталог выпуска не прочитан», а не «модуля
+// M5: каталог не прочитан — `outdated` получает «список компонентов не получен», а не «модуля
 // нет». Мутация: причина всегда «в этом выпуске компонента нет» → красный.
 #[tokio::test]
 async fn modules_list_outdated_with_unread_catalog() {
@@ -163,7 +163,7 @@ async fn modules_list_outdated_with_unread_catalog() {
     let m = x.modules(vec![old]);
     until(&mut tap, &m, "oo", ModuleState::Outdated).await;
     let (_, v) = x.call("GET", "/api/modules", None).await;
-    assert_eq!((&v[0]["state"], &v[0]["reason"]), (&json!("outdated"), &json!({"code": "catalog_unread", "message": "каталог выпуска не прочитан"})), "{v}");
+    assert_eq!((&v[0]["state"], &v[0]["reason"]), (&json!("outdated"), &json!({"code": "catalog_unread", "message": "список компонентов не получен"})), "{v}");
     m.shutdown().await;
 }
 

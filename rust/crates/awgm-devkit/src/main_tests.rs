@@ -424,20 +424,20 @@ async fn up_release_gives_core_catalog_only() {
     up(&repo, args()).await.unwrap();
     let argv = std::fs::read_to_string(repo.join("argv")).unwrap();
     assert!(argv.contains(&format!("--sys-root {}", dir.join("root").display())) && !argv.contains("--module"), "{argv}");
-    let c = Catalog::parse(&std::fs::read(dir.join("root/opt/lib/awgm/catalog.json")).unwrap()).unwrap();
+    let c = Catalog::parse(&std::fs::read(dir.join("root/components-1.json")).unwrap()).unwrap();
     assert_eq!(c.modules[0].archives["mips"].url, format!("file://{}/aa-mips.tar.zst", pack.display()));
     assert!(!dir.join("module").exists());
 }
 
-// Строка — как в журнале ядра (`disk::load_catalog`); дальше ядро работает с пустым каталогом.
-// Мутации: строку не смотреть → `up` не выходит сам; не остановить ядро → то же, красный.
+// Ядро выпуска файла со списком не читает и работало бы со списком с сервера: его выдаёт журнал без метки dev-сборки.
+// Мутации: метку не смотреть → `up` не выходит сам; не остановить ядро → то же, красный.
 #[tokio::test]
 async fn up_release_core_without_dev_refused() {
     let repo = fake_repo(false, false);
     std::fs::create_dir_all(repo.join("rust/target/debug")).unwrap();
     std::fs::write(repo.join("rust/target/debug/awgm-fetch"), "").unwrap();
     put_archive(&repo, "aa", "mips", &[]);
-    stub_core(&repo, &format!("echo 'E каталог выпуска /c: модуль aa: {FILE_URL_DEV_ONLY}' >&2\nexec tail -f /dev/null"));
+    stub_core(&repo, "echo 'I HTTP: 127.0.0.1:1' >&2\nexec tail -f /dev/null");
     let a = UpArgs { what: What::Release(repo.to_path_buf()), ..up_args(&repo.join("dev")) };
     let r = tokio::time::timeout(std::time::Duration::from_secs(60), up(&repo, a)).await.expect("ядро не остановлено");
     let e = r.unwrap_err();

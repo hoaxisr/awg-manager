@@ -54,7 +54,7 @@ pub(super) fn plan(c: &Catalog, list: &[ModuleInfo], roots: &[ModuleName]) -> Ve
 /// называет ссылка `current`. Повреждённый модуль версии каталога не входит: его переустанавливает
 /// пользователь.
 pub(super) async fn outdated(ctx: &Ctx) -> Vec<ModuleName> {
-    let (c, root, list) = (ctx.cfg.catalog.clone(), ctx.cfg.modules.clone(), ctx.modules.list());
+    let (c, root, list) = (ctx.catalog.clone(), ctx.cfg.modules.clone(), ctx.modules.list());
     let read = move || {
         let linked = |m: &ModuleInfo| {
             let to = std::fs::read_link(root.join(m.name.as_str()).join("current"));

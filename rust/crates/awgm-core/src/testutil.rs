@@ -24,7 +24,6 @@ use crate::auth::limit::Peer;
 use crate::auth::shadow::ShadowFiles;
 use crate::bus::{Bus, Event};
 use crate::http::{self, App};
-use crate::module::disk::empty_catalog;
 use crate::module::exclusive::Exclusive;
 use crate::module::install::{self, Installer};
 use crate::module::{Boot, Installed, Modules, Paths, Registry};
@@ -208,7 +207,7 @@ pub(crate) fn app(w: &World, dir: &Path, tunnels: Tunnels, modules: Modules, acc
         ports: ports(w, modules.clone()),
         publications: publications(w, modules.clone()),
         bus: w.bus.clone(),
-        installer: Installer::idle(empty_catalog()),
+        installer: Installer::idle(Default::default()),
         saver: w.ndms.saver().clone(),
         diag: Default::default(),
         backup: crate::backup::Backup::new(dir.join("root"), modules.unrestored(w.store.clone())),
@@ -230,11 +229,11 @@ pub(crate) fn app_on(w: &World, d: &Path, tunnels: Tunnels, reg: Registry, acces
     App { exclusive, ..app(w, d, tunnels, modules, access) }
 }
 
-/// Установщик с задачей поверх частей `a`: компонентов нет ни на диске, ни в каталоге выпуска.
+/// Установщик с задачей поверх частей `a`: компонентов нет ни на диске, ни в списке.
 pub(crate) fn installer(a: &App, w: &World, d: &Path, space: fn(&Path) -> Option<(u64, bool)>) -> Installer {
-    let cfg = install::Cfg { modules: d.join("mods"), ndm: d.join("ndm"), data: d.join("data"), catalog: Arc::new(empty_catalog()), fetch: d.join("awgm-fetch"), space };
-    let ctx = install::Ctx { cfg, modules: a.modules.clone(), exclusive: a.exclusive.clone(), ports: a.ports.clone(), publications: a.publications.clone(), guests: a.guests.clone(), unrestored: a.backup.unrestored().clone(), ndms: w.ndms.clone(), bus: w.bus.clone(), via: Some(crate::update::Via(a.tunnels.clone())) };
-    install::spawn(ctx, a.tunnels.wan_ups())
+    let cfg = install::Cfg { modules: d.join("mods"), ndm: d.join("ndm"), data: d.join("data"), fetch: d.join("awgm-fetch"), space };
+    let ctx = install::Ctx { cfg, catalog: Default::default(), modules: a.modules.clone(), exclusive: a.exclusive.clone(), ports: a.ports.clone(), publications: a.publications.clone(), guests: a.guests.clone(), unrestored: a.backup.unrestored().clone(), ndms: w.ndms.clone(), bus: w.bus.clone(), via: Some(crate::update::Via(a.tunnels.clone())) };
+    install::spawn(ctx, a.updates.listing(), a.tunnels.wan_ups())
 }
 
 /// События потока `name`, накопленные в `tap`.

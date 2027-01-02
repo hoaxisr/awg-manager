@@ -13,10 +13,10 @@ use crate::name::ModuleName;
 
 mod check;
 
-/// Причина, с которой ядро без feature `dev` отвергает каталог; по ней его узнаёт `awgm-devkit up`.
-pub const FILE_URL_DEV_ONLY: &str = "ссылка file:/// только в dev-сборке";
+/// Имя файла рядом с `Packages`. Число — формат: ядро, которому он незнаком, своего файла не найдёт.
+pub const FILE: &str = "components-1.json";
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct Catalog {
     pub modules: Vec<Entry>,
     /// Сторонние в нашем списке (B29): ядро только показывает, ставятся они по ссылке (`probe`).

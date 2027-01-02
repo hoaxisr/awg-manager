@@ -45,8 +45,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
 
-use awgm_proto::catalog::Catalog;
-use awgm_proto::package::{CATALOG_FILE, DATA_DIR, KMOD_DIR, MODULES_DIR};
+use awgm_proto::package::{DATA_DIR, KMOD_DIR, MODULES_DIR};
 use awgm_proto::{CORE_SOCK_FILE, RUN_DIR, SPOOL_DIR};
 use cli::{CLI_TOKEN_DESCRIPTION, USAGE};
 use conn::{Conns, Limits, NOFILE_NEED, Nofile};
@@ -173,8 +172,6 @@ pub(crate) struct TunnelEnv {
     pub modules_read: bool,
     /// Каталог модулей: его убирает старт под замком spool.
     pub modules_dir: PathBuf,
-    /// Каталог выпуска (`catalog.json`).
-    pub catalog: Catalog,
     pub paths: Paths,
     /// `--sys-root`: под ним чужие замки групп взаимоисключения.
     pub root: PathBuf,
@@ -254,7 +251,6 @@ async fn serve(a: ServeArgs<'_>, restart: http::Restart) -> Result<(), String> {
     #[cfg(feature = "dev")]
     let found = found.into_iter().chain(flags.into_iter().map(Found::Ok)).collect();
     let modules = Registry::new(found)?;
-    let catalog = disk::load_catalog(&under(root, CATALOG_FILE));
     let fetch = fetch_bin()?;
     create_data_dir(&a.data_dir)?;
     let mut rand = std::fs::File::open("/dev/urandom").map_err(|e| format!("/dev/urandom: {e}"))?;
@@ -272,7 +268,6 @@ async fn serve(a: ServeArgs<'_>, restart: http::Restart) -> Result<(), String> {
         modules,
         modules_read: unread.is_none(),
         modules_dir: modules_dir.clone(),
-        catalog,
         paths: Paths { run, data: a.data_dir.join("modules"), fetch },
         root: root.clone(),
         starting: Some(starting),
@@ -396,7 +391,7 @@ pub(crate) async fn serve_with(
             (Err(e), access.settle())
         }
         Ok(cl) => {
-            let icfg = install::Cfg { modules: env.modules_dir, ndm, data: env.paths.data.clone(), catalog: Arc::new(env.catalog), fetch: env.paths.fetch.clone(), space: disk::free_space };
+            let icfg = install::Cfg { modules: env.modules_dir, ndm, data: env.paths.data.clone(), fetch: env.paths.fetch.clone(), space: disk::free_space };
             let updates = update::spawn(env.root.clone(), env.paths.fetch.clone(), update::Via(tunnels.clone()), bus.clone(), tunnels.wan_ups(), unix_now).await;
             let run = env.paths.run.clone();
             let modules = module::spawn(env.modules, env.paths, bus.clone(), Some(tunnels.clone()), Boot::Run);
@@ -415,7 +410,7 @@ pub(crate) async fn serve_with(
             let nginx = Nginx::new(env.root, run.clone(), Arc::new(SysRunner { timeout: EXEC_TIMEOUT }));
             let publications = Publications::new(store.clone(), bus.clone(), ndms.clone(), modules.clone(), publications::Cfg { proc, ingress: ingress.clone(), nginx, fixed });
             let publications_task = publications.start(env.modules_read);
-            let installer = install::spawn(install::Ctx { cfg: icfg, modules: modules.clone(), exclusive: exclusive.clone(), ports: ports.clone(), publications: publications.clone(), guests: guests.clone(), unrestored: backup.unrestored().clone(), ndms: ndms.clone(), bus: bus.clone(), via: Some(update::Via(tunnels.clone())) }, updates.ready());
+            let installer = install::spawn(install::Ctx { cfg: icfg, catalog: Default::default(), modules: modules.clone(), exclusive: exclusive.clone(), ports: ports.clone(), publications: publications.clone(), guests: guests.clone(), unrestored: backup.unrestored().clone(), ndms: ndms.clone(), bus: bus.clone(), via: Some(update::Via(tunnels.clone())) }, updates.listing(), updates.listed());
             let app = App { system, stats: stats.clone(), traffic: traffic.clone(), journal: journal::journal(), saver, diag: Default::default(), backup, tunnels: tunnels.clone(), guests, modules: modules.clone(), exclusive: exclusive.clone(), ports: ports.clone(), publications: publications.clone(), bus: bus.clone(), installer: installer.clone(), access: access.clone(), listen: listen.clone(), restart: env.restart, updates: updates.clone(), run: run.into() };
             let r = coresock::router(CoreSock { app: Some(app.clone()), ndms, store, bus: bus.clone(), modules: modules.clone(), exclusive, ports, publications });
             // Подключения модулей до `serve` ждут в очереди `listen`.
@@ -478,7 +473,6 @@ pub(crate) fn test_env(dir: &Path) -> TunnelEnv {
         modules: Registry::of(Vec::new()),
         modules_read: true,
         modules_dir: dir.join("modules_dir"),
-        catalog: disk::empty_catalog(),
         paths: Paths { run: dir.join("run"), data: dir.join("modules"), fetch: dir.join("awgm-fetch") },
         root: dir.join("root"),
         starting: None,

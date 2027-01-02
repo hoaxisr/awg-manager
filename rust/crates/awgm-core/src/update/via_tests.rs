@@ -106,7 +106,9 @@ async fn q6_check_goes_through_the_tunnel() {
     r.updates.edit(None, None).await.unwrap();
     r.told("checked").await;
     let sent: Vec<_> = r.server.calls().iter().map(|c| (c.get("interface").cloned(), c.get("dns").cloned())).collect();
-    assert_eq!(sent, [(None, None), (Some(json!(DEV)), None), (None, None)]);
+    // Список компонентов и индекс — одним путём.
+    let (direct, through) = ((None, None), (Some(json!(DEV)), None));
+    assert_eq!(sent, [[direct.clone(), direct.clone()], [through.clone(), through], [direct.clone(), direct]].concat());
     r.updates.shutdown().await;
 }
 
@@ -120,14 +122,14 @@ async fn q6_check_refuses_when_the_tunnel_is_down() {
     r.told("checked").await;
     let (v, why) = (r.json().await, "туннель «tun» не работает");
     assert_eq!((&v["via"], &v["viaDown"], &v["checkError"], v.get("latest")), (&json!(UP), &json!(why), &json!({"code": "download_failed", "message": why}), None));
-    assert_eq!(r.server.calls().len(), 1);
+    assert_eq!(r.server.calls().len(), 2);
     raise(&r.w, &r.f);
     let v = r.json().await;
     assert_eq!((v.get("viaDown"), &v["checkError"]["message"]), (None, &json!(why)));
     r.bus.publish(touched());
     r.told("checked").await;
     assert_eq!(r.json().await["latest"]["version"], "999.0.0");
-    assert_eq!(r.server.calls()[1]["interface"], DEV);
+    assert_eq!(r.asked()[1]["interface"], DEV);
     r.quiet(2).await;
     r.updates.shutdown().await;
 }

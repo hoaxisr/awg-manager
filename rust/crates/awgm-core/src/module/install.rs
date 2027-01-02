@@ -59,7 +59,7 @@ use crate::log;
 use crate::ndms::facade::{Ndms, Unremoved};
 use crate::ndms::write::escape;
 use crate::tunnel::guest::Guests;
-use crate::update::Via;
+use crate::update::{Listing, Via};
 
 /// Срок `awgm-fetch` на один модуль (П7): 64 МиБ на 100 КБ/с — 11 минут.
 pub const FETCH_BOUND: Duration = Duration::from_secs(20 * 60);
@@ -75,7 +75,6 @@ pub struct Cfg {
     pub ndm: PathBuf,
     /// Файлы настроек модулей.
     pub data: PathBuf,
-    pub catalog: Arc<Catalog>,
     /// Помощник `awgm-fetch`.
     pub fetch: PathBuf,
     pub space: Space,
@@ -83,6 +82,8 @@ pub struct Cfg {
 
 pub struct Ctx {
     pub cfg: Cfg,
+    /// Список компонентов идущей операции: пока она идёт, новый её не касается.
+    pub catalog: Arc<Catalog>,
     pub modules: Modules,
     pub exclusive: Exclusive,
     pub ports: Ports,
@@ -96,18 +97,19 @@ pub struct Ctx {
 }
 
 enum Op {
-    Install(ModuleName),
+    /// Со списком, по которому её приняли.
+    Install(ModuleName, Arc<Catalog>),
     Uninstall { name: ModuleName, settings: Settings, force: bool },
     /// `name` — обновление установленного по его ссылке (Q15).
     Probe { source: ProbeSource, name: Option<ModuleName>, stop: watch::Receiver<()> },
     /// С именем прежнего движка, который он заменяет.
     Confirm(Pending, Option<ModuleName>),
     /// Набор: удаления, затем установки (П3); `stop` закрыт — его прервали или ядро останавливается.
-    Apply { todo: Vec<Todo>, stop: watch::Receiver<()> },
+    Apply { todo: Vec<Todo>, catalog: Arc<Catalog>, stop: watch::Receiver<()> },
     /// Стереть файлы неподтверждённого: в `View` его уже нет. Через очередь, чтобы не задеть файлы
     /// следующего `probe`; операцией не считается. Ответ — когда файлов нет.
     Cancel(oneshot::Sender<()>),
-    /// Повод обновить модули: заявка или появившийся путь загрузок. В очередь не ставится.
+    /// Повод обновить модули: заявка, новый список или появившийся путь загрузок. В очередь не ставится.
     Update,
 }
 
@@ -118,7 +120,7 @@ pub struct Installer(Arc<Inner>);
 struct Inner {
     modules: Modules,
     bus: Bus,
-    catalog: Arc<Catalog>,
+    listing: watch::Receiver<Listing>,
     /// Каталог модулей.
     root: PathBuf,
     space: Space,
@@ -146,45 +148,47 @@ pub(super) fn changed(reason: &str) -> Event {
     Event::Invalidated { resource: Resource::Modules.into(), reason: reason.to_owned() }
 }
 
-/// Установщик. Старт ядра — первый повод обновить модули (B18); `ready` — `Updates::ready`.
-pub fn spawn(ctx: Ctx, ready: watch::Receiver<u64>) -> Installer {
-    let i = launch(ctx, ready);
-    i.update();
-    i
+/// Установщик. Старт ядра — первый повод обновить модули (B18); `listed` — `Updates::listed`: список, полученный
+/// раньше этого вызова, — тоже повод.
+pub fn spawn(ctx: Ctx, listing: watch::Receiver<Listing>, mut listed: watch::Receiver<u64>) -> Installer {
+    listed.mark_changed();
+    launch(ctx, listing, listed)
 }
 
-fn launch(ctx: Ctx, ready: watch::Receiver<u64>) -> Installer {
+fn launch(ctx: Ctx, listing: watch::Receiver<Listing>, listed: watch::Receiver<u64>) -> Installer {
     let view = Arc::new(Mutex::new(View { id: first_id(), ..View::default() }));
     let (tx, rx) = mpsc::unbounded_channel();
     let (halt, stop) = watch::channel(());
     let (want, wanted) = watch::channel(());
-    let (modules, bus, catalog) = (ctx.modules.clone(), ctx.bus.clone(), ctx.cfg.catalog.clone());
+    let (modules, bus) = (ctx.modules.clone(), ctx.bus.clone());
     let (root, space) = (ctx.cfg.modules.clone(), ctx.cfg.space);
-    let task = tokio::spawn(run(ctx, view.clone(), rx, stop, wanted, ready));
-    Installer(Arc::new(Inner { modules, bus, catalog, root, space, want, view, hand: Mutex::new(Some(Hand { tx, stop: halt, probe: None, reserved: None, apply: None, task })) }))
+    let task = tokio::spawn(run(ctx, view.clone(), rx, stop, wanted, listing.clone(), listed));
+    Installer(Arc::new(Inner { modules, bus, listing, root, space, want, view, hand: Mutex::new(Some(Hand { tx, stop: halt, probe: None, reserved: None, apply: None, task })) }))
 }
 
-/// Очередь закрыта (`shutdown`) — задача кончается после начатой операции. `want` и `ready` —
+/// Очередь закрыта (`shutdown`) — задача кончается после начатой операции. `want` и `listed` —
 /// поводы обновить модули: пришедшие во время операции ждут её конца и дают один проход (П15).
 /// Операция пользователя — раньше прохода: она уже принята.
 async fn run(
-    ctx: Ctx,
+    mut ctx: Ctx,
     view: Arc<Mutex<View>>,
     mut rx: mpsc::UnboundedReceiver<Op>,
     mut stop: watch::Receiver<()>,
     mut want: watch::Receiver<()>,
-    mut ready: watch::Receiver<u64>,
+    listing: watch::Receiver<Listing>,
+    mut listed: watch::Receiver<u64>,
 ) {
     loop {
         let op = tokio::select! {
             biased;
             op = rx.recv() => op,
             Ok(()) = want.changed() => Some(Op::Update),
-            Ok(()) = ready.changed() => Some(Op::Update),
+            Ok(()) = listed.changed() => Some(Op::Update),
         };
         let Some(op) = op else { return };
         match op {
-            Op::Install(name) => {
+            Op::Install(name, catalog) => {
+                ctx.catalog = catalog;
                 if let Err((name, e)) = install_all(&ctx, &view, &name, &mut stop).await
                     && !cut(&e, &stop)
                 {
@@ -198,7 +202,10 @@ async fn run(
                     fail(&view, Some(settings), "удаление", name, e);
                 }
             }
-            Op::Apply { todo, stop: mut own } => apply_all(&ctx, &view, todo, &mut own, &stop).await,
+            Op::Apply { todo, catalog, stop: mut own } => {
+                ctx.catalog = catalog;
+                apply_all(&ctx, &view, todo, &mut own, &stop).await;
+            }
             Op::Probe { source, name, mut stop } => {
                 ctx.bus.publish(changed("probe"));
                 match probe(&ctx, source, name.as_ref(), &mut stop).await {
@@ -242,7 +249,8 @@ async fn run(
             Op::Update => {
                 // Этот проход — на все поводы до него; пришедшие позже дадут следующий.
                 want.mark_unchanged();
-                ready.mark_unchanged();
+                listed.mark_unchanged();
+                ctx.catalog = listing.borrow().catalog.clone();
                 let todo = outdated(&ctx).await;
                 let Some(first) = todo.first() else { continue };
                 {
@@ -284,6 +292,7 @@ mod tests {
     mod resume;
     mod via;
     mod light;
+    mod listing;
     use uninstall_failures::*;
     use install::*;
     use reinstall::*;

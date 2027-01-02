@@ -382,7 +382,7 @@ async fn halt_stops_installer_and_modules_together() {
 // Мутация: два `timeout` по очереди → два окна, красный.
 #[tokio::test(start_paused = true)]
 async fn halt_waits_installer_and_modules_in_one_window() {
-    let inst = Installer::idle(disk::empty_catalog());
+    let inst = Installer::idle(Listing::default());
     *lock(&inst.0.hand) = Some(Hand { tx: mpsc::unbounded_channel().0, stop: watch::channel(()).0, probe: None, reserved: None, apply: None, task: tokio::spawn(std::future::pending()) });
     crate::log::take_lines();
     let t0 = Instant::now();

@@ -10,6 +10,7 @@ use super::*;
 use crate::bus::SubKind;
 use crate::testutil::{FakeNdms, TmpDir, tunnels_on};
 use crate::tunnel::world::World;
+use crate::update::components::tests::listed;
 
 pub(crate) const NOW: u64 = 1_798_723_456;
 
@@ -20,7 +21,7 @@ pub(crate) struct Rig {
     pub bus: Bus,
     pub tap: mpsc::UnboundedReceiver<Arc<Event>>,
     pub updates: Updates,
-    wan: watch::Sender<u64>,
+    pub wan: watch::Sender<u64>,
     /// Роутер и туннели: сначала их нет.
     pub f: FakeNdms,
     pub w: World,
@@ -32,13 +33,19 @@ pub(crate) fn index_of(v: &str) -> FakeReply {
     FakeReply::ok(200, format!("Package: awgm\nVersion: {v}\nInstalled-Size: 9\nFilename: awgm_1.ipk\nSize: 7\nSHA256sum: {sum}\n"))
 }
 
-/// Первая проверка уже заказана, но до первого ожидания теста не начинается.
+/// `rig_with`, у которого список компонентов есть всегда.
 pub(crate) async fn rig(conf: Option<&str>, reply: impl Fn(&Value) -> FakeReply + Send + 'static) -> Rig {
+    rig_with(conf, || FakeReply::ok(200, listed("1.5", "https://h/a").to_string()), reply).await
+}
+
+/// Первая проверка уже заказана, но до первого ожидания теста не начинается. `list` — ответ на запрос списка
+/// компонентов, `reply` — на остальные.
+pub(crate) async fn rig_with(conf: Option<&str>, list: impl Fn() -> FakeReply + Send + 'static, reply: impl Fn(&Value) -> FakeReply + Send + 'static) -> Rig {
     let d = TmpDir::new("update");
     if let Some(url) = conf {
         d.file("root/opt/etc/opkg/awgm.conf", format!("src/gz awgm {url}\n"));
     }
-    let server = FetchServer::start(&d, reply);
+    let server = FetchServer::start(&d, move |req| if of_list(req) { list() } else { reply(req) });
     let f = FakeNdms::start(include_str!("../ndms/testdata/show_interface_kn1810.json")).await;
     let (w, _hooks, tunnels) = tunnels_on(&f, &d, None).await;
     let (bus, wan) = (w.bus.clone(), watch::channel(0).0);
@@ -47,20 +54,31 @@ pub(crate) async fn rig(conf: Option<&str>, reply: impl Fn(&Value) -> FakeReply 
     Rig { server, d, bus, tap, updates, wan, f, w }
 }
 
+fn of_list(req: &Value) -> bool {
+    req["url"].as_str().is_some_and(|u| u.ends_with("/components-1.json"))
+}
+
 impl Rig {
-    /// Подсказки до `reason` ключа `update` включительно.
+    /// Запросы, кроме списка компонентов.
+    pub(crate) fn asked(&self) -> Vec<Value> {
+        self.server.calls().into_iter().filter(|c| !of_list(c)).collect()
+    }
+
+    /// Подсказки до `reason` ключа `update` включительно; о списке компонентов — не в счёт.
     pub(crate) async fn told(&mut self, reason: &str) -> Vec<String> {
         let mut told = Vec::new();
         while told.last().is_none_or(|t| *t != format!("update {reason}")) {
             let e = soon(self.tap.recv()).await.unwrap();
-            if let Event::Invalidated { resource, reason } = &*e {
+            if let Event::Invalidated { resource, reason } = &*e
+                && reason != "catalog"
+            {
                 told.push(format!("{} {reason}", resource.as_str()));
             }
         }
         told
     }
 
-    /// Проверок `n`, и час без повода новой не начал: часы идут сами, когда рантайму нечего делать. Начало видно по
+    /// Проверок `n`, в каждой — и список компонентов, и час без повода новой не начал: часы идут сами, когда рантайму нечего делать. Начало видно по
     /// подсказке: запроса, который пишет процесс, прыжок часов не ждёт.
     pub(crate) async fn quiet(&mut self, n: usize) {
         // Список интерфейсов, если он устарел, — до прыжка часов: иначе запрос оборвёт его срок.
@@ -70,7 +88,7 @@ impl Rig {
         tokio::time::resume();
         let told: Vec<_> = std::iter::from_fn(|| self.tap.try_recv().ok()).filter(|e| matches!(**e, Event::Invalidated { .. })).collect();
         assert!(told.is_empty(), "{told:?}");
-        assert_eq!(self.server.calls().len(), n);
+        assert_eq!((self.asked().len(), self.server.calls().len()), (n, 2 * n));
     }
 
     pub(crate) async fn json(&self) -> Value {
@@ -86,7 +104,7 @@ impl Rig {
 }
 
 // B28: по одной проверке на старт, подъём WAN и просьбу; без повода — ни одной. Мутации: `interval`; повод ни к
-// чему не ведёт → красный.
+// чему не ведёт; список спрошен только на старте → красный.
 #[tokio::test]
 async fn b28_one_check_per_reason() {
     let mut r = rig(None, |_| FakeReply::refused(10, "h: таймаут")).await;
@@ -169,7 +187,7 @@ async fn b26_outcomes() {
         let mut want = base.clone();
         want.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
         assert_eq!(r.json().await, want);
-        let calls = r.server.calls();
+        let calls = r.asked();
         assert_eq!((&calls[0]["method"], &calls[0]["url"]), (&json!("GET"), &json!("https://192.168.1.10/awgm/Packages")));
         r.updates.shutdown().await;
     }
@@ -203,7 +221,7 @@ async fn b27_channel_change_drops_the_result() {
     assert_eq!(r.latest_after(&go).await, "999.0.0");
     r.updates.edit(Some(Channel::Stable), None).await.unwrap();
     r.quiet(2).await;
-    assert_eq!(r.server.calls()[1]["url"], Feed::Ours(Channel::Stable).index_url());
+    assert_eq!(r.asked()[1]["url"], Feed::Ours(Channel::Stable).index_url());
     r.updates.shutdown().await;
 }
 

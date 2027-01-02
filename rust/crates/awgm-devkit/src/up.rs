@@ -219,9 +219,9 @@ pub(super) async fn up(repo: &Path, a: UpArgs) -> Result<(), String> {
         _ => {}
     }
     // Каталог пакета ядра есть на роутере всегда: ядро ставит модули в него.
-    let catalog_file = root.join(CATALOG_FILE.trim_start_matches('/'));
+    let modules = root.join(MODULES_DIR.trim_start_matches('/'));
     let ui = root.join(UI_DIR.trim_start_matches('/'));
-    for d in [&data, &net, catalog_file.parent().expect("путь с каталогом"), ui.parent().expect("путь с каталогом")] {
+    for d in [&data, &net, modules.parent().expect("путь с каталогом"), ui.parent().expect("путь с каталогом")] {
         std::fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
     }
     // Сборки может ещё не быть: ядро смотрит на каждый запрос. Страницы модуля из исходников есть только в
@@ -233,7 +233,9 @@ pub(super) async fn up(repo: &Path, a: UpArgs) -> Result<(), String> {
             (&src.core, Some(format!("{name}={}", dir.join("module").display())))
         }
         Input::Release { core, catalog } => {
-            std::fs::write(&catalog_file, to_json(catalog)).map_err(|e| format!("{}: {e}", catalog_file.display()))?;
+            // Ядро из рабочего дерева (dev) берёт список отсюда, а не с сервера: архивы — свои, сеть не нужна.
+            let list = root.join(catalog::FILE);
+            std::fs::write(&list, to_json(catalog)).map_err(|e| format!("{}: {e}", list.display()))?;
             (core, None)
         }
     };
@@ -276,7 +278,7 @@ async fn run_core(core: &Path, module: Option<String>, a: &UpArgs, dir: &Path, r
     // Байтами: строка не-UTF-8 — не конец stderr. Начало строки, прочитанное до сигнала,
     // остаётся здесь до следующего `read_until`.
     let mut buf = Vec::new();
-    let (mut rejected, mut signalled, mut fail) = (false, false, None);
+    let (mut dev, mut rejected, mut signalled, mut fail) = (false, false, false, None);
     loop {
         tokio::select! {
             r = stderr.read_until(b'\n', &mut buf) => {
@@ -289,12 +291,14 @@ async fn run_core(core: &Path, module: Option<String>, a: &UpArgs, dir: &Path, r
                 let l = String::from_utf8_lossy(line.strip_suffix(b"\n").unwrap_or(&line));
                 log::err(&l);
                 rejected |= l.starts_with("usage:");
-                // С пустым каталогом ядро осталось бы работать: остановить.
-                if fail.is_none() && l.starts_with("E ") && l.ends_with(FILE_URL_DEV_ONLY) {
-                    fail = Some(not_dev("каталог архивов", &a.what));
-                    signalled = term_core(pid);
-                }
+                dev |= l.contains(DEV_MARKER);
                 if let Some(listen) = l.strip_prefix("I HTTP: ") {
+                    // Ядро выпуска работало бы со списком с сервера: остановить.
+                    if matches!(a.what, What::Release(_)) && !dev {
+                        fail = Some(not_dev("каталог архивов", &a.what));
+                        signalled = term_core(pid);
+                        continue;
+                    }
                     let up = json!({"dir": dir, "rci": rci.to_string(), "auth": auth.to_string(), "listen": listen});
                     // Без `.up.json` не работают `hook` и `ndms`: ядро — остановить, как по сигналу.
                     if let Err(e) = std::fs::write(up_file, up.to_string()) {

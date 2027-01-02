@@ -1,10 +1,11 @@
-//! Проверка новой версии (B28): только по поводу — старт ядра, подъём WAN, первый зритель панели, просьба, смена
-//! канала или туннеля загрузок, его подъём (`ready`). На повод — одна попытка; пришедшие во время проверки дают одну
-//! следующую. Таймера нет.
+//! Проверка новой версии ядра и списка компонентов (B28): только по поводу — старт ядра, подъём WAN, первый зритель
+//! панели, просьба, смена канала или туннеля загрузок, его подъём (`ready`). На повод — одна попытка; пришедшие во
+//! время проверки дают одну следующую. Таймера нет.
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
+use awgm_proto::catalog::Catalog;
 use awgm_proto::error::{Code, ErrorBody, WireCode};
 use awgm_proto::events::CoreEvent;
 use awgm_proto::fetch::client::{FetchClient, FetchRequest};
@@ -14,6 +15,7 @@ use serde::Serialize;
 use tokio::sync::{mpsc, watch};
 use tokio::task::{JoinHandle, spawn_blocking};
 
+use super::components::{self, Listing};
 use super::feed::{self, Channel, Feed};
 use super::index::{self, Entry};
 use super::install::Operation;
@@ -45,7 +47,10 @@ pub(super) struct Inner {
     /// Просьба проверить.
     want: watch::Sender<()>,
     /// Путь загрузок появился.
-    ready: watch::Sender<u64>,
+    pub ready: watch::Sender<u64>,
+    listing: watch::Sender<Listing>,
+    /// Повод поставить негодные компоненты.
+    listed: watch::Sender<u64>,
     stop: watch::Sender<bool>,
     /// Раздел `updates` меняет один за раз.
     writing: tokio::sync::Mutex<()>,
@@ -87,10 +92,12 @@ pub(super) enum Outcome {
 
 #[derive(Clone, Copy, Serialize)]
 #[serde(rename_all = "snake_case")]
-enum CheckCode {
+pub(super) enum CheckCode {
     DownloadFailed,
     /// Индекса по адресу нет или он негоден; негоден сам адрес.
     BadIndex,
+    /// Списка компонентов по адресу нет или он негоден.
+    BadCatalog,
 }
 
 impl WireCode for CheckCode {}
@@ -140,7 +147,7 @@ pub async fn spawn(root: PathBuf, fetch: PathBuf, via: Via, bus: Bus, wan_ups: w
     let u = Updates::new(root, fetch, via, bus, now);
     u.0.resume().await;
     let client = u.0.checks.lock().await.clone();
-    let checks = run(u.0.clone(), client, u.0.want.subscribe(), u.ready(), u.0.bus.tap());
+    let checks = run(u.0.clone(), client, u.0.want.subscribe(), u.0.ready.subscribe(), u.0.bus.tap());
     let me = u.clone();
     let reasons = ready::watch(u.0.via.clone(), wan_ups, u.0.bus.tap(), u.0.ready.clone(), move || me.check());
     // Конец один — остановка: её видит `run`.
@@ -150,18 +157,24 @@ pub async fn spawn(root: PathBuf, fetch: PathBuf, via: Via, bus: Bus, wan_ups: w
 }
 
 async fn run(x: Arc<Inner>, client: FetchClient, mut want: watch::Receiver<()>, mut ready: watch::Receiver<u64>, mut tap: mpsc::UnboundedReceiver<Arc<Event>>) {
+    // Старт — тоже повод для компонентов.
+    let mut way = true;
     loop {
+        way |= ready.has_changed().unwrap_or(false);
         // Эта проверка — на все поводы до неё; пришедшие позже дадут следующую.
         want.mark_unchanged();
         ready.mark_unchanged();
         while tap.try_recv().is_ok() {}
-        x.check().await;
+        x.check(std::mem::take(&mut way)).await;
         loop {
             tokio::select! {
                 biased;
                 () = client.stopped() => return,
                 Ok(()) = want.changed() => break,
-                Ok(()) = ready.changed() => break,
+                Ok(()) = ready.changed() => {
+                    way = true;
+                    break;
+                }
                 Some(e) = tap.recv() => if matches!(*e, Event::Core(CoreEvent::Viewers { present: true })) { break },
             }
         }
@@ -169,8 +182,9 @@ async fn run(x: Arc<Inner>, client: FetchClient, mut want: watch::Receiver<()>, 
 }
 
 impl Inner {
-    /// `None` — прервана остановкой ядра: итога нет.
-    pub async fn check(&self) -> Option<Found> {
+    /// `None` — прервана остановкой ядра: итога нет. `way` — путь загрузок только что появился: повод и для
+    /// компонентов, чья загрузка прежде не удалась.
+    pub async fn check(&self, way: bool) -> Option<Found> {
         let client = &*self.checks.lock().await;
         lock(&self.state).checking = true;
         self.bus.publish(changed("checking"));
@@ -180,22 +194,38 @@ impl Inner {
             () = client.stopped() => return None,
             r = self.via.interface(via.as_ref()) => r,
         };
-        let (feed, outcome) = match self.feed().await {
-            Ok(feed) => {
-                let outcome = match interface {
-                    Ok(interface) => ask(&client.bound(interface), &feed).await,
-                    Err(e) => failed(CheckCode::DownloadFailed, e.to_string()),
-                };
-                (Some(feed), outcome)
-            }
-            Err(e) => (None, failed(CheckCode::BadIndex, e)),
+        let feed = self.feed().await;
+        let path = match (&feed, interface) {
+            (Ok(feed), Ok(interface)) => Ok((client.bound(interface), feed)),
+            (Ok(_), Err(e)) => Err(ErrorBody::new(CheckCode::DownloadFailed, e.to_string())),
+            (Err(e), _) => Err(ErrorBody::new(CheckCode::BadIndex, e.clone())),
+        };
+        let components = self.components(&path).await;
+        if client.is_stopped() {
+            return None;
+        }
+        // Раньше индекса: компоненты его не ждут.
+        let unlisted = components.as_ref().err().cloned();
+        self.list(components, way);
+        let outcome = match &path {
+            Ok((client, feed)) => ask(client, feed).await,
+            Err(e) => Outcome::Failed(e.clone()),
         };
         if client.is_stopped() {
             return None;
         }
-        if let Outcome::Failed(e) = &outcome {
+        let feed = feed.ok();
+        let warn = |what: &str, e: &ErrorBody| {
             let at = feed.as_ref().map(|f| format!(" на {}", f.shown())).unwrap_or_default();
-            log::warn(format_args!("проверка обновления{at}: {}", escape(&e.message)));
+            log::warn(format_args!("{what}{at}: {}", escape(&e.message)));
+        };
+        let failure = if let Outcome::Failed(e) = &outcome { Some(e) } else { None };
+        if let Some(e) = failure {
+            warn("проверка обновления", e);
+        }
+        // Одна причина на оба запроса — одна строка.
+        if let Some(e) = unlisted.filter(|e| failure.is_none_or(|f| f.message != e.message)) {
+            warn("список компонентов", &e);
         }
         let found = Found { feed: feed.clone(), outcome: outcome.clone() };
         {
@@ -204,6 +234,34 @@ impl Inner {
         }
         self.bus.publish(changed("checked"));
         Some(found)
+    }
+
+    async fn components(&self, path: &Result<(FetchClient, &Feed), ErrorBody>) -> Result<Catalog, ErrorBody> {
+        #[cfg(feature = "dev")]
+        if let Some(c) = components::local(&self.root) {
+            return c;
+        }
+        let (client, feed) = path.as_ref().map_err(Clone::clone)?;
+        components::ask(client, feed).await
+    }
+
+    /// Ответ сервера — в `listing`; отказ прежнего списка не стирает. Компонентам повод — новый список, а прежнему —
+    /// только `way`: иначе каждый зритель панели повторял бы не удавшуюся загрузку.
+    fn list(&self, got: Result<Catalog, ErrorBody>, way: bool) {
+        let mut go = way;
+        self.listing.send_modify(|l| match got {
+            Ok(c) => {
+                if *l.catalog != c {
+                    (l.catalog, go) = (Arc::new(c), true);
+                }
+                (l.at, l.error) = (Some((self.now)()), None);
+            }
+            Err(e) => l.error = Some(e),
+        });
+        if go {
+            self.listed.send_modify(|n| *n += 1);
+        }
+        self.bus.publish(Event::Invalidated { resource: Resource::Modules.into(), reason: "catalog".to_owned() });
     }
 
     /// Адрес — из файла каждый раз: его меняют и мимо панели.
@@ -222,31 +280,35 @@ impl Inner {
     }
 }
 
-fn failed(code: CheckCode, message: impl Into<String>) -> Outcome {
-    Outcome::Failed(ErrorBody::new(code, message))
+/// Тело файла репозитория; `what` — чего именно, в родительном падеже, `bad` — код, когда сервер ответил не им.
+pub(super) async fn get(client: &FetchClient, url: &str, bad: CheckCode, what: &str) -> Result<String, ErrorBody> {
+    let r = client.request(FetchRequest { method: "GET", url, headers: &[], body: "", route: None, timeout_sec: None, max_bytes: None }).await;
+    match r {
+        Ok((200, _, text)) => Ok(text),
+        Ok((status, ..)) => Err(ErrorBody::new(bad, format!("вместо {what} сервер ответил кодом {status}"))),
+        Err(e) => Err(ErrorBody::new(CheckCode::DownloadFailed, e.message())),
+    }
 }
 
 async fn ask(client: &FetchClient, feed: &Feed) -> Outcome {
-    let url = feed.index_url();
-    let r = client.request(FetchRequest { method: "GET", url: &url, headers: &[], body: "", route: None, timeout_sec: None, max_bytes: None }).await;
-    let text = match r {
-        Ok((200, _, text)) => text,
-        Ok((status, ..)) => return failed(CheckCode::BadIndex, format!("вместо списка пакетов сервер ответил кодом {status}")),
-        Err(e) => return failed(CheckCode::DownloadFailed, e.message()),
+    let text = match get(client, &feed.index_url(), CheckCode::BadIndex, "списка пакетов").await {
+        Ok(text) => text,
+        Err(e) => return Outcome::Failed(e),
     };
     match index::newest(text.as_bytes()) {
         Ok(Some(e)) if compare_versions(&e.version, crate::VERSION).is_gt() => Outcome::Newer(e),
         Ok(Some(_)) => Outcome::UpToDate,
         Ok(None) => Outcome::Absent,
-        Err(why) => failed(CheckCode::BadIndex, why),
+        Err(why) => Outcome::Failed(ErrorBody::new(CheckCode::BadIndex, why)),
     }
 }
 
 impl Updates {
     fn new(root: PathBuf, fetch: PathBuf, via: Via, bus: Bus, now: fn() -> u64) -> Updates {
         let (want, ready, stop) = (watch::channel(()).0, watch::channel(0).0, watch::channel(false).0);
+        let (listing, listed) = (watch::channel(Listing::default()).0, watch::channel(0).0);
         let checks = tokio::sync::Mutex::new(FetchClient::new(Some(fetch.clone()), Some(stop.subscribe())));
-        Updates(Arc::new(Inner { root, fetch, via, bus, now, state: Mutex::default(), checks, want, ready, stop, writing: Default::default(), task: Mutex::default() }))
+        Updates(Arc::new(Inner { root, fetch, via, bus, now, state: Mutex::default(), checks, want, ready, listing, listed, stop, writing: Default::default(), task: Mutex::default() }))
     }
 
     pub async fn view(&self) -> View {
@@ -290,9 +352,14 @@ impl Updates {
         self.0.via.setting()
     }
 
-    /// Растёт, когда загрузки снова могут пройти: повод и для компонентов, чья загрузка не удалась.
-    pub fn ready(&self) -> watch::Receiver<u64> {
-        self.0.ready.subscribe()
+    pub fn listing(&self) -> watch::Receiver<Listing> {
+        self.0.listing.subscribe()
+    }
+
+    /// Растёт, когда компоненты стоит поставить: список получен новый либо путь загрузок появился. Список к этому
+    /// времени уже спрошен и лежит в `listing`.
+    pub fn listed(&self) -> watch::Receiver<u64> {
+        self.0.listed.subscribe()
     }
 
     /// Просьба: проверку не ждёт.

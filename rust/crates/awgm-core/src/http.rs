@@ -278,6 +278,7 @@ mod tests {
     use crate::tunnel::world::{World, test_world};
     use crate::tunnel::{conf, supervisor};
     use awgm_proto::catalog::Catalog;
+    use crate::update::Listing;
     use awgm_proto::manifest::{Foreign, Manifest, Misfit};
     use std::sync::Arc;
 
@@ -293,7 +294,7 @@ mod tests {
         t: Tunnels,
         access: Access,
         app: Router,
-        catalog: Catalog,
+        listing: Listing,
         system: Arc<System>,
         _hooks: mpsc::Sender<Hook>,
     }
@@ -324,7 +325,7 @@ mod tests {
         let access = access(&w, &d);
         let system = Arc::new(System { release: None, started: 1, crash: None });
         let app = router(App { system: system.clone(), ..test_app(&w, &d, t.clone(), Modules::fixed(Vec::new()), access.clone()) });
-        Hx { _f: f, d, w, t, access, app, catalog: crate::module::disk::empty_catalog(), system, _hooks: hooks }
+        Hx { _f: f, d, w, t, access, app, listing: Listing::default(), system, _hooks: hooks }
     }
 
     fn create_body(name: &str, wan: Value) -> Value {
@@ -372,7 +373,7 @@ mod tests {
         /// Ядро с модулями `reg`; установщик стоит.
         fn core(&self, reg: Registry) -> App {
             let app = testutil::app_on(&self.w, &self.d, self.t.clone(), reg, self.access.clone());
-            App { system: self.system.clone(), installer: Installer::idle(self.catalog.clone()), ..app }
+            App { system: self.system.clone(), installer: Installer::idle(self.listing.clone()), ..app }
         }
 
         /// Запрос со страницы панели через допуск; `who` — заголовок входа.

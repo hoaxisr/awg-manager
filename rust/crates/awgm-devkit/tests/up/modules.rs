@@ -136,6 +136,7 @@ fn up_mcp_keys_end_to_end() {
         until_event(&ev, invalidated("modules", "finished"));
         assert_eq!(ok("GET", "/api/modules/catalog", None, 200)["errors"], json!({}), "{name}");
     };
+    until_listed(&addr, &ev);
     op("install", None);
     until_running(&addr, &ev, "mcp");
 
