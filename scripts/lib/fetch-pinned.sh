@@ -9,7 +9,8 @@ fetch_pinned() {
     if [[ -f "$file" && "$(_sha256 "$file")" == "$want" ]]; then return 0; fi
     mkdir -p "${file%/*}"
     rm -f "$file"
-    curl -fsSL -o "$file" "$3/$name" ||
+    # Узел бывает недоступен минуту-другую: выпуск из-за этого не срываем.
+    curl -fsSL --connect-timeout 20 --retry 5 --retry-delay 10 --retry-all-errors -o "$file" "$3/$name" ||
         { rm -f "$file"; echo "ERROR: cannot download $3/$name and no valid copy in ${file%/*}" >&2; return 1; }
     got="$(_sha256 "$file")"
     [[ "$got" == "$want" ]] || { rm -f "$file"; echo "ERROR: $name: sha256 $got, want $want" >&2; return 1; }
