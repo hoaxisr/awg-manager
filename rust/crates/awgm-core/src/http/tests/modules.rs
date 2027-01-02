@@ -12,10 +12,10 @@ async fn modules_list_broken_and_outdated_rows() {
     let h = "0".repeat(64);
     let other = if ARCH == "mipsel" { "mips" } else { "mipsel" };
     let entry = |n: &str, ru: &str, arch: &str| {
-        json!({"name": n, "title": {"ru": ru, "en": n}, "description": {"ru": "", "en": ""}, "group": "system", "requires": [],
+        json!({"name": n, "version": crate::VERSION, "contract": awgm_proto::CONTRACT, "routes": [], "title": {"ru": ru, "en": n}, "description": {"ru": "", "en": ""}, "group": "system", "requires": [],
             "archives": {arch: {"url": "https://h/a", "size": 1, "unpackedSize": 1, "sha256": h}}})
     };
-    let c = json!({"version": crate::VERSION, "modules": [entry("aa", "Альфа", ARCH), entry("pp", "Пэ", ARCH), entry("qq", "Ку", other)]});
+    let c = json!({"modules": [entry("aa", "Альфа", ARCH), entry("pp", "Пэ", ARCH), entry("qq", "Ку", other)]});
     x.catalog = awgm_proto::catalog::Catalog::parse(c.to_string().as_bytes()).unwrap();
     let d = x.d.join("mods");
     let old = |name: &str| {

@@ -6,7 +6,6 @@ use std::fmt;
 use std::path::{Component, Path};
 
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 
 use crate::backup::BackupDecl;
 use crate::card::CardDecl;
@@ -14,6 +13,7 @@ use crate::name::ModuleName;
 
 mod fit;
 mod stamp;
+pub(crate) use fit::misfit;
 pub use fit::{Foreign, Misfit};
 pub use stamp::stamp;
 
@@ -421,7 +421,7 @@ fn addr_ok(s: &str) -> bool {
 }
 
 /// П16: версия — один компонент пути (каталог `<имя>/<версия>`), не `current`.
-fn version_ok(version: &str) -> bool {
+pub(crate) fn version_ok(version: &str) -> bool {
     let v = version.as_bytes();
     (1..=32).contains(&v.len())
         && v[0].is_ascii_alphanumeric()

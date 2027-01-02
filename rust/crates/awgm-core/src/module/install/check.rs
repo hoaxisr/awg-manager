@@ -25,32 +25,42 @@ pub(super) async fn files<T: Send + 'static>(f: impl FnOnce() -> io::Result<T> +
     })
 }
 
-pub(super) fn archive<'a>(c: &'a Catalog, name: &ModuleName) -> Option<&'a Archive> {
-    c.get(name.as_str())?.archives.get(disk::ARCH)
+/// Что каталог предлагает этому роутеру: версия модуля и её архив.
+pub(super) fn offer<'a>(c: &'a Catalog, name: &ModuleName) -> Option<(&'a str, &'a Archive)> {
+    let e = c.get(name.as_str())?;
+    Some((&e.version, e.archives.get(disk::ARCH)?))
 }
 
-/// Модуль годен и стоит в версии выпуска. Модуль из `--module` — всегда: файлы не наши.
-fn ready(m: &ModuleInfo) -> bool {
-    m.source != Source::Disk || m.fits && m.version.as_deref() == Some(crate::VERSION)
+pub(super) fn archive<'a>(c: &'a Catalog, name: &ModuleName) -> Option<&'a Archive> {
+    offer(c, name).map(|(_, a)| a)
+}
+
+/// Модуль годен и стоит в версии каталога; в каталоге его нет — заменить нечем. Модуль из `--module` — всегда:
+/// файлы не наши.
+fn ready(c: &Catalog, m: &ModuleInfo) -> bool {
+    m.source != Source::Disk || m.fits && c.get(m.name.as_str()).is_none_or(|e| m.version.as_ref() == Some(&e.version))
 }
 
 /// Что ставить ради `roots`: они сами и зависимости, кроме уже стоящих в этой версии; нужный раньше
 /// зависящего (B11).
 pub(super) fn plan(c: &Catalog, list: &[ModuleInfo], roots: &[ModuleName]) -> Vec<ModuleName> {
     let mut v = c.order(roots);
-    v.retain(|n| roots.contains(n) || !list.iter().any(|m| m.name == *n && ready(m)));
+    v.retain(|n| roots.contains(n) || !list.iter().any(|m| m.name == *n && ready(c, m)));
     v
 }
 
 /// Что ставить после обновления ядра (B18): модули каталога прежних версий и недостающее им,
 /// зависимости первыми. Манифест прежней версии новое ядро может не разобрать — тогда версию
-/// называет ссылка `current`. Повреждённый модуль версии ядра не входит: его переустанавливает
+/// называет ссылка `current`. Повреждённый модуль версии каталога не входит: его переустанавливает
 /// пользователь.
 pub(super) async fn outdated(ctx: &Ctx) -> Vec<ModuleName> {
     let (c, root, list) = (ctx.cfg.catalog.clone(), ctx.cfg.modules.clone(), ctx.modules.list());
     let read = move || {
-        let linked = |m: &ModuleInfo| std::fs::read_link(root.join(m.name.as_str()).join("current")).is_ok_and(|to| to == Path::new(crate::VERSION));
-        let (own, old): (Vec<_>, Vec<_>) = list.into_iter().partition(|m| ready(m) || m.manifest.is_none() && linked(m));
+        let linked = |m: &ModuleInfo| {
+            let to = std::fs::read_link(root.join(m.name.as_str()).join("current"));
+            c.get(m.name.as_str()).is_some_and(|e| to.is_ok_and(|to| to == Path::new(&e.version)))
+        };
+        let (own, old): (Vec<_>, Vec<_>) = list.into_iter().partition(|m| ready(&c, m) || m.manifest.is_none() && linked(m));
         // Нет архива под это ядро — модуля в выпуске нет (B20).
         let old: Vec<_> = old.into_iter().map(|m| m.name).filter(|n| archive(&c, n).is_some()).collect();
         let mut todo = c.order(&old);

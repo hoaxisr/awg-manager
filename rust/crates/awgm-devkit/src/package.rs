@@ -65,8 +65,26 @@ pub(super) fn catalog(version: &str, base: &str, dir: &Path, external: Option<&P
                 return Err(format!("{}: модуль {} версии {}, а нужен {name} версии {version}", mf.display(), m.name, m.version));
             }
             let group = m.group.ok_or_else(|| format!("{}: нужно поле group", mf.display()))?;
+            let contract = m.contract.ok_or_else(|| format!("{}: нужно поле contract", mf.display()))?;
             let exclusive = m.exclusive.map(|x| x.group);
-            let e = Entry { name: m.name, title: m.title, description: m.description, group, requires: m.requires.modules, exclusive, archives: BTreeMap::new() };
+            let e = Entry {
+                name: m.name,
+                version: m.version,
+                contract,
+                core: m.requires.core,
+                title: m.title,
+                description: m.description,
+                group,
+                routes: m.ui.routes,
+                notes: None,
+                requires: m.requires.modules,
+                exclusive,
+                archives: BTreeMap::new(),
+            };
+            // Компоненты и ядро — одного выпуска: такое ядро свой же каталог не поставило бы.
+            if let Some(why) = e.misfit(version) {
+                return Err(format!("{}: ядру {version} не годится: {why:?}", mf.display()));
+            }
             mods.insert(name.to_owned(), e);
         }
         let (mut a, _) = archive(&p, base.trim_end_matches('/'))?;
@@ -85,7 +103,7 @@ pub(super) fn catalog(version: &str, base: &str, dir: &Path, external: Option<&P
         None => Vec::new(),
     };
     // Правила каталога — те же, что у ядра.
-    Catalog::parse(to_json(&Catalog { version: version.to_owned(), modules: mods.into_values().collect(), external }).as_bytes())
+    Catalog::parse(to_json(&Catalog { modules: mods.into_values().collect(), external }).as_bytes())
 }
 
 /// Каталоги `up` по умолчанию: `rust/target/dev/<имя>`, у `--release` — `.release` (имя модуля с

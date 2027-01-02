@@ -14,6 +14,31 @@ async fn update_on_start_installs_own_version_b18() {
     x.fin().await;
 }
 
+// Версия компонента — из записи каталога, а не ядра (R152). `aa` и повреждённый `cc` стоят в ней, `bb` годен, но отстал.
+// Мутации: годного не обновлять; `ready`, ссылка `current` или скачанный манифест сверяются с версией ядра → красный.
+#[tokio::test]
+async fn update_to_catalog_version_not_core() {
+    let mut c = catalog_of(&[("aa", disk::ARCH, &[]), ("bb", disk::ARCH, &["aa"]), ("cc", disk::ARCH, &[])]);
+    c.modules.iter_mut().for_each(|e| e.version = "1.5".into());
+    let mut x = ix_of(c, spawn, |d| {
+        for n in ["aa", "bb", "cc"] {
+            tree(d, n, |m| m.version = "1.5".into());
+        }
+        put_at(d, "cc", "1.5", "exit 0", |_| {});
+        let broken = crate::module::Broken { name: name("cc"), version: None, reason: "x".into() };
+        let old = put_at(d, "bb", "1.4", "exit 0", |m| m.version = "1.4".into());
+        vec![Found::Ok(put_at(d, "aa", "1.5", "exit 0", |m| m.version = "1.5".into())), Found::Ok(old), Found::Broken(broken)]
+    })
+    .await;
+    assert_eq!(x.done("bb").await, None);
+    assert_eq!((x.fetched(), x.link("bb").as_deref()), (vec!["bb".to_owned()], Some("1.5")));
+    // Архив не той версии, что в записи, — хотя бы и версии ядра.
+    tree(&x.d, "cc", |_| {});
+    let e = x.install("cc").await.unwrap();
+    assert!(e.code == Code::BadArchive && e.message.ends_with("в каталоге 1.5"), "{e:?}");
+    x.fin().await;
+}
+
 // Q2: на событие — одна попытка, без события — ни одной. Мутации: повтор по таймеру; `wan_ups`
 // или ручка ни к чему не ведут → висит, красный.
 #[tokio::test(start_paused = true)]

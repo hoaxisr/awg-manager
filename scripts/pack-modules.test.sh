@@ -123,7 +123,7 @@ eq "версия" "$(jq -r .version "$T/x/manifest.json")" 9.8.7
 
 # Каталог выпуска над результатом.
 cat_json="$("$DEVKIT" catalog --version 9.8.7 --base-url https://h/r "$T/out1" 2>"$LOG")" || fail "каталог"
-eq "каталог: модули" "$(jq -c '[.version, (.modules[].name)]' <<<"$cat_json")" '["9.8.7","bar","foo"]'
+eq "каталог: модули" "$(jq -c '[.modules[] | .name, .version]' <<<"$cat_json")" '["bar","9.8.7","foo","9.8.7"]'
 eq "каталог: архив foo" "$(jq -r '.modules[1].archives.mipsel | "\(.size) \(.unpackedSize) \(.sha256) \(.url)"' <<<"$cat_json")" \
     "$(cat "$T/out1/foo-mipsel.meta") https://h/r/foo-mipsel.tar.zst"
 
@@ -249,7 +249,7 @@ eq "версия из окружения: состав" "$(ls -A "$T/env" | tr '
 tar --zstd -xOf "$T/env/bar-mipsel.tar.zst" ./manifest.json >"$T/x.json"
 eq "версия из окружения: манифест" "$(jq -r .version "$T/x.json")" '3.0.0~beta1+r5'
 cat_json="$("$DEVKIT" catalog --version '3.0.0~beta1+r5' --base-url "file://$T/env" "$T/env" 2>"$LOG")" || fail "каталог беты"
-eq "каталог беты: версия" "$(jq -r .version <<<"$cat_json")" '3.0.0~beta1+r5'
+eq "каталог беты: версия" "$(jq -r ".modules[].version" <<<"$cat_json")" '3.0.0~beta1+r5'
 url="$(jq -r '.modules[0].archives.mipsel.url' <<<"$cat_json")"
 [[ -f "${url#file://}" ]] || fail "адрес каталога не указывает на архив: $url"
 

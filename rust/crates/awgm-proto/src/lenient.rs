@@ -1,4 +1,4 @@
-//! Разбор ответов ядра: неизвестные поля пропускаются на любой глубине, даже если тип их запрещает
+//! Разбор ответов ядра и каталога компонентов: неизвестные поля пропускаются на любой глубине, даже если тип их запрещает
 //! (`deny_unknown_fields`). Те же типы лежат в телах запросов и в файлах — там запрет нужен, а ответ
 //! нового ядра с новым полем старый модуль обязан прочитать.
 
@@ -8,7 +8,11 @@ use serde::{Deserialize, forward_to_deserialize_any};
 use serde_json::{Error, Value};
 
 pub fn from_slice<T: DeserializeOwned>(body: &[u8]) -> Result<T, Error> {
-    T::deserialize(Lenient(serde_json::from_slice(body)?))
+    from_value(serde_json::from_slice(body)?)
+}
+
+pub fn from_value<T: DeserializeOwned>(from: Value) -> Result<T, Error> {
+    T::deserialize(Lenient(from))
 }
 
 /// `deserialize_with` поля частичной правки, которое `null` стирает: `Some(None)` — прислан `null`,

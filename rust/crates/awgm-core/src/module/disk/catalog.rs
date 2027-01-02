@@ -5,11 +5,11 @@ use awgm_proto::catalog::Archive;
 
 /// Каталог выпуска без модулей.
 pub fn empty_catalog() -> Catalog {
-    Catalog { version: crate::VERSION.to_owned(), modules: Vec::new(), external: Vec::new() }
+    Catalog { modules: Vec::new(), external: Vec::new() }
 }
 
-/// Файла нет — пустой каталог молча. Файл не читается, битый или другой версии, а в выпускной
-/// сборке и со ссылкой `file:///` — строка `E` и пустой каталог (П10): ядро и установленные
+/// Файла нет — пустой каталог молча. Файл не читается, битый, а в выпускной сборке и со ссылкой
+/// `file:///` — строка `E` и пустой каталог (П10): ядро и установленные
 /// модули работают без него. Блокирующее.
 pub fn load_catalog(path: &Path) -> Catalog {
     let bytes = match std::fs::read(path) {
@@ -28,9 +28,6 @@ pub fn load_catalog(path: &Path) -> Catalog {
         Ok(c) => c,
         Err(e) => return bad(e),
     };
-    if c.version != crate::VERSION {
-        return bad(format!("версия {:?}, ядро {}", c.version, crate::VERSION));
-    }
     // Ссылку в текст не берём: в `https://` бывает строка запроса, а у `file:///` — имя модуля.
     if !cfg!(feature = "dev") {
         let local = |url: &String| url.starts_with("file:///");

@@ -123,7 +123,8 @@ pub(super) async fn route(ctx: &Ctx, source: &fetch::Source) -> Result<Option<St
 /// удаляется раньше, чем срезается работающая версия (В2).
 pub(super) async fn lay(ctx: &Ctx, view: &Mutex<View>, name: &ModuleName, stop: &mut watch::Receiver<()>, claim: &mut Option<Claim>) -> Result<(), OpError> {
     let cfg = &ctx.cfg;
-    let mut a = archive(&cfg.catalog, name).ok_or_else(|| action_error(name.as_str(), ActionError::NotFound))?.clone();
+    let (version, a) = offer(&cfg.catalog, name).ok_or_else(|| action_error(name.as_str(), ActionError::NotFound))?;
+    let mut a = a.clone();
     let interface = route(ctx, &source(&a.url)).await?;
     let home = cfg.modules.join(name.as_str());
     loop {
@@ -146,7 +147,7 @@ pub(super) async fn lay(ctx: &Ctx, view: &Mutex<View>, name: &ModuleName, stop: 
             lock(view).pending = None;
         }
         match fits.map_err(|(need, have)| no_space(need, have))? {
-            Way::Light => match fetch_light(ctx, name, &a, interface.clone(), stop).await? {
+            Way::Light => match fetch_light(ctx, name, version, &a, interface.clone(), stop).await? {
                 Some((m, new)) => return settle(ctx, &m, new, claim).await,
                 None => {
                     a.light = None;
@@ -160,7 +161,7 @@ pub(super) async fn lay(ctx: &Ctx, view: &Mutex<View>, name: &ModuleName, stop: 
                 files(move || disk::current_dir(&h).map_or(Ok(()), |d| disk::strip(&d))).await?;
             }
         }
-        let (m, new) = fetch_new(ctx, name, &a, None, interface, stop).await?;
+        let (m, new) = fetch_new(ctx, name, version, &a, None, interface, stop).await?;
         return settle(ctx, &m, new, claim).await;
     }
 }
@@ -170,11 +171,11 @@ pub(super) type Fetched = (Manifest, PathBuf);
 
 /// Новая версия из облегчённого архива и файлов стоящей. `None` — не вышло, но полный архив может помочь; обрыв
 /// загрузки, нехватка места и остановка ядра — отказ: полный упёрся бы в то же.
-async fn fetch_light(ctx: &Ctx, name: &ModuleName, a: &Archive, interface: Option<String>, stop: &mut watch::Receiver<()>) -> Result<Option<Fetched>, OpError> {
+async fn fetch_light(ctx: &Ctx, name: &ModuleName, version: &str, a: &Archive, interface: Option<String>, stop: &mut watch::Receiver<()>) -> Result<Option<Fetched>, OpError> {
     let Some(l) = a.light.clone() else { return Ok(None) };
     let (home, light) = (ctx.cfg.modules.join(name.as_str()), l.archive());
     let got = match files(move || disk::gather(&home, &l)).await {
-        Ok(reuse) => fetch_new(ctx, name, &light, Some(reuse), interface, stop).await,
+        Ok(reuse) => fetch_new(ctx, name, version, &light, Some(reuse), interface, stop).await,
         // Места нет и на ссылки — не отказ: полному архиву его найдёт `fit`.
         Err(e) => Err(OpError { code: Code::BadArchive, ..e }),
     };
@@ -188,9 +189,9 @@ async fn fetch_light(ctx: &Ctx, name: &ModuleName, a: &Archive, interface: Optio
     }
 }
 
-/// Скачать и проверить; установленного не касается. `reuse` — чего в архиве нет (`disk::gather`);
+/// Скачать и проверить; установленного не касается. `version` — из записи каталога; `reuse` — чего в архиве нет (`disk::gather`);
 /// `interface` — из `route`.
-pub(super) async fn fetch_new(ctx: &Ctx, name: &ModuleName, a: &Archive, reuse: Option<PathBuf>, interface: Option<String>, stop: &mut watch::Receiver<()>) -> Result<Fetched, OpError> {
+pub(super) async fn fetch_new(ctx: &Ctx, name: &ModuleName, version: &str, a: &Archive, reuse: Option<PathBuf>, interface: Option<String>, stop: &mut watch::Receiver<()>) -> Result<Fetched, OpError> {
     let home = ctx.cfg.modules.join(name.as_str());
     let (modules, h) = (ctx.cfg.modules.clone(), home.clone());
     files(move || disk::make_home(&modules, &h)).await?;
@@ -212,8 +213,8 @@ pub(super) async fn fetch_new(ctx: &Ctx, name: &ModuleName, a: &Archive, reuse: 
         Ok(disk::accept(&dir, Some(&n), disk::ARCH))
     });
     let m = checked.await?.map_err(|u| OpError::new(u.code, u.why))?;
-    if m.version != crate::VERSION {
-        return Err(OpError::new(Code::BadArchive, format!("манифест: версия {}, ядро {}", m.version, crate::VERSION)));
+    if m.version != version {
+        return Err(OpError::new(Code::BadArchive, format!("манифест: версия {}, в каталоге {version}", m.version)));
     }
     Ok((m, req.dir))
 }

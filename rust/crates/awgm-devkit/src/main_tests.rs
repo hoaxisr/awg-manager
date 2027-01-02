@@ -201,6 +201,7 @@ fn put_archive(dir: &Path, name: &str, arch: &str, requires: &[&str]) {
         "streams": [], "menu": [], "ui": {"routes": []}, "schema": 1});
     if group == "rules" {
         src["exclusive"] = json!({"group": "routing"});
+        src["ui"]["routes"] = json!(["/bb"]);
     }
     let raw = dir.join("src.json");
     std::fs::write(&raw, src.to_string()).unwrap();
@@ -267,12 +268,21 @@ fn module_manifests_name_a_group() {
     assert!(seen.iter().any(|n| n == "firc"), "{seen:?}");
 }
 
+/// Правка готового манифеста в каталоге архивов.
+fn edit(d: &Path, name: &str, f: impl FnOnce(&mut Value)) {
+    let p = d.join(format!("{name}.manifest.json"));
+    let mut m: Value = serde_json::from_slice(&std::fs::read(&p).unwrap()).unwrap();
+    f(&mut m);
+    std::fs::write(p, m.to_string()).unwrap();
+}
+
 // B1. Мутации: второй архив заводит строку модуля заново → первый потерян; группа — константа, а не
-// поле манифеста; `exclusive` не взят из манифеста → красный.
+// поле манифеста; `exclusive`, `core` или `routes` не взяты из манифеста → красный.
 #[test]
 fn catalog_from_archives() {
     let d = TmpDir::new("cat");
     put_archive(&d, "bb", "mipsel", &["aa"]);
+    edit(&d, "bb", |m| m["requires"]["core"] = json!("0.1"));
     put_archive(&d, "aa", "mips", &[]);
     put_archive(&d, "aa", "x86_64", &[]);
     let c = catalog(VERSION, "https://h/r/", &d, None).unwrap();
@@ -280,6 +290,11 @@ fn catalog_from_archives() {
     let l = |ru: &str, en: &str| manifest::L10n { ru: ru.into(), en: en.into() };
     let entry = |name: &str, group: ShellSection, requires: Vec<ModuleName>, archs: &[&str]| Entry {
         name: name.parse().unwrap(),
+        version: VERSION.to_owned(),
+        contract: awgm_proto::CONTRACT,
+        core: (name == "bb").then(|| "0.1".to_owned()),
+        routes: if name == "bb" { vec!["/bb".to_owned()] } else { vec![] },
+        notes: None,
         title: l("М", "M"),
         description: l("О", "D"),
         group,
@@ -288,14 +303,14 @@ fn catalog_from_archives() {
         archives: archs.iter().map(|a| ((*a).to_owned(), ar(&format!("{name}-{a}")))).collect(),
     };
     let modules = vec![entry("aa", ShellSection::Home, vec![], &["mips", "x86_64"]), entry("bb", ShellSection::Rules, vec!["aa".parse().unwrap()], &["mipsel"])];
-    assert_eq!(c, Catalog { version: VERSION.to_owned(), modules, external: vec![] });
+    assert_eq!(c, Catalog { modules, external: vec![] });
 }
 
 // Мутация на правило: снять проверку → свой случай красный.
 #[test]
 fn catalog_refuses_bad_input() {
     type Case = (&'static str, &'static str, fn(&Path), &'static str);
-    let cases: [Case; 11] = [
+    let cases: [Case; 13] = [
         ("версия", "0.0.1", |_| {}, "aa.manifest.json: модуль aa версии"),
         ("чужой манифест", VERSION, |d| {
             put_archive(d, "bb", "mips", &[]);
@@ -303,11 +318,10 @@ fn catalog_refuses_bad_input() {
         }, "aa.manifest.json: модуль bb версии"),
         ("нет манифеста", VERSION, |d| std::fs::remove_file(d.join("aa.manifest.json")).unwrap(), "aa.manifest.json: "),
         ("нет group", VERSION, |d| {
-            let p = d.join("aa.manifest.json");
-            let mut m: Value = serde_json::from_slice(&std::fs::read(&p).unwrap()).unwrap();
-            m.as_object_mut().unwrap().remove("group").unwrap();
-            std::fs::write(p, m.to_string()).unwrap();
+            edit(d, "aa", |m| drop(m.as_object_mut().unwrap().remove("group").unwrap()));
         }, "aa.manifest.json: нужно поле group"),
+        ("нет contract", VERSION, |d| edit(d, "aa", |m| drop(m.as_object_mut().unwrap().remove("contract").unwrap())), "aa.manifest.json: нужно поле contract"),
+        ("нужно новое ядро", VERSION, |d| edit(d, "aa", |m| m["requires"]["core"] = json!("99.0")), "не годится: Core(\"99.0\")"),
         ("нет .meta", VERSION, |d| std::fs::remove_file(d.join("aa-mips.meta")).unwrap(), "aa-mips.meta: "),
         ("битая .meta", VERSION, |d| std::fs::write(d.join("aa-mips.meta"), "2 70").unwrap(), "aa-mips.meta: нужно"),
         ("недописанный архив", VERSION, |d| std::fs::write(d.join("aa-mips.tar.zst"), "a").unwrap(), "aa-mips.tar.zst: 1 байт, а в .meta — 2"),
@@ -316,7 +330,7 @@ fn catalog_refuses_bad_input() {
         // Q14: архитектура — после последнего дефиса.
         ("сторонний", VERSION, |d| {
             let mf = std::fs::read_to_string(d.join("aa.manifest.json")).unwrap();
-            let mf = mf.replace("\"name\": \"aa\"", "\"name\": \"x-foo\", \"contract\": 1, \"author\": \"a\"");
+            let mf = mf.replace("\"name\": \"aa\"", "\"name\": \"x-foo\", \"author\": \"a\"");
             std::fs::write(d.join("x-foo.manifest.json"), mf).unwrap();
             for e in ["tar.zst", "meta"] {
                 std::fs::copy(d.join(format!("aa-mips.{e}")), d.join(format!("x-foo-mips.{e}"))).unwrap();
@@ -412,7 +426,6 @@ async fn up_release_gives_core_catalog_only() {
     let argv = std::fs::read_to_string(repo.join("argv")).unwrap();
     assert!(argv.contains(&format!("--sys-root {}", dir.join("root").display())) && !argv.contains("--module"), "{argv}");
     let c = Catalog::parse(&std::fs::read(dir.join("root/opt/lib/awgm/catalog.json")).unwrap()).unwrap();
-    assert_eq!(c.version, VERSION);
     assert_eq!(c.modules[0].archives["mips"].url, format!("file://{}/aa-mips.tar.zst", pack.display()));
     assert!(!dir.join("module").exists());
 }

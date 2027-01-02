@@ -48,8 +48,8 @@ fn serve_updates_modules_on_start_and_wan_up() {
     std::os::unix::fs::symlink("0.9", lib.join("modules/aa/current")).unwrap();
     let ar = json!({"url": "https://127.0.0.1:1/a", "size": 1, "unpackedSize": 1, "sha256": "0".repeat(64)});
     let text = json!({"ru": "А", "en": "A"});
-    let c = json!({"version": awgm_proto::VERSION, "modules": [
-        {"name": "aa", "title": text, "description": text, "group": "system", "requires": [], "archives": {std::env::consts::ARCH: ar}}
+    let c = json!({"modules": [
+        {"name": "aa", "version": awgm_proto::VERSION, "contract": awgm_proto::CONTRACT, "routes": [], "title": text, "description": text, "group": "system", "requires": [], "archives": {std::env::consts::ARCH: ar}}
     ]});
     std::fs::write(lib.join("catalog.json"), c.to_string()).unwrap();
     let s = Serve::start(&d, &root, f.addr);

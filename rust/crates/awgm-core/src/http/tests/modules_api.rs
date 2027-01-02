@@ -103,7 +103,7 @@ async fn modules_catalog_lists_external_b29() {
     let ext = |name: &str, archs: Value| {
         json!({"name": name, "title": {"ru": "Т", "en": "T"}, "description": {"ru": "р", "en": "d"}, "group": "servers", "author": "Автор", "archives": archs})
     };
-    let c = json!({"version": crate::VERSION, "modules": [], "external": [
+    let c = json!({"modules": [], "external": [
         ext("x-aa", json!({ARCH: "https://h/aa?v=1", other: "https://h/other"})),
         ext("x-bb", json!({ARCH: "https://h/bb"})),
         ext("x-cc", json!({other: "https://h/cc"})),
