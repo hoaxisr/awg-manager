@@ -14,6 +14,7 @@ fn b27_a_rule_has_the_name_of_the_page() {
             {"domains": ["d.example"], "quic": true, "target": "block"},
             {"ipCidrs": ["203.0.113.0/24", "192.0.2.1/32"], "target": "block"},
             {"quic": true, "target": "block"},
+            {"autolist": true, "domains": ["d.example"], "target": "block"},
             {"sources": ["192.168.1.5"], "target": "block"}
         ],
         "ruleSets": [{"tag": "ads", "title": "Реклама", "url": "https://example.com/a.srs", "format": "srs", "updateInterval": null, "via": null},
@@ -28,6 +29,7 @@ fn b27_a_rule_has_the_name_of_the_page() {
             "d.example",
             "203.0.113.0/24, 192.0.2.1/32",
             {"ru": "Весь QUIC", "en": "All QUIC"},
+            {"ru": "Автосписок", "en": "Autolist"},
             {"ru": "Без сайтов и адресов", "en": "No sites or addresses"},
             {"ru": "Всё остальное", "en": "Everything else"},
         ])

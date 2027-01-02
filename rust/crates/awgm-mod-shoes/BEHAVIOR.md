@@ -104,7 +104,7 @@ tunnel interfaces that already exist, and never passes through the module itself
 
 - **B9 - Output goes to the journal.** Source: `MODULES.md` §1. Every line of
   stdout and stderr is passed on as `<level> shoes: <text>` (B104), cut at 1024
-  bytes, with the secret replaced. After the last line the host is told once that the run
+  bytes, with the secret replaced; failures of checks are left out (B107). After the last line the host is told once that the run
   ended.
 
   The module sets no `RUST_LOG`: by itself shoes logs errors only, and nothing
@@ -289,7 +289,7 @@ tunnel interfaces that already exist, and never passes through the module itself
     What is not among the tunnels and proxies of now is `null`, and so are the tunnels when the core does not tell them.
     shoes does not list a blocked connection, nor one into a tunnel without a link. Tried with `0.3.8-awgm.6` under
     qemu in network namespaces, 2027-01-02: each of these chains, and those through a selector, url-test and fallback.
-  - `rules` are the names of the page: the rule's own title, else up to three lists, else sites, else
+  - `rules` are the names of the page: the rule's own title, else "Autolist" (B107), else up to three lists, else sites, else
     ranges; "All QUIC", "No sites or addresses" and, last, "Everything else" in both languages.
     They are of the model shoes runs, not of a saved one it refused.
   - shoes gives a connection no number of its rule, only the text. The module finds the text
@@ -501,7 +501,7 @@ tunnel interfaces that already exist, and never passes through the module itself
   `shoes` at `bin/shoes`, exclusion group `routing` with the lock
   `/tmp/firc/fircd.lock` titled `FIRC`, capabilities `tunnels.read`, `ndms.read`
   and `ndms.write`, resources `shoes.model`, `shoes.state`, `shoes.proxies`, `shoes.ifaces` (B91) and `shoes.card` with a `card`, `traffic` (B106), no streams, no
-  public paths, schema 3. Two menu items: `engine` in the section `rules` and `proxy` in
+  public paths, schema 3. `shares` `shoes.connections` (B27) and `shoes.entry`, `reads` `autolist.sites` (B107). Two menu items: `engine` in the section `rules` and `proxy` in
   the section `internet` (`/engine/shoes/proxy`). One UI route prefix,
   `/engine/shoes`: another engine gets `/engine/<name>`. The title of the
   module is the label of the item with the engine in brackets, "Маршрутизация
@@ -527,7 +527,7 @@ tunnel interfaces that already exist, and never passes through the module itself
   `dnsServers`, `fakeIp`, `suppressHttps`, `ruleCacheDir` (B56) and `policy`
   (B99; a file without it has the switch off and `rest` direct),
   `proxies` (B72), `owned` (the interface, the routes and the time servers, B50,
-  B51, B68) and `choices` (the selectors, B34). A group and a rule set may have a `title`, the name the user reads: 1-64
+  B51, B68), `choices` (the selectors, B34) and, while a rule has `autolist`, the sites of it (`autolist`, B107). A group and a rule set may have a `title`, the name the user reads: 1-64
   characters, none of them a control one, and no key when there is none; the
   spaces around it are taken off. A rule may have a `title` by the same rule,
   except that a blank one is none. A group may have an `icon`, the name of the
@@ -559,7 +559,7 @@ tunnel interfaces that already exist, and never passes through the module itself
   B19. `PUT` is refused with 400 and the file is not written when a field is
   unknown, a tunnel id is malformed, a tunnel is neither known to the core nor
   already in the stored model, a connection of the router is not one of B90, a proxy is not there, a rule names a missing group or rule set, a tag is
-  repeated, a title is empty, too long or has a control character, an icon is not a name (B41), the configuration does not render, or `shoes check` refuses it (when
+  repeated, a second rule has `autolist` (B107), a title is empty, too long or has a control character, an icon is not a name (B41), the configuration does not render, or `shoes check` refuses it (when
   the binary is ready). A stored tunnel that the user has deleted since stays
   valid (B47), and so does a stored connection that is of no use now.
 
@@ -1125,8 +1125,8 @@ tunnel interfaces that already exist, and never passes through the module itself
   `domainSuffixes` or a range to `ipCidrs` of the rule at `index`, checked and
   written as `PUT model` does it. The rule has to be `expected`, both when the
   request is read and when the model is written, else 409 `shoes.rules_changed`.
-  A value the rule has is not added again. A rule without a name, a range or a
-  list takes every destination and is refused, 400 `shoes.rule_takes_all`: one
+  A value the rule has is not added again. A rule without a name, a range, a
+  list or the autolist takes every destination and is refused, 400 `shoes.rule_takes_all`: one
   more would narrow it.
 
 - **B66 - A change does not need its client.** Source: `MODULES.md` (a broken
@@ -1797,6 +1797,51 @@ tunnel interfaces that already exist, and never passes through the module itself
   - At most 32 proxies, the first in order: the core refuses a longer list whole.
   - Not tried: a router.
 
+- **B107 - The rule by the autolist.** Source: plan of beta 7. A rule with `"autolist": true` has for a condition the sites the
+  component "Autolist" holds, each with everything below it. It is a kind of condition of its own: no list to download, no tag, and nothing
+  on the tab of the lists. The component never writes the model. Only one rule can have it; a second is refused (B42) at
+  `rules[i].autolist`. Other conditions may stand beside it and mean what they mean in any rule.
+
+  - **The sites** are `{"domains":[…]}` of `GET /shared/autolist.sites`, read after `ready`, at every `connected`, at `shared.changed`
+    of that key and after a change of the model, and only while there is such a rule. A read waits until shoes has taken what was
+    sent before: any number of events in the meantime is one more read, so a burst is one reload, or two when it begins before
+    the first read. Reading is bounded by 10 s.
+  - **What is taken.** Up to 2000 entries; more are refused whole. An entry is written in lower case without the root dot; one that is no
+    domain of ASCII labels, has a single label (`com` would take the whole zone) or is an address is left out. The journal has
+    their number, never a site. Another order of the same sites is the same list.
+  - **Kept.** The last list is in the data file, written only when it is another one, so shoes starts with it while the component does not run.
+    Without an answer, with a wrong one or while the component is stopped (503) the rule goes on with it. An empty list
+    of a component that runs is taken: the person removed the last site.
+  - **The component is removed** (404): the rule and its sites stay and go on working. Otherwise sites a person had added
+    would stop opening without a word, after an action that says nothing of them. `GET state` has `absent`, so that the page says
+    whose list it is; the person removes the rule when it is not needed, and the sites go from the file with it. The same holds for a
+    backup restored on a router without the component: nothing is refused.
+  - **`GET state`** has `autolist`: `{"sites","absent"}`, or `null` without such a rule. It is the diagnostics report too: the number, no sites.
+  - **In shoes** the sites are `domain_suffix` of the rule, and of the group of Fake DNS unless it goes direct. An empty list is the reserved name
+    `awgm-autolist.invalid`: the rule keeps its number and takes nothing. A change is a reload, without a break of connections (B10). Without such a
+    rule the file is, byte for byte, what it was before there was one. A connection begun before a change of the list has no rule in B27 from then on.
+  - **`model/autolist`** sets where the sites go with one request: the rule there is gets the target, else a new one is added after all others. `rev`
+    stands for all the rules; one that is of others now, when the request is read or when the model is written, is 409 `shoes.rules_changed`.
+  - **`shoes.entry`** on `GET /shared/shoes.entry` is what the component needs to find out whether a site opens:
+    `{"serving","fakeIps"?,"dns"?,"exit"?,"checkPort"?}`. A change of any field is published as `{"shared":"shoes.entry"}`.
+    It is of the configuration shoes runs.
+    - `serving` is `ready` of the state. Without it there is no other field.
+    - `fakeIps` are the pools; none while Fake DNS is off.
+    - `dns` is an address of the home network with the port the module itself listens on (B92), not 53: the redirect takes only what comes from the
+      network, and the router's own query to port 53 is answered by the router. None while there is no redirect.
+    - `exit` and `checkPort` are both there or both absent. Absent: no such rule, or one that goes `direct` or blocks. `title` is the name of the
+      tunnel, of the connection, of the group or of the proxy.
+  - **The entry for checks** is a SOCKS5 server of shoes on 127.0.0.1, without a password and without UDP, with one rule: everything to the
+    exit of the autolist rule. The home network does not reach it; a program on the router does. It uses the DNS of the TUN.
+    The port is 41080, or a free one when another program has it: shoes refuses the whole configuration for a port it
+    cannot have. It is chosen while shoes does not have it, and then stays. Its connections are not in B27.
+    What shoes says of one that failed (`127.0.0.1:<port> finished with error: …`) is not passed to the journal: it is the answer of a
+    check, and it names the site.
+  - Tried with `0.3.8-awgm.6` on `x86_64` in network namespaces, 2027-01-02, with files of this module and 2000 sites. The entry led to a tunnel, a group and a
+    SOCKS node, past the rules: a site of another rule, one of this one, one of none and an address. It listened on 127.0.0.1 only. It came and
+    went, and 2000 sites came, with a reload while a connection through the TUN stayed open. `shoes check` passes while the port is taken;
+    a reload then is refused with `Address already in use`. Not tried: a router, `dns` asked from the router itself.
+
 ## Start, stop, removal
 
 - Start: B39, B45. The run directory is tmpfs; the configuration is written anew
@@ -1821,7 +1866,7 @@ tunnel interfaces that already exist, and never passes through the module itself
 - In the run directory: `shoes.yaml`, the controller socket, `fake-ip.json`,
   `selections.json` and its lock, `judge.sock` and `fake.sock` (B93),
   `dns-redirect` (B96).
-- In memory only: process, exit status, last applied configuration, last error,
+- In memory only: the port of B107, process, exit status, last applied configuration, last error,
   the tunnels as last read, downloaded rule sets (in shoes), the last preview and
   what the downloads told (B82).
 - Secrets: the controller secret, new on every start of the module, and those of
@@ -1851,6 +1896,8 @@ Under `/api/m/shoes`:
 | `POST enable`, `POST disable` | 204 (B44) | 409 `shoes.not_ready`, 409 `shoes.no_iptables` (B98), 409 `conflict` with `details.holder` or `details.lock`, 502 `shoes.teardown_failed`, the codes of B55 |
 | `GET model`, `PUT model` | the model / 204 (B42) | 400 `invalid_body`, 400 `shoes.invalid_model` with `details.field` or `details.stage` (B42) |
 | `POST model/rule-match` `{"index","expected","domainSuffix"}` or `{"index","expected","ipCidr"}` | the model (B101) | as `PUT model`, 409 `shoes.rules_changed`, 400 `shoes.rule_takes_all` |
+| `GET model/autolist` | `{"rev","index","target"}` of the rule by the autolist, the last two `null` without one (B107) | |
+| `PUT model/autolist` `{"rev","target"}` | the same, as it is afterwards (B107) | as `PUT model`, 409 `shoes.rules_changed` |
 | `GET nodes` | B53, B83 | 409 `shoes.not_running`, 502 `shoes.engine_error` |
 | `GET router-dns` | `{"listed"}`: the router's `ip name-server` has the address of B52; read on every request | 503 and 504 of the core |
 | `GET ifaces` | the connections of the router to choose from and those in use (B90) | |
@@ -1897,7 +1944,7 @@ Resources: `shoes.state`, `shoes.model`, `shoes.card` (B70), `shoes.proxies` (B7
   of the package's dependency is run for the table `nat` (B92). `fircd` of another
   package is run (B55), and whether its lock is held is read (B49); so are the
   flags of a device (B90).
-- Executor `shoes`: configuration and secret in a 0600 file, no TCP ports.
+- Executor `shoes`: configuration and secret in a 0600 file, no TCP ports but the one of B107 on 127.0.0.1.
 
 ## Dropped
 

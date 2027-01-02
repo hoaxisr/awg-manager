@@ -108,6 +108,12 @@ pub struct Pools {
 }
 
 impl Pools {
+    /// The ranges in use, as they are written.
+    pub(crate) fn written(&self) -> Vec<String> {
+        let ranges = [&self.ipv4_range].into_iter().chain(&self.ipv6_range);
+        ranges.filter(|_| self.enabled).cloned().collect()
+    }
+
     /// The ranges in use.
     pub(crate) fn ranges(&self) -> Vec<Net> {
         let ranges = self.ipv6_range.iter().chain([&self.ipv4_range]);
@@ -129,7 +135,7 @@ pub enum TargetModel {
 }
 
 impl TargetModel {
-    fn member(&self) -> Option<Member> {
+    pub(crate) fn member(&self) -> Option<Member> {
         match self {
             TargetModel::Tunnel(id) => Some(Member::Tunnel(id.clone())),
             TargetModel::Iface(id) => Some(Member::Iface(id.clone())),
@@ -209,6 +215,10 @@ pub struct RuleModel {
     /// Tags of [`Model::rule_sets`].
     #[serde(default)]
     pub rule_sets: Vec<String>,
+    /// The sites of the component «Автосписок» ([`Data::autolist`]); one rule can
+    /// have it (B107).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub autolist: bool,
     #[serde(default)]
     pub quic: bool,
     pub target: TargetModel,

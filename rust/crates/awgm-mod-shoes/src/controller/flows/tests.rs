@@ -87,8 +87,8 @@ fn b27_rules_of_another_model_give_no_numbers() {
     }
 }
 
-// B27. Mutations: a connection that cannot be found again is told, or fails the
-// others; an answer without the fields is taken for one with no connections: red.
+// B27, B107. Mutations: a connection that cannot be found again is told, or fails the
+// others; a check of a neighbour is told as one of the home network; an answer without the fields is taken for one with no connections: red.
 #[test]
 fn b27_what_has_no_sides_is_left_out() {
     let (good, source) = ("203.0.113.1:80", ("172.18.0.1", "1"));
@@ -97,6 +97,7 @@ fn b27_what_has_no_sides_is_left_out() {
         connection("tcp", source, "", "", "one"),
         connection("tcp", source, "site.example:443", "", "one"),
         connection("icmp", source, good, "", "one"),
+        connection("tcp", ("127.0.0.1", "1"), good, "", "any"),
         connection("udp", source, good, "", "one"),
     ]);
     let got = flows(2, &rules(), &all).expect("an answer");

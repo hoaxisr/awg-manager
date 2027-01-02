@@ -20,6 +20,9 @@ impl Model {
         if let Some(own) = &rule.title {
             return own.clone().into();
         }
+        if rule.autolist {
+            return l10n("Автосписок", "Autolist").into();
+        }
         let title = |tag: &String| {
             let set = self.rule_sets.iter().find(|set| set.tag == *tag);
             set.and_then(|set| set.title.clone()).unwrap_or_else(|| tag.clone())

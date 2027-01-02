@@ -44,6 +44,7 @@ pub(super) fn minimal() -> EngineConfig {
         rules: Vec::new(),
         rest: Target::Direct,
         rule_cache_dir: None,
+        check: None,
     }
 }
 

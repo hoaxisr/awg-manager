@@ -31,7 +31,7 @@ pub(super) fn absolute(path: &Path) -> Result<&str, ConfigError> {
 
 /// Lowercases a domain name and drops one root dot; `None` when it is not a
 /// name shoes accepts (ASCII labels of 1 to 63 bytes, 253 in total).
-pub(super) fn domain(value: &str) -> Option<String> {
+pub(crate) fn domain(value: &str) -> Option<String> {
     let name = value
         .strip_suffix('.')
         .unwrap_or(value)

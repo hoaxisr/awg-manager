@@ -5,6 +5,7 @@ use std::fmt;
 use std::net::IpAddr;
 use std::path::PathBuf;
 
+mod check;
 mod conditions;
 mod dns;
 mod groups;
@@ -23,14 +24,16 @@ use hosts::hosts;
 pub(crate) use judge::{DNS_GROUP, JUDGE_GROUP};
 use proxy::proxies;
 use refusal::at;
-use values::{absolute, cidr, domain, interface, list, quoted};
+use values::{absolute, cidr, interface, list, quoted};
 
+pub use check::Check;
 pub(crate) use conditions::valid_url;
 pub use proxy::{ProxyGroup, ProxyNode};
 pub use refusal::ConfigError;
 pub(crate) use refusal::Refused;
 pub use render::render;
 pub(crate) use render::{TUN_NAME, render_placed};
+pub(crate) use values::domain;
 
 /// Start of the name of the group around each tunnel. Tags have no dot.
 pub(crate) const GROUP_PREFIX: &str = "via.";
@@ -76,6 +79,7 @@ pub struct EngineConfig {
     /// Where shoes keeps copies of remote rule sets; `None` unless the user set
     /// a directory, and then they are in memory only.
     pub rule_cache_dir: Option<PathBuf>,
+    pub check: Option<Check>,
 }
 
 /// The capture device. The host (NDMS `OpkgTunN`) owns its address, MTU and

@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::config::{
-    Controller, Dns, EngineConfig, FakeIp, Group, GroupKind, GroupMember, Rewrite, Rule, RuleSet,
+    Check, Controller, Dns, EngineConfig, FakeIp, Group, GroupKind, GroupMember, Rewrite, Rule, RuleSet,
     RuleSetFormat, Secret, Target, Tun, Tunnel, render_placed, valid_tag, valid_url,
 };
 
@@ -21,17 +21,18 @@ fn seconds(interval: &str) -> Option<u64> {
 }
 
 impl Model {
-    /// The configuration shoes gets with these proxies. `links` are the devices
+    /// The configuration shoes gets with what is `beside` the model. `links` are the devices
     /// of what can be bound to.
     pub fn engine_config(
         &self,
-        proxies: &[ProxyModel],
+        beside: &Beside,
         links: &BTreeMap<Exit, String>,
         device: &str,
         run_dir: &Path,
         data_dir: &Path,
         secret: &Secret,
     ) -> Result<EngineConfig, Invalid> {
+        self.check_autolist()?;
         let mut sets = BTreeMap::new();
         for (index, set) in self.rule_sets.iter().enumerate() {
             let field = || format!("ruleSets[{index}]");
@@ -137,7 +138,7 @@ impl Model {
             rules.push(Rule {
                 sources: rule.sources.clone(),
                 domains: rule.domains.clone(),
-                domain_suffixes: rule.domain_suffixes.clone(),
+                domain_suffixes: rule.suffixes(beside.autolist),
                 ip_cidrs: rule.ip_cidrs.clone(),
                 rule_sets,
                 quic: rule.quic,
@@ -184,7 +185,7 @@ impl Model {
                     tag: exit.to_string(),
                 })
                 .collect(),
-            proxies: proxies.iter().map(|proxy| proxy.engine_group(links, &fake)).collect(),
+            proxies: beside.proxies.iter().map(|proxy| proxy.engine_group(links, &fake)).collect(),
             groups: self
                 .groups
                 .iter()
@@ -201,6 +202,7 @@ impl Model {
             rules,
             rest: target(self.policy.target()),
             rule_cache_dir,
+            check: self.autolist_exit().map(|exit| Check { port: beside.check_port, target: target(exit) }),
         };
         render_placed(&config).map_err(|refused| Invalid {
             field: refused.field,

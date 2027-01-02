@@ -8,6 +8,7 @@
 
 mod api;
 mod app;
+mod autolist;
 mod card;
 mod config;
 mod controller;

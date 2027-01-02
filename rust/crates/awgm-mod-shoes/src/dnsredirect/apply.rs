@@ -3,7 +3,7 @@
 
 use std::collections::BTreeSet;
 use std::fs;
-use std::net::Ipv4Addr;
+use std::net::{Ipv4Addr, SocketAddrV4};
 use std::path::PathBuf;
 
 use awgm_proto::{hookfile, log};
@@ -78,6 +78,12 @@ impl Redirect {
     /// The addresses whose queries come here.
     pub fn addresses(&self) -> Vec<Ipv4Addr> {
         self.stands.iter().flat_map(|ports| ports.keys().copied()).collect()
+    }
+
+    /// Where the router itself asks: the rules do not take what it sends.
+    pub fn address(&self) -> Option<SocketAddrV4> {
+        let (address, port) = self.stands.as_ref()?.first_key_value()?;
+        Some(SocketAddrV4::new(*address, *port))
     }
 
     pub fn trouble(&self) -> Option<&Trouble> {

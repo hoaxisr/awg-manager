@@ -88,7 +88,10 @@ impl Manager {
         let data = self.store.get().clone();
         let used = data.exits();
         let links = match self.block(Exits::read_for(&self.core, &self.net, &used)) {
-            Ok(exits) => exits.links(),
+            Ok(exits) => {
+                self.names = used.iter().filter_map(|exit| Some((exit.clone(), exits.name(exit)?))).collect();
+                exits.links()
+            }
             Err(e) => return self.problem("shoes.core", e),
         };
         let iface = match iface {
@@ -97,8 +100,12 @@ impl Manager {
         };
         self.unavailable = used.into_iter().filter(|exit| !links.contains_key(exit)).collect();
         let made = Made::of(&data);
+        if data.model.autolist_exit().is_some() {
+            self.choose_check_port();
+        }
+        let beside = Beside { proxies: &data.proxies, autolist: &data.autolist, check_port: self.check_port };
         let config = match data.model.engine_config(
-            &data.proxies,
+            &beside,
             &links,
             &iface.kernel,
             &self.run_dir,

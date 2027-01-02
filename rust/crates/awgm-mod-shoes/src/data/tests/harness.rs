@@ -21,7 +21,8 @@ pub(super) fn build_with(model: &Model, proxies: &[ProxyModel], links: &[(&str, 
         .map(|(id, kernel)| (id.parse().expect("an id"), (*kernel).to_owned()))
         .collect();
     let (run, data) = (Path::new("/run/s"), Path::new("/opt/etc/s"));
-    model.engine_config(proxies, &links, "opkgtun0", run, data, &Secret::new("k"))
+    let beside = Beside { proxies, autolist: &BTreeSet::new(), check_port: 41080 };
+    model.engine_config(&beside, &links, "opkgtun0", run, data, &Secret::new("k"))
 }
 
 pub(super) fn rich() -> Model {

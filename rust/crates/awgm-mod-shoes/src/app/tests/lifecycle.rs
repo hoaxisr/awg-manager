@@ -19,7 +19,8 @@ fn b38_the_manifest_matches_the_code() {
             Capability::NdmsWrite
         ]
     );
-    assert_eq!(m.shares, [crate::shared::CONNECTIONS]);
+    assert_eq!(m.shares, [crate::shared::CONNECTIONS, crate::shared::entry::ENTRY]);
+    assert_eq!(m.reads, [crate::autolist::SITES]);
     assert_eq!(m.schema, SCHEMA);
     let v: Value = serde_json::from_slice(include_bytes!("../../../manifest.json")).expect("json");
     assert_eq!(

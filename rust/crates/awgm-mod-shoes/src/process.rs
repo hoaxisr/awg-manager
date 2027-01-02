@@ -120,7 +120,9 @@ impl ShoesProcess {
             secret.expose().to_owned(),
             move |line| {
                 let text = line.to_string();
-                told.log(&format!("{} shoes: {text}", words.level(&text)));
+                if !words::of_a_check(&text) {
+                    told.log(&format!("{} shoes: {text}", words.level(&text)));
+                }
                 if !serving && line.is(|raw| raw == SERVING) {
                     serving = true;
                 } else if line.is(ends_a_reload) {
