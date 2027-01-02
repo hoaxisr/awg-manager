@@ -116,7 +116,7 @@ describe('module_gate_rows', () => {
 	});
 
 	it('absent, нужен более новый AWG Manager: строка вместо кнопки', async () => {
-		await show([], { modules: [entry('hello', { needsCore: '4.0.0' })] });
+		await show([], { modules: [entry('hello', { routes: ['/hello'], needsCore: '4.0.0' })] });
 		expect(text()).toContain('Нужен AWG Manager 4.0.0');
 		expect(screen.getByRole('link', { name: 'AWG Manager 4.0.0' }).getAttribute('href')).toBe('/updates#core');
 		expect(buttons()).toEqual([]);
