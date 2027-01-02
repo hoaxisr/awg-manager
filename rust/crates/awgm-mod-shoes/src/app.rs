@@ -15,9 +15,10 @@ use awgm_proto::exit;
 use awgm_proto::fetch::client::FetchClient;
 use awgm_proto::module::{Module, until};
 use awgm_proto::start::{self, fail};
-use tokio::sync::{RwLock, oneshot, watch};
+use tokio::sync::{Notify, RwLock, oneshot, watch};
 
 use crate::api;
+use crate::autolist;
 use crate::config::Secret;
 use crate::data;
 use crate::dnsredirect::Netfilter;
@@ -93,6 +94,7 @@ pub async fn run(
         net: net.into(),
         changes: Arc::clone(&changes),
         downloads: Arc::new(api::Downloads::new(fetch, move || now())),
+        autolist: Arc::new(Notify::new()),
     };
     let server = module.serve(api::router(st.clone()));
     let code = until(stop, lifecycle(&st)).await;
@@ -129,6 +131,7 @@ async fn lifecycle(st: &api::St) -> Result<Infallible, u8> {
     tokio::select! {
         ended = follow(st, &mut events) => ended,
         never = api::schedule(st.clone()) => match never {},
+        never = autolist::follow(st.clone()) => match never {},
     }
 }
 
@@ -139,6 +142,13 @@ async fn follow(st: &api::St, events: &mut Events) -> Result<Infallible, u8> {
             CoreEvent::Connected { .. } => {
                 // The clock can have been set with nobody to tell it.
                 st.downloads.wake();
+                st.autolist.notify_one();
+                Msg::Converge
+            }
+            CoreEvent::SharedChanged { key } if key == autolist::SITES => {
+                st.autolist.notify_one();
+                // The sites are read when nothing is on its way into shoes, and
+                // what became of that may still be unread.
                 Msg::Converge
             }
             CoreEvent::TunnelChanged { id } | CoreEvent::TunnelDeleted { id } => Msg::Tunnel(id),
@@ -240,6 +250,8 @@ mod tests {
     mod schedule;
     mod shared;
     mod traffic;
+    mod autolist;
+    mod entry;
     mod close;
 
     use controller::*;

@@ -50,10 +50,7 @@ impl Model {
                 direct.extend(by_address.map(|net| (net, Why::Direct(index))));
                 // A list may hold addresses, and a rule without a destination
                 // takes any: nothing after it is safe to route.
-                let any = rule.domains.is_empty()
-                    && rule.domain_suffixes.is_empty()
-                    && rule.ip_cidrs.is_empty();
-                if (any || !rule.rule_sets.is_empty()) && closed.is_none() {
+                if (rule.takes_any_destination() || !rule.rule_sets.is_empty()) && closed.is_none() {
                     closed = Some(index);
                 }
                 continue;

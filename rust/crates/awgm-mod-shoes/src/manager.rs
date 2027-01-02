@@ -15,6 +15,7 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use awgm_proto::card::Text;
 use awgm_proto::core::{Core, CoreError};
 use awgm_proto::error::Code;
+use awgm_proto::events::Publish;
 use awgm_proto::fail::Fail;
 use awgm_proto::invalidate::invalidate;
 use awgm_proto::log;
@@ -27,8 +28,8 @@ use tokio::sync::oneshot;
 use crate::config::{EngineConfig, ProxyGroup, Secret, node_name};
 use crate::controller::{Client, ControllerError};
 use crate::data::{
-    Data, Exit, LIST_ROUTE_LIMIT, ListState, Member, Model, OverLimit, Owned, ProxyModel,
-    RULE_CACHE_DIR, Unrouted,
+    Beside, Data, Exit, LIST_ROUTE_LIMIT, ListState, Member, Model, OverLimit, Owned, ProxyModel,
+    RULE_CACHE_DIR, TargetModel, Unrouted,
 };
 use crate::engine::{Engine, EngineInfo};
 use crate::exits::Exits;
@@ -40,6 +41,7 @@ use crate::lists::{self, Lists};
 use crate::ntp;
 use crate::process::{ConfigFile, Host, LaunchSpec};
 use crate::rulelist;
+use crate::shared::entry::Entry;
 use crate::redact::Hidden;
 use crate::supervise::{Applied, ApplyError, Exited, Reload, SettleError, Supervisor};
 use crate::tun::{self, Iface};
@@ -48,6 +50,7 @@ use crate::uninstall::{known_routes, remove_routes};
 mod choices;
 mod converge;
 mod dns;
+mod entry;
 mod health;
 mod host;
 mod interface;
@@ -68,6 +71,9 @@ use watch::Watch;
 
 #[cfg(test)]
 pub(crate) use host::test_host;
+pub(crate) use entry::CHECK_PORT;
+#[cfg(test)]
+pub(crate) use entry::free_port;
 
 pub use crate::card::{CARD, publish_change};
 pub use crate::snapshot::{FailedList, InterfaceState, LastError, Problem, Snapshot};
@@ -152,6 +158,10 @@ pub struct Shared {
     pub rules: Vec<Text>,
     /// `fircd --release` runs, with the lock of FIRC (B55).
     pub releasing: bool,
+    /// What other modules read of shoes (B107).
+    pub entry: Entry,
+    /// The component «Автосписок» is not installed, as last asked.
+    pub autolist_absent: bool,
 }
 
 pub fn lock(shared: &Mutex<Shared>) -> MutexGuard<'_, Shared> {
@@ -220,6 +230,10 @@ pub struct Manager {
     /// the list and leaves the command running.
     releasing: Option<Vec<Done>>,
     unavailable: Vec<Exit>,
+    /// What the person calls the tunnels and connections in use.
+    names: BTreeMap<Exit, String>,
+    /// Of the entry for checks (B107).
+    check_port: u16,
     /// [`crate::exits::NET`].
     net: PathBuf,
     /// [`Setup::selecting`].
@@ -249,6 +263,7 @@ struct Failed {
 struct Made {
     model: Model,
     proxies: Vec<ProxyModel>,
+    autolist: BTreeSet<String>,
 }
 
 impl Made {
@@ -260,6 +275,7 @@ impl Made {
         Made {
             model: data.model.clone(),
             proxies,
+            autolist: data.autolist.clone(),
         }
     }
 
@@ -337,6 +353,8 @@ pub fn spawn(setup: Setup, tx: Sender<Msg>, rx: Receiver<Msg>) -> std::io::Resul
         firc: setup.firc,
         releasing: None,
         unavailable: Vec::new(),
+        names: BTreeMap::new(),
+        check_port: CHECK_PORT,
         net: setup.net,
         selecting: setup.selecting,
         taking: Vec::new(),

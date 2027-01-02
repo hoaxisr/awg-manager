@@ -12,6 +12,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::lists::Lists;
 
+mod autolist;
 mod engine;
 mod engine_proxy;
 mod exit;
@@ -30,6 +31,8 @@ use model::{check_icon, check_title, list_name};
 use net::merged;
 use unrouted::{Reason, UNROUTED_SHOWN, Why};
 
+pub(crate) use autolist::Sites;
+pub use autolist::{AUTOLIST_LIMIT, Beside};
 pub use exit::{Exit, IfaceId};
 pub use model::{
     GroupKindModel, Invalid, ListFormat, Member, Model, Place, RuleModel, RuleSetModel, TargetModel,
@@ -83,6 +86,11 @@ pub struct Data {
     /// whose group or member is gone stays.
     #[serde(default)]
     pub choices: BTreeMap<String, Member>,
+    /// The sites of the rule by the autolist, as the neighbour last gave them
+    /// (B107): a shoes that starts without it, and a router without it, go on
+    /// with them. Empty without such a rule.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub autolist: BTreeSet<String>,
 }
 
 /// The data file, taken to the schema of this module.
@@ -91,6 +99,14 @@ pub fn open(path: PathBuf) -> Result<StoreHandle<Data>, StoreError> {
 }
 
 impl Data {
+    /// `model` in place of the one there is. What only the old one needed goes.
+    pub fn set_model(&mut self, model: Model) {
+        if model.autolist_rule().is_none() {
+            self.autolist.clear();
+        }
+        self.model = model;
+    }
+
     /// Every tunnel and connection of the router in use: those the model names and
     /// the uplinks of proxies.
     pub fn exits(&self) -> BTreeSet<Exit> {
@@ -120,6 +136,7 @@ impl Default for Data {
             proxies: Vec::new(),
             owned: Owned::default(),
             choices: BTreeMap::new(),
+            autolist: BTreeSet::new(),
         }
     }
 }

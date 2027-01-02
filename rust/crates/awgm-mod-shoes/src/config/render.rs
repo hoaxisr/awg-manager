@@ -169,6 +169,9 @@ pub(crate) fn render_placed(config: &EngineConfig) -> Result<String, Refused> {
         out.push('\n');
     }
     out.push_str(&dns);
+    if let Some(check) = &config.check {
+        out.push_str(&check.entry(&known)?);
+    }
     write!(
         out,
         "- device_name: {}\n  name: {TUN_NAME}\n  external_configuration: true\n  mtu: {}\n  udp_idle_timeout_secs: {UDP_IDLE_TIMEOUT_SECS}\n  resource_limits: {{max_udp_destinations: {MAX_UDP_FLOWS}}}\n  sniff: true\n  dns_hijack: true\n  dns: {{servers: {DNS_GROUP}}}\n  rules:\n{rules}",

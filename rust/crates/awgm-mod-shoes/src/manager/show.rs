@@ -61,7 +61,8 @@ impl Manager {
             dns_redirect: self.dns_shown(),
         };
         let rules = if ready { self.with_model(Model::rule_names) } else { Vec::new() };
-        let (changed, moved) = {
+        let entry = self.entry(ready);
+        let (changed, moved, led) = {
             let mut shared = lock(&self.shared);
             shared.rules = rules;
             shared.client = match (&self.wanted, snapshot.ready) {
@@ -75,8 +76,13 @@ impl Manager {
             let moved = crate::card::key(&shared.snapshot) != crate::card::key(&snapshot);
             shared.snapshot = snapshot;
             shared.releasing = self.releasing.is_some();
-            (changed, moved)
+            let led = shared.entry != entry;
+            shared.entry = entry;
+            (changed, moved, led)
         };
+        if led {
+            self.tell_entry();
+        }
         if changed || command {
             self.rt.block_on(invalidate(&self.core, STATE, CHANGED));
         }

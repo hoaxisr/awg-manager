@@ -4,7 +4,8 @@ use super::*;
 use awgm_store::Changed;
 
 use crate::config::{Secret, render};
-use crate::data::{Invalid, Model};
+use crate::data::{Beside, Invalid, Model};
+use crate::manager::CHECK_PORT;
 use crate::process::{CheckError, ConfigFile, LaunchSpec};
 
 pub(super) async fn get(State(st): State<St>) -> Json<Model> {
@@ -37,10 +38,13 @@ pub(super) async fn apply(
     let set = move |data: &mut Data| {
         let model = make(data)?;
         data.knows_proxies(&model).map_err(refused)?;
-        data.model = model;
+        data.set_model(model);
         Ok(())
     };
-    save(st, manager::MODEL, set).await
+    save(st, manager::MODEL, set).await?;
+    // The rule by it can be new.
+    st.autolist.notify_one();
+    Ok(())
 }
 
 /// Writes what `change` makes of the data. What it changed is published as
@@ -97,7 +101,7 @@ async fn validate(st: &St, model: &Model) -> Result<(), Fail> {
     let dir = st.run_dir.join("validate");
     let config = model
         .engine_config(
-            &data.proxies,
+            &Beside { proxies: &data.proxies, autolist: &data.autolist, check_port: CHECK_PORT },
             &known.links(),
             "opkgtun0",
             &dir,

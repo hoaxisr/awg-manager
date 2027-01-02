@@ -33,7 +33,7 @@ fn listed(addresses: &[&str]) -> Value {
 }
 
 /// The router has these.
-fn bridges(h: &H, addresses: &[&str]) {
+pub(super) fn bridges(h: &H, addresses: &[&str]) {
     let all = listed(addresses);
     h.fake.rule("GET", "/ndms/interfaces", 200, all.clone());
     let fake = h.fake.clone();

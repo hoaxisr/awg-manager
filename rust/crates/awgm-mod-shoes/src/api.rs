@@ -26,7 +26,7 @@ use axum::response::Json;
 use axum::routing::{get, post, put};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use tokio::sync::{RwLock, oneshot};
+use tokio::sync::{Notify, RwLock, oneshot};
 use tokio::time::error::Elapsed;
 
 use crate::config::{GROUP_CHECK_URL, GROUP_PREFIX, PROXY_PREFIX, node_name};
@@ -39,6 +39,7 @@ use crate::manager::{self, Msg, Shared, Snapshot, lock};
 use crate::shared;
 use crate::tun;
 
+mod autolist;
 mod choice;
 mod close;
 mod model;
@@ -78,6 +79,8 @@ pub struct St {
     /// them, and no other begins.
     pub changes: Arc<RwLock<()>>,
     pub downloads: Arc<Downloads>,
+    /// The sites of the autolist are to be read ([`crate::autolist::follow`]).
+    pub autolist: Arc<Notify>,
 }
 
 pub fn router(st: St) -> Router {
@@ -87,9 +90,11 @@ pub fn router(st: St) -> Router {
         .route("/api/m/shoes/card", get(crate::card::get))
         .route(&format!("{SHARED_PATH}/{}", shared::CONNECTIONS), get(shared::connections))
         .route(TRAFFIC_PATH, get(crate::traffic::get))
+        .route(&format!("{SHARED_PATH}/{}", shared::entry::ENTRY), get(shared::entry::get))
         .route("/api/m/shoes/enable", post(enable))
         .route("/api/m/shoes/disable", post(disable))
         .route("/api/m/shoes/model", get(model::get).put(model::put))
+        .route("/api/m/shoes/model/autolist", get(autolist::get).put(autolist::put))
         .route("/api/m/shoes/model/rule-match", post(rule_match::post))
         .route("/api/m/shoes/ifaces", get(ifaces))
         .route("/api/m/shoes/router-dns", get(router_dns::get))
@@ -151,6 +156,7 @@ struct StateOut {
     client_dns: &'static str,
     /// Counts only: the diagnostics report is this answer.
     proxy_counts: ProxyReport,
+    autolist: Option<autolist::AutolistOut>,
     #[serde(flatten)]
     snapshot: Snapshot,
 }
@@ -198,7 +204,10 @@ async fn state(State(st): State<St>) -> Result<Json<StateOut>, Fail> {
         },
     };
     let right = right(&st).await?;
-    let snapshot = lock(&st.shared).snapshot.clone();
+    let (snapshot, absent) = {
+        let shared = lock(&st.shared);
+        (shared.snapshot.clone(), shared.autolist_absent)
+    };
     let data = st.store.get();
     Ok(Json(StateOut {
         engine,
@@ -208,6 +217,7 @@ async fn state(State(st): State<St>) -> Result<Json<StateOut>, Fail> {
         list_route_limit: LIST_ROUTE_LIMIT,
         client_dns: tun::CLIENT_DNS,
         proxy_counts: report(&data, &st.downloads.seen()),
+        autolist: autolist::state(&data, absent),
         snapshot,
     }))
 }
@@ -228,6 +238,11 @@ async fn enable(State(st): State<St>) -> Result<StatusCode, Fail> {
 
 async fn disable(State(st): State<St>) -> Result<StatusCode, Fail> {
     command(&st, Msg::Disable).await
+}
+
+/// What was asked is about rules that are others now.
+fn rules_changed() -> Fail {
+    Fail::module(409, "shoes.rules_changed", "the rules have changed")
 }
 
 pub(crate) fn client(st: &St) -> Result<Arc<Client>, Fail> {

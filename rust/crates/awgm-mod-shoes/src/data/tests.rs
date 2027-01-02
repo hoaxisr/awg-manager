@@ -2,6 +2,7 @@ use super::*;
 use crate::config::{Apply, EngineConfig, GroupKind, ProxyGroup, Secret, apply_kind, render};
 use serde_json::{Value, json};
 
+mod autolist;
 mod engine;
 mod engine_proxy;
 mod exit;

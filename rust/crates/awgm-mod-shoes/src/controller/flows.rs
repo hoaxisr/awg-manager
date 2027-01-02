@@ -84,7 +84,8 @@ struct Metadata {
 
 impl From<Entry> for Read {
     fn from(Entry { metadata: m, chains, rule_payload }: Entry) -> Read {
-        let Some(ends) = m.ends() else {
+        // What this router sends itself came through the entry for checks (B107).
+        let Some(ends) = m.ends().filter(|ends| !ends.src.ip().is_loopback()) else {
             return Read(None);
         };
         let host = (!m.host.is_empty()).then(|| m.host.into());

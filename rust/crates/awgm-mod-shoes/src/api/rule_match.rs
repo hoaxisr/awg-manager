@@ -23,13 +23,9 @@ fn added(model: &Model, ask: &Ask) -> Result<Model, Fail> {
         .rules
         .get_mut(ask.index)
         .filter(|rule| **rule == ask.expected)
-        .ok_or_else(|| Fail::module(409, "shoes.rules_changed", "the rules have changed"))?;
+        .ok_or_else(rules_changed)?;
     // One more destination would narrow such a rule from everything to it.
-    if rule.domains.is_empty()
-        && rule.domain_suffixes.is_empty()
-        && rule.ip_cidrs.is_empty()
-        && rule.rule_sets.is_empty()
-    {
+    if rule.takes_any_destination() {
         let message = "the rule takes every destination";
         return Err(Fail::module(400, "shoes.rule_takes_all", message));
     }
