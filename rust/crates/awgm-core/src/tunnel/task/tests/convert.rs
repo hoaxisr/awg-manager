@@ -5,13 +5,13 @@ use super::hold::{LTE, P0, WAN};
 use super::swap::whole;
 use super::*;
 
-const OLD: &str = "OpkgTun3";
-const NEW: &str = "Wireguard2";
+pub(super) const OLD: &str = "OpkgTun3";
+pub(super) const NEW: &str = "Wireguard2";
 /// Политика, заведённая не веб-интерфейсом.
 const OWN: &str = "Guests";
 
 /// Туннель kernel, которому роутер отдаст `Wireguard2`; стоит в двух политиках. Задача запущена, событий не было.
-async fn kernel_tunnel(conf: &str, dev: Option<&str>, edit: impl FnOnce(&mut TunnelCreate)) -> Fx {
+pub(super) async fn kernel_tunnel(conf: &str, dev: Option<&str>, edit: impl FnOnce(&mut TunnelCreate)) -> Fx {
     let mut x = fx(Be::K, conf, dev, edit).await;
     x.router();
     x.policy(P0, "Гости", &[LTE, OLD, WAN]);
@@ -23,7 +23,7 @@ async fn kernel_tunnel(conf: &str, dev: Option<&str>, edit: impl FnOnce(&mut Tun
 }
 
 impl Fx {
-    fn router(&self) {
+    pub(super) fn router(&self) {
         self.f.rule("\"import\"", Reply::Imported { created: NEW, intersects: "" });
         self.f.rule("\"name\":\"Wireguard2\"", Reply::Raw(r#"{"show":{"interface":{"system-name":"nwg2"}}}"#));
         std::fs::create_dir_all(self.w.sysfs.join("nwg2")).unwrap();
@@ -35,7 +35,7 @@ impl Fx {
         rx
     }
 
-    async fn convert(&self) -> Result<(), TunnelError> {
+    pub(super) async fn convert(&self) -> Result<(), TunnelError> {
         let r = self.ask().await.unwrap();
         self.sync().await;
         r
@@ -59,7 +59,7 @@ impl Fx {
         self.posts().iter().map(one).collect()
     }
 
-    fn listed(&self, id: &str) -> bool {
+    pub(super) fn listed(&self, id: &str) -> bool {
         self.f.iface(id).is_some()
     }
 
@@ -68,7 +68,7 @@ impl Fx {
     }
 }
 
-fn down() -> String {
+pub(super) fn down() -> String {
     up_b(OLD, false).to_string()
 }
 

@@ -16,6 +16,7 @@ use awgm_proto::events::CoreEvent;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::Instant;
 
+use super::carry;
 use super::check::Checker;
 use super::check_words::tell;
 use super::checks::{LogEntry, shown};
@@ -378,6 +379,7 @@ mod tests {
     mod v6_wan;
     mod addresses;
     mod convert;
+    mod convert_bound;
 
     use harness::*;
     use super::*;

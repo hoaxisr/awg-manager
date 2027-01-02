@@ -198,7 +198,8 @@ export interface ConvertPlan {
 	hiddenFromExits: boolean;
 	children: { id: string; name: string }[];
 	keepalive?: { was: string; becomes: string };
-	manual: ConvertBound[];
+	/** Заведённое на прежнем интерфейсе человеком: перейдёт на новый. */
+	moved: ConvertBound[];
 }
 
 export interface WanEntry {

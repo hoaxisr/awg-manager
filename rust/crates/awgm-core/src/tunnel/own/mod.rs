@@ -14,6 +14,7 @@ use serde_json::{Value, json};
 use super::link::{self, Link};
 use super::reason::Reason;
 use super::record::{Backend, EnabledProof, TunnelId};
+use crate::ndms::bound::Entry;
 use crate::ndms::facade::Created;
 use crate::ndms::ifaces::Iface;
 use crate::ndms::policy::forms as policy;
@@ -117,6 +118,10 @@ impl OwnedIface {
 
     pub fn name_server(&self, addr: IpAddr, no: bool) -> Value {
         forms::name_server(self.id(), addr, no)
+    }
+
+    pub fn bind(&self, e: &Entry) -> Value {
+        forms::bind(self.id(), e)
     }
 
     pub fn default_route(&self, no: bool) -> Value {
