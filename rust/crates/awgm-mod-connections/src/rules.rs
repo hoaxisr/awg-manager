@@ -70,7 +70,9 @@ pub fn by_address(answer: Value) -> Result<HashMap<IpAddr, Vec<Hit>>, serde_json
     let Answer { group, policy } = Answer::deserialize(answer)?;
     for g in group.into_iter().chain(policy.into_iter().flat_map(|p| p.group)) {
         for e in &g.entry {
-            let hit = Hit { group: g.name.clone(), host: e.fqdn.clone(), exact: e.fqdn != e.parent };
+            // 5.02.C.2 пишет найденное с точкой на конце, записанное в группе — без неё.
+            let host = e.fqdn.trim_end_matches('.');
+            let hit = Hit { group: g.name.clone(), host: host.to_owned(), exact: host != e.parent.trim_end_matches('.') };
             for ip in e.ipv4.iter().chain(&e.ipv6).filter_map(|a| a.address.parse().ok()) {
                 let hits = out.entry(ip).or_default();
                 match hits.iter_mut().find(|h| h.group == g.name) {
@@ -99,7 +101,8 @@ mod tests {
     }
 
     // Мутации: адреса v6 не берутся; группа в нескольких экземплярах; точное имя не вытесняет записанное в группе;
-    // записанное вытесняет точное; вторая группа того же адреса потеряна; `policy` не читается → красный.
+    // записанное вытесняет точное; вторая группа того же адреса потеряна; `policy` не читается; точка остаётся в `host`
+    // или в сравнении с `parent` → красный.
     #[test]
     fn address_knows_its_groups_and_the_exact_name() {
         let group = |name: &str, entry: Value| json!({"group-name": name, "entry": entry});
@@ -114,6 +117,12 @@ mod tests {
         // Общий адрес двух групп.
         let two = json!({"group": [group("Видео", json!([exact])), group("hosting_p1", json!([other]))]});
         assert_eq!(hits(two, "198.51.100.1"), [pair("Видео", "m.example.com"), pair("hosting_p1", "cdn.example.com")]);
+
+        // Точка на конце — не часть домена, и сам домен группы с ней не становится найденным.
+        let dotted = json!({"group": [group("Видео", json!([one("example.com.", "example.com", "198.51.100.1"), exact]))]});
+        assert_eq!(hits(dotted, "198.51.100.1"), [pair("Видео", "m.example.com")]);
+        let dotted = json!({"group": [group("Видео", json!([one("m.example.com.", "example.com", "198.51.100.1")]))]});
+        assert_eq!(hits(dotted, "198.51.100.1"), [pair("Видео", "m.example.com")]);
 
         // Форма 5.02.C.2: группы внутри политик, одна и та же — у каждой.
         let nested = json!({"policy": [{"policy-name": "default", "group": [group("Видео", json!([own]))]}, {"policy-name": "Policy0", "group": [group("Видео", json!([exact]))]}]});
