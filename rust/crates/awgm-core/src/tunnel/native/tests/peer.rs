@@ -79,7 +79,7 @@ async fn tunnels_save_in_flight_is_followed_by_one_with_nets() {
 async fn tunnels_start_failure_never_leaves_peer_without_nets() {
     for nets_ok in [true, false] {
         let x = linked(tun_with(|_| {}), LABEL, "disabled").await;
-        x.f.rule("adjust-mss", Reply::Status("nope"));
+        x.f.rule(r#""ip":{"address""#, Reply::Status("nope"));
         if !nets_ok {
             x.f.rule("allow-ips", Reply::Status("nope"));
         }
@@ -98,7 +98,7 @@ async fn tunnels_start_failure_never_leaves_peer_without_nets() {
 async fn tunnels_only_missing_old_peer_is_tolerated() {
     const GONE: &str = r#"=","no":true}"#;
     let w = || crate::log::take_lines().into_iter().filter(|l| l.contains("снимаемого пира в записи уже нет")).count();
-    for at in [None, Some("adjust-mss"), Some(GONE)] {
+    for at in [None, Some(r#""ip":{"address""#), Some(GONE)] {
         let x = linked(tun_with(|_| {}), LABEL, "disabled").await;
         x.f.peer_lag(1);
         x.f.drop_peers(N);

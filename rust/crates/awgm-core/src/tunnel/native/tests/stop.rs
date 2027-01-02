@@ -36,7 +36,7 @@ async fn tunnels_n10_native_stop_after_external_down_removes_dns() {
 #[tokio::test]
 async fn tunnels_n2_native_report_updown() {
     let x = linked(tun_with(|_| {}), LABEL, "disabled").await;
-    assert_eq!(x.start(None).await.sent, Sent { any: true, updown: Some(true), lost: false, mtu: true });
+    assert_eq!(x.start(None).await.sent, Sent { any: true, updown: Some(true), lost: false, mtu: false });
     let x = linked(tun_with(|c| c.peer.endpoint = "vpn.example.com:51820".into()), LABEL, "disabled").await;
     assert_eq!(x.start(None).await.sent, Sent::default());
     // `up:true` отклонён в батче — прежнее значение.

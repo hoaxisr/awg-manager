@@ -155,3 +155,18 @@ async fn tunnels_b55_other_edit_leaves_it() {
     assert!(!x.posts().is_empty());
     assert_eq!((x.mtus(), x.other().await), (vec![], Some(1300)));
 }
+
+// Пока человек не выбрал, запуск чужой MTU не трогает. Мутация: старт шлёт MTU записи → красный.
+#[tokio::test(start_paused = true)]
+async fn tunnels_b55_start_leaves_it() {
+    let x = drifted(1300).await;
+    for on in [false, true] {
+        x.t().set_enabled(&id(A), on).await.unwrap();
+        x.sync().await;
+        x.hook(layer(W2, "nwg2", "conf", if on { "running" } else { "disabled" })).await;
+        x.sync().await;
+    }
+    assert_eq!(x.ups(), [false, true]);
+    x.list().await;
+    assert_eq!((x.mtus(), x.other().await), (vec![], Some(1300)));
+}

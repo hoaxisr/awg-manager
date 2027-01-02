@@ -348,7 +348,7 @@ async fn start_steps(op: &mut Op<'_>, via: Option<&str>, wan: Option<WanDev<'_>>
         None => own.no_asc(),
     }];
     cmds.extend(addresses(&own, t));
-    cmds.push(own.mtu_mss(i.mtu));
+    // MTU старт не шлёт: он в записи с создания или правки, а сменённый в Keenetic ждёт выбора человека (B55).
     let ns = cmds.len();
     cmds.extend(i.dns.iter().map(|a| own.name_server(*a, false)));
     // Ключ интерфейса старт не досылает (B13, F650): он в записи с импорта или правки.
