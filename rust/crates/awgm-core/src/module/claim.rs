@@ -83,6 +83,10 @@ impl Claim {
         };
         if let Some(env) = &x.env {
             env.bus.publish(Event::Invalidated { resource: Resource::Modules.into(), reason: "removed".to_owned() });
+            // Манифеста в реестре уже нет, а процесс мог стоять и раньше: `module.changed` не будет.
+            for key in self.slot.found.installed().into_iter().flat_map(|i| &i.manifest.shares) {
+                env.bus.publish(Event::Core(awgm_proto::events::CoreEvent::SharedChanged { key: key.clone() }));
+            }
         }
         if let Some(h) = hand {
             let _ = h.tx.send(Cmd::Shutdown);

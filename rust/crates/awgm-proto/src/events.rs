@@ -13,8 +13,10 @@ use crate::publications::{Label, PublicationState};
 use crate::tunnel::{AnyTunnelId, TunnelId};
 
 /// Имена всех вариантов `CoreEvent` (полноту держит `names_cover_all_variants`).
-pub const NAMES: [&str; 10] =
-    ["connected", "tunnel.changed", "tunnel.deleted", "iface.changed", "module.changed", "viewers", "tunnel.check", "clock.set", "port.changed", "publication.changed"];
+pub const NAMES: [&str; 11] = [
+    "connected", "tunnel.changed", "tunnel.deleted", "iface.changed", "module.changed", "viewers", "tunnel.check", "clock.set", "port.changed", "publication.changed",
+    "shared.changed",
+];
 
 /// Событие ядра для модуля. Имя SSE — `name()`, тело — `data()`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -54,6 +56,10 @@ pub enum CoreEvent {
     /// Состояние публикации сменилось. Только владельцам заявки.
     #[serde(rename = "publication.changed")]
     PublicationChanged { name: Label, state: PublicationState },
+    /// Открытое соседом (`shares`) сменилось: объявил сосед, сменилось его состояние или он удалён. Только
+    /// тем, у кого ключ в `reads`. Содержимого нет — получатель перечитывает `GET /shared/<key>`.
+    #[serde(rename = "shared.changed")]
+    SharedChanged { key: String },
 }
 
 impl CoreEvent {
@@ -69,6 +75,7 @@ impl CoreEvent {
             CoreEvent::ClockSet {} => "clock.set",
             CoreEvent::PortChanged { .. } => "port.changed",
             CoreEvent::PublicationChanged { .. } => "publication.changed",
+            CoreEvent::SharedChanged { .. } => "shared.changed",
         }
     }
 
@@ -113,12 +120,14 @@ pub enum ModuleState {
 }
 
 /// Тело `POST /events`: инвалидация либо поток данных, смешанная форма — отказ. У untagged
-/// serde имени лишнего поля не называет (известное ограничение, F7).
+/// serde имени лишнего поля не называет (известное ограничение, F7). `shared` — модуль объявляет, что
+/// открытое им под этим ключом сменилось.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(untagged, deny_unknown_fields)]
 pub enum Publish {
     Invalidate { resource: String, reason: String },
     Stream { stream: String, data: Value },
+    Shared { shared: String },
 }
 
 /// Тело `POST /ready`.
@@ -192,6 +201,7 @@ mod tests {
                 "publication.changed",
                 json!({"name":"cloud","state":"not_applied"}),
             ),
+            (CoreEvent::SharedChanged { key: "firc.groups".into() }, "shared.changed", json!({"key":"firc.groups"})),
         ];
         for (e, name, data) in all {
             assert_eq!((e.name(), e.data()), (name, data), "{e:?}");
@@ -242,6 +252,7 @@ mod tests {
             ClockSet => CoreEvent::ClockSet {},
             PortChanged => CoreEvent::PortChanged { proto: Proto::Udp, port: NonZeroU16::MIN, state: PortState::Applied },
             PublicationChanged => CoreEvent::PublicationChanged { name: "cloud".parse().unwrap(), state: PublicationState::Removed },
+            SharedChanged => CoreEvent::SharedChanged { key: "firc.groups".into() },
         };
         let mut names: Vec<&str> = all.iter().map(|e| e.name()).collect();
         names.sort();
@@ -257,7 +268,8 @@ mod tests {
         let p = |s: &str| serde_json::from_str::<Publish>(s);
         assert_eq!(p(r#"{"resource":"a.b","reason":"r"}"#).unwrap(), Publish::Invalidate { resource: "a.b".into(), reason: "r".into() });
         assert_eq!(p(r#"{"stream":"a.s","data":{}}"#).unwrap(), Publish::Stream { stream: "a.s".into(), data: json!({}) });
-        for bad in [r#"{"resource":"a.b","stream":"a.s"}"#, r#"{"resource":"a.b","reason":"r","x":1}"#, r#"{"stream":"a.s","data":{},"reason":"r"}"#] {
+        assert_eq!(p(r#"{"shared":"a.sites"}"#).unwrap(), Publish::Shared { shared: "a.sites".into() });
+        for bad in [r#"{"shared":"a.b","reason":"r"}"#, r#"{"resource":"a.b","stream":"a.s"}"#, r#"{"resource":"a.b","reason":"r","x":1}"#, r#"{"stream":"a.s","data":{},"reason":"r"}"#] {
             assert!(p(bad).is_err(), "{bad}");
         }
     }

@@ -111,14 +111,16 @@ async fn claim_dependency_event_does_not_launch() {
 // висит; не публикует `removed` → красный; `claim` не смотрит на «закрыт» → не `Closed`.
 #[tokio::test]
 async fn claim_retire_removes_entry_and_owner() {
-    let mut x = mx(|d| vec![module(d, "aa", UP_SLEEP)]).await;
+    let mut x = mx(|d| vec![edit(module(d, "aa", UP_SLEEP), |m| m.shares = vec!["aa.x".into()])]).await;
     x.expect("aa", Starting).await;
     let pid = x.up("aa").await;
     let c = x.m.claim("aa").await.unwrap();
     x.expect("aa", Stopped).await;
     c.retire().await.unwrap();
     let removed = Event::Invalidated { resource: Resource::Modules.into(), reason: "removed".into() };
-    assert!(std::iter::from_fn(|| x.tap.try_recv().ok()).any(|e| *e == removed));
+    let shared = Event::Core(CoreEvent::SharedChanged { key: "aa.x".into() });
+    let told: Vec<_> = std::iter::from_fn(|| x.tap.try_recv().ok()).collect();
+    assert!(told.iter().any(|e| **e == removed) && told.iter().any(|e| **e == shared), "{told:?}");
     assert!(!alive(pid) && x.m.list().is_empty() && x.reg.manifest("aa").is_none());
     assert_eq!(x.m.start("aa").await, Err(ActionError::NotFound));
     // Имя свободно, файлы сокета, замка и рабочего каталога — уже новой записи.
