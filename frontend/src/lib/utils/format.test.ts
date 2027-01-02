@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { formatBytes, formatDate, formatRelativeTime, glueUnits, formatEvery } from './format';
+import { formatBytes, formatDate, formatRelativeTime, glueUnits, formatEvery, formatHoursMinutes } from './format';
 import { locale } from '$lib/i18n';
 
 afterEach(() => {
@@ -103,5 +103,14 @@ describe('glueUnits', () => {
 describe('formatEvery', () => {
 	it('целые минуты — минутами', () => {
 		expect([30, 60, 90, 120, 300].map(formatEvery)).toEqual(['каждые 30 секунд', 'каждую минуту', 'каждые 90 секунд', 'каждые 2 минуты', 'каждые 5 минут']);
+	});
+});
+
+// Мутация: отбросить остаток минут → красный.
+describe('formatHoursMinutes', () => {
+	it('часы с минутами; ровные часы и меньше часа — одним словом', () => {
+		expect(formatHoursMinutes(7183 * 60 + 20)).toBe('119 часов 43 минуты');
+		expect(formatHoursMinutes(7200)).toBe('2 часа');
+		expect(formatHoursMinutes(431)).toBe('7 минут');
 	});
 });

@@ -326,7 +326,7 @@ describe('подробности и строки о нехватке', () => {
 		await press(/^Ноутбук/, list());
 		const drawer = screen.getByRole('dialog');
 		const body = drawer.textContent!.replace(/\s+/g, ' ');
-		for (const part of ['203.0.113.17:443', 'Видео', 'Зарубежное · FIRC', '12 пакетов', '7 мин 11 с без трафика', 'IPv4'])
+		for (const part of ['203.0.113.17:443', 'Видео', 'Зарубежное · FIRC', '12 пакетов', '7 минут без трафика', 'IPv4'])
 			expect(body).toContain(part);
 		await press('Только это устройство', drawer);
 		expect(screen.queryByRole('dialog')).toBeNull();
