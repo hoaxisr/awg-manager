@@ -133,7 +133,11 @@ impl Ndms {
         let mut all = Vec::new();
         for list in LISTS {
             let path = format!("show/rc/{}/{}", list.0, list.1);
-            all.extend(self.rc(&path, |v| entries(list, &v, on)).await?);
+            match self.rc(&path, |v| entries(list, &v, on)).await {
+                // Раздела в прошивке нет (компонент IPv6 не установлен) — нет и записей.
+                Err(RciError::Http { status: 404, .. }) => {}
+                read => all.extend(read?),
+            }
         }
         Ok(all)
     }
@@ -142,6 +146,7 @@ impl Ndms {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testutil::{Reply, ndms_on_fake};
 
     const ID: &str = "OpkgTun9";
     const ROUTES: List = LISTS[0];
@@ -177,6 +182,29 @@ mod tests {
             assert_eq!((read(list, json!([])), read(list, json!({}))), (Ok(vec![]), Ok(vec![])));
         }
         assert_eq!(serde_json::to_value(Bound::DnsRoute("video".into())).unwrap(), json!({"kind": "dnsRoute", "value": "video"}));
+    }
+
+    // Раздел, которого в прошивке нет, — 404 с пустым телом (стенд 02.01: `show/rc/crypto/map`). Мутации: 404 — отказ;
+    // любой отказ HTTP — «нет раздела»; после 404 дальше не читают → красный.
+    #[tokio::test]
+    async fn bound_section_absent_from_firmware_is_empty() {
+        let (f, n, _d) = ndms_on_fake("bound").await;
+        f.bound(|[v4, _, _, servers]| {
+            v4.push(json!({"host": "203.0.113.7", "interface": ID}));
+            servers.push(json!({"address": "10.9.9.9", "domain": "", "interface": ID}));
+        });
+        let want = [Bound::Route("203.0.113.7/32".into()), Bound::NameServer("10.9.9.9".into())];
+        for absent in ["ipv6/route", "dns-proxy/route"] {
+            let answer = |status| {
+                f.clear_rules();
+                f.get_rule(&format!("/rci/show/rc/{absent}"), Reply::Http { status, detail: "" });
+            };
+            answer(404);
+            let all: Vec<_> = n.bound(&[ID]).await.unwrap().into_iter().map(|e| e.what).collect();
+            assert_eq!(all, want, "{absent}");
+            answer(500);
+            assert!(matches!(n.bound(&[ID]).await, Err(RciError::Http { status: 500, .. })), "{absent}");
+        }
     }
 
     // Отказ внутри ответа 200 (стенд: сразу после сноса интерфейса) и незнакомое — «не прочитано», а не «пусто». Мутации:
