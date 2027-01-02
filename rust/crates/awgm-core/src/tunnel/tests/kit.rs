@@ -15,9 +15,10 @@ use crate::sys::exec::{Recorder, Reply as Run};
 use awgm_net::wgnl::FakeWg;
 use crate::testutil::{FakeNdms, Reply, TmpDir};
 use crate::tunnel::link::Link;
+use crate::tunnel::reason::Reason;
 use crate::tunnel::record::{self, Backend, InterfaceEdit, RecordError, Tunnel, TunnelCreate, TunnelEdit, TunnelId};
 use crate::tunnel::route::FakeResolve;
-use crate::tunnel::world::{World, test_world};
+use crate::tunnel::world::{Report, Sent, World, test_world};
 
 pub(in crate::tunnel) const KN1810: &str = include_str!("../../ndms/testdata/show_interface_kn1810.json");
 pub(in crate::tunnel) const KEY: &str = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
@@ -131,11 +132,23 @@ pub(in crate::tunnel) fn enrol(d: &mut CoreData, id: &TunnelId, c: TunnelCreate,
     record::set_link(d, id, l)
 }
 
+/// Правка блока `interface`; ключ прежний.
+pub(in crate::tunnel) fn edit_iface(t: &Tunnel, f: impl FnOnce(&mut InterfaceEdit)) -> TunnelEdit {
+    let i = t.interface().clone();
+    let mut e = InterfaceEdit { private_key: None, addresses: i.addresses, mtu: i.mtu, dns: i.dns, awg: i.awg };
+    f(&mut e);
+    TunnelEdit { interface: Some(e), ..TunnelEdit::default() }
+}
+
 /// Правка одного MTU — на 1380.
 pub(in crate::tunnel) fn mtu_edit(t: &Tunnel) -> TunnelEdit {
-    let i = t.interface().clone();
-    let e = InterfaceEdit { private_key: None, addresses: i.addresses, mtu: 1380, dns: i.dns, awg: i.awg };
-    TunnelEdit { interface: Some(e), ..TunnelEdit::default() }
+    edit_iface(t, |e| e.mtu = 1380)
+}
+
+/// Отчёт удаления, оборванного после `down`.
+pub(in crate::tunnel) fn cut_removal(r: &Report<()>) {
+    assert!(matches!(r.result, Err(Reason::Ndms(_))), "{:?}", r.result);
+    assert_eq!(r.sent, Sent { any: true, updown: Some(false), lost: false, mtu: false });
 }
 
 /// Фикстура с одним туннелем: его запись.

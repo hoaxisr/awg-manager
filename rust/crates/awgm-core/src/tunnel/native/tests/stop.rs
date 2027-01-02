@@ -59,9 +59,7 @@ async fn tunnels_n2_native_report_updown() {
     assert_eq!(x.ensure().await.sent, Sent { any: true, updown: Some(false), lost: false, mtu: true });
     let x = linked(tun_with(|_| {}), LABEL, "running").await;
     x.f.rule(&s(remove_b()), Reply::Transport);
-    let r = remove(&x.w, &x.id).await;
-    assert!(matches!(r.result, Err(Reason::Ndms(_))), "{:?}", r.result);
-    assert_eq!(r.sent, Sent { any: true, updown: Some(false), lost: false, mtu: false });
+    cut_removal(&remove(&x.w, &x.id).await);
 }
 
 #[tokio::test]

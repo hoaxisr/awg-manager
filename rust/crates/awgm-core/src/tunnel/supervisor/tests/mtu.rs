@@ -24,10 +24,7 @@ impl Sx {
     }
 
     async fn edit(&self, f: impl FnOnce(&mut InterfaceEdit)) {
-        let i = self.rec_of(A).unwrap().interface().clone();
-        let mut e = InterfaceEdit { private_key: None, addresses: i.addresses, mtu: i.mtu, dns: i.dns, awg: i.awg };
-        f(&mut e);
-        self.t().edit(&id(A), TunnelEdit { interface: Some(e), ..TunnelEdit::default() }).await.unwrap();
+        self.t().edit(&id(A), edit_iface(&self.rec_of(A).unwrap(), f)).await.unwrap();
         self.sync().await;
     }
 

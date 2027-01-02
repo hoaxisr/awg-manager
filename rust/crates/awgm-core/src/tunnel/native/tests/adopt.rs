@@ -35,19 +35,6 @@ async fn tunnels_q6_ensure_record_refused_without_release() {
     assert_eq!(super::ensure_record(&x.w, &x.id, None, &mut None).await.result, Ok(()));
 }
 
-pub(super) fn edit_iface(old: &Tunnel, f: impl FnOnce(&mut record::InterfaceEdit)) -> TunnelEdit {
-    let i = old.interface();
-    let mut e = record::InterfaceEdit {
-        private_key: None,
-        addresses: i.addresses.clone(),
-        mtu: i.mtu,
-        dns: i.dns.clone(),
-        awg: i.awg.clone(),
-    };
-    f(&mut e);
-    TunnelEdit { interface: Some(e), ..TunnelEdit::default() }
-}
-
 // Мутация: без поиска своей метки в списке → импорт второй записи, красный. Поиск —
 // только у старта: при создании туннеля списка нет (П3).
 #[tokio::test]

@@ -1,7 +1,6 @@
 //! Несколько адресов одного вида: первый — записи прошивки, остальные — устройству (R149).
 
 use super::*;
-use super::adopt::edit_iface;
 
 fn several(list: &'static [&'static str]) -> impl FnOnce(&mut TunnelCreate) {
     move |c| c.interface.addresses = list.iter().map(|a| (*a).to_owned()).collect()
