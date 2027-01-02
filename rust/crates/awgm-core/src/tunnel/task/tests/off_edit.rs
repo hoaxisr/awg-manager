@@ -4,7 +4,7 @@ use super::*;
 use super::stale::peer_edit;
 use super::window::NOT_US_DOWN;
 
-const EDITS: [&str; 4] = ["имя", "interface", "peer", "wan"];
+pub(super) const EDITS: [&str; 4] = ["имя", "interface", "peer", "wan"];
 
 /// Сведённый туннель; команды считаются с этого места.
 async fn up(be: Be) -> Fx {
@@ -18,18 +18,18 @@ async fn up(be: Be) -> Fx {
 
 impl Fx {
     /// Слои одного переключения в веб-интерфейсе: `conf`, а за ним `link`.
-    async fn level(&self, layers: &[&str], level: &str) {
+    pub(super) async fn level(&self, layers: &[&str], level: &str) {
         for layer in layers {
             self.hooks(vec![(Duration::from_millis(100), Hook { layer: (*layer).into(), level: level.into(), ..self.own_hook() })], true).await;
         }
     }
 
-    async fn decided(&self) {
+    pub(super) async fn decided(&self) {
         tokio::time::sleep(CONF_SETTLE + Duration::from_secs(1)).await;
         self.sync().await;
     }
 
-    async fn edit_of(&self, what: &str) {
+    pub(super) async fn edit_of(&self, what: &str) {
         self.edit(match what {
             "имя" => self.rename(),
             "interface" => self.new_mtu(),
@@ -40,7 +40,7 @@ impl Fx {
     }
 
     /// Правка ушла роутеру; kernel меняет `interface` и `peer` только перезапуском, а выключенному привязку — стартом.
-    fn assert_sent(&self, what: &str) {
+    pub(super) fn assert_sent(&self, what: &str) {
         let sent = format!("{:?}", self.posts());
         let want = match (what, self.be) {
             ("имя", _) => "renamed",

@@ -378,6 +378,7 @@ mod tests {
     mod waiting;
     mod waiting_off;
     mod off_edit;
+    mod on_edit;
     mod waiting_retry;
     mod reapply_record;
     mod changed;

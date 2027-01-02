@@ -197,7 +197,11 @@ impl Task {
                 if let Event::Hook(h) = &ev {
                     self.conf_hook(h, t);
                 }
-                if matches!(ev, Event::Hook(_) | Event::World) && self.falling(t) {
+                if matches!(ev, Event::Hook(_) | Event::World) && self.undecided(t) {
+                    // Есть ли у включённого запись родителя, скажет свежий список, а не проба (B18).
+                    if Self::rises(&ev, t) {
+                        self.orphaned(t).await;
+                    }
                     return ControlFlow::Continue(());
                 }
                 if matches!(ev, Event::Boot) {
@@ -209,7 +213,7 @@ impl Task {
                 }
                 // NDMS промолчал — шаг по старой карте сменил бы `Ndms` причиной без повтора по хукам; привязка не
                 // встала — «Включить» не пробует её второй раз. Правку не пропускаем.
-                if self.asks_parent(&ev, t)
+                if self.asks_parent(&ev)
                     && self.orphaned(t).await
                     && (matches!(ev, Event::Boot | Event::World | Event::Hook(_)) || !(self.mem.borrow().reason == Some(Reason::ParentGone) || matches!(ev, Event::Edited(_))))
                 {
