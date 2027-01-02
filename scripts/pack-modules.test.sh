@@ -120,11 +120,14 @@ eq "файлы bar" "$(tar --zstd -tf "$T/out1/bar-mipsel.tar.zst" | tr '\n' ' '
 cmp "$T/x/manifest.json" "$T/out1/foo.manifest.json" || fail "манифест рядом не тот, что в архиве"
 eq "версия" "$(jq -r .version "$T/x/manifest.json")" 9.8.7
 
-# Каталог выпуска над результатом.
-cat_json="$("$DEVKIT" catalog --version 9.8.7 --base-url https://h/r "$T/out1" 2>"$LOG")" || fail "каталог"
-eq "каталог: модули" "$(jq -c '[.modules[] | .name, .version]' <<<"$cat_json")" '["bar","9.8.7","foo","9.8.7"]'
-eq "каталог: архив foo" "$(jq -r '.modules[1].archives.mipsel | "\(.size) \(.unpackedSize) \(.sha256) \(.url)"' <<<"$cat_json")" \
-    "$(cat "$T/out1/foo-mipsel.meta") https://h/r/foo-mipsel.tar.zst"
+# Запись каталога над результатом: devkit читает .meta и манифест, как их кладёт упаковка.
+printf '## 9.8.7\n### ru\nа\n### en\na\n' >"$T/CHANGELOG.md"
+entry() { "$DEVKIT" entry --arch mipsel --base-url "$1" --changelog "$T/CHANGELOG.md" "$2" 2>"$LOG"; }
+pack --out "$T/one" foo || fail "упаковка foo"
+e="$(entry https://h/r "$T/one")" || fail "запись"
+eq "запись: модуль" "$(jq -c '[.name, .version]' <<<"$e")" '["foo","9.8.7"]'
+eq "запись: архив foo" "$(jq -r '.archives.mipsel | "\(.size) \(.unpackedSize) \(.sha256) \(.url)"' <<<"$e")" \
+    "$(cat "$T/one/foo-mipsel.meta") https://h/r/foo-mipsel.tar.zst"
 
 # R152: bin/ и licenses/ больше 1 МиБ — рядом облегчённый архив без них, в каталоге — он и суммы пропущенного. У foo
 # они малы — облегчённого нет (состав каталога выше). Мутации: порог 0 → у foo он есть; суммы не от тех файлов; bin/
@@ -142,16 +145,15 @@ eq "big: состав" "$(LC_ALL=C ls -A "$T/big" | tr '\n' ' ')" \
 eq "big: облегчённый" "$(tar --zstd -tf "$T/big/big.light-mipsel.tar.zst" | tr '\n' ' ')" "./ ./awgm-mod-big ./manifest.json "
 eq "big: полный" "$(tar --zstd -tf "$T/big/big-mipsel.tar.zst" | tr '\n' ' ')" \
     "./ ./awgm-mod-big ./bin/ ./bin/engine ./licenses/ ./licenses/COPYING ./manifest.json "
-big_json="$("$DEVKIT" catalog --version 9.8.7 --base-url https://h/r "$T/big" 2>"$LOG")" || fail "каталог big"
-eq "каталог: модули big" "$(jq -c '[.modules[].name]' <<<"$big_json")" '["big"]'
+big_json="$(entry https://h/r "$T/big")" || fail "запись big"
 sum() { sha256sum <"$1" | cut -d' ' -f1; }
 small=$(($(stat -c %s "$BINS/awgm-mod-big") + $(stat -c %s "$T/big/big.manifest.json")))
-eq "каталог: облегчённый big" "$(jq -cS '.modules[0].archives.mipsel.light' <<<"$big_json")" "$(jq -ncS \
+eq "запись: облегчённый big" "$(jq -cS '.archives.mipsel.light' <<<"$big_json")" "$(jq -ncS \
     --arg engine "$(sum "$BINS/bin/engine")" --arg gpl "$(sum "$BINS/licenses/big/COPYING")" \
     --arg sha "$(sum "$T/big/big.light-mipsel.tar.zst")" --argjson size "$(stat -c %s "$T/big/big.light-mipsel.tar.zst")" --argjson small "$small" \
     '{url: "https://h/r/big.light-mipsel.tar.zst", size: $size, unpackedSize: $small, sha256: $sha, reuse: {"bin/engine": $engine, "licenses/COPYING": $gpl}}')"
 echo 'не сумма' >>"$T/big/big.light-mipsel.meta"
-if "$DEVKIT" catalog --version 9.8.7 --base-url https://h/r "$T/big" >"$LOG" 2>&1; then fail "негодная .light-….meta принята"; fi
+if entry https://h/r "$T/big" >/dev/null; then fail "негодная .light-….meta принята"; fi
 grep -q 'big.light-mipsel.meta: нужны строки' "$LOG" || fail "отказ не о .light-….meta"
 
 # Готовый архив не перезаписывается, и отказ — раньше любой записи: baz не собран.
@@ -243,16 +245,14 @@ mkdir "$T/out4"
 refused "упавший tar" 'file name is too long' "$T/out4" bar foo
 rm "$long"
 
-# Версия компонента — из его манифеста, версия ядра из окружения её не трогает; адрес в каталоге указывает на
+# Версия компонента — из его манифеста, версия ядра из окружения её не трогает; адрес в записи указывает на
 # лежащий архив. Мутация: `stamp` берёт `AWGM_VERSION` → 3.0.0~beta1+r5, красный.
 (export AWGM_VERSION='3.0.0~beta1+r5' && pack --out "$T/env" bar) || fail "версия ядра в окружении"
 eq "версия ядра в окружении: состав" "$(ls -A "$T/env" | tr '\n' ' ')" "bar-mipsel.meta bar-mipsel.tar.zst bar.manifest.json "
 tar --zstd -xOf "$T/env/bar-mipsel.tar.zst" ./manifest.json >"$T/x.json"
 eq "версия ядра в окружении: манифест" "$(jq -r .version "$T/x.json")" 9.8.7
-cat_json="$("$DEVKIT" catalog --version '3.0.0~beta1+r5' --base-url "file://$T/env" "$T/env" 2>"$LOG")" || fail "каталог беты"
-eq "каталог беты: версия" "$(jq -r ".modules[].version" <<<"$cat_json")" 9.8.7
-url="$(jq -r '.modules[0].archives.mipsel.url' <<<"$cat_json")"
-[[ -f "${url#file://}" ]] || fail "адрес каталога не указывает на архив: $url"
+url="$(entry "file://$T/env" "$T/env" | jq -r '.archives.mipsel.url')"
+[[ -f "${url#file://}" ]] || fail "адрес записи не указывает на архив: $url"
 
 # Devkit по умолчанию: нет — отказ с командой сборки, есть — берётся он.
 if run --arch mipsel --bins "$BINS" --out "$T/out5" bar; then fail "упаковано без awgm-devkit"; fi

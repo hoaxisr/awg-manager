@@ -1,19 +1,18 @@
 # Раскладка и control пакета 3.0 (package.md B2, B3, B5): source. Стражей здесь нет — они в build-ipk.sh.
 
-# ipk_tree <data> <control> <арх> <версия> <каталог бинарей> <awg> <ui> <catalog.json> <.ko…>
+# ipk_tree <data> <control> <арх> <версия> <каталог бинарей> <awg> <ui> <.ko…>
 # Пути — константы ядра (awgm-proto package.rs) и таблица B2. Размер после распаковки — в IPK_SIZE, а не в
 # stdout: внутри $(…) bash снимает `set -e`, и отказ install остался бы незамеченным.
 ipk_tree() {
-    local data="$1" control="$2" arch="$3" version="$4" bins="$5" awg="$6" ui="$7" catalog="$8" src n
+    local data="$1" control="$2" arch="$3" version="$4" bins="$5" awg="$6" ui="$7" src n
     local lib="$data/opt/lib/awgm"
-    shift 8
+    shift 7
     src="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../entware" && pwd)"
     install -D -m755 "$bins/awgm-core" "$data/opt/bin/awgm-core"
     install -m755 "$bins/awgm-fetch" "$data/opt/bin/awgm-fetch"
     install -D -m755 "$awg" "$data/opt/sbin/awg"
     install -D -m755 "$src/files/etc/init.d/S99awgm" "$data/opt/etc/init.d/S99awgm"
-    install -D -m644 "$catalog" "$lib/catalog.json"
-    install -m755 "$src/files/lib/awgm/panel-terminal.sh" "$lib/panel-terminal.sh"
+    install -D -m755 "$src/files/lib/awgm/panel-terminal.sh" "$lib/panel-terminal.sh"
     mkdir -p "$lib/kmod" "$data/opt/share/awgm/ui" "$control"
     cp -- "$@" "$lib/kmod/"
     cp -rL --preserve=timestamps -- "$ui/." "$data/opt/share/awgm/ui/"

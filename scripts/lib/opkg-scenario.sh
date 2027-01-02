@@ -5,10 +5,10 @@ R="$T/r" P="$T/ipk"
 mkdir -p "$P"
 
 # Первой строкой в каждый скрипт пакета — запись вызова: версия, скрипт, аргументы opkg; дальше — что
-# в эту минуту на диске: ядро какой версии (catalog.json заготовки — это она) и сколько строк в списке
+# в эту минуту на диске: ядро какой версии (build-mark заготовки — это она) и сколько строк в списке
 # файлов пакета у opkg.
 traced() { # $1 = каталог control, $2 = версия, $3 = пакет
-    local s now='диск: $(cat /opt/lib/awgm/catalog.json 2>/dev/null || echo -), список: $(wc -l 2>/dev/null </opt/lib/opkg/info/'"$3"'.list || echo нет)'
+    local s now='диск: $(cat /opt/lib/awgm/build-mark 2>/dev/null || echo -), список: $(wc -l 2>/dev/null </opt/lib/opkg/info/'"$3"'.list || echo нет)'
     for s in "$1"/{preinst,postinst,prerm,postrm}; do
         [[ ! -e "$s" ]] || sed -i "1a echo \"$2 ${s##*/} \$* ($now)\" >>\"\$CALLS\"" "$s"
     done
@@ -23,8 +23,8 @@ pack3() { # $1 = версия, $2 = имя, $3 = файл ui, $4 = его раз
     echo ko >"$in/amneziawg-KN-1810.ko"
     echo page >"$in/ui/index.html.gz"
     head -c "${4:-3}" /dev/urandom >"$in/ui/$3"
-    printf %s "$1" >"$in/catalog.json"
-    ipk_tree "$t/data" "$t/control" mipsel-3.4 "$1" "$in" "$in/awg" "$in/ui" "$in/catalog.json" "$in/amneziawg-KN-1810.ko"
+    ipk_tree "$t/data" "$t/control" mipsel-3.4 "$1" "$in" "$in/awg" "$in/ui" "$in/amneziawg-KN-1810.ko"
+    printf %s "$1" >"$t/data/opt/lib/awgm/build-mark" # версия для трассы: в настоящем пакете файла нет
     traced "$t/control" "$1" awgm
     repack "$2"
 }

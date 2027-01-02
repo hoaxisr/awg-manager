@@ -139,7 +139,6 @@ jobs:
         run: bash scripts/build-ipk.test.sh
 
       - name: release scripts test
-        # package-release — после сборки awgm-devkit выше.
         run: |
           set -euo pipefail
           bash scripts/release.test.sh

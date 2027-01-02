@@ -62,6 +62,9 @@ run aarch64 "$T/out" firc || fail "firc: $(cat "$LOG")"
 eq "firc: вызовы" "$(awk '$1 == "make" || $1 == "build-rust"' "$CALLS")" 'build-rust aarch64 firc'
 run aarch64 "$T/out" freevpn || fail "freevpn: $(cat "$LOG")"
 eq "freevpn: порядок" "$(awk '$1 == "make" || $1 == "build-rust" {print $1}' "$CALLS" | tr '\n' ' ')" "make build-rust "
+# Выпуск ядра: warpscout — компонента freevpn, ему не нужен.
+run aarch64 "$T/out" core || fail "core: $(cat "$LOG")"
+eq "core: вызовы" "$(awk '$1 == "make" || $1 == "build-rust"' "$CALLS")" 'build-rust aarch64 core'
 
 # Закрепление nightly переписали — отказ, а не сборка неизвестно чем.
 sed -i 's/^NIGHTLY=.*/NIGHTLY=nightly/' "$R/scripts/build-rust.sh"
@@ -73,8 +76,9 @@ if run aarch64 "$T/out"; then fail "незакреплённый stable прин
 has "$(cat "$LOG")" 'no STABLE pin' "без версии"
 eq "без версии: вызовы" "$(cat "$CALLS")" ""
 
-# build-rust.sh с компонентом собирает его одного: ни ядра, ни соседей, ни чужих исполнителей. Мутации: не сужать
-# MODS или BINS; звать fetch-shoes всегда; не отказывать имени вне MODS → красный.
+# build-rust.sh с компонентом собирает его одного: ни ядра, ни соседей, ни чужих исполнителей; с core — только ядро и
+# awgm-fetch. Мутации: не сужать MODS или BINS; звать fetch-shoes всегда; не отказывать имени вне MODS; при core звать
+# cargo с пустым списком пакетов (соберёт весь workspace) → красный.
 . "$ROOT/scripts/lib/fake-elf.sh"
 B="$T/one"
 mkdir -p "$B/scripts/lib" "$B/rust" "$B/c-core/warpscout/out"
@@ -88,6 +92,7 @@ fake_elf aarch64 "$T/bin.elf"
 printf '#!/bin/sh\necho aarch64-unknown-linux-musl\n' >"$T/bin/rustup"
 cat >"$T/bin/cargo" <<SH
 #!/bin/sh
+echo "cargo build" >>"\$CALLS"
 for a; do case "\$a" in
     --package=*) echo "cargo \${a#--package=}" >>"\$CALLS"; install -D "$T/bin.elf" "$B/rust/target/aarch64-unknown-linux-musl/release/\${a#--package=}" ;;
 esac; done
@@ -95,10 +100,12 @@ SH
 chmod 755 "$T/bin/cargo" "$T/bin/rustup"
 one() { : >"$CALLS"; PATH="$T/bin:$PATH" bash "$B/scripts/build-rust.sh" "$@" >"$LOG" 2>&1; }
 one aarch64 firc || fail "один компонент: $(cat "$LOG")"
-eq "firc: собрано" "$(cat "$CALLS")" 'cargo awgm-mod-firc'
+eq "firc: собрано" "$(cat "$CALLS")" $'cargo build\ncargo awgm-mod-firc'
 eq "firc: результат" "$(ls "$B/build/rust/aarch64")" awgm-mod-firc
 one aarch64 shoes || fail "shoes: $(cat "$LOG")"
-eq "shoes: собрано" "$(cat "$CALLS")" $'cargo awgm-mod-shoes\nshoes aarch64'
+eq "shoes: собрано" "$(cat "$CALLS")" $'cargo build\ncargo awgm-mod-shoes\nshoes aarch64'
+one aarch64 core || fail "core: $(cat "$LOG")"
+eq "core: собрано" "$(cat "$CALLS")" $'cargo build\ncargo awgm-core\ncargo awgm-fetch'
 if one aarch64 hello; then fail "образец принят в выпуск"; fi
 has "$(cat "$LOG")" 'not a release component' "hello"
 eq "hello: вызовы" "$(cat "$CALLS")" ""

@@ -251,7 +251,7 @@ async fn third_party_version_from_source() {
     }
 }
 
-// Компонент без группы каталог выпуска не примет. Мутация: убрать `group` у одного из манифестов →
+// Компонент без группы запись каталога не примет. Мутация: убрать `group` у одного из манифестов →
 // красный.
 #[test]
 fn module_manifests_name_a_group() {
@@ -285,7 +285,7 @@ fn catalog_from_archives() {
     edit(&d, "bb", |m| m["requires"]["core"] = json!("0.1"));
     put_archive(&d, "aa", "mips", &[]);
     put_archive(&d, "aa", "x86_64", &[]);
-    let c = catalog(VERSION, "https://h/r/", &d, None).unwrap();
+    let c = catalog("https://h/r/", &d).unwrap();
     let ar = |f: &str| Archive { url: format!("https://h/r/{f}.tar.zst"), size: 2, unpacked_size: 70, sha256: "ab".repeat(32), light: None };
     let l = |ru: &str, en: &str| manifest::L10n { ru: ru.into(), en: en.into() };
     let entry = |name: &str, group: ShellSection, requires: Vec<ModuleName>, archs: &[&str]| Entry {
@@ -309,25 +309,25 @@ fn catalog_from_archives() {
 // Мутация на правило: снять проверку → свой случай красный.
 #[test]
 fn catalog_refuses_bad_input() {
-    type Case = (&'static str, &'static str, fn(&Path), &'static str);
+    type Case = (&'static str, fn(&Path), &'static str);
     let cases: [Case; 12] = [
-        ("чужой манифест", VERSION, |d| {
+        ("чужой манифест", |d| {
             put_archive(d, "bb", "mips", &[]);
             std::fs::copy(d.join("bb.manifest.json"), d.join("aa.manifest.json")).unwrap();
         }, "aa.manifest.json: модуль bb, а нужен aa"),
-        ("нет манифеста", VERSION, |d| std::fs::remove_file(d.join("aa.manifest.json")).unwrap(), "aa.manifest.json: "),
-        ("нет group", VERSION, |d| {
+        ("нет манифеста", |d| std::fs::remove_file(d.join("aa.manifest.json")).unwrap(), "aa.manifest.json: "),
+        ("нет group", |d| {
             edit(d, "aa", |m| drop(m.as_object_mut().unwrap().remove("group").unwrap()));
         }, "aa.manifest.json: нужно поле group"),
-        ("нет contract", VERSION, |d| edit(d, "aa", |m| drop(m.as_object_mut().unwrap().remove("contract").unwrap())), "aa.manifest.json: нужно поле contract"),
-        ("нужно новое ядро", VERSION, |d| edit(d, "aa", |m| m["requires"]["core"] = json!("99.0")), "не годится: Core(\"99.0\")"),
-        ("нет .meta", VERSION, |d| std::fs::remove_file(d.join("aa-mips.meta")).unwrap(), "aa-mips.meta: "),
-        ("битая .meta", VERSION, |d| std::fs::write(d.join("aa-mips.meta"), "2 70").unwrap(), "aa-mips.meta: нужно"),
-        ("недописанный архив", VERSION, |d| std::fs::write(d.join("aa-mips.tar.zst"), "a").unwrap(), "aa-mips.tar.zst: 1 байт, а в .meta — 2"),
-        ("имя без архитектуры", VERSION, |d| std::fs::write(d.join("aa.tar.zst"), "aa").unwrap(), "aa.tar.zst: нужно"),
-        ("зависимости нет", VERSION, |d| put_archive(d, "bb", "mips", &["cc"]), "bb.requires"),
+        ("нет contract", |d| edit(d, "aa", |m| drop(m.as_object_mut().unwrap().remove("contract").unwrap())), "aa.manifest.json: нужно поле contract"),
+        ("нужно новое ядро", |d| edit(d, "aa", |m| m["requires"]["core"] = json!("99.0")), "не годится: Core(\"99.0\")"),
+        ("нет .meta", |d| std::fs::remove_file(d.join("aa-mips.meta")).unwrap(), "aa-mips.meta: "),
+        ("битая .meta", |d| std::fs::write(d.join("aa-mips.meta"), "2 70").unwrap(), "aa-mips.meta: нужно"),
+        ("недописанный архив", |d| std::fs::write(d.join("aa-mips.tar.zst"), "a").unwrap(), "aa-mips.tar.zst: 1 байт, а в .meta — 2"),
+        ("имя без архитектуры", |d| std::fs::write(d.join("aa.tar.zst"), "aa").unwrap(), "aa.tar.zst: нужно"),
+        ("зависимости нет", |d| put_archive(d, "bb", "mips", &["cc"]), "bb.requires"),
         // Q14: архитектура — после последнего дефиса.
-        ("сторонний", VERSION, |d| {
+        ("сторонний", |d| {
             let mf = std::fs::read_to_string(d.join("aa.manifest.json")).unwrap();
             let mf = mf.replace("\"name\": \"aa\"", "\"name\": \"x-foo\", \"author\": \"a\"");
             std::fs::write(d.join("x-foo.manifest.json"), mf).unwrap();
@@ -335,43 +335,23 @@ fn catalog_refuses_bad_input() {
                 std::fs::copy(d.join(format!("aa-mips.{e}")), d.join(format!("x-foo-mips.{e}"))).unwrap();
             }
         }, "\"x-foo\": имя стороннего модуля"),
-        ("архивов нет", VERSION, |d| std::fs::remove_file(d.join("aa-mips.tar.zst")).unwrap(), "архивов"),
+        ("архивов нет", |d| std::fs::remove_file(d.join("aa-mips.tar.zst")).unwrap(), "архивов"),
     ];
-    for (what, version, f, want) in cases {
+    for (what, f, want) in cases {
         let d = TmpDir::new("cat-bad");
         put_archive(&d, "aa", "mips", &[]);
         f(&d);
-        let e = catalog(version, "https://h/r", &d, None).expect_err(what);
+        let e = catalog("https://h/r", &d).expect_err(what);
         assert!(e.contains(want), "{what}: {e}");
     }
     let d = TmpDir::new("cat-url");
     put_archive(&d, "aa", "mips", &[]);
-    assert!(catalog(VERSION, "http://h/r", &d, None).unwrap_err().contains("нужен https://"));
+    assert!(catalog("http://h/r", &d).unwrap_err().contains("нужен https://"));
     for bad in ["https://h/a b", "https://h/r?k=v", "https://h/r#x", "https://h/r\n"] {
-        assert!(catalog(VERSION, bad, &d, None).unwrap_err().starts_with("--base-url: "), "{bad:?}");
+        assert!(catalog(bad, &d).unwrap_err().starts_with("--base-url: "), "{bad:?}");
     }
     // Путь файла — не адрес: в нём они обычные символы.
-    assert!(catalog(VERSION, "file:///a b#?", &d, None).is_ok());
-}
-
-// B29. Мутации: файл не прочитан (пусто) → красный; правила каталога к нему не применены → красный.
-#[test]
-fn catalog_takes_external_file() {
-    let d = TmpDir::new("cat-ext");
-    put_archive(&d, "aa", "mips", &[]);
-    let f = d.join("external.json");
-    let entry = |name: &str| format!(r#"[{{"name":"{name}","title":{{"ru":"Т","en":"T"}},"description":{{"ru":"","en":""}},"group":"servers","author":"a","archives":{{"mips":"https://h/x"}}}}]"#);
-    std::fs::write(&f, entry("x-foo")).unwrap();
-    let c = catalog(VERSION, "https://h/r", &d, Some(&f)).unwrap();
-    assert_eq!((c.external.len(), c.external[0].name.as_str()), (1, "x-foo"));
-    std::fs::write(&f, entry("foo")).unwrap();
-    assert!(catalog(VERSION, "https://h/r", &d, Some(&f)).unwrap_err().contains("\"foo\""));
-    std::fs::write(&f, "{").unwrap();
-    assert!(catalog(VERSION, "https://h/r", &d, Some(&f)).unwrap_err().contains("external.json: "));
-    assert!(catalog(VERSION, "https://h/r", &d, Some(&d.join("нет"))).is_err());
-    // Файл репозитория проходит те же правила.
-    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../external.json");
-    catalog(VERSION, "https://h/r", &d, Some(&repo)).unwrap();
+    assert!(catalog("file:///a b#?", &d).is_ok());
 }
 
 // Мутации: `--module` и `--release` вместе приняты; ни одного — принято → красный.

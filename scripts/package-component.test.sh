@@ -15,8 +15,8 @@ export HOME="$T/home" LC_ALL=C
 R="$T/repo" LOG="$T/log" CALLS="$T/calls"
 
 mkdir -p "$R/scripts/lib" "$R/frontend" "$T/stub"
-cp "$ROOT/scripts/"{package-component.sh,pack-modules.sh} "$R/scripts/"
-cp "$ROOT/scripts/lib/"{elf.sh,release-names.sh} "$R/scripts/lib/"
+cp "$ROOT/scripts/"{package-component.sh,pack-modules.sh,verify-component.sh} "$R/scripts/"
+cp "$ROOT/scripts/lib/"{elf.sh,release-names.sh,verify-archives.sh} "$R/scripts/lib/"
 cat >"$T/stub/npm" <<SH
 #!/bin/sh
 echo "npm \$*" >>"$CALLS"
@@ -99,6 +99,35 @@ sed -i 's/^## 1.2.0$/## 1.2.1/' "$R/rust/crates/awgm-mod-foo/CHANGELOG.md"
 refused "нет раздела версии" 'нет раздела `## 1.2.0`' foo
 rm "$T/rust/aarch64/awgm-mod-bar"
 refused "нет бинаря" 'aarch64/awgm-mod-bar' bar
+
+# Каждый компонент дерева (список — build-rust.sh) с настоящими манифестом и CHANGELOG.md упаковывается и сходится
+# со своими записями, а все вместе со сторонними — годный список. Бинари подставные: настоящие собирает проверка PR
+# под mipsel. Мутации: убрать у компонента group, раздел версии или entry.ts страниц; негодный external.json → красный.
+read -ra MODS <<<"$(sed -n 's/^MODS=(\(.*\))$/\1/p' "$ROOT/scripts/build-rust.sh")"
+MODS=("${MODS[@]#awgm-mod-}")
+(( ${#MODS[@]} )) || fail "нет MODS в build-rust.sh"
+rm -rf "$R/rust/crates" "$T/rust"
+for m in "${MODS[@]}"; do
+    src="$ROOT/rust/crates/awgm-mod-$m"
+    mkdir -p "$R/rust/crates/awgm-mod-$m"
+    cp "$src/manifest.json" "$src/CHANGELOG.md" "$R/rust/crates/awgm-mod-$m/"
+    # Страницы компонента без входа бандла не соберутся, а подставной npm этого не заметит.
+    [[ "$(jq '.ui.routes | length' "$src/manifest.json")" == 0 || -f "$ROOT/frontend/src/lib/modules/$m/entry.ts" ]] ||
+        fail "$m: есть ui.routes, нет frontend/src/lib/modules/$m/entry.ts"
+    for a in mipsel mips aarch64; do
+        for f in $(jq -r '.bin, .executors[].path' "$src/manifest.json"); do
+            mkdir -p "$(dirname "$T/rust/$a/$f")"
+            fake_elf "$a" "$T/rust/$a/$f"
+        done
+    done
+    out="$T/tree/$m"
+    package "$m" --out "$out" || { fail "$m: упаковка: $(cat "$LOG")"; continue; }
+    version="$(jq -r .version "$src/manifest.json")"
+    bash "$R/scripts/verify-component.sh" "$out" "$m" "$version" >"$LOG" 2>&1 || fail "$m: сверка: $(cat "$LOG")"
+done
+"$DEVKIT" index --external "$ROOT/rust/external.json" "$T"/tree/*/entry-mips.json >"$T/index.json" 2>"$LOG" ||
+    fail "список всех компонентов: $(cat "$LOG")"
+eq "в списке все" "$(jq -r '.modules[].name' "$T/index.json" | tr '\n' ' ')" "$(printf '%s\n' "${MODS[@]}" | sort | tr '\n' ' ')"
 
 eq "рабочие каталоги" "$(ls -A "$HOME/.cache")" ""
 [[ "$BAD" == 0 ]] && echo "package-component: ok"
