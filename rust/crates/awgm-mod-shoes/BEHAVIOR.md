@@ -226,12 +226,30 @@ tunnel interfaces that already exist, and never passes through the module itself
   applies to new connections. shoes refuses it for anything but a selector and
   for a foreign member.
 
-- **B27-B29 - Connections and traffic by tunnel.** Not in the module. Nothing
-  read them, so the client of `/connections`, its stream, the sums by tag and the
+- **B27 - The connections for other modules.** `shares`: `shoes.connections`,
+  read through the core on `GET /shared/shoes.connections` (`MODULES.md` §1), by
+  the connections module when the user opens its page; the panel does not reach it.
+  `{"connections":[{"proto","src","dst","host"?,"rule"?}],"rules"}`: the source as
+  it enters the TUN, the destination the client sent it to, the site shoes knows and
+  the number of the rule. Nothing else of `/connections` is told: no nodes, no secret.
+  - `rules` are the names of the page: up to three lists, else sites, else
+    ranges; "All QUIC", "No sites or addresses" and, last, "Everything else" in both languages.
+    They are of the model shoes runs, not of a saved one it refused.
+  - shoes gives a connection no number of its rule, only the text. The module finds the text
+    among those of `GET /rules` of the TUN, which stand in the order of the
+    model, after the rule of the private networks and before that of the rest. A connection
+    begun before a reload keeps its text: with the rule gone or changed it has no number. Of two rules with the same
+    text it has the first, as shoes does. With another count of rules than the model has nothing is numbered.
+  - The answer, some 700 bytes a connection and up to 8 KiB more with long rules, is read entry by entry and the rest dropped: for
+    3000 connections, 2 MB, the process grows by 2.2 MB at its peak.
+  - shoes that does not serve: empty lists. One that does not answer in 4 s: 502
+    `shoes.engine_error`.
+
+- **B28, B29 - Traffic by tunnel, closing connections.** Not in the module. Nothing
+  read them, so the stream of `/connections`, the sums by tag and the
   closing of connections were removed after the review of 2026-12-23. They come
   back with the page that shows them (Q9, Q12), from `clash.go`
-  (`GetConnections`) and `internal/singbox/traffic.go`: read the list record by
-  record, since Go drops a stream above 1 MiB, about 1300 connections.
+  (`GetConnections`) and `internal/singbox/traffic.go`.
 
 - **B30 - End of a stream.** Source: `traffic.go` (`Run`). The stream of the
   rule list notices (B59) ends when shoes stops, or when its owner closes it
@@ -1796,7 +1814,7 @@ Resources: `shoes.state`, `shoes.model`, `shoes.card` (B70), `shoes.proxies` (B7
   on a timer is polling; as a WebSocket, shoes pushes it every second.
   Recommendation: WebSocket, open only while `viewers.present`. Decision:
   accepted. Opening it comes with the page; the module has no client for it now
-  (B27).
+  (B28).
 - **Q10 - Rule-set files.** Who downloads them, and where they live. Decision:
   shoes downloads remote sets and keeps them in memory; a cache directory only
   when the user sets one, B35, B56.
@@ -2173,7 +2191,7 @@ are not reviewed yet and belong to later parts.
 | `TestClashClient_DelayTestHonorsContext` | not ported: a running test cannot be cancelled; it ends with its timeout |
 | `TestClashClient_Version` | not needed: B22 |
 | `TestClashClient_SetSelector` | ported: B26 |
-| `TestClashClient_GetConnections` | not ported: B27, with the page that shows connections |
+| `TestClashClient_GetConnections` | ported: B27 |
 | `TestClashClient_SetAddressConcurrent`, `TestClashPort_ReachesBaseConfig`, `TestSetClashController`, `TestOperator_ApplyClashPort`, `TestEffectiveClashPort` | not needed: a unix socket, no port to change |
 | `TestTrafficAggregator_Ingest`, `_IngestEmptyChains`, `_IngestCreditsEveryChainHop`, `_IngestDedupsWithinSingleConnection`, `_IngestAccumulatesAcrossConnections` | not ported: B28, with the page that shows traffic |
 | `TestTrafficAggregator_IngestBadJSON` | not ported: B28; an error ends a stream of shoes, B30 |

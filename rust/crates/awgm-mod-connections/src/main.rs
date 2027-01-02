@@ -5,6 +5,7 @@ mod api;
 mod classify;
 #[cfg(test)]
 mod fixtures;
+mod flows;
 mod groups;
 mod keeper;
 mod kill;
@@ -90,7 +91,7 @@ mod tests {
     fn connections_manifest_asks_only_for_reading() {
         let m = manifest(include_bytes!("../manifest.json"), NAME, env!("CARGO_PKG_NAME"));
         assert_eq!(serde_json::to_value(&m.capabilities).unwrap(), serde_json::json!(["tunnels.read", "ndms.read"]));
-        assert_eq!(m.reads, [groups::GROUPS, names::PEERS]);
+        assert_eq!(m.reads, [groups::GROUPS, names::PEERS, flows::CONNECTIONS]);
         assert_eq!(m.executors, []);
         assert_eq!(m.requires.modules, Vec::<awgm_proto::name::ModuleName>::new());
         for list in [&m.resources, &m.streams, &m.public, &m.shares] {

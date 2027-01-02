@@ -225,11 +225,16 @@ impl Manager {
     /// of the configuration it runs. The wanted one is that only when shoes is
     /// known to have taken it (B45).
     pub(super) fn model(&self) -> Model {
+        self.with_model(Model::clone)
+    }
+
+    /// `read` of [`Self::model`], which it does not copy.
+    pub(super) fn with_model<T>(&self, read: impl FnOnce(&Model) -> T) -> T {
         let runs = self.supervisor.as_ref().and_then(Supervisor::accepted);
         let runs = runs.filter(|_| self.answered);
         match runs.and_then(|runs| self.sent.iter().find(|(sent, _)| sent == runs)) {
-            Some((_, made)) => made.model.clone(),
-            None => self.store.get().model.clone(),
+            Some((_, made)) => read(&made.model),
+            None => read(&self.store.get().model),
         }
     }
 

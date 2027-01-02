@@ -22,6 +22,7 @@ mod proxy_check;
 mod proxy_report;
 mod proxy_view;
 mod routes;
+mod rule_name;
 mod unrouted;
 mod upgrade;
 

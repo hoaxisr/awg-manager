@@ -13,6 +13,7 @@ use awgm_proto::tunnel::Tunnel;
 use tokio::time::timeout;
 
 use crate::proc::Mac;
+use crate::flows::{self, Flows};
 use crate::rules::{self, Hit};
 use crate::{groups, names};
 
@@ -31,6 +32,7 @@ pub struct Sources {
     pub rules: HashMap<IpAddr, Vec<Hit>>,
     /// Метка → имя.
     pub groups: HashMap<u32, String>,
+    pub flows: Flows,
     pub missing: Vec<&'static str>,
 }
 
@@ -45,21 +47,23 @@ impl Sources {
 pub async fn read(core: &Core) -> Sources {
     let hotspot = async { names::devices(rci(core, names::HOTSPOT).await?).map_err(malformed) };
     let rules = async { rules::by_address(rci(core, rules::OBJECT_GROUPS).await?).map_err(malformed) };
-    let (tunnels, ifaces, devices, peers, rules, groups) = tokio::join!(
+    let (tunnels, ifaces, devices, peers, rules, groups, flows) = tokio::join!(
         bounded("туннели", core.tunnels()),
         bounded("интерфейсы", core.ndms_interfaces(false)),
         bounded("устройства домашней сети", hotspot),
         bounded("клиенты сервера AmneziaWG", neighbour(names::peers(core))),
         bounded("группы имён роутера", rules),
         bounded("группы FIRC", neighbour(groups::names(core))),
+        bounded("соединения Shoes", neighbour(core.shared(flows::CONNECTIONS))),
     );
-    let (peers, groups) = (peers.flatten(), groups.flatten());
+    let (peers, groups, flows) = (peers.flatten(), groups.flatten(), flows.flatten());
     let lacks = [
         (ROUTES, tunnels.is_none() || ifaces.is_none()),
         ("clients", devices.is_none()),
         ("rules", rules.is_none()),
         ("groups", groups.is_none()),
         ("peers", peers.is_none()),
+        ("sites", flows.is_none()),
     ];
     Sources {
         tunnels: tunnels.unwrap_or_default(),
@@ -68,6 +72,7 @@ pub async fn read(core: &Core) -> Sources {
         peers: peers.unwrap_or_default(),
         rules: rules.unwrap_or_default(),
         groups: groups.unwrap_or_default(),
+        flows: flows.unwrap_or_default(),
         missing: lacks.into_iter().filter(|(_, lacks)| *lacks).map(|(name, _)| name).collect(),
     }
 }

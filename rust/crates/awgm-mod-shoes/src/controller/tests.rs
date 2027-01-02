@@ -9,7 +9,7 @@ use std::thread;
 const SECOND: Duration = Duration::from_secs(1);
 
 /// A finished answer with a JSON body.
-fn json(status: u16, body: &str) -> Vec<u8> {
+pub(super) fn json(status: u16, body: &str) -> Vec<u8> {
     format!(
         "HTTP/1.1 {status} Status\r\ncontent-type: application/json\r\nconnection: close\r\ncontent-length: {}\r\n\r\n{body}",
         body.len()
@@ -44,7 +44,7 @@ fn text(payload: &str) -> Vec<u8> {
     frame(0x81, payload.as_bytes())
 }
 
-fn read_request(stream: &mut UnixStream) -> String {
+pub(super) fn read_request(stream: &mut UnixStream) -> String {
     let mut text = Vec::new();
     let mut byte = [0; 1];
     while !text.ends_with(b"\r\n\r\n") {
@@ -66,7 +66,7 @@ fn read_request(stream: &mut UnixStream) -> String {
     text
 }
 
-fn client(dir: &TmpDir) -> (Client, UnixListener) {
+pub(super) fn client(dir: &TmpDir) -> (Client, UnixListener) {
     let controller = Controller {
         socket: dir.join("clash.sock"),
         selection_file: dir.join("selections.json"),

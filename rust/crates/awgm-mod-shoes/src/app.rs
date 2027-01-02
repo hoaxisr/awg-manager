@@ -236,6 +236,7 @@ mod tests {
     mod preview;
     mod policy;
     mod schedule;
+    mod shared;
 
     use controller::*;
     use fixtures::*;

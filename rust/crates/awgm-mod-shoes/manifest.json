@@ -12,6 +12,7 @@
   "card": {},
   "streams": [],
   "public": [],
+  "shares": ["shoes.connections"],
   "menu": [
     {"section": "rules", "id": "engine", "href": "/engine/shoes",
      "label": {"ru": "Маршрутизация", "en": "Routing"}, "order": 10},

@@ -1,6 +1,6 @@
 use super::*;
 use crate::classify::Devices;
-use crate::fixtures::{ICMP, TCP, UDP, V6};
+use crate::fixtures::{ICMP, TCP, UDP, V6, shoes};
 use crate::sources::Sources;
 use serde_json::{Value, json};
 
@@ -56,6 +56,36 @@ fn row_carries_every_name_it_has() {
         {"proto": "icmp", "src": "172.16.0.2", "srcPort": 0, "dst": "198.51.100.8", "dstPort": 0,
          "bytesIn": 84, "bytesOut": 84, "packets": 2, "route": "local"},
     ]}));
+}
+
+// Мутации: сайт движка не главнее имени из групп роутера; правило — первое, без номера или с чужим номером; у группы
+// назначения — имя из групп → красный.
+#[test]
+fn shoes_names_the_site_and_the_rule() {
+    let with = |change: fn(&mut Value)| {
+        let mut answer = shoes();
+        change(&mut answer["connections"][0]);
+        let entry = json!([{"fqdn": "video.example.net", "parent": "example.net", "ipv4": [{"address": "203.0.113.133"}]}]);
+        let known = Sources {
+            flows: serde_json::from_value(answer).unwrap(),
+            rules: crate::rules::by_address(json!({"group": [{"group-name": "Видео", "entry": entry}]})).unwrap(),
+            ..Sources::default()
+        };
+        Snapshot::read(TCP.as_bytes(), Devices { names: HashMap::new(), addrs: Vec::new() }, known).unwrap()
+    };
+    let names = |s: &Snapshot| {
+        let row = &rows(s, "")["rows"][0];
+        (row["host"].clone(), row.get("engineRule").cloned())
+    };
+    let s = with(|_| {});
+    assert_eq!(names(&s), (json!("film.example"), Some(json!("Видео и музыка"))));
+    assert_eq!(groups(&s, "by=dst")["groups"][0]["name"], "film.example");
+    let rest = with(|c| c["rule"] = json!(2));
+    assert_eq!(names(&rest).1, Some(json!({"ru": "Всё остальное", "en": "Everything else"})));
+    for none in [with(|c| c["rule"] = Value::Null), with(|c| c["rule"] = json!(3))] {
+        assert_eq!(names(&none).1, None);
+    }
+    assert_eq!(names(&with(|c| c["host"] = Value::Null)).0, "video.example.net");
 }
 
 // Мутации: `public` у частного, у адреса Fake DNS или без ключа у внешнего; по источнику → красный.

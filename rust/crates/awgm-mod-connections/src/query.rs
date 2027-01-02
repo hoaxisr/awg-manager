@@ -6,6 +6,7 @@ use std::collections::HashMap;
 use std::fmt::Write;
 use std::net::IpAddr;
 
+use awgm_proto::card::Text;
 use awgm_proto::error::Code;
 use awgm_proto::fail::Fail;
 use awgm_proto::net::is_global;
@@ -242,9 +243,9 @@ pub fn pairs(raw: &str) -> impl Iterator<Item = Result<(&str, String), Fail>> {
     })
 }
 
-/// Имя узла: первое из групп роутера.
+/// Имя узла: его знает движок, у остальных — первое из групп роутера.
 fn host<'a>(snap: &'a Snapshot, r: &Rec) -> Option<&'a str> {
-    snap.hits(r)?.first().map(|h| h.host.as_str())
+    snap.site(r).or_else(|| snap.hits(r)?.first().map(|h| h.host.as_str()))
 }
 
 fn address(text: &str) -> Option<Addr> {
@@ -294,6 +295,8 @@ struct Row<'a> {
     rules: Option<&'a [Hit]>,
     #[serde(skip_serializing_if = "Option::is_none")]
     engine_group: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    engine_rule: Option<&'a Text>,
 }
 
 /// Имя протокола; без имени — его номером.
@@ -335,6 +338,7 @@ impl<'a> Row<'a> {
             host: host(snap, r),
             rules: snap.hits(r),
             engine_group: snap.group(r),
+            engine_rule: snap.engine_rule(r),
         }
     }
 }

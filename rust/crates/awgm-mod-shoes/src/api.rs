@@ -7,7 +7,7 @@ use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use awgm_proto::DIAGNOSTICS_PATH;
+use awgm_proto::{DIAGNOSTICS_PATH, SHARED_PATH};
 use awgm_proto::body;
 use awgm_proto::core::Core;
 use awgm_proto::error::Code;
@@ -35,6 +35,7 @@ use crate::engine::{Engine, EngineInfo, Feature, missing_features};
 use crate::exits::{Exits, IfaceView};
 use crate::firc::Firc;
 use crate::manager::{self, Msg, Shared, Snapshot, lock};
+use crate::shared;
 use crate::tun;
 
 mod choice;
@@ -82,6 +83,7 @@ pub fn router(st: St) -> Router {
         .route("/api/m/shoes/state", get(state))
         .route(DIAGNOSTICS_PATH, get(state))
         .route("/api/m/shoes/card", get(crate::card::get))
+        .route(&format!("{SHARED_PATH}/{}", shared::CONNECTIONS), get(shared::connections))
         .route("/api/m/shoes/enable", post(enable))
         .route("/api/m/shoes/disable", post(disable))
         .route("/api/m/shoes/model", get(model::get).put(model::put))
@@ -105,7 +107,7 @@ pub fn router(st: St) -> Router {
     same_version(refusals(app)).with_state(st)
 }
 
-async fn blocking<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Result<T, Fail> {
+pub(crate) async fn blocking<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Result<T, Fail> {
     tokio::task::spawn_blocking(work)
         .await
         .map_err(|e| Fail::common(Code::Internal, e.to_string()))
@@ -231,7 +233,7 @@ fn client(st: &St) -> Result<Arc<Client>, Fail> {
         .ok_or_else(|| Fail::module(409, "shoes.not_running", "shoes is not running"))
 }
 
-fn engine_error(error: ControllerError) -> Fail {
+pub(crate) fn engine_error(error: ControllerError) -> Fail {
     Fail::module(502, "shoes.engine_error", error.to_string())
 }
 

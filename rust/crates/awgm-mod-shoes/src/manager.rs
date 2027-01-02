@@ -12,6 +12,7 @@ use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
+use awgm_proto::card::Text;
 use awgm_proto::core::{Core, CoreError};
 use awgm_proto::error::Code;
 use awgm_proto::fail::Fail;
@@ -132,6 +133,8 @@ pub struct Shared {
     pub snapshot: Snapshot,
     /// The controller of the shoes that runs and has answered.
     pub client: Option<Arc<Client>>,
+    /// The names of the rules it runs, and of the rest.
+    pub rules: Vec<Text>,
     /// `fircd --release` runs, with the lock of FIRC (B55).
     pub releasing: bool,
 }
