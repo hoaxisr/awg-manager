@@ -27,7 +27,10 @@ ones under QEMU.
 the author's `1665c5b0` with fixes on top) says on `GET /shoes/health` what does
 not work while it serves (B102), and a reload that changes only the rules keeps
 the connections of the TUN
-(https://github.com/hoaxisr/shoes/releases/tag/awgm-0.3.8-6). It is the oldest
+(https://github.com/hoaxisr/shoes/releases/tag/awgm-0.3.8-6).
+`0.3.8-awgm.7` (`7aed7cb1`, same branch) makes room for a new UDP flow at the
+limit instead of refusing it (B105)
+(https://github.com/hoaxisr/shoes/releases/tag/awgm-0.3.8-7). It is the oldest
 the module runs; the two were run together in network namespaces on Linux, no
 router.
 Status: Q1-Q26 are decided (2026-12-21 to 2026-12-24); the route of Q21 is the
@@ -63,7 +66,8 @@ tunnel interfaces that already exist, and never passes through the module itself
   `-awgm.<N>` with N of 1 or more marks a build made for AWG Manager. States:
   absent, ready (version and build string), unsupported (cannot be executed,
   unrecognized output, no marker whatever the number, version below the minimum
-  `0.3.8-awgm.6`: `0.3.8-awgm.5` has no `/shoes/health` (B102),
+  `0.3.8-awgm.7`: `0.3.8-awgm.6` refuses new UDP at the limit of B105,
+  `0.3.8-awgm.5` has no `/shoes/health` (B102),
   `0.3.8-awgm.3` sends its own dials back into its TUN (Q24)
   and fetches the lists before the TUN exists (Q25), `0.3.8-awgm.2` has no
   `--ready-fd` (B58), and `0.3.8-awgm.1` also refuses `close_on_failure` (B34) and `dns_https_records`
@@ -137,7 +141,7 @@ tunnel interfaces that already exist, and never passes through the module itself
   `external_configuration`. shoes opens the named device; address, MTU, link
   state and routes are the host's. The entry repeats the host's MTU. UDP flows
   idle for 300 s are closed (`internal/singbox/router/service_lifecycle.go`);
-  how many there can be: B103.
+  how many there can be: B105.
   Names are sniffed from TLS, HTTP and QUIC. DNS to any resolver through the TUN
   is answered by shoes, as with `dns_mode: hijack`
   (`internal/singbox/router/config_fakeip.go`).
@@ -1755,7 +1759,7 @@ tunnel interfaces that already exist, and never passes through the module itself
     of copies without the right to write and with it, a shoes killed while its DNS was silent, both with and without Fake
     DNS. Not tried: a router, and a site through a proxy while the servers are silent.
 
-- **B103 - UDP flows leave room for TCP.** Source: KN-1810, 2027-01-02; shoes `src/tun/udp_manager.rs`. A flow is one client port
+- **B105 - UDP flows leave room for TCP.** Source: KN-1810, 2027-01-02; shoes `src/tun/udp_manager.rs`. A flow is one client port
   talking to one address. Each takes a descriptor of shoes, or a connection to the server of a proxy, for the 300 s of
   B13. A torrent client opens a thousand in seconds: on the router all 1024 descriptors were taken and no site opened for
   about 5 minutes, while the page said "Working". So the TUN has at most 512 flows (`max_udp_destinations`), for all
@@ -1763,13 +1767,12 @@ tunnel interfaces that already exist, and never passes through the module itself
 
   - 1024 is the soft limit shoes inherits; the core raises it only when it needs more itself. The module does not raise
     it: it bounds the memory of TCP too, about 45 KB for each idle connection and up to 512 KB for a busy one.
-  - At the limit the shoes that the module requires today, `0.3.8-awgm.6`, refuses a new flow until an old one has been
-    silent for 300 s: sites open, flows that are open go on, and new UDP of every client waits. A DNS query through the
-    TUN is such a flow too, one for each port it comes from, so a few hundred queries in 5 minutes are enough. **The limit
-    must not be released without the fix of the fork:** that closes the flow that has been silent for longest instead,
-    first those whose client did not send again after a reply. It is on the branch `udp-flood`, not released yet.
+  - At the limit shoes closes the flow that has been silent for longest, first those whose client did not send again after a
+    reply. `0.3.8-awgm.6` refused the new flow instead, until an old one had been silent for 300 s: a DNS query through
+    the TUN is such a flow too, one for each port it comes from, so a few hundred queries were enough to stop new UDP of
+    every client. Hence the version of B2.
   - Tried in network namespaces on `x86_64` with 1024 descriptors, 400 new addresses a second. Without the limit: 1024 taken, 18
-    of 73 connections opened after 3000 addresses. With it and the branch: 528 taken, 73 of 73, and a flow that is silent
+    of 73 connections opened after 3000 addresses. With it and `0.3.8-awgm.7`: 528 taken, 73 of 73, and a flow that is silent
     for 15 s at a time keeps its port. Not tried: a router.
 
 ## Start, stop, removal
@@ -2281,7 +2284,7 @@ are not reviewed yet and belong to later parts.
 | `TestRestartBackoff_*` (10 tests) | not needed: pauses are forbidden, B12, Q1 |
 | `TestFakeIPTunInboundUDPTimeout` | ported in part: B13, fixed at 300 s |
 | `TestEnsureUDPTimeoutRule` | not needed: shoes has one timeout for all UDP flows |
-| `TestUDPNATMax_AppliedToEveryEngineInbound`, `TestNormalizeSettings_UDPNATMax` | another limit, not of the settings: B103 |
+| `TestUDPNATMax_AppliedToEveryEngineInbound`, `TestNormalizeSettings_UDPNATMax` | another limit, not of the settings: B105 |
 | `TestEnsureFakeIPOverlay_DNSModeHijack`, `TestEnsureFakeIPOverlay_HijackDNSForcedFirst` | ported: B13 |
 | `TestEnsureFakeIPOverlay_OmitV6`, `TestEnsureFakeIPOverlay_FakeIPRuleRestrictedToAAAA` | B16; shoes synthesizes A and AAAA only |
 | `TestEnsureFakeIPOverlay_RefreshesTunName` | B10, B13 |

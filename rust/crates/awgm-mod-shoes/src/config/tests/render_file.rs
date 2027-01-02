@@ -4,7 +4,7 @@ use super::*;
 
 // B13, B18: the minimal file is the controller entry and the TUN entry;
 // the host owns the device, UDP flows idle for 300 s, names are sniffed.
-// B103: UDP flows take at most half of the descriptors.
+// B105: UDP flows take at most half of the descriptors.
 #[test]
 fn b13_b18_minimal_file() {
     assert_eq!(

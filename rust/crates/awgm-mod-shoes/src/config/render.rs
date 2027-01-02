@@ -15,7 +15,7 @@ const UDP_IDLE_TIMEOUT_SECS: u32 = 300;
 ///
 /// Each holds a descriptor of shoes, and a torrent client opens thousands: with
 /// all 1024 descriptors taken no site opened for five minutes. Half of them is
-/// left to TCP (B103).
+/// left to TCP (B105).
 const MAX_UDP_FLOWS: u32 = 512;
 
 /// A reserved name that no client asks for, always present in the group.
