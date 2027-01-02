@@ -9,8 +9,10 @@ mod place;
 mod restore;
 mod view;
 
+use std::convert::Infallible;
 use std::future::Future;
 
+use awgm_proto::env::Env;
 use awgm_proto::{exit, module, start};
 
 use crate::keeper::Keeper;
@@ -26,7 +28,8 @@ fn main() {
 
 /// Модуль от чтения окружения до выхода; результат — код выхода.
 async fn run(get: impl Fn(&str) -> Option<String>, stop: impl Future<Output = ()>) -> u8 {
-    module::run_bare(NAME, get, stop, |core| (api::router(Keeper::new(core.clone())), start::hold(core))).await
+    let version = |env: &Env| Ok::<_, Infallible>(env.core_version.clone());
+    module::run(NAME, get, stop, version, |core, version| (api::router(Keeper::new(core.clone(), version)), start::hold(core))).await
 }
 
 #[cfg(test)]

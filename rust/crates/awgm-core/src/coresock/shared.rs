@@ -74,7 +74,7 @@ mod tests {
         });
         let m = modules_up(&d, mods.into());
         for n in ["mute", "other"] {
-            m.ready(&n.parse().unwrap(), crate::VERSION, awgm_proto::CONTRACT).await.unwrap();
+            m.ready(&n.parse().unwrap(), awgm_proto::CONTRACT).await.unwrap();
         }
         let asked: Arc<Mutex<Vec<(String, HeaderMap)>>> = Arc::default();
         for n in names {

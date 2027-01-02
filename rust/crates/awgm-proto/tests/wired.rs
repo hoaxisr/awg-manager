@@ -4,10 +4,10 @@
 use std::convert::Infallible;
 
 use awgm_devkit::rig::{Rig, Stop, Vars};
-use awgm_devkit::wired::{foreign_core, wired};
+use awgm_devkit::wired::wired;
 use awgm_proto::env::Env;
 use awgm_proto::module;
-use awgm_proto::routes::{refusals, same_version};
+use awgm_proto::routes::refusals;
 use awgm_proto::start::hold;
 use axum::{Router, routing};
 
@@ -27,12 +27,4 @@ async fn run(app: Router, get: Vars, stop: Stop) -> u8 {
 #[tokio::test]
 async fn a_module_of_the_frame_alone_is_wired() {
     wired(async || Rig::new("wired", "hello").await, |get, stop| run(app(), get, stop), PATH).await;
-}
-
-// Мутация: `same_version` — `route_layer` вместо `layer` → красный.
-#[tokio::test]
-async fn a_catalogue_module_of_the_frame_refuses_a_foreign_core() {
-    let h = Rig::new("foreign", "hello").await;
-    let m = h.started(|get, stop| run(same_version(app()), get, stop)).await;
-    foreign_core(&h, m, PATH, &[("PUT", PATH, "")]).await;
 }

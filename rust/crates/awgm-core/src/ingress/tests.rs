@@ -25,7 +25,7 @@ async fn ingress(addr: &str, max: usize) -> In {
     let mods = ["app", "slow"].map(|n| test_module(&d, n, "exec sleep 1000")).to_vec();
     let paths = Paths { run: d.join("run"), data: d.join("data"), fetch: d.join("awgm-fetch") };
     let m = crate::module::spawn(Registry::of(mods), paths, Bus::new("test".into()), None, Boot::Run);
-    m.ready(&"app".parse().unwrap(), crate::VERSION, awgm_proto::CONTRACT).await.unwrap();
+    m.ready(&"app".parse().unwrap(), awgm_proto::CONTRACT).await.unwrap();
     assert_eq!((m.state("app"), m.state("slow")), (Some(ModuleState::Running), Some(ModuleState::Starting)));
     let x = Ingress::new(addr.parse().unwrap(), max, m.clone());
     In { d, m, x }

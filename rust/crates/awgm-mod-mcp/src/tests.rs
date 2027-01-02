@@ -2,7 +2,7 @@
 
 use super::*;
 use awgm_devkit::rig::{Rig, Running, mtime};
-use awgm_devkit::wired::{foreign_core, refuses_bad_data, wired};
+use awgm_devkit::wired::{refuses_bad_data, wired};
 use awgm_proto::manifest::{Manifest, stamp};
 use awgm_proto::{HEADER_CORE_VERSION, VERSION};
 use serde_json::{Value, json};
@@ -64,18 +64,6 @@ fn names(list: &[Value]) -> Vec<&str> {
 #[tokio::test]
 async fn mcp_is_wired() {
     wired(async || Rig::new("wired", NAME).await, |get, stop| run(get, stop, Arc::default()), SETTINGS_PATH).await;
-}
-
-// B40. Мутация: `api::router` без `routes::same_version` → красный.
-#[tokio::test]
-async fn b40_refuses_a_foreign_core() {
-    let writes = [
-        ("PUT", SETTINGS_PATH, r#"{"enabled":true}"#),
-        ("POST", KEYS_PATH, r#"{"name":"a"}"#),
-        ("DELETE", "/api/m/mcp/keys/a", ""),
-    ];
-    let h = H::new("b40").await;
-    foreign_core(&h, h.started().await, SETTINGS_PATH, &writes).await;
 }
 
 // Мутация: продолжать старт при отказе загрузки → красный.

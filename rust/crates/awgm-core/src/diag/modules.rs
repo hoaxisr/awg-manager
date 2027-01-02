@@ -58,7 +58,7 @@ mod tests {
         let m = modules_up(&d, mods.into());
         for n in names {
             if n != "waits" {
-                m.ready(&n.parse().unwrap(), crate::VERSION, awgm_proto::CONTRACT).await.unwrap();
+                m.ready(&n.parse().unwrap(), awgm_proto::CONTRACT).await.unwrap();
             }
             let answer = move || async move {
                 match n {

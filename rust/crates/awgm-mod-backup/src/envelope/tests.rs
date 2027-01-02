@@ -26,9 +26,9 @@ fn envelope_roundtrip_keeps_bytes() {
     let e = parse(&file).unwrap_or_else(|e| panic!("{e}"));
     assert_eq!((e.exported_at, e.core_version.as_str()), (1798723800, "3.0.0~beta3"));
     let skipped = serde_json::from_value(sample()["skipped"].clone()).unwrap();
-    let made = assemble(e.exported_at, &e.core, &e.modules, skipped).unwrap();
+    let made = assemble(e.exported_at, "3.1.0", &e.core, &e.modules, skipped).unwrap();
     let mut want = sample();
-    want["coreVersion"] = json!(CORE_VERSION);
+    want["coreVersion"] = json!("3.1.0");
     assert_eq!(serde_json::from_slice::<Value>(&made).unwrap(), want);
     // Буфер сразу нужного размера. Мутация: `serde_json::to_vec` → красный.
     assert_eq!(made.capacity(), made.len());
@@ -38,8 +38,8 @@ fn envelope_roundtrip_keeps_bytes() {
     }
     assert!(e.modules.values().any(|p| p.windows(5).any(|w| w == b":   \"")));
     // Пустого `skipped` в файле нет.
-    let made = assemble(1, b"{}", &BTreeMap::new(), Vec::new()).unwrap();
-    assert_eq!(made, format!(r#"{{"type":"awgm-backup","version":1,"exportedAt":1,"coreVersion":"{CORE_VERSION}","core":{{}},"modules":{{}}}}"#).as_bytes());
+    let made = assemble(1, "3.1.0", b"{}", &BTreeMap::new(), Vec::new()).unwrap();
+    assert_eq!(made, br#"{"type":"awgm-backup","version":1,"exportedAt":1,"coreVersion":"3.1.0","core":{},"modules":{}}"#);
 }
 
 // Прочитан и собран байт в байт, кроме версии ядра. Мутация: другой порядок полей `File` → красный.
@@ -48,8 +48,8 @@ fn beta4_file_is_read_and_written_alike() {
     let e = parse(&Bytes::from_static(BETA4.as_bytes())).unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(e.core_version, "3.0.0~beta4");
     let skipped = serde_json::from_str::<Value>(BETA4).unwrap()["skipped"].clone();
-    let made = assemble(e.exported_at, &e.core, &e.modules, serde_json::from_value(skipped).unwrap()).unwrap();
-    assert_eq!(String::from_utf8(made).unwrap(), BETA4.replace("3.0.0~beta4", CORE_VERSION));
+    let made = assemble(e.exported_at, "3.1.0", &e.core, &e.modules, serde_json::from_value(skipped).unwrap()).unwrap();
+    assert_eq!(String::from_utf8(made).unwrap(), BETA4.replace("3.0.0~beta4", "3.1.0"));
 }
 
 // Мутация: часть копируется (`Bytes::copy_from_slice`) → красный.

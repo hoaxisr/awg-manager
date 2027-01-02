@@ -8,38 +8,6 @@ async fn freevpn_is_wired() {
     wired(async || H::new("fv-wired").await.rig, run, "/api/m/freevpn/state").await;
 }
 
-// Мутация: `api::router` без `routes::same_version` → красный.
-#[tokio::test]
-async fn freevpn_refuses_a_foreign_core() {
-    let writes = [
-        ("account/register", ""),
-        ("account/import", r#"{"raw":"x"}"#),
-        ("account/license", r#"{"license":"x"}"#),
-        ("account/address", r#"{"address":"172.16.0.9"}"#),
-        ("account/delete", ""),
-        ("apply", r#"{"action":"create","mode":"kernel","endpoint":"162.159.192.1:2408","protocol":"awg"}"#),
-        ("export", "{}"),
-        ("config", r#"{"excludeColos":["WAW"]}"#),
-        ("autoswap", r#"{"tunnelId":"t-aaaaaa","enabled":false}"#),
-        ("proton/connect", ""),
-        ("proton/import", r#"{"confs":["x"]}"#),
-        ("proton/refresh", ""),
-        ("proton/delete", ""),
-        ("scan/start", "{}"),
-        ("scan/stop", ""),
-        ("find-junk/start", "{}"),
-        ("find-junk/stop", ""),
-        ("find-junk/apply", "{}"),
-        ("masking", "{}"),
-        ("get-warp/start", "{}"),
-        ("get-warp/stop", ""),
-    ]
-    .map(|(path, body)| (format!("/api/m/freevpn/{path}"), body));
-    let writes: Vec<_> = writes.iter().map(|(path, body)| ("POST", &**path, *body)).chain([("GET", "/api/m/freevpn/card", "")]).collect();
-    let h = H::new("fv-foreign").await;
-    foreign_core(&h.rig, h.started().await, "/api/m/freevpn/state", &writes).await;
-}
-
 // Туннели читаются до `ready`. Мутация: `ready` до сведения → красный.
 #[tokio::test]
 async fn freevpn_b1_reads_tunnels_before_ready() {

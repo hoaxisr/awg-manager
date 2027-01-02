@@ -540,7 +540,7 @@ while :; do sleep 1000 & wait; done"#;
         }
 
         async fn ready(&self, name: &str) {
-            self.m.ready(&name.parse().unwrap(), crate::VERSION, CONTRACT).await.unwrap();
+            self.m.ready(&name.parse().unwrap(), CONTRACT).await.unwrap();
         }
 
         async fn blocked(&self, name: &str, kind: DepKind, id: &str) {

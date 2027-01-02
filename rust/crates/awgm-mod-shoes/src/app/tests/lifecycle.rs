@@ -1,4 +1,4 @@
-//! Манифест, запуск и остановка модуля (B38–B40, B52, B54).
+//! Манифест, запуск и остановка модуля (B38–B40, B52).
 
 use super::*;
 
@@ -61,22 +61,6 @@ async fn shoes_is_wired() {
     let netfilter = || Netfilter { iptables: "/nonexistent/iptables".into(), hooks: "/nonexistent/netfilter.d".into(), ..Netfilter::default() };
     let run = |get, stop| run(get, nowhere(), netfilter(), PathBuf::from("/nonexistent/net"), right_time, stop);
     wired(async || H::new().await.rig, run, "/api/m/shoes/state").await;
-}
-
-// B54. Mutation: `api::router` without `routes::same_version`: red.
-#[tokio::test]
-async fn b54_another_version_is_refused() {
-    let rules = one_rule().to_string();
-    let writes = [
-        ("GET", "/api/m/shoes/card", ""),
-        ("POST", "/api/m/shoes/enable", ""),
-        ("POST", "/api/m/shoes/disable", ""),
-        ("PUT", "/api/m/shoes/model", &*rules),
-        ("POST", "/api/m/shoes/delay", r#"{"tunnel":"t-aaaaaa"}"#),
-        ("POST", "/api/m/shoes/select", r#"{"group":"auto","tunnel":"t-aaaaaa"}"#),
-    ];
-    let h = H::new().await;
-    foreign_core(&h, h.started().await, "/api/m/shoes/state", &writes).await;
 }
 
 // B39, B43. Without the right nothing is started or made.

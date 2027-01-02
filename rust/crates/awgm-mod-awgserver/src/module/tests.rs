@@ -3,11 +3,11 @@
 use super::*;
 use crate::fixtures::{ours, owned, second, server};
 use crate::ops::discard::unanswered;
-use crate::testrig::{Keenetic, SERVER, bare, settings};
+use crate::testrig::{Keenetic, bare};
 use awgm_devkit::rig::Rig;
 use awgm_devkit::soon;
 use awgm_proto::core::CoreError;
-use awgm_devkit::wired::{foreign_core, manifest, refuses_bad_data, wired};
+use awgm_devkit::wired::{manifest, refuses_bad_data, wired};
 use awgm_proto::manifest::Capability;
 use serde_json::{Value, json};
 
@@ -23,30 +23,6 @@ fn file(server: Value) -> String {
 #[tokio::test]
 async fn awgserver_is_wired() {
     wired(async || rig("wired").await, bare, api::SERVERS_PATH).await;
-}
-
-// Мутация: `api::router` без `routes::same_version` → красный.
-#[tokio::test]
-async fn awgserver_refuses_a_foreign_core() {
-    let h = Keenetic::new("version", vec![ours("Wireguard2", "Дом", "s-0a1b2c3d", "10.8.0.1")]).await;
-    let h = h.with(json!([server()]), first());
-    let new = json!({"name": "Дача", "mode": "2.0", "address": "10.10.0.1", "prefix": 24, "port": 51821}).to_string();
-    let mut edit = settings(&server());
-    edit["mtu"] = json!(1400);
-    let edit = edit.to_string();
-    let writes = [
-        ("POST", api::SERVERS_PATH, new.as_str()),
-        ("DELETE", "/api/m/awgserver/servers/s-0a1b2c3d", ""),
-        ("PUT", SERVER, edit.as_str()),
-        ("POST", "/api/m/awgserver/servers/s-0a1b2c3d/start", ""),
-        ("POST", "/api/m/awgserver/servers/s-0a1b2c3d/apply", ""),
-        ("POST", "/api/m/awgserver/servers/s-0a1b2c3d/stop", ""),
-        ("POST", "/api/m/awgserver/servers/s-0a1b2c3d/peers", r#"{"name":"Дача"}"#),
-        ("PUT", "/api/m/awgserver/servers/s-0a1b2c3d/peers/p-1", r#"{"enabled":false}"#),
-        ("DELETE", "/api/m/awgserver/servers/s-0a1b2c3d/peers/p-1", ""),
-        ("POST", "/api/m/awgserver/servers/s-0a1b2c3d/peers/p-1/traffic/reset", ""),
-    ];
-    foreign_core(&h.rig, h.started().await, api::SERVERS_PATH, &writes).await;
 }
 
 fn first() -> Value {

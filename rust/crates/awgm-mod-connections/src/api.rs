@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use awgm_proto::fail::Fail;
-use awgm_proto::routes::{refusals, same_version};
+use awgm_proto::routes::refusals;
 use awgm_proto::whole::whole;
 use axum::Router;
 use axum::extract::{Path, RawQuery, State};
@@ -30,7 +30,7 @@ pub fn router(keeper: Arc<Keeper>) -> Router {
         .route("/api/m/connections/snapshot/{id}/groups", get(groups))
         .route("/api/m/connections/whois", get(whois))
         .route(KILL_PATH, post(kill));
-    same_version(refusals(app)).with_state(keeper)
+    refusals(app).with_state(keeper)
 }
 
 /// Ушедший клиент чтение не обрывает: его итога может ждать другой.

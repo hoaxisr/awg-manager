@@ -13,9 +13,9 @@ async fn third_party_own_version_runs_q11() {
     x.expect("x-foo", Starting).await;
     assert!(alive(x.up("x-foo").await));
     let foo: ModuleName = "x-foo".parse().unwrap();
-    assert_eq!(x.m.ready(&foo, crate::VERSION, CONTRACT + 1).await, Err(ReadyError::VersionMismatch));
+    assert_eq!(x.m.ready(&foo, CONTRACT + 1).await, Err(ReadyError::VersionMismatch));
     assert_eq!(x.m.state("x-foo"), Some(Starting));
-    assert_eq!(x.m.ready(&foo, "0.0.0", CONTRACT).await, Ok(()));
+    assert_eq!(x.m.ready(&foo, CONTRACT).await, Ok(()));
     x.expect("x-foo", Running).await;
     assert_eq!(x.info("x-foo").reason, None);
     x.expect("x-new", Outdated).await;
@@ -98,11 +98,6 @@ async fn catalog_module_still_by_version() {
     x.expect("aa", Starting).await;
     x.expect("bb", Outdated).await;
     assert_eq!((x.count("bb"), x.info("bb").reason), (0, None));
-    assert_eq!(x.m.ready(&"aa".parse().unwrap(), "0.0.1", CONTRACT).await, Err(ReadyError::VersionMismatch));
-    assert_eq!(x.m.state("aa"), Some(Starting));
-    // Контракт модуля каталога задан версией: номер из тела не сверяется.
-    assert_eq!(x.m.ready(&"aa".parse().unwrap(), crate::VERSION, CONTRACT + 1).await, Ok(()));
-    x.expect("aa", Running).await;
     x.fin().await;
 }
 

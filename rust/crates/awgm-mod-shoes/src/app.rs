@@ -178,7 +178,7 @@ mod tests {
     use std::pin::Pin;
 
     use awgm_devkit::rig::{Rig, Running, Stop, Vars, mtime};
-    use awgm_devkit::wired::{foreign_core, refuses_bad_data, wired};
+    use awgm_devkit::wired::{refuses_bad_data, wired};
     use awgm_devkit::{LIMIT, TmpDir, within};
     use awgm_proto::events::{CoreEvent, HookName};
     use awgm_proto::manifest::{Capability, Manifest, stamp};

@@ -297,7 +297,7 @@ async fn update_with_missing_requires_wakes_on_install() {
     let _ = x.m.stop("aa").await;
     executable(&x.d.join("mods/aa/current/awgm-mod"), &format!("#!/bin/sh\n{RUN}"));
     x.m.start("aa").await.unwrap();
-    x.m.ready(&name("aa"), crate::VERSION, awgm_proto::CONTRACT).await.unwrap();
+    x.m.ready(&name("aa"), awgm_proto::CONTRACT).await.unwrap();
     x.until("x-foo", ModuleState::Starting).await;
     // Поставленное, пока показанное ждёт, — уже не недостающее.
     needs(&x, "0.6", 'c', &["aa", "bb"]);

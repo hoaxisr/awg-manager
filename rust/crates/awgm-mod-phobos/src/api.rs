@@ -2,7 +2,7 @@
 
 use awgm_proto::error::Code;
 use awgm_proto::fail::Fail;
-use awgm_proto::routes::{refusals, same_version};
+use awgm_proto::routes::refusals;
 use awgm_proto::tunnel::{Tunnel, TunnelId};
 use axum::Router;
 use axum::extract::State;
@@ -29,7 +29,7 @@ pub fn router(engine: Engine) -> Router {
         .route(IMPORT_PATH, post(import::post))
         .route(TUNNEL_PATH, put(edit::put))
         .route(START_PATH, post(start::post));
-    same_version(refusals(app)).with_state(engine)
+    refusals(app).with_state(engine)
 }
 
 async fn download(State(engine): State<Engine>) -> Result<StatusCode, Fail> {

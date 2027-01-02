@@ -60,7 +60,7 @@ async fn life(core: Core, keeper: Arc<Keeper>) -> Result<Infallible, u8> {
 mod tests {
     use super::*;
     use awgm_devkit::rig::{Rig, Stop, Vars};
-    use awgm_devkit::wired::{foreign_core, manifest, wired};
+    use awgm_devkit::wired::{manifest, wired};
     use awgm_proto::manifest::{MenuItem, Section, ShellSection};
 
     async fn rig(name: &str) -> Rig {
@@ -75,15 +75,6 @@ mod tests {
     #[tokio::test]
     async fn connections_is_wired() {
         wired(async || rig("wired").await, nowhere, api::KILL_PATH).await;
-    }
-
-    // Мутация: роутер без `same_version` → красный.
-    #[tokio::test]
-    async fn connections_refuses_a_foreign_core() {
-        let kill = ("POST", api::KILL_PATH, r#"{"proto":"tcp","src":"192.0.2.1","srcPort":1,"dst":"192.0.2.2","dstPort":2}"#);
-        let writes = [kill, ("POST", "/api/m/connections/snapshot", ""), ("DELETE", "/api/m/connections/snapshot/a", "")];
-        let h = rig("foreign").await;
-        foreign_core(&h, h.started(nowhere).await, api::KILL_PATH, &writes).await;
     }
 
     // B1. Мутация: лишнее право или ключ → красный.

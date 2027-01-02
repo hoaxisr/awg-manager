@@ -35,20 +35,6 @@ async fn policies_is_wired() {
     wired::wired(async || rig("wired").await, run, api::STATE_PATH).await;
 }
 
-// Мутация: `router` без `same_version` → красный.
-#[tokio::test]
-async fn policies_refuses_a_foreign_core() {
-    let h = rig("foreign").await;
-    let one = "/api/m/policies/policies/Policy0";
-    let writes = [
-        ("POST", "/api/m/policies/policies", r#"{"description":"Дети"}"#),
-        ("PUT", one, r#"{"rev":"1"}"#),
-        ("DELETE", one, r#"{"rev":"1"}"#),
-        ("PUT", "/api/m/policies/devices", r#"{"set":{}}"#),
-    ];
-    wired::foreign_core(&h, h.started(run).await, api::STATE_PATH, &writes).await;
-}
-
 // Мутации: имя политики раньше видимого имени; метка в имени сегмента; непривязанный сегмент; потерян `held` → красный.
 #[tokio::test]
 async fn state_is_the_core_answer_with_names() {

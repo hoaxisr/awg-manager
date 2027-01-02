@@ -203,11 +203,10 @@ impl Modules {
         }
     }
 
-    /// `POST /ready`: версия модуля — версия ядра (выпуск один), у стороннего сверяется номер
-    /// контракта (Q11); переход `starting → running` сделан к возврату.
-    pub async fn ready(&self, name: &ModuleName, version: &str, contract: u32) -> Result<(), ReadyError> {
-        let fits = if name.is_third_party() { contract == CONTRACT } else { version == crate::VERSION };
-        if !fits {
+    /// `POST /ready`: сверяется номер контракта, с которым собран бинарь; переход
+    /// `starting → running` сделан к возврату.
+    pub async fn ready(&self, name: &ModuleName, contract: u32) -> Result<(), ReadyError> {
+        if contract != CONTRACT {
             return Err(ReadyError::VersionMismatch);
         }
         let Some(tx) = self.tx(name.as_str()) else { return Ok(()) };

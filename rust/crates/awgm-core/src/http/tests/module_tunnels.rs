@@ -35,7 +35,7 @@ async fn module_tunnels_listed_and_switched() {
     let mut tap = x.w.bus.tap();
     until(&mut tap, &m, "x-foo", ModuleState::Starting).await;
     serve_module(&m, "x-foo", Router::new().route("/tunnels/{id}/enabled", post(|b: String| async move { (StatusCode::CONFLICT, b) })));
-    m.ready(&"x-foo".parse().unwrap(), crate::VERSION, awgm_proto::CONTRACT).await.unwrap();
+    m.ready(&"x-foo".parse().unwrap(), awgm_proto::CONTRACT).await.unwrap();
     assert_eq!(x.call("GET", PATH, None).await, (StatusCode::OK, json!([])));
     x.record_guest().await;
     let (s, v) = x.call("GET", PATH, None).await;

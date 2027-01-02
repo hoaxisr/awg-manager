@@ -112,7 +112,7 @@ impl Gx {
     }
 
     pub async fn ready(&self) {
-        self.m.ready(&FOO.parse().unwrap(), crate::VERSION, awgm_proto::CONTRACT).await.unwrap();
+        self.m.ready(&FOO.parse().unwrap(), awgm_proto::CONTRACT).await.unwrap();
     }
 
     /// Запуск после остановки: до «готов».

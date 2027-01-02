@@ -8,10 +8,10 @@ use std::time::Duration;
 
 use awgm_proto::log::take_lines;
 use awgm_proto::manifest::{Manifest, stamp};
-use awgm_proto::{CONTRACT, HEADER_CORE_VERSION, VERSION, env as ev, exit};
+use awgm_proto::{CONTRACT, VERSION, env as ev, exit};
 use serde_json::json;
 
-use crate::rig::{Rig, Running, Stop, Vars, ended, exited, has_error, orphan};
+use crate::rig::{Rig, Stop, Vars, ended, exited, has_error, orphan};
 use crate::within;
 
 /// Старт, отказы, остановка и коды выхода (MODULES.md §0, §4) — любому модулю, и стороннему. `rig` — фейк
@@ -95,24 +95,6 @@ where
     // Файл сокета снимает ядро.
     assert!(h.sock().exists());
     refuses_connections(h).await;
-}
-
-/// Модуль каталога отвечает только своему ядру (MODULES.md §4 «Работа»): чужому — отказ на чтение `path`, на
-/// незнакомый путь и на каждую пишущую ручку. `writes` — их метод, путь и тело, которое своё ядро прислать
-/// могло бы; `m` закончил всё, что делает при старте. Файл данных не тронут, у ядра ничего не спрошено.
-/// У стороннего модуля версия своя: не звать.
-pub async fn foreign_core(h: &Rig, m: Running, path: &str, writes: &[(&str, &str, &str)]) {
-    let seen = || (std::fs::read(h.data()).ok(), h.requests());
-    let before = seen();
-    let unknown = format!("{path}/no-such");
-    for (method, path, body) in [("GET", path, ""), ("GET", &unknown, "")].iter().chain(writes) {
-        for headers in [&[][..], &[(HEADER_CORE_VERSION, "0.0.0")]] {
-            let (status, v) = h.send(method, path, headers, body).await;
-            assert_eq!((status, v["code"].as_str()), (409, Some("version_mismatch")), "{method} {path} {headers:?}: {v}");
-        }
-    }
-    assert_eq!(m.stop().await, exit::OK);
-    assert_eq!(seen(), before);
 }
 
 /// Приём закрыт. Повтором: слушателя ненадолго держит и процесс, который соседний тест запустил между

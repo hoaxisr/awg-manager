@@ -3,7 +3,7 @@
 use awgm_proto::error::Code;
 use awgm_proto::fail::Fail;
 use awgm_proto::name::OwnId;
-use awgm_proto::routes::{refusals, same_version};
+use awgm_proto::routes::refusals;
 use awgm_proto::{DIAGNOSTICS_PATH, SHARED_PATH};
 use axum::Router;
 use axum::routing::{get, post, put};
@@ -43,7 +43,7 @@ pub fn router(st: St) -> Router {
         .route("/api/m/awgserver/card", get(card::get))
         .route(DIAGNOSTICS_PATH, get(diag::get))
         .route(&format!("{SHARED_PATH}/awgserver.clients"), get(shared::clients));
-    same_version(refusals(app)).with_state(st)
+    refusals(app).with_state(st)
 }
 
 /// Не id — то же, что незнакомый id.

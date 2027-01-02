@@ -80,7 +80,7 @@ impl Mx {
     }
 
     async fn ready(&self, n: &str) {
-        self.b.a.modules.ready(&n.parse().unwrap(), crate::VERSION, awgm_proto::CONTRACT).await.unwrap();
+        self.b.a.modules.ready(&n.parse().unwrap(), awgm_proto::CONTRACT).await.unwrap();
         assert_eq!(self.b.a.modules.state(n), Some(ModuleState::Running));
     }
 

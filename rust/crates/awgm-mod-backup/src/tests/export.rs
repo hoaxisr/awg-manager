@@ -1,16 +1,16 @@
 //! Создание копии.
 
 use awgm_devkit::rig::raw;
-use awgm_proto::{HEADER_CORE_VERSION, VERSION};
 
 use super::*;
 
 const EXPORT: &str = "/api/m/backup/export";
 
-// Мутации: пропущенный без причины; `no-store` снят; порядок частей не из слота; слот отдан после `finished` → красный.
+// Мутации: своя версия вместо версии ядра; пропущенный без причины; `no-store` снят; порядок частей не из слота; слот отдан после `finished` → красный.
 #[tokio::test]
 async fn export_is_a_download_and_lists_skipped() {
-    let h = able("export").await;
+    let mut h = able("export").await;
+    h.env.insert(CORE_VERSION, "3.1.0".into());
     let why = json!({"code": "lock_busy", "message": "занят"});
     let part = json!({"title": {"ru": "М", "en": "M"}, "data": {"ключ": MARK}});
     h.fake.rule("POST", "/backup/slot", 200, json!({"modules": ["shoes", "firc", "x-foo"]}));
@@ -18,14 +18,14 @@ async fn export_is_a_download_and_lists_skipped() {
     h.fake.rule("GET", "/backup/modules/x-foo", 200, json!({"skipped": why}));
     let m = h.started(run).await;
     log::take_lines();
-    let (status, headers, file) = raw(h.sock(), "POST", EXPORT, &[(HEADER_CORE_VERSION, VERSION)], "").await.unwrap();
+    let (status, headers, file) = raw(h.sock(), "POST", EXPORT, &[], "").await.unwrap();
     let head = |n: &str| headers[n].to_str().unwrap();
     assert_eq!((status, head("content-type"), head("cache-control")), (200, "application/json", "no-store"));
     let v: Value = serde_json::from_slice(&file).unwrap();
     assert_eq!(head("content-disposition"), format!("attachment; filename=\"awgm-backup-{}.json\"", v["exportedAt"]));
     assert!(v["exportedAt"].as_u64().unwrap() > 1798723800);
     let want = json!({
-        "type": "awgm-backup", "version": 1, "exportedAt": v["exportedAt"], "coreVersion": VERSION, "core": {"schema": 1},
+        "type": "awgm-backup", "version": 1, "exportedAt": v["exportedAt"], "coreVersion": "3.1.0", "core": {"schema": 1},
         "modules": {"firc": {"title": {"ru": "М", "en": "M"}}, "shoes": part}, "skipped": [{"module": "x-foo", "reason": why}],
     });
     assert_eq!(v, want);

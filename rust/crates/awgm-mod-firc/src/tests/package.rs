@@ -78,7 +78,7 @@ impl P {
     }
 
     async fn post(&self, path: &str) -> (u16, Value) {
-        self.h.call_at("POST", path, Some(VERSION), "").await
+        self.h.rig.call("POST", path, "").await
     }
 
     async fn refused(&self, path: &str, status: u16, code: &str) -> Value {

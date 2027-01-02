@@ -79,7 +79,7 @@ impl Px {
         });
         let x = Px { _f: f, _d: d, w, m, s, history: tx.unwrap(), traffic, foo, bar };
         for (n, a) in [(FOO, &x.foo), (BAR, &x.bar)] {
-            x.m.ready(&n.parse().unwrap(), crate::VERSION, awgm_proto::CONTRACT).await.unwrap();
+            x.m.ready(&n.parse().unwrap(), awgm_proto::CONTRACT).await.unwrap();
             let a = a.clone();
             serve_module(&x.m, n, Router::new().route(TRAFFIC_PATH, axum::routing::get(move || async move {
                 let (status, body) = a.lock().unwrap().clone();
@@ -177,7 +177,7 @@ async fn modules_are_asked_at_once() {
     let m = crate::testutil::modules_up(&d, mods.into());
     let bells = [Arc::new(Notify::new()), Arc::new(Notify::new())];
     for (i, n) in ["aa", "bb"].into_iter().enumerate() {
-        m.ready(&n.parse().unwrap(), crate::VERSION, awgm_proto::CONTRACT).await.unwrap();
+        m.ready(&n.parse().unwrap(), awgm_proto::CONTRACT).await.unwrap();
         let (mine, other) = (bells[i].clone(), bells[1 - i].clone());
         serve_module(&m, n, Router::new().route(TRAFFIC_PATH, axum::routing::get(move || async move {
             other.notify_one();
