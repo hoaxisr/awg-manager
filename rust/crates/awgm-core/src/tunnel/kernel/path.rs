@@ -4,7 +4,16 @@ use super::*;
 
 /// Маршруты остальных туннелей: строка на адрес в main одна.
 fn others<'d>(d: &'d CoreData, id: &TunnelId) -> Vec<&'d EndpointRoute> {
-    d.tunnels.iter().filter(|(i, _)| *i != id).filter_map(|(_, t)| t.endpoint_route()).collect()
+    routes_of(d, id, |_| true)
+}
+
+/// Из них те, что занимают адрес: обычный nativewg работает и без своей строки и уступает её (B54).
+fn rivals<'d>(d: &'d CoreData, id: &TunnelId) -> Vec<&'d EndpointRoute> {
+    routes_of(d, id, Tunnel::needs_route)
+}
+
+fn routes_of<'d>(d: &'d CoreData, id: &TunnelId, which: impl Fn(&Tunnel) -> bool) -> Vec<&'d EndpointRoute> {
+    d.tunnels.iter().filter(|(i, t)| *i != id && which(t)).filter_map(|(_, t)| t.endpoint_route()).collect()
 }
 
 /// Не держит ли маршрут до `ip` другой туннель: спросить до остановки работающего.
@@ -15,7 +24,7 @@ pub(in crate::tunnel) fn free(w: &World, id: &TunnelId, ip: IpAddr, wan: Option<
         (None, Some(w)) => EndpointRoute::via_wan(ip, w.id, w.dev),
         (None, None) => return Err(Reason::WanDown),
     };
-    route::check_shared(&new, &others(&snap, id)).map_err(no_route)
+    route::check_shared(&new, &rivals(&snap, id)).map_err(no_route)
 }
 
 /// Через WAN. Прежний свой в другое место снимается до нового. Тот же по записи всё равно ставится
@@ -33,9 +42,9 @@ pub(in crate::tunnel) async fn through_wan(op: &Op<'_>, ip: IpAddr, wan: Option<
         route::unset(op, old, &others).await.map_err(kernel_route)?;
         save(op, None).await?;
     }
-    let line = route::through_wan(op, &new, src, k, &others).await.map_err(no_route)?;
+    let line = route::through_wan(op, &new, src, k, &rivals(&snap, op.id)).await.map_err(no_route)?;
     if moved {
-        save(op, Some(new)).await?;
+        save(op, Some(new.clone())).await?;
     }
     if let Err(e) = op.run(&line).await {
         if moved {
@@ -43,7 +52,17 @@ pub(in crate::tunnel) async fn through_wan(op: &Op<'_>, ip: IpAddr, wan: Option<
         }
         return Err(no_route(e.into()));
     }
-    Ok(())
+    taken(op, &new).await
+}
+
+/// Строка адреса теперь `new`: кто уступил свою, больше её не держит — иначе снимал бы чужую.
+async fn taken(op: &Op<'_>, new: &EndpointRoute) -> Result<(), Reason> {
+    let snap = op.w.store.get();
+    if others(&snap, op.id).iter().all(|o| o.ip != new.ip || new.same_way(o)) {
+        return Ok(());
+    }
+    let new = new.clone();
+    op.save(move |d, id| record::take_route(d, id, &new)).await
 }
 
 /// В родителя. `send` отдаёт адрес пиру — после строки и страховки: раньше их пакеты ушли бы мимо родителя.
@@ -56,7 +75,7 @@ pub(super) async fn into_parent(op: &Op<'_>, ip: IpAddr, p: ParentDev<'_>, send:
     let old = tunnel(&snap, op.id)?.endpoint_route();
     let same = old.is_some_and(|o| o.ip == ip);
     let new = EndpointRoute::via_parent(ip, p.id, p.dev);
-    let line = route::into_parent(&new, &others).map_err(no_route)?;
+    let line = route::into_parent(&new, &rivals(&snap, op.id)).map_err(no_route)?;
     if same || old.is_none() {
         save(op, Some(new.clone())).await?;
     }
@@ -64,6 +83,7 @@ pub(super) async fn into_parent(op: &Op<'_>, ip: IpAddr, p: ParentDev<'_>, send:
         save(op, old.cloned()).await?;
         return Err(no_route(e.into()));
     }
+    taken(op, &new).await?;
     let sent = match route::guard(op, ip).await {
         Ok(()) => send.await,
         Err(e) => Err(no_route(e)),

@@ -35,6 +35,7 @@ impl Task {
                     Ok(ep) => ep,
                     Err(r) => return self.set_reason(Some(r)),
                 };
+                self.lead(t, map, ep.ip()).await;
                 let ip = self.known_server(t).filter(|_| moving);
                 if t.relay_port().is_some() && !self.reroute(t, map, ip).await {
                     return;
@@ -69,14 +70,11 @@ impl Task {
         let picked = self.wan.lock().unwrap_or_else(PoisonError::into_inner).pick(t.wan());
         match picked {
             Ok(id) => {
-                let dev = match t.backend() {
-                    Backend::NativeWg if t.relay_port().is_none() => None,
-                    _ => {
-                        let iface = map.get(&id);
-                        let name = iface.and_then(|i| self.w.ndms.ifaces().kernel_name(i)).ok_or(Reason::WanDown)?;
-                        Some((name, iface.and_then(|i| i.address.parse::<IpAddr>().ok())))
-                    }
-                };
+                let named = |i: &Iface| Some((self.w.ndms.ifaces().kernel_name(i)?, i.address.parse::<IpAddr>().ok()));
+                let dev = map.get(&id).filter(|_| t.leads_route()).and_then(named);
+                if dev.is_none() && t.needs_route() {
+                    return Err(Reason::WanDown);
+                }
                 Ok(Target { wan_id: Some(id), dev, parent: None })
             }
             Err(WanWait::NoneUp | WanWait::BoundDown(_)) => Err(Reason::WanDown),

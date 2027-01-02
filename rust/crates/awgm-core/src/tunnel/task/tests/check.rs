@@ -447,13 +447,17 @@ async fn probes_write_no_flash() {
         assert_eq!((p.count(), x.check().fails), (100, 100), "{be:?}");
         assert_eq!(dns.calls.load(Ordering::SeqCst) - asked, 33, "{be:?}");
         assert_eq!((stat(), x.posts()), (before, vec![]), "{be:?}");
-        // kernel ставит адрес и маршрут заново, но те же.
+        // Маршрут ставится заново, но тот же; kernel — и адрес.
         let ip = x.mem().endpoint.unwrap().ip();
-        let (lines, want) = (x.lines(), if be == Be::K { 33 } else { 0 });
-        for cmd in [format!("endpoint {ip}:51820"), format!("route get {ip} "), format!("route replace {ip}/32 "), RENEW.into()] {
-            assert_eq!(lines.iter().filter(|l| l.contains(&cmd)).count(), want, "{be:?} {cmd}: {lines:?}");
+        let lines = x.lines();
+        let mut cmds = vec![format!("route get {ip} "), format!("route replace {ip}/32 ")];
+        if be == Be::K {
+            cmds.extend([format!("endpoint {ip}:51820"), RENEW.into()]);
         }
-        assert_eq!(lines.len(), 4 * want, "{be:?}: {lines:?}");
+        for cmd in &cmds {
+            assert_eq!(lines.iter().filter(|l| l.contains(cmd)).count(), 33, "{be:?} {cmd}: {lines:?}");
+        }
+        assert_eq!(lines.len(), 33 * cmds.len(), "{be:?}: {lines:?}");
     }
 }
 

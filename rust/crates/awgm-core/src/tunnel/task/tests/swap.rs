@@ -515,7 +515,10 @@ async fn tunnels_r092_v6_endpoint_is_returned() {
     dns.set(Err("SERVFAIL"));
     x.f.rule(NEW, Reply::Status("nope"));
     x.edit(peer_edit(&x.t(), |p| p.endpoint = NEW.into())).await;
-    assert_eq!(x.lines(), [format!("{WG} set nwg2 peer {KEY} endpoint {V6_EP}")]);
+    // И маршрут до нового: у прежнего, IPv6, своего нет.
+    let lines = x.lines();
+    assert!(lines[2].contains("route del 192.0.2.77/32"), "{lines:?}");
+    assert_eq!(lines[3..], [format!("{WG} set nwg2 peer {KEY} endpoint {V6_EP}")]);
     assert_eq!(x.mem().endpoint, Some(V6_EP.parse().unwrap()));
     assert!(matches!(x.refused().await, Reason::Rejected(_)));
 }

@@ -7,7 +7,13 @@ impl Fx {
     /// Маршрут до `ip` держит (или отпустил) другой туннель — тот, что в родителях, — через WAN.
     pub(super) async fn hold_route(&self, ip: &str, on: bool) {
         let r = EndpointRoute { ip: ip.parse().unwrap(), dev: "eth9".into(), wan: Some("ISP9".into()), guard: false, parent: None };
-        self.owned(move |d, _| record::set_endpoint_route(d, &PARENT.parse().unwrap(), on.then_some(r))).await;
+        // Уступает строку только обычный nativewg.
+        let relay = Some(20000).filter(|_| self.be == Be::N);
+        self.owned(move |d, _| {
+            record::edit(d, &PARENT.parse().unwrap(), record::TunnelEdit { relay_port: relay, ..Default::default() }, None)?;
+            record::set_endpoint_route(d, &PARENT.parse().unwrap(), on.then_some(r))
+        })
+        .await;
     }
 }
 
