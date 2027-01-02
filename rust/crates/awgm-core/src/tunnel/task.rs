@@ -4,7 +4,7 @@
 //! его таймер — проба `Settle`, она команд не шлёт. Второй и последний — период проверки
 //! туннеля (pingcheck B5): пробу ведёт отдельная задача, счёт — здесь.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::net::{IpAddr, SocketAddr};
 use std::ops::ControlFlow;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -45,6 +45,7 @@ use awgm_net::wgnl::{Family, PeerStat};
 
 mod run;
 mod health;
+mod held;
 mod hold;
 mod mem;
 mod step;
@@ -230,6 +231,8 @@ struct Task {
     /// Ожидание — встречного хука (`CONF_SETTLE`): решают хуки, списка нет (решение
     /// владельца 21.12); иначе — конец своего окна.
     settle_by_hooks: bool,
+    /// События, ждущие решения о выключении не нами (`waits_decision`).
+    held: VecDeque<Event>,
     /// Причина `Ndms` — обрыв самой команды `up` (`true`) / `down` (`false`): хук или проба
     /// с её уровнем её снимает. Отказ другого элемента шага — `None` (ревью T7).
     on_cmd: Option<bool>,
@@ -298,6 +301,7 @@ impl Task {
             window: Window::default(),
             settle_at: None,
             settle_by_hooks: false,
+            held: VecDeque::new(),
             on_cmd: None,
             before_repair: None,
             rev: 0,
@@ -364,6 +368,7 @@ mod tests {
     mod stale;
     mod waiting;
     mod waiting_off;
+    mod off_edit;
     mod waiting_retry;
     mod reapply_record;
     mod changed;

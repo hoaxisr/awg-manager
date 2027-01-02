@@ -13,6 +13,9 @@ impl Task {
         loop {
             // Наступившая проба — раньше очереди: поток событий не отодвигает её (ревью M5).
             let due = self.settle_at.filter(|(at, _)| *at <= Instant::now());
+            if due.is_none() && next.is_none() {
+                next = self.released();
+            }
             let ev = match (due, next.take()) {
                 (Some((_, g)), next_ev) => {
                     self.settle_at = None;
@@ -78,6 +81,13 @@ impl Task {
                 }
             }
             let Some(t) = self.w.store.get().tunnels.get(&self.id).cloned() else { return };
+            if self.waits_decision(&ev, &t) {
+                self.held.push_back(ev);
+                if self.load.leave() {
+                    self.load.changed();
+                }
+                continue;
+            }
             let counted = counted(&ev);
             let risen = Self::rises(&ev, &t);
             let flow = self.handle(ev, &t).await;
@@ -184,6 +194,9 @@ impl Task {
             ev => {
                 if let Event::Hook(h) = &ev {
                     self.conf_hook(h, t);
+                }
+                if matches!(ev, Event::Hook(_) | Event::World) && self.falling(t) {
+                    return ControlFlow::Continue(());
                 }
                 if matches!(ev, Event::Boot) {
                     self.sweep(t).await;
