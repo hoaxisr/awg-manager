@@ -335,7 +335,7 @@ describe('подробности и строки о нехватке', () => {
 	});
 
 	const lacking = () =>
-		router((url) => (url.pathname.endsWith('/snapshot') ? { body: summary({ missing: ['clients', 'groups'], truncated: true }) } : undefined));
+		router((url) => (url.pathname.endsWith('/snapshot') ? { body: summary({ missing: ['clients', 'groups', 'sites'], truncated: true }) } : undefined));
 
 	it('без FIRC о его группах не сказано', async () => {
 		lacking();
@@ -349,6 +349,24 @@ describe('подробности и строки о нехватке', () => {
 		lacking();
 		await open();
 		expect(text()).toContain('Не всё получено: нет имён устройств, нет групп FIRC.');
+	});
+
+	// Мутация: не спрашивать, стоит ли Shoes, или не назвать `sites` → красный.
+	it('с Shoes — сказано про его сайты и правила', async () => {
+		rows_.list = [{ name: 'shoes' }];
+		lacking();
+		await open();
+		expect(text()).toContain('Не всё получено: нет имён устройств, нет сайтов и правил Shoes.');
+	});
+
+	// Мутация: убрать строку «Правило», значок в списке или разбор `{ru,en}` → красный.
+	it('правило Shoes — значком в списке и строкой в панели', async () => {
+		router(undefined, [row({ engineRule: { ru: 'Весь QUIC', en: 'All QUIC' } }), row({ srcPort: 51240, engineRule: 'Кино' })]);
+		await open();
+		expect(within(list()).getByText('Весь QUIC')).toBeTruthy();
+		expect(within(list()).getByText('Кино')).toBeTruthy();
+		await press(/^Ноутбук/, list());
+		expect(screen.getByRole('dialog').textContent!.replace(/\s+/g, ' ')).toContain('Весь QUIC · Shoes');
 	});
 
 	it('соединений нет вовсе', async () => {

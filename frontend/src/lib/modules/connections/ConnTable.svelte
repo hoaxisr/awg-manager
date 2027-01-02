@@ -1,7 +1,7 @@
 <!-- Строки соединений: список целиком и строки раскрытой группы. Нажатие — подробности. -->
 <script lang="ts">
 	import { Badge, Button, TableSortHeader } from '$lib/components/ui';
-	import { m } from '$lib/i18n';
+	import { localText, m } from '$lib/i18n';
 	import { formatBytes, glueUnits } from '$lib/utils/format';
 	import type { Row } from './api';
 	import ProtoBadge from './ProtoBadge.svelte';
@@ -66,6 +66,7 @@
 					<span class:kv-mono={!r.host}>{r.host ?? (r.dst.includes(':') && r.dstPort ? `[${r.dst}]` : r.dst)}</span><span class="port">{port(r.dstPort)}</span>
 					{#each r.rules ?? [] as rule (rule.group)}<Badge variant="purple">{rule.group}</Badge>{/each}
 					{#if r.engineGroup}<Badge variant="info">{r.engineGroup}</Badge>{/if}
+					{#if r.engineRule}<Badge variant="info">{localText(r.engineRule)}</Badge>{/if}
 					{#if r.host}<span class="kv-note kv-mono">{r.dst}</span>{/if}
 				</td>
 				<td class="way">{routes.get(r.route) ?? r.route}</td>

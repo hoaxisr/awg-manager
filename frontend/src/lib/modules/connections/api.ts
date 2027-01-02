@@ -1,5 +1,6 @@
 // Запросы модуля connections и их формы (rust/crates/awgm-mod-connections/BEHAVIOR.md, «Ручки»).
 import { ApiError, apiFor } from '$lib/api/core';
+import type { L10n } from '$lib/api/coreModules';
 
 const api = apiFor('connections');
 
@@ -15,7 +16,7 @@ export interface Route {
 	bytesOut: number;
 }
 
-export type Missing = 'routes' | 'clients' | 'rules' | 'groups' | 'peers';
+export type Missing = 'routes' | 'clients' | 'rules' | 'groups' | 'peers' | 'sites';
 
 export interface Summary {
 	id: string;
@@ -50,6 +51,8 @@ export interface Row {
 	host?: string;
 	rules?: { group: string; host: string }[];
 	engineGroup?: string;
+	/** Правило Shoes, названное так же, как на его странице. */
+	engineRule?: string | L10n;
 }
 
 export interface Group {

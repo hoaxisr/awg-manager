@@ -109,11 +109,12 @@ describe('«Кто это»', () => {
 		expect(screen.queryByRole('button', { name: 'Кто это' })).toBeNull();
 	});
 
+	// Мутация: показать слова модуля вместо своих → красный.
 	it('отказ — с «Повторить», пустой ответ — словами', async () => {
-		router({ [ASK]: { status: 502, body: { code: 'x', message: 'справочник молчит' } } });
+		router({ [ASK]: { status: 502, body: { code: 'connections.whois_unavailable', message: 'узнать не удалось: timeout' } } });
 		render(WhoIs, { props: { row: row() } });
 		await fireEvent.click(screen.getByRole('button', { name: 'Кто это' }));
-		expect(await screen.findByText(/Не удалось узнать: справочник молчит/)).toBeInTheDocument();
+		expect(await screen.findByText(/Не удалось узнать: DNS роутера или справочник Team Cymru не ответил/)).toBeInTheDocument();
 		router({ [ASK]: { body: {} } });
 		await fireEvent.click(screen.getByRole('button', { name: 'Повторить' }));
 		expect(await screen.findByText('Об этом адресе ничего не нашлось')).toBeInTheDocument();

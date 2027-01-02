@@ -4177,6 +4177,7 @@
 	"m_connections_missing_rules": "no router groups",
 	"m_connections_missing_groups": "no FIRC groups",
 	"m_connections_missing_peers": "no server clients",
+	"m_connections_missing_sites": "no Shoes sites and rules",
 	"m_connections_truncated": "Showing the first {limit} connections; the router has more.",
 	"m_connections_none": "No connections",
 	"m_connections_none_hint": "Nothing is open through the router right now.",
@@ -4248,6 +4249,7 @@
 	"m_connections_host": "Site",
 	"m_connections_rule": "DNS rule",
 	"m_connections_group": "Group",
+	"m_connections_engine_rule": "Rule",
 	"m_connections_packets": [
 		{
 			"declarations": [
@@ -4405,6 +4407,7 @@
 	"m_connections_whois_net": "Network",
 	"m_connections_whois_none": "Nothing was found about this address",
 	"m_connections_whois_failed": "Lookup failed: {reason}",
+	"m_connections_whois_unavailable": "the router DNS or the Team Cymru directory did not answer",
 	"m_connections_route_add": "Add to routing",
 	"m_connections_route_what": "What to add",
 	"m_connections_route_site": "Site {name}",
