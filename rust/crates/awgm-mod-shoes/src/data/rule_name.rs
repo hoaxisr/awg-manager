@@ -17,6 +17,9 @@ impl Model {
     }
 
     fn rule_name(&self, rule: &RuleModel) -> Text {
+        if let Some(own) = &rule.title {
+            return own.clone().into();
+        }
         let title = |tag: &String| {
             let set = self.rule_sets.iter().find(|set| set.tag == *tag);
             set.and_then(|set| set.title.clone()).unwrap_or_else(|| tag.clone())

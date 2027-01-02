@@ -2,12 +2,13 @@
 
 use super::*;
 
-// B27. Mutations: sites before lists; the names before the suffixes; a fourth one; the
+// B27. Mutations: the rule's own name not first; sites before lists; the names before the suffixes; a fourth one; the
 // tag of a list with a title; QUIC told beside sites; the rest not named: red.
 #[test]
 fn b27_a_rule_has_the_name_of_the_page() {
     let model = model(json!({
         "rules": [
+            {"title": "Кино в гостиной", "ruleSets": ["ads"], "domains": ["d.example"], "target": "block"},
             {"ruleSets": ["ads", "video"], "domains": ["d.example"], "target": "block"},
             {"domains": ["d.example"], "domainSuffixes": ["a.example", "b.example", "c.example"], "ipCidrs": ["203.0.113.0/24"], "target": "block"},
             {"domains": ["d.example"], "quic": true, "target": "block"},
@@ -21,6 +22,7 @@ fn b27_a_rule_has_the_name_of_the_page() {
     assert_eq!(
         serde_json::to_value(model.rule_names()).expect("serializes"),
         json!([
+            "Кино в гостиной",
             "Реклама, video",
             "a.example, b.example, c.example",
             "d.example",
