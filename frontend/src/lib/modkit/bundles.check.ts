@@ -21,6 +21,27 @@ const loud = vi.fn();
 let mounted: Mounted | undefined;
 let styles: MutationObserver;
 
+type Bundle = Parameters<typeof mountThirdParty>[1];
+
+/** Поднять бандл и дождаться, пока `shown` станет не нулём. */
+async function up(what: Pick<Bundle, 'name' | 'base' | 'url' | 'pick'>, shown: (target: Element) => number) {
+	const target = document.body.appendChild(document.createElement('div'));
+	const failed: Problem[] = [];
+	mounted = mountThirdParty(target, {
+		...what,
+		entry: entry(what.name),
+		locale: 'ru',
+		title: () => 'X',
+		onfail: (problem) => failed.push(problem),
+		onheader: () => {},
+		onunsaved: () => {},
+		onask: async () => false,
+	});
+	await vi.waitFor(() => expect(failed.length + shown(target)).toBeGreaterThan(0), 20_000);
+	expect(failed).toEqual([]);
+	return mounted;
+}
+
 beforeEach(() => {
 	// Потоки страниц (`api.sse`) и шрифт терминала: jsdom ни `EventSource`, ни `document.fonts` не знает.
 	Object.defineProperty(document, 'fonts', { configurable: true, value: { load: async () => [] } });
@@ -61,25 +82,10 @@ describe.each(names)('%s', (name) => {
 	// Вход `overview` — у тех, кого называет «Обзор»: без него карточки движка молча не будет.
 	it.runIf(FEEDS.includes(name))('overview встаёт и снимается', async () => {
 		vi.stubGlobal('fetch', vi.fn(silent));
-		const target = document.body.appendChild(document.createElement('div'));
 		const report = vi.fn();
-		const failed: Problem[] = [];
-		mounted = mountThirdParty(target, {
-			name,
-			base: '',
-			entry: entry(name),
-			pick: ({ overview }) => (el: HTMLElement, ctx: unknown) => (overview as (...a: unknown[]) => unknown)(el, ctx, report),
-			locale: 'ru',
-			title: () => '',
-			url: new URL('/', location.origin),
-			onfail: (problem) => failed.push(problem),
-			onheader: () => {},
-			onunsaved: () => {},
-			onask: async () => false,
-		});
-		await vi.waitFor(() => expect(failed.length + report.mock.calls.length).toBeGreaterThan(0), 20_000);
-		expect(failed).toEqual([]);
-		mounted.unmount();
+		const pick: Bundle['pick'] = ({ overview }) => (el: HTMLElement, ctx: unknown) => (overview as (...a: unknown[]) => unknown)(el, ctx, report);
+		const page = await up({ name, base: '', url: new URL('/', location.origin), pick }, () => report.mock.calls.length);
+		page.unmount();
 		await flush();
 		expect(loud.mock.calls).toEqual([]);
 	}, 30_000);
@@ -87,27 +93,12 @@ describe.each(names)('%s', (name) => {
 	describe.each(addresses)('%s', (address) => {
 		it.each([['ядро молчит', silent], ['ядро отказывает', refusing]])('%s', async (_, answer) => {
 			vi.stubGlobal('fetch', vi.fn(answer));
-			const target = document.body.appendChild(document.createElement('div'));
-			const failed: Problem[] = [];
-			mounted = mountThirdParty(target, {
-				name,
-				base: base(address),
-				entry: entry(name),
-				locale: 'ru',
-				title: () => 'X',
-				url: new URL(address, location.origin),
-				onfail: (problem) => failed.push(problem),
-				onheader: () => {},
-				onunsaved: () => {},
-				onask: async () => false,
-			});
-			await vi.waitFor(() => expect(failed.length + target.childElementCount).toBeGreaterThan(0), 20_000);
-			expect(failed).toEqual([]);
+			const page = await up({ name, base: base(address), url: new URL(address, location.origin) }, (target) => target.childElementCount);
 			await flush();
-			expect(mounted.translated('en')).toBe(true);
+			expect(page.translated('en')).toBe(true);
 			await flush();
 			expect(document.body.textContent).not.toMatch(/[А-Яа-я]/);
-			mounted.unmount();
+			page.unmount();
 			await flush();
 			expect(document.body.innerHTML).toBe('<div></div>');
 			expect(loud.mock.calls).toEqual([]);
