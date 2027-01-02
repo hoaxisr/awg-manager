@@ -14,8 +14,8 @@ vi.mock('$app/stores', () => ({ page: nav.page }));
 vi.mock('$app/navigation', () => ({ goto: nav.goto }));
 vi.mock('$lib/api/events', () => import('$lib/test-utils/coreStream'));
 
-import en from '../../../../messages/en.json';
-import ru from '../../../../messages/ru.json';
+import en from '../../../../../messages/en.json';
+import ru from '../../../../../messages/ru.json';
 import type { SystemInfo } from '$lib/api/tunnels';
 import { m } from '$lib/i18n';
 import type { AutoswapRow, FreevpnState, FreevpnTargets, GetWarpStatus, StatusCode, TunnelCheck, TunnelTarget } from '$lib/modules/freevpn/api';
@@ -30,7 +30,7 @@ import {
 import { NOW, auto, check, down, entry, status } from '$lib/modules/freevpn/rows.test-helper';
 import { notifications } from '$lib/stores/notifications';
 import { sys } from '$lib/utils/backendAvailability.test-helper';
-import Page from './+page.svelte';
+import Page from './FreeVpn.svelte';
 import { event, stream } from '$lib/test-utils/coreStream';
 
 const done = parseState(STATE_DONE);
