@@ -3,7 +3,7 @@ import {
 	A, address, B, button, chip, edit, flush, goTo, group, h, here, HOME, listProxies, navigate, note, mount, OFF, open, press, reset, tab, type Nav,
 } from './page.test-helper';
 import { describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, screen } from '@testing-library/svelte';
+import { cleanup, fireEvent, screen, within } from '@testing-library/svelte';
 import { tick } from 'svelte';
 import { ApiError } from '$lib/api/core';
 import { m } from '$lib/i18n';
@@ -171,7 +171,8 @@ describe('shoes page', () => {
 		expect(screen.getAllByRole('row')[1]).toHaveTextContent('b.example');
 	});
 
-	const field = (name: string) => screen.getByLabelText<HTMLTextAreaElement>(name);
+	/** Открытое окно закрывает страницу: одноимённое поле под ним не в счёт. */
+	const field = (name: string) => within(screen.queryByRole('dialog') ?? document.body).getByLabelText<HTMLTextAreaElement>(name);
 	const type = (name: string, value: string) => fireEvent.input(field(name), { target: { value } });
 	const heading = () => screen.getByRole('heading', { level: 1 });
 	/** Поле своих сайтов на странице правила. */

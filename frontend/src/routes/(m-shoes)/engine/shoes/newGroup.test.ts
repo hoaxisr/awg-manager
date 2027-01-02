@@ -24,7 +24,7 @@ const cancel = async (title: string) => {
 };
 /** Название и участник, «Готово» окна группы. */
 async function fill(title = 'Быстрые') {
-	await fireEvent.input(screen.getByRole('textbox', { name: 'Название' }), { target: { value: title } });
+	await fireEvent.input(within(windowTitle()!).getByRole('textbox', { name: 'Название' }), { target: { value: title } });
 	await fireEvent.click(screen.getByRole('checkbox', { name: 'Хельсинки' }));
 	await fireEvent.click(screen.getAllByRole('button', { name: 'Готово' }).at(-1)!);
 	await new Promise((r) => setTimeout(r));
