@@ -47,7 +47,7 @@ pub enum NetError {
 fn said(kind: &std::io::ErrorKind) -> String {
     use std::io::ErrorKind as K;
     match kind {
-        K::NetworkUnreachable | K::NetworkDown => "нет маршрута к сети".into(),
+        K::NetworkUnreachable | K::NetworkDown => awgm_proto::net::NO_ROUTE.into(),
         K::HostUnreachable => "узел недоступен".into(),
         K::ConnectionRefused => "в соединении отказано".into(),
         K::ConnectionReset | K::ConnectionAborted => "соединение сброшено".into(),

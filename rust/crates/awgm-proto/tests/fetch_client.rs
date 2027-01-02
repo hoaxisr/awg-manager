@@ -4,7 +4,8 @@
 use std::path::PathBuf;
 
 use awgm_devkit::{TmpDir, executable, pipe_line, within};
-use awgm_proto::fetch::client::{FetchClient, FetchError, FetchRequest};
+use awgm_devkit::fetch::{FakeReply, FetchServer};
+use awgm_proto::fetch::client::{FetchClient, FetchError, FetchRequest, Reach};
 use serde_json::{Value, json};
 use tokio::sync::watch;
 
@@ -180,4 +181,23 @@ async fn request_reason_and_cancel() {
     let res = within("таймаут отмены awgm-fetch", task).await
         .unwrap();
     assert_eq!(res, Err(FetchError::Cancelled));
+}
+
+// Мутации: адрес или порт входа потеряны; код 18 — `Network` → красный.
+#[tokio::test]
+async fn request_goes_to_the_given_address_or_through_the_local_entry() {
+    let dir = TmpDir::new("fetch-reach");
+    let server = FetchServer::start(&dir, |req| match req.get("socksPort") {
+        Some(_) => FakeReply::refused(18, "вход SOCKS не отвечает"),
+        None => FakeReply::ok(200, ""),
+    });
+    let client = FetchClient::new(Some(server.script.clone()), None);
+    let req = FetchRequest { method: "GET", url: "https://example.invalid/", headers: &[], body: "", route: None, timeout_sec: None, max_bytes: None };
+    let direct = Reach { address: Some("2001:db8::1".parse().unwrap()), socks_port: None };
+    assert_eq!(client.request_to(req, direct).await.unwrap().0, 200);
+    let refused = client.request_to(req, Reach { address: None, socks_port: Some(41080) }).await.unwrap_err();
+    assert_eq!(refused, FetchError::Socks("вход SOCKS не отвечает".to_owned()));
+    assert!(!refused.is_retryable() && !refused.is_ambiguous());
+    let said: Vec<_> = server.calls().iter().map(|c| (c["address"].clone(), c["socksPort"].clone())).collect();
+    assert_eq!(said, [(json!("2001:db8::1"), Value::Null), (Value::Null, json!(41080))]);
 }

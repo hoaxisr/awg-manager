@@ -31,6 +31,8 @@ pub const CERT_NOT_YET_VALID: &str = "сертификат ещё не дейс�
 pub const CERT_WRONG_HOST: &str = "сертификат не подходит к узлу";
 /// Причина отказа с кодом [`exit::DOWNLOAD`], когда tls-соединение не состоялось, а сертификата не было.
 pub const TLS_BROKEN: &str = "сбой tls-соединения";
+/// Причина отказа с кодом [`exit::DOWNLOAD`], когда сервер ответил, но длиннее `max`.
+pub const TOO_LARGE: &str = "ответ больше предела";
 /// Предел ссылки на сторонний архив.
 pub const URL_MAX: usize = 2048;
 
