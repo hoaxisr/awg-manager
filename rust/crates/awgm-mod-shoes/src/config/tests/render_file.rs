@@ -13,6 +13,9 @@ fn b13_b18_minimal_file() {
          \n\
          - cache_file_path: \"/var/run/awgm-core/mod-shoes/selections.json\"\n\
          \n\
+         - dns_group: awgm-dns\n\
+         \x20 dns_servers: [\"udp://192.168.1.1\"]\n\
+         \n\
          - device_name: \"opkgtun0\"\n\
          \x20 name: awgm.tun\n\
          \x20 external_configuration: true\n\
@@ -20,8 +23,7 @@ fn b13_b18_minimal_file() {
          \x20 udp_idle_timeout_secs: 300\n\
          \x20 sniff: true\n\
          \x20 dns_hijack: true\n\
-         \x20 dns:\n\
-         \x20   servers: [\"udp://192.168.1.1\"]\n\
+         \x20 dns: {servers: awgm-dns}\n\
          \x20 rules:\n\
          \x20   - conditions: {ip_cidr: [\"10.0.0.0/8\", \"172.16.0.0/12\", \"192.168.0.0/16\", \"127.0.0.0/8\", \"169.254.0.0/16\", \"224.0.0.0/4\", \"0.0.0.0/32\", \"fc00::/7\", \"::1/128\", \"fe80::/10\", \"ff00::/8\", \"::/128\"]}\n\
          \x20     client_chain: {protocol: {type: direct}}\n\

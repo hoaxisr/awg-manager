@@ -6,15 +6,16 @@ use std::fmt::Write as _;
 use std::net::IpAddr;
 use std::path::Path;
 
-use super::dns::{Pool, settings};
+use super::dns::{Pool, dns_group};
 use super::*;
 use crate::data::{Net, server_address};
 use crate::dnsproxy::ask::{FAKE, JUDGE};
 use crate::dnsproxy::wire::{JUDGE_POOL_V4, JUDGE_POOL_V6, in_judge_pools};
 
-/// The DNS group of the TUN and of `fake.sock`: one named group, one pool.
-pub(super) const DNS_GROUP: &str = "awgm-dns";
-const JUDGE_GROUP: &str = "awgm-judge";
+/// The DNS group of the TUN, with Fake DNS of `fake.sock` too: one pool.
+pub(crate) const DNS_GROUP: &str = "awgm-dns";
+/// The DNS group that asks the router.
+pub(crate) const JUDGE_GROUP: &str = "awgm-judge";
 
 /// The resolver of the router, which answers what no rule names: over UDP, and
 /// over TCP when that answer is truncated or does not come. The two timeouts
@@ -70,10 +71,7 @@ pub(super) fn entries(run_dir: &Path, hosts: &str, ipv6: bool) -> Result<String,
         state_file: None,
         entries: JUDGE_ENTRIES,
     };
-    let mut out = format!(
-        "- dns_group: {JUDGE_GROUP}\n{}\n",
-        settings("  ", "dns_servers", ROUTER, hosts, Some(&pool))
-    );
+    let mut out = dns_group(JUDGE_GROUP, ROUTER, hosts, Some(&pool)) + "\n";
     for (name, group) in [(JUDGE, JUDGE_GROUP), (FAKE, DNS_GROUP)] {
         let path = run_dir.join(name);
         let text = absolute(&path)?;

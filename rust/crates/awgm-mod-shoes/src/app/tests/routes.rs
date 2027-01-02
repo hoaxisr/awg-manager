@@ -168,6 +168,18 @@ async fn b61_a_refused_route_holds_no_other_back() {
     assert_eq!(m.stop().await, exit::OK);
 }
 
+impl H {
+    /// [`H::heard`] for a shoes that is still starting, by a line about a list. Its
+    /// readiness ends the error the line makes.
+    async fn heard_at_start(&mut self, word: &str) {
+        std::fs::write(self.path("say"), format!("rule bootstrap {word}: {word}\n")).expect("written");
+        self.signal(libc::SIGUSR1);
+        while !self.get("state").await.1["lastError"]["message"].as_str().is_some_and(|m| m.contains(word)) {
+            self.changed().await;
+        }
+    }
+}
+
 // B61: a write that fails as a whole while the next step is on its way already is
 // made good by that step, and the error goes with it.
 #[tokio::test]
@@ -203,8 +215,8 @@ async fn b61_a_step_that_was_on_its_way_ends_the_error() {
     // begun twice in one go.
     h.events(1).await;
     // The second time for what the last event left to do.
-    h.heard().await;
-    h.heard().await;
+    h.heard_at_start("once").await;
+    h.heard_at_start("twice").await;
     let state = h.get("state").await.1;
     assert_eq!(state["routesError"]["code"], "notAdded");
     std::fs::remove_file(&slow).expect("removed");

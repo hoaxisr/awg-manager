@@ -130,7 +130,7 @@ impl Manager {
                 self.last_error = None;
                 // The model that runs is served as ever.
                 if self.answered {
-                    self.follow_lists();
+                    self.follow();
                     self.sync_routes();
                 }
             }
@@ -162,13 +162,10 @@ impl Manager {
                 // What was said about another configuration is past.
                 self.wanted = Some((config, made));
                 self.failed = None;
-                if applied != Applied::Unchanged {
-                    self.not_kept = None;
-                }
                 match applied {
                     Applied::Started => {
-                        // The stream ends with the shoes before.
-                        self.unfollow_lists();
+                        // The streams end with the shoes before.
+                        self.unfollow();
                         self.starting = true;
                         self.answered = false;
                         self.last_error = None;
@@ -181,7 +178,7 @@ impl Manager {
                     Applied::Unchanged if waits => {}
                     Applied::Unchanged => {
                         self.last_error = None;
-                        self.follow_lists();
+                        self.follow();
                         self.sync_routes();
                     }
                 }

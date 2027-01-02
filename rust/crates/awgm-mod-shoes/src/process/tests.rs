@@ -14,7 +14,7 @@ const SECRET: &str = "controller-secret";
 fn ready() -> EngineInfo {
     EngineInfo::Ready {
         version: MINIMUM_VERSION,
-        build: "0.3.8-awgm.4".to_owned(),
+        build: "0.3.8-awgm.6".to_owned(),
     }
 }
 

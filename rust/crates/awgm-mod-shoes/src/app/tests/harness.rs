@@ -3,10 +3,11 @@
 use super::*;
 
 /// Serves until SIGTERM, says so on a start and a SIGHUP, and notes both; the
-/// SIGTERM is noted among the calls of `iptables`. On SIGUSR1 it says what the file `say` has. A file `fail` makes a start print it
-/// and exit, but not the tenth: a module that starts shoes on and on ends up with
-/// one that serves, which no such test wants. `refuse` makes `check` fail and
-/// `pause` stops the next one until `paused`, its new name, is removed.
+/// SIGTERM is noted among the calls of `iptables`. A file `fail` makes a start
+/// print it and exit, but not the tenth: a module that starts shoes on and on ends
+/// up with one that serves, which no such test wants. On SIGUSR1 it says what the
+/// file `say` has. `refuse` makes `check` fail
+/// and `pause` stops the next one until `paused`, its new name, is removed.
 pub(super) const SHOES: &str = include_str!("../../app_tests_shoes.sh");
 
 pub(super) struct H {
@@ -17,6 +18,8 @@ pub(super) struct H {
     pub(super) controller: std::sync::mpsc::Receiver<(String, String)>,
     /// The open change streams of the rule lists.
     pub(super) streams: Streams,
+    /// The open streams of the health.
+    pub(super) health: Streams,
     revision: std::cell::Cell<u64>,
     words: std::cell::Cell<u64>,
     /// What the module takes for the time.
@@ -77,14 +80,15 @@ impl H {
                 json!([iface("AWG Manager shoes [awgm:shoes/tun]")]),
             );
         });
-        let streams = Streams::default();
-        let controller = controller(d.join("run"), Arc::clone(&streams));
+        let open = Open::default();
+        let controller = controller(d.join("run"), open.clone());
         H {
             rig,
             tmp: TmpDir::on_tmpfs("app"),
             published,
             controller,
-            streams,
+            streams: open.lists,
+            health: open.health,
             revision: std::cell::Cell::new(0),
             words: std::cell::Cell::new(0),
             clock: Arc::new(Mutex::new(Box::new(right_time))),
@@ -190,7 +194,7 @@ impl H {
         std::fs::remove_dir_all(self.path("run")).expect("removed");
         std::fs::create_dir(self.path("run")).expect("made");
         std::fs::remove_file(self.path("given")).expect("removed");
-        self.controller = controller(self.path("run"), Arc::clone(&self.streams));
+        self.controller = controller(self.path("run"), Open { lists: Arc::clone(&self.streams), health: Arc::clone(&self.health) });
     }
 
     pub(super) fn data(&self) -> Value {
@@ -226,8 +230,13 @@ impl H {
         // Whole at once: the module can be reading them.
         std::fs::write(self.path("sets.new"), answer.to_string()).expect("written");
         std::fs::rename(self.path("sets.new"), self.path("sets")).expect("moved");
+        self.tell_revision();
+    }
+
+    /// The open streams are told of the lists as they are now.
+    pub(super) fn tell_revision(&self) {
         for stream in self.streams.lock().expect("no panic").iter() {
-            notice(stream, revision);
+            notice(stream, &revised(self.revision.get()));
         }
     }
 
@@ -364,17 +373,27 @@ impl H {
         .await;
     }
 
-    /// Waits until the module has dealt with all it was told, by one more line of
-    /// a shoes that serves. Unlike an event it gives no reason to converge.
+    /// What shoes says of its health from now on; the open streams are told.
+    pub(super) fn healthy(&self, health: &Value) {
+        std::fs::write(self.path("health.new"), health.to_string()).expect("written");
+        std::fs::rename(self.path("health.new"), self.path("health")).expect("moved");
+        self.tell_health(health);
+    }
+
+    fn tell_health(&self, health: &Value) {
+        for stream in self.health.lock().expect("no panic").iter() {
+            notice(stream, health);
+        }
+    }
+
+    /// Waits until the module has dealt with all it was told, by one more notice
+    /// of a shoes that serves. Unlike an event it gives no reason to converge.
     pub(super) async fn heard(&mut self) {
         let word = format!("word-{}", self.words.replace(self.words.get() + 1));
-        let line = format!(
-            "Remote rule cache not saved for {word}: x; validated rules remain available in memory\n"
-        );
-        std::fs::write(self.path("say"), line).expect("written");
-        let pid = self.starts().pop().expect("a shoes");
-        // SAFETY: the shoes of this test, which has said that it is ready.
-        unsafe { libc::kill(pid.parse().expect("a pid"), libc::SIGUSR1) };
+        let now = std::fs::read(self.path("health")).unwrap_or_else(|_| b"{}".into());
+        let mut now: Value = serde_json::from_slice(&now).expect("json");
+        now["ruleCache"] = json!([{"name": word, "error": "x"}]);
+        self.tell_health(&now);
         while self.get("state").await.1["ruleCacheError"]["list"] != word {
             self.changed().await;
         }
@@ -433,17 +452,21 @@ impl H {
     }
 
     /// Waits until the module was answered with the lists as they are now. A read
-    /// of what was there before does not count.
-    pub(super) async fn listed_now(&self) {
+    /// of what was there before does not count; how many there were.
+    pub(super) async fn listed_now(&self) -> usize {
         let now = self.revision.get();
+        let mut before = 0;
         within("a read of the lists", async {
-            while !(self.controller.try_iter())
-                .any(|(r, said)| r == "GET /shoes/rule-sets" && said.parse() == Ok(now))
-            {
+            while !(self.controller.try_iter().filter(|(r, _)| r == "GET /shoes/rule-sets")).any(|(_, said)| {
+                let old = said.parse() != Ok(now);
+                before += usize::from(old);
+                !old
+            }) {
                 tokio::task::yield_now().await;
             }
         })
         .await;
+        before
     }
 }
 

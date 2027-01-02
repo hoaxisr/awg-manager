@@ -208,6 +208,7 @@ mod tests {
     mod cache;
     mod errors;
     mod follow;
+    mod health;
     mod route_router;
     mod router_dns;
     mod router_ifaces;

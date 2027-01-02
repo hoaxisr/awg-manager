@@ -59,6 +59,22 @@ async fn b59_b60_routes_follow_the_lists() {
     assert_eq!(m.stop().await, exit::OK);
 }
 
+// B59: a notice of the revision that was read does not read the lists again.
+// Mutation: a read at every notice: red.
+#[tokio::test]
+async fn b59_the_same_revision_is_read_once() {
+    let (h, m) = H::with_list().await;
+    h.tell_revision();
+    // A read too many is answered with the old lists or, late, with these twice.
+    let mut reads = 0;
+    for range in ["192.0.2.0/24", "198.51.100.0/24"] {
+        h.lists(&[("ads", &ranges(&[range]), 0)]);
+        reads += h.listed_now().await;
+    }
+    assert_eq!(reads, 0);
+    assert_eq!(m.stop().await, exit::OK);
+}
+
 // B59: a module that starts again waits for the lists, and does not take their
 // routes away first.
 #[tokio::test]
@@ -206,7 +222,7 @@ async fn b59_a_restart_by_the_module_lets_go_of_the_lists() {
     assert_eq!(m.stop().await, exit::OK);
 }
 
-// B59: what a stream that was let go of still says is nobody's: it neither
+// B59, B102: what a stream that was let go of still says is nobody's: it neither
 // changes the ranges nor opens another stream. Told to the manager itself, which
 // takes its messages in order. Mutation: no look at the number: red.
 #[tokio::test]
@@ -258,10 +274,14 @@ async fn b59_an_old_stream_is_not_listened_to() {
     for told in [Ok(lists), Err(ControllerError::Ended)] {
         tx.send(Msg::Lists { watch: 0, told }).expect("sent");
     }
+    let silent = r#"{"dns": [{"name": "awgm-dns", "error": "timed_out"}]}"#;
+    let silent = Ok(serde_json::from_str(silent).expect("a notice"));
+    tx.send(Msg::Health { watch: 0, told: silent }).expect("sent");
     let (done, through) = oneshot::channel();
     tx.send(Msg::Initial(done)).expect("sent");
     within("the end of the messages", through).await.expect("an answer");
     assert_eq!(told(), before);
+    assert_eq!(manager::lock(&shared).snapshot.silent_dns, []);
     let opened = h.controller.try_iter();
     assert_eq!(opened.filter(|(r, _)| r == "GET /shoes/rule-sets/changes").count(), 1);
 

@@ -161,13 +161,12 @@ pub(crate) fn render_placed(config: &EngineConfig) -> Result<String, Refused> {
         }
         out.push('\n');
     }
-    out.push_str(&dns.entries);
+    out.push_str(&dns);
     write!(
         out,
-        "- device_name: {}\n  name: {TUN_NAME}\n  external_configuration: true\n  mtu: {}\n  udp_idle_timeout_secs: {UDP_IDLE_TIMEOUT_SECS}\n  sniff: true\n  dns_hijack: true\n{}  rules:\n{rules}",
+        "- device_name: {}\n  name: {TUN_NAME}\n  external_configuration: true\n  mtu: {}\n  udp_idle_timeout_secs: {UDP_IDLE_TIMEOUT_SECS}\n  sniff: true\n  dns_hijack: true\n  dns: {{servers: {DNS_GROUP}}}\n  rules:\n{rules}",
         quoted(device),
         config.tun.mtu,
-        dns.tun,
     )
     .expect("writing to a String");
     Ok(out)

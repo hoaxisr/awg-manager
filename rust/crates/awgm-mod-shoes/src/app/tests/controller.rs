@@ -9,15 +9,30 @@ const PROXIES: &str = r#"{"proxies":{
 
 pub(super) type Streams = Arc<Mutex<Vec<UnixStream>>>;
 
-/// One change notice as a WebSocket message.
-pub(super) fn notice(mut stream: &UnixStream, revision: u64) {
-    let text = json!({"revision": revision.to_string(), "ruleSets": []}).to_string();
-    let _ = stream.write_all(&[0x81, text.len() as u8]);
+/// The open streams of the controller: the changes of the lists, the health.
+#[derive(Clone, Default)]
+pub(super) struct Open {
+    pub(super) lists: Streams,
+    pub(super) health: Streams,
+}
+
+/// One notice as a WebSocket message.
+pub(super) fn notice(mut stream: &UnixStream, said: &Value) {
+    let text = said.to_string();
+    let _ = stream.write_all(&[0x81, 126]);
+    let _ = stream.write_all(&(text.len() as u16).to_be_bytes());
     let _ = stream.write_all(text.as_bytes());
 }
 
+pub(super) fn revised(revision: u64) -> Value {
+    json!({"revision": revision.to_string(), "ruleSets": []})
+}
+
+const UPGRADED: &[u8] = b"HTTP/1.1 101 Switching Protocols\r\n\
+    Sec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n\r\n";
+
 /// Answers like the controller of shoes: the accepted file is the live one.
-pub(super) fn controller(run: PathBuf, streams: Streams) -> std::sync::mpsc::Receiver<(String, String)> {
+pub(super) fn controller(run: PathBuf, open: Open) -> std::sync::mpsc::Receiver<(String, String)> {
     let listener = StdListener::bind(run.join("clash.sock")).expect("a free socket");
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
@@ -69,14 +84,21 @@ pub(super) fn controller(run: PathBuf, streams: Streams) -> std::sync::mpsc::Rec
                 && let Some(sets) = &sets
             {
                 // Whoever looks for the stream waits until it is there.
-                let mut streams = streams.lock().expect("no panic");
-                let _ = stream.write_all(
-                    b"HTTP/1.1 101 Switching Protocols\r\n\
-                      Sec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n\r\n",
-                );
+                let mut streams = open.lists.lock().expect("no panic");
+                let _ = stream.write_all(UPGRADED);
                 let sets: Value = serde_json::from_str(sets).expect("json");
                 let revision = sets["revision"].as_str().expect("text");
-                notice(&stream, revision.parse().expect("a number"));
+                notice(&stream, &revised(revision.parse().expect("a number")));
+                streams.push(stream);
+                continue;
+            }
+            // A file `health` has the state; `deaf` refuses to tell it.
+            if path == "GET /shoes/health" && !run.join("../deaf").exists() {
+                let mut streams = open.health.lock().expect("no panic");
+                let _ = stream.write_all(UPGRADED);
+                let now = std::fs::read(run.join("../health")).ok();
+                let now = now.map_or(json!({}), |s| serde_json::from_slice(&s).expect("json"));
+                notice(&stream, &now);
                 streams.push(stream);
                 continue;
             }

@@ -23,7 +23,19 @@ impl Manager {
         self.answered = false;
         self.unread = false;
         self.wanted = None;
+        self.unfollow();
+    }
+
+    /// Follows the streams of the shoes that serves.
+    pub(super) fn follow(&mut self) {
+        self.follow_lists();
+        self.follow_health();
+    }
+
+    /// Lets go of the streams of a shoes that is gone.
+    pub(super) fn unfollow(&mut self) {
         self.unfollow_lists();
+        self.unfollow_health();
     }
 
     pub(super) fn read_again(&mut self) {
@@ -81,7 +93,7 @@ impl Manager {
             if let Some(runs) = &runs {
                 self.tell_nodes(runs);
             }
-            self.follow_lists();
+            self.follow();
             self.sync_routes();
             if !waits && self.failed.is_none() {
                 self.tidy_rule_cache();
@@ -103,7 +115,7 @@ impl Manager {
         let running = supervisor.id().is_some();
         if !matches!(ended, Ok(Exited::Expected)) {
             self.unread = false;
-            self.unfollow_lists();
+            self.unfollow();
         }
         match ended {
             Ok(Exited::Expected) => return,

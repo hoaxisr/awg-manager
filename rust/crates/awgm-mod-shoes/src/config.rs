@@ -20,6 +20,7 @@ use dns::{FAKE_DNS_GROUP, dns};
 pub(crate) use groups::{node_name, proxy_name, valid_tag};
 use groups::{DIRECT, Known, client, client_group, client_group_of, group_name, new_exit, new_tag};
 use hosts::hosts;
+pub(crate) use judge::{DNS_GROUP, JUDGE_GROUP};
 use proxy::proxies;
 use refusal::at;
 use values::{absolute, cidr, domain, interface, list, quoted};

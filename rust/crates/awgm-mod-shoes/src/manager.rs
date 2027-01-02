@@ -25,7 +25,7 @@ use tokio::runtime::Handle;
 use tokio::sync::oneshot;
 
 use crate::config::{EngineConfig, ProxyGroup, Secret, node_name};
-use crate::controller::{Client, ControllerError, StreamCloser};
+use crate::controller::{Client, ControllerError};
 use crate::data::{
     Data, Exit, LIST_ROUTE_LIMIT, ListState, Member, Model, OverLimit, Owned, ProxyModel,
     RULE_CACHE_DIR, Unrouted,
@@ -35,6 +35,7 @@ use crate::exits::Exits;
 use crate::dnsproxy::serve::Shoes;
 use crate::dnsredirect::Netfilter;
 use crate::firc::Firc;
+use crate::health::Health;
 use crate::lists::{self, Lists};
 use crate::ntp;
 use crate::process::{ConfigFile, Host, LaunchSpec};
@@ -47,6 +48,7 @@ use crate::uninstall::{known_routes, remove_routes};
 mod choices;
 mod converge;
 mod dns;
+mod health;
 mod interface;
 mod outcome;
 mod policy;
@@ -54,11 +56,13 @@ mod right;
 mod routing;
 mod rule_lists;
 mod show;
+mod watch;
 
 use choices::write_choices;
 use dns::Dns;
 use policy::{Policy, beside};
 use routing::Routes;
+use watch::Watch;
 
 pub use crate::card::{CARD, publish_change};
 pub use crate::snapshot::{FailedList, InterfaceState, LastError, Problem, Snapshot};
@@ -90,16 +94,16 @@ pub enum Msg {
         name: String,
         error: String,
     },
-    /// shoes downloaded the list of this name and could not keep it on disk.
-    ListNotKept {
-        name: String,
-        error: String,
-    },
     /// What the lists of the shoes followed as `watch` hold now, or why they
     /// are not followed any more.
     Lists {
         watch: u64,
         told: Result<Lists, ControllerError>,
+    },
+    /// The same of what does not work in it.
+    Health {
+        watch: u64,
+        told: Result<Health, ControllerError>,
     },
     /// Set the routes while no shoes answers.
     Unserved,
@@ -169,10 +173,6 @@ impl Host for ToManager {
             let (name, error) = (name.to_owned(), self.hide(error));
             let _ = self.tx.send(Msg::ListFailed { name, error });
         }
-        if let Some((name, error)) = rulelist::cache_failure(line) {
-            let (name, error) = (name.to_owned(), self.hide(error));
-            let _ = self.tx.send(Msg::ListNotKept { name, error });
-        }
     }
 
     fn settled(&self, run: u64) {
@@ -224,18 +224,15 @@ pub struct Manager {
     routes: Routes,
     /// The ranges of the lists, once shoes has reported them.
     lists: Option<Lists>,
-    /// The stream that reports them, with its number.
-    watch: Option<(u64, StreamCloser)>,
-    watches: u64,
-    /// A lost stream is opened once more at once: there was a reason to
-    /// converge, or other lists, since the last time that was done.
-    watch_again: bool,
+    /// The stream that reports them.
+    watch: Watch,
     lists_error: Option<Problem>,
     /// The configuration for which the free space was last looked at, and why
     /// it is not enough for a cache.
     cache_space: Option<(EngineConfig, Option<String>)>,
-    /// What shoes last could not keep.
-    not_kept: Option<Problem>,
+    /// What shoes says does not work, and the stream that reports it.
+    health: Health,
+    health_watch: Watch,
     list_states: Vec<ListState>,
     unrouted: Vec<Unrouted>,
     /// A disable was asked for and did not complete, whichever step failed:
@@ -347,12 +344,11 @@ pub fn spawn(setup: Setup, tx: Sender<Msg>, rx: Receiver<Msg>) -> std::io::Resul
         configured: None,
         routes: Routes::default(),
         lists: None,
-        watch: None,
-        watches: 0,
-        watch_again: false,
+        watch: Watch::default(),
         lists_error: None,
         cache_space: None,
-        not_kept: None,
+        health: Health::default(),
+        health_watch: Watch::default(),
         list_states: Vec::new(),
         unrouted: Vec::new(),
         disable_incomplete: false,
@@ -411,15 +407,8 @@ impl Manager {
                     reply = Box::new(move || drop(done.send(result)));
                 }
                 Msg::ListFailed { name, error } => self.list_failed(&name, &error),
-                Msg::ListNotKept { name, error } => {
-                    self.not_kept = Some(Problem {
-                        code: "notSaved",
-                        message: format!("the rule list {name} was not kept on disk: {error}"),
-                        // The name the module wrote is a tag.
-                        list: Some(name),
-                    });
-                }
                 Msg::Lists { watch, told } => self.lists_told(watch, told),
+                Msg::Health { watch, told } => self.health_told(watch, told),
                 Msg::Unserved => {
                     if !self.answered {
                         self.sync_routes();

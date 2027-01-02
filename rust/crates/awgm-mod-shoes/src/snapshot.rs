@@ -35,6 +35,8 @@ pub struct Snapshot {
     pub routes_error: Option<Problem>,
     /// Why the lists are not, or not all, kept on disk (B56).
     pub rule_cache_error: Option<Problem>,
+    /// The DNS servers that do not answer shoes (B102).
+    pub silent_dns: Vec<SilentDns>,
     /// Addresses of rules that get no route and go direct (B65).
     pub unrouted: Vec<Unrouted>,
     /// Destinations the router rejects while shoes does not take them (Q17).
@@ -70,6 +72,15 @@ pub struct Problem {
     pub message: String,
     /// The tag of the list it is about, when it is about one.
     pub list: Option<String>,
+}
+
+/// No server of these answered the last query.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct SilentDns {
+    /// `model`, those of the settings, or `router`, the router itself.
+    pub servers: &'static str,
+    /// A word of shoes: `timed_out`, `connection_refused` and the like.
+    pub cause: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]

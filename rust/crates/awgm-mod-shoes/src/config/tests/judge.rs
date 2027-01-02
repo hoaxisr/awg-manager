@@ -46,22 +46,23 @@ fn b93_groups_and_sockets_without_ipv6() {
     assert!(yaml.contains(expected), "{yaml}");
 }
 
-// B93: without Fake DNS there is neither a group nor a socket, and the TUN
-// entry has its settings in place.
+// B93, B102: without Fake DNS there is neither a judging group nor a socket, and
+// the group of the TUN has its name all the same.
 #[test]
-fn b93_no_fake_dns_no_groups() {
+fn b93_no_fake_dns_no_judging() {
     let mut config = full(Path::new("/run/x"));
     config.dns.fake_ip = None;
     let yaml = render(&config).expect("renders");
-    for absent in ["dns_group", "portforward", ".sock\"\n  protocol", "240.0.0.0"] {
+    for absent in ["awgm-judge", "fake_ip", "portforward", ".sock\"\n  protocol", "240.0.0.0"] {
         assert!(!yaml.contains(absent), "{absent}: {yaml}");
     }
     assert!(
         yaml.contains(
-            "  dns_hijack: true\n  dns:\n    servers: [\"udp://192.168.1.1\"]\n    hosts:\n      \"lan.example\": [\"192.168.1.1\", \"fd00::1\"]\n"
+            "- dns_group: awgm-dns\n  dns_servers: [\"udp://192.168.1.1\"]\n  hosts:\n    \"lan.example\": [\"192.168.1.1\", \"fd00::1\"]\n"
         ),
         "{yaml}"
     );
+    assert!(yaml.contains("  dns: {servers: awgm-dns}\n"), "{yaml}");
     // And what only Fake DNS needs is not refused.
     config.dns.rewrites = vec![rewrite("a.example", &["240.1.2.3"])];
     render(&config).expect("renders");
