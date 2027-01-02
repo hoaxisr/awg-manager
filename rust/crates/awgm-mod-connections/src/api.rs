@@ -16,6 +16,7 @@ use crate::keeper::Keeper;
 use crate::kill::kill;
 use crate::query::Query;
 use crate::snapshot::Summary;
+use crate::whois::whois;
 
 pub const KILL_PATH: &str = "/api/m/connections/kill";
 
@@ -27,6 +28,7 @@ pub fn router(keeper: Arc<Keeper>) -> Router {
         .route("/api/m/connections/snapshot/{id}", delete(release))
         .route("/api/m/connections/snapshot/{id}/rows", get(rows))
         .route("/api/m/connections/snapshot/{id}/groups", get(groups))
+        .route("/api/m/connections/whois", get(whois))
         .route(KILL_PATH, post(kill));
     same_version(refusals(app)).with_state(keeper)
 }

@@ -75,14 +75,29 @@
   (`nf_conntrack_tcp_loose=1`, стенд 02.01), и она идёт по нынешним правилам. Отказ — 500 `connections.kill_failed`, `details.errno` (может быть `null`), запись в
   снимке остаётся. Ответа ядра Linux ждёт 2 с.
 
+### Кто это
+
+- **B11** — `GET /whois?ip=<адрес>` — по нажатию: обратная запись адреса и чья это сеть. Спрашивается DNS роутера
+  (`127.0.0.1:53`): `PTR` и, у Team Cymru, `TXT` имён `<адрес наоборот>.origin.asn.cymru.com` (IPv6 — `origin6`) и
+  `AS<n>.asn.cymru.com`. Адрес при этом узнают обратная зона и Team Cymru. Не запоминается ничего (в 2.x был кэш на полчаса).
+  - `owner` — «EXAMPLE-NET, Example Hosting B.V. (AS64500)», название не пришло — `AS64500`. Подсетей у адреса бывает
+    несколько — берётся самая узкая, номеров у неё несколько — первый. Страна — подсети, нет её — сети.
+  - Записи нет, в том числе NXDOMAIN, — поля нет; ничего не нашлось — `{}`. Один из двух вопросов без ответа — отдаётся, что
+    узнал другой; не узнал и он — 502 `connections.whois_unavailable`: `{}` значило бы «спросили, нет».
+  - Срок на всё — 5 с. Ответ — чужой ввод: негодная запись пропускается, обрезанный по UDP спрашивается по TCP.
+  - Только адрес в интернете (`awgm_proto::net::is_global`): частный, служебный, зарезервированный, из сетей примеров и из
+    198.18/15 (Fake DNS) — 400 без единого запроса. У таких соединений в строке нет `public`. IPv4 внутри IPv6 (NAT64, 6to4)
+    спрашивается как IPv4.
+
 ## Ручки (`/api/m/connections`)
 
 | Запрос | Ответ |
 |---|---|
 | `POST /snapshot` | `id`, `at`, `total`, `truncated`, `bytesIn`, `bytesOut`, `protocols{tcp,udp,icmp}`, `states[]`, `routes[]{key,kind,name,iface?,count,bytesIn,bytesOut}`, `missing[]` |
-| `GET /snapshot/{id}/rows` | `total`, `offset`, `rows[]{proto,src,srcPort,dst,dstPort,state?,ttl?,bytesIn,bytesOut,packets,route,client{name,mac?}?,host?,rules[]{group,host}?,engineGroup?}` |
+| `GET /snapshot/{id}/rows` | `total`, `offset`, `rows[]{proto,src,srcPort,dst,dstPort,public?,state?,ttl?,bytesIn,bytesOut,packets,route,client{name,mac?}?,host?,rules[]{group,host}?,engineGroup?}` |
 | `GET /snapshot/{id}/groups` | `total`, `groups[]{key,name,sub?,count,bytesIn,bytesOut}`, по трафику ↓ |
 | `DELETE /snapshot/{id}` | 204 |
+| `GET /whois?ip=` | `name?`, `owner?`, `country?` (две буквы), `net?` (CIDR) |
 | `POST /kill` `{proto,src,srcPort,dst,dstPort}` | 204 |
 
 `bytesIn` — к открывшему соединение, `bytesOut` — от него. `proto` — `tcp`, `udp`, `icmp`, `icmpv6`,

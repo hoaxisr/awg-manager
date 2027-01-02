@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::{self, BufReader};
-use std::net::{IpAddr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -25,6 +25,8 @@ pub struct System {
     /// `/sys/class/net`.
     pub sysfs: PathBuf,
     pub addrs: fn() -> io::Result<Vec<(String, IpAddr)>>,
+    /// DNS роутера.
+    pub dns: SocketAddr,
     pub kill: Box<dyn Fn(u8, SocketAddr, SocketAddr) -> io::Result<()> + Send + Sync>,
 }
 
@@ -34,6 +36,7 @@ impl System {
             conntrack: "/proc/net/nf_conntrack".into(),
             sysfs: "/sys/class/net".into(),
             addrs: awgm_net::device_addrs,
+            dns: (Ipv4Addr::LOCALHOST, 53).into(),
             kill: Box::new(awgm_net::ctnl::delete),
         }
     }

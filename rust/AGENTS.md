@@ -31,8 +31,8 @@ rust/
   crates/awgm-fetch/     HTTPS download, module archive unpacking, HTTPS requests for modules and the
                          install package of a Phobos panel, a separate binary so TLS, zstd and tar stay
                          out of the core
-  crates/awgm-net/       TCP and DNS bound to a network interface (core, awgm-fetch); listening sockets
-                         (core, shoes); WireGuard peers and conntrack deletion over
+  crates/awgm-net/       TCP and DNS bound to a network interface (core, awgm-fetch); PTR and TXT lookups
+                         (connections); listening sockets (core, shoes); WireGuard peers and conntrack deletion over
                          netlink; `guard`: is an address outside and
                          not the router's own
   crates/awgm-proto/     the module contract as types: wire formats, manifest, release catalog,

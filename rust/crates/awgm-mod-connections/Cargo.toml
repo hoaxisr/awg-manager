@@ -17,6 +17,7 @@ awgm-net = { path = "../awgm-net" }
 awgm-proto = { path = "../awgm-proto", features = ["start"] }
 
 [dev-dependencies]
+awgm-net = { path = "../awgm-net", features = ["testkit"] }
 awgm-proto = { path = "../awgm-proto", features = ["testkit"] }
 awgm-devkit = { path = "../awgm-devkit", features = ["rig"] }
 tokio = { version = "1", features = ["macros", "rt", "test-util"] }

@@ -58,6 +58,18 @@ fn row_carries_every_name_it_has() {
     ]}));
 }
 
+// Мутации: `public` у частного, у адреса Fake DNS или без ключа у внешнего; по источнику → красный.
+#[test]
+fn public_marks_only_an_address_of_the_internet() {
+    let to = |dst: &str| rows(&snap(&[tcp("93.184.216.34/1", dst, 1, 1)]), "")["rows"][0].get("public").cloned();
+    for dst in ["1.1.1.1/443", "2606:4700::1111/443"] {
+        assert_eq!(to(dst), Some(Value::Bool(true)), "{dst}");
+    }
+    for dst in ["192.168.1.1/443", "198.18.0.5/443", "fc00::5/443", "224.0.0.251/5353"] {
+        assert_eq!(to(dst), None, "{dst}");
+    }
+}
+
 // Случаи `sort_test.go` 2.x. Мутации: адреса строками; порт не сравнивается; IPv6 раньше IPv4; направление потеряно;
 // по умолчанию — по возрастанию; неустойчивая сортировка → красный.
 #[test]

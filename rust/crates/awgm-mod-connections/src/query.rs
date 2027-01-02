@@ -8,6 +8,7 @@ use std::net::IpAddr;
 
 use awgm_proto::error::Code;
 use awgm_proto::fail::Fail;
+use awgm_proto::net::is_global;
 use percent_encoding::percent_decode_str;
 use serde::Serialize;
 
@@ -92,13 +93,12 @@ impl Query {
 
     fn parse(raw: &str) -> Result<Query, Fail> {
         let mut q = Query::default();
-        for (key, value) in raw.split('&').filter_map(|p| p.split_once('=').or((!p.is_empty()).then_some((p, "")))) {
-            let value = value.replace('+', " ");
-            let value = percent_decode_str(&value).decode_utf8().map_err(|_| bad(key))?;
+        for pair in pairs(raw) {
+            let (key, value) = pair?;
             // Имя сверяется и у пустого: опечатка в нём иначе молча дала бы неотобранный список.
             let set = !value.is_empty();
             match key {
-                "route" => q.route = set.then(|| value.into_owned()),
+                "route" => q.route = set.then(|| value.clone()),
                 "proto" => q.proto = given(key, &value, |v| match v {
                     "tcp" => Some(&[TCP][..]),
                     "udp" => Some(&[UDP]),
@@ -232,6 +232,16 @@ impl<'a> Sum<'a> {
     }
 }
 
+/// Имена и значения строки запроса; значения раскодированы.
+pub fn pairs(raw: &str) -> impl Iterator<Item = Result<(&str, String), Fail>> {
+    raw.split('&').filter(|p| !p.is_empty()).map(|p| {
+        let (key, value) = p.split_once('=').unwrap_or((p, ""));
+        let value = value.replace('+', " ");
+        let value = percent_decode_str(&value).decode_utf8().map_err(|_| bad(key))?;
+        Ok((key, value.into_owned()))
+    })
+}
+
 /// Имя узла: первое из групп роутера.
 fn host<'a>(snap: &'a Snapshot, r: &Rec) -> Option<&'a str> {
     snap.hits(r)?.first().map(|h| h.host.as_str())
@@ -246,7 +256,7 @@ fn given<T>(key: &str, value: &str, parse: impl FnOnce(&str) -> Option<T>) -> Re
     if value.is_empty() { Ok(None) } else { parse(value).map(Some).ok_or_else(|| bad(key)) }
 }
 
-fn bad(key: &str) -> Fail {
+pub fn bad(key: &str) -> Fail {
     Fail::common(Code::InvalidBody, format!("параметр запроса {key}: незнакомое имя или негодное значение"))
 }
 
@@ -265,6 +275,9 @@ struct Row<'a> {
     src_port: u16,
     dst: IpAddr,
     dst_port: u16,
+    /// `dst` — адрес в интернете: о нём можно спросить `whois`.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    public: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     state: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -311,6 +324,7 @@ impl<'a> Row<'a> {
             src_port: r.sport,
             dst: r.dst.ip(),
             dst_port: r.dport,
+            public: is_global(r.dst.ip()),
             state: r.state(),
             ttl: r.ttl(),
             bytes_in: r.bytes_in,

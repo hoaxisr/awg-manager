@@ -14,6 +14,7 @@ mod query;
 mod rules;
 mod snapshot;
 mod sources;
+mod whois;
 
 use std::convert::Infallible;
 use std::future::Future;

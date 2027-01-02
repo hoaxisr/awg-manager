@@ -1,7 +1,7 @@
 //! Строки conntrack для тестов — как их пишет прошивка, адреса из документационных сетей — и роутер вокруг них.
 
 use std::io;
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::Path;
 
 use awgm_proto::ndms::IfaceOut;
@@ -39,12 +39,16 @@ pub fn addrs() -> io::Result<Vec<(String, IpAddr)>> {
     Ok(all.map(|(d, ip)| (d.to_owned(), ip.parse().unwrap())).into())
 }
 
+/// Здесь никто не отвечает.
+pub const NO_DNS: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0);
+
 /// Роутер, у которого ничего не прочесть.
 pub fn nowhere() -> System {
     System {
         conntrack: "/nonexistent/nf_conntrack".into(),
         sysfs: "/nonexistent/net".into(),
         addrs: || Err(io::Error::other("нет")),
+        dns: NO_DNS,
         kill: Box::new(|_, _, _| Err(io::Error::other("нет"))),
     }
 }
@@ -57,7 +61,7 @@ pub fn router(dir: &Path, table: &str) -> System {
     }
     std::fs::write(dir.join("net/bonding_masters"), "").unwrap();
     std::fs::write(dir.join("conntrack"), table).unwrap();
-    System { conntrack: dir.join("conntrack"), sysfs: dir.join("net"), addrs, kill: Box::new(|_, _, _| Ok(())) }
+    System { conntrack: dir.join("conntrack"), sysfs: dir.join("net"), addrs, dns: NO_DNS, kill: Box::new(|_, _, _| Ok(())) }
 }
 
 /// Что ядро панели знает о роутере [`router`]: туннель, TUN движка, провайдер, домашняя сеть.
