@@ -46,6 +46,7 @@ mod refresh;
 mod sources;
 mod right;
 mod router_dns;
+mod rule_match;
 
 #[cfg(test)]
 pub(crate) use proxy_nodes::NodeNow;
@@ -84,6 +85,7 @@ pub fn router(st: St) -> Router {
         .route("/api/m/shoes/enable", post(enable))
         .route("/api/m/shoes/disable", post(disable))
         .route("/api/m/shoes/model", get(model::get).put(model::put))
+        .route("/api/m/shoes/model/rule-match", post(rule_match::post))
         .route("/api/m/shoes/ifaces", get(ifaces))
         .route("/api/m/shoes/router-dns", get(router_dns::get))
         .route("/api/m/shoes/nodes", get(nodes))

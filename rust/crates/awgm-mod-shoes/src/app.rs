@@ -214,6 +214,7 @@ mod tests {
     mod routes;
     mod ordering;
     mod model;
+    mod rule_match;
     mod iface;
     mod choices;
     mod proxies;

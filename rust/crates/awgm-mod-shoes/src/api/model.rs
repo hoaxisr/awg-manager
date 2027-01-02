@@ -21,14 +21,26 @@ pub(super) async fn put(
 }
 
 async fn set_model(st: St, model: Model) -> Result<StatusCode, Fail> {
-    validate(&st, &model).await?;
+    let next = model.clone();
+    apply(&st, &model, move |_| Ok(next)).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// B42: `candidate` is checked whole, then what `make` gives of the data as it
+/// is at the write becomes the model.
+pub(super) async fn apply(
+    st: &St,
+    candidate: &Model,
+    make: impl FnOnce(&Data) -> Result<Model, Fail> + Send + 'static,
+) -> Result<(), Fail> {
+    validate(st, candidate).await?;
     let set = move |data: &mut Data| {
+        let model = make(data)?;
         data.knows_proxies(&model).map_err(refused)?;
         data.model = model;
         Ok(())
     };
-    save(&st, manager::MODEL, set).await?;
-    Ok(StatusCode::NO_CONTENT)
+    save(st, manager::MODEL, set).await
 }
 
 /// Writes what `change` makes of the data. What it changed is published as

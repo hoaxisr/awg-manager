@@ -1031,6 +1031,14 @@ tunnel interfaces that already exist, and never passes through the module itself
   journal warns when an entry appears or changes. The state follows the routes:
   it is computed when they are.
 
+- **B101 - One value into one rule.** `POST model/rule-match` adds a name to
+  `domainSuffixes` or a range to `ipCidrs` of the rule at `index`, checked and
+  written as `PUT model` does it. The rule has to be `expected`, both when the
+  request is read and when the model is written, else 409 `shoes.rules_changed`.
+  A value the rule has is not added again. A rule without a name, a range or a
+  list takes every destination and is refused, 400 `shoes.rule_takes_all`: one
+  more would narrow it.
+
 - **B66 - A change does not need its client.** Source: `MODULES.md` (a broken
   connection does not interrupt an operation). `PUT model` and `POST select`,
   once their body is read, run to the end when the client goes away: the file is
@@ -1679,6 +1687,7 @@ Under `/api/m/shoes`:
 | `GET card` | B70 | |
 | `POST enable`, `POST disable` | 204 (B44) | 409 `shoes.not_ready`, 409 `shoes.no_iptables` (B98), 409 `conflict` with `details.holder` or `details.lock`, 502 `shoes.teardown_failed`, the codes of B55 |
 | `GET model`, `PUT model` | the model / 204 (B42) | 400 `invalid_body`, 400 `shoes.invalid_model` with `details.field` or `details.stage` (B42) |
+| `POST model/rule-match` `{"index","expected","domainSuffix"}` or `{"index","expected","ipCidr"}` | the model (B101) | as `PUT model`, 409 `shoes.rules_changed`, 400 `shoes.rule_takes_all` |
 | `GET nodes` | B53, B83 | 409 `shoes.not_running`, 502 `shoes.engine_error` |
 | `GET router-dns` | `{"listed"}`: the router's `ip name-server` has the address of B52; read on every request | 503 and 504 of the core |
 | `GET ifaces` | the connections of the router to choose from and those in use (B90) | |

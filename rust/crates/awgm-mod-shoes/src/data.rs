@@ -30,7 +30,9 @@ use net::merged;
 use unrouted::{Reason, UNROUTED_SHOWN, Why};
 
 pub use exit::{Exit, IfaceId};
-pub use model::{GroupKindModel, Invalid, ListFormat, Member, Model, Place, RuleSetModel, TargetModel};
+pub use model::{
+    GroupKindModel, Invalid, ListFormat, Member, Model, Place, RuleModel, RuleSetModel, TargetModel,
+};
 pub use net::Net;
 pub use proxy::{HeaderModel, PickModel, Profile, ProxyModel, SourceModel, Subscription};
 pub use proxy_check::{NODE_LIMIT, UsedIn, check_proxy, check_subscription, taken, used_in};
