@@ -8,6 +8,7 @@ mod reply;
 mod tunnels;
 mod convert;
 mod catalog;
+mod catalog_view;
 mod publish;
 mod events;
 
@@ -17,6 +18,7 @@ use gate::*;
 use reply::*;
 use tunnels::*;
 use catalog::*;
+use catalog_view::*;
 use publish::*;
 use events::*;
 
@@ -107,6 +109,7 @@ use crate::tunnel::parse;
 use crate::tunnel::record::{self, RecordError, TunnelCreate, TunnelEdit};
 use crate::tunnel::supervisor::{TunnelError, TunnelView, Tunnels};
 use crate::tunnel::traffic::{self, Traffic};
+use crate::update::Listing;
 
 #[derive(Clone)]
 pub struct App {
@@ -278,7 +281,6 @@ mod tests {
     use crate::tunnel::world::{World, test_world};
     use crate::tunnel::{conf, supervisor};
     use awgm_proto::catalog::Catalog;
-    use crate::update::Listing;
     use awgm_proto::manifest::{Foreign, Manifest, Misfit};
     use std::sync::Arc;
 

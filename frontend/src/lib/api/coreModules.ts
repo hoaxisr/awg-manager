@@ -52,6 +52,20 @@ export interface CatalogEntry {
 	/** Группа движков: в ней установлен один компонент. */
 	exclusive?: string;
 	group: string;
+	/** Адреса страниц. */
+	routes: string[];
+	/** Версия в списке; `needsCore` или `noVersion` — поставить её нельзя. */
+	version: string;
+	/** Что нового в `version`. */
+	notes?: L10n;
+	/** Какой AWG Manager нужен этой версии; нынешний годен — поля нет. */
+	needsCore?: string;
+	/** Для этого AWG Manager версии нет. */
+	noVersion?: true;
+	/** Не установлен или версия не прочитана — поля нет. */
+	installedVersion?: string;
+	/** «Обновить все» поставит `version` вместо `installedVersion`. */
+	update: boolean;
 	/** Сколько скачает установка или обновление сейчас: тот же движок второй раз не качается. */
 	size: number;
 	unpackedSize: number;
@@ -141,6 +155,10 @@ export interface CatalogExternal {
 export interface CatalogView {
 	modules: CatalogEntry[];
 	external: CatalogExternal[];
+	/** Когда получен список, Unix-секунды; `null` — ещё ни разу. */
+	receivedAt: number | null;
+	/** Почему не удался последний запрос списка; прежний список при этом остаётся. */
+	catalogError: OpError | null;
 	operation: Operation | null;
 	errors: Record<string, ModuleError>;
 	pending: Pending | null;

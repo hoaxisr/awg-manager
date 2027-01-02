@@ -2,36 +2,6 @@
 
 use super::*;
 
-#[derive(Serialize)]
-struct ExternalOut<'a> {
-    name: &'a ModuleName,
-    title: &'a L10n,
-    description: &'a L10n,
-    group: ShellSection,
-    author: &'a str,
-    url: &'a str,
-    installed: bool,
-}
-
-/// Строка `GET /api/modules/catalog` (В1): модуль, у которого есть архив под это ядро.
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct EntryOut<'a> {
-    name: &'a ModuleName,
-    title: &'a L10n,
-    description: &'a L10n,
-    group: ShellSection,
-    requires: &'a [ModuleName],
-    #[serde(skip_serializing_if = "Option::is_none")]
-    exclusive: Option<&'a str>,
-    /// Сколько скачает установка или обновление сейчас.
-    size: u64,
-    unpacked_size: u64,
-    /// Сколько займёт на этом накопителе.
-    disk_bytes: u64,
-    installed: bool,
-}
-
 /// Что показать до подтверждения стороннего модуля (Q13). `source` — ссылка без строки запроса (В4).
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -90,36 +60,10 @@ fn pending_out<'a>(p: &'a Pending, mods: &Modules, ubifs: bool) -> PendingOut<'a
 }
 
 pub(super) async fn modules_catalog(State(a): State<App>) -> Response {
+    let Listing { catalog, at, error } = a.installer.listing();
     // Раньше остального: диск читается долго, а реестр и `view` должны быть об одном и том же.
-    let catalog = a.installer.listing().catalog;
     let usage = a.installer.usage(catalog.clone()).await;
-    let modules: Vec<EntryOut> = catalog.modules.iter().filter_map(|e| {
-        let ar = e.archives.get(ARCH)?;
-        Some(EntryOut {
-            name: &e.name,
-            title: &e.title,
-            description: &e.description,
-            group: e.group,
-            requires: &e.requires,
-            exclusive: e.exclusive.as_deref(),
-            size: usage.light.get(&e.name).copied().unwrap_or(ar.size),
-            unpacked_size: ar.unpacked_size,
-            disk_bytes: disk::packed(ar.unpacked_size, usage.ubifs),
-            installed: a.modules.state(e.name.as_str()).is_some(),
-        })
-    }).collect();
-    // Сторонние из нашего списка (B29): только с архивом под это ядро. Ссылка — из репозитория, целиком.
-    let external: Vec<ExternalOut> = catalog.external.iter().filter_map(|e| {
-        Some(ExternalOut {
-            url: e.archives.get(ARCH)?,
-            name: &e.name,
-            title: &e.title,
-            description: &e.description,
-            group: e.group,
-            author: &e.author,
-            installed: a.modules.state(e.name.as_str()).is_some(),
-        })
-    }).collect();
+    let list = a.modules.list();
     let v = a.installer.view();
     let operation = v.operation.map(|(name, kind)| {
         let mut op = serde_json::json!({ "id": v.id, "name": name, "kind": kind, "cancellable": v.cancellable, "steps": v.steps });
@@ -137,7 +81,8 @@ pub(super) async fn modules_catalog(State(a): State<App>) -> Response {
         (n.to_string(), of)
     }).collect();
     Json(serde_json::json!({
-        "modules": modules, "external": external, "operation": operation, "errors": v.errors, "pending": pending, "probeError": v.probe_error,
+        "modules": entries(&catalog, &list, &usage), "external": external(&catalog, &list), "receivedAt": at, "catalogError": error,
+        "operation": operation, "errors": v.errors, "pending": pending, "probeError": v.probe_error,
         "freeBytes": usage.free, "reserveBytes": disk::SPACE_RESERVE, "installed": installed,
     })).into_response()
 }

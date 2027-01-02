@@ -160,3 +160,28 @@ async fn p9_stripped_version_is_an_unfinished_update() {
     assert_eq!(x.ls("mods/aa/1.5"), ["awgm-mod", "manifest.json"]);
     x.fin().await;
 }
+
+// B18, B20: строка компонента — обе версии, есть ли что обновить, какой AWG Manager нужен, что нового и адреса страниц;
+// версия не для этого ядра видна. Сверху — когда получен список и почему не удался последний запрос. Мутации: строка с
+// `misfit` спрятана; `update` — любое отличие версий; `installedVersion` — версия каталога; `needsCore` — и при другом
+// контракте; причина или время не отданы → красный.
+#[tokio::test]
+async fn b18_catalog_shows_versions_and_refusal() {
+    let mut c = offered(&[("aa", &[]), ("bb", &[]), ("cc", &[]), ("dd", &[])]);
+    (c.modules[0].notes, c.modules[0].routes) = (Some(awgm_proto::manifest::L10n { ru: "новое".into(), en: "new".into() }), vec!["/aa".into()]);
+    c.modules[1].core = Some("99.0".into());
+    c.modules[2].contract += 1;
+    let x = ix_of(c, launch, |d| vec![at(d, "aa", "1.4"), at(d, "bb", "1.4"), at(d, "dd", "1.10")]).await;
+    x.listing.send_modify(|l| (l.at, l.error) = (Some(42), Some(awgm_proto::error::ErrorBody::new(Code::DownloadFailed, "нет ответа"))));
+    let v = x.catalog().await;
+    assert_eq!((&v["receivedAt"], &v["catalogError"]), (&json!(42), &json!({"code": "download_failed", "message": "нет ответа"})));
+    let told = ["name", "version", "installedVersion", "update", "needsCore", "noVersion", "notes", "routes"];
+    let rows: Vec<Value> = v["modules"].as_array().unwrap().iter().map(|m| told.iter().filter_map(|k| Some((k.to_string(), m.get(k)?.clone()))).collect()).collect();
+    assert_eq!(json!(rows), json!([
+        {"name": "aa", "version": "1.5", "installedVersion": "1.4", "update": true, "notes": {"ru": "новое", "en": "new"}, "routes": ["/aa"]},
+        {"name": "bb", "version": "1.5", "installedVersion": "1.4", "update": false, "needsCore": "99.0", "routes": []},
+        {"name": "cc", "version": "1.5", "update": false, "noVersion": true, "routes": []},
+        {"name": "dd", "version": "1.5", "installedVersion": "1.10", "update": false, "routes": []},
+    ]));
+    x.fin().await;
+}
