@@ -17,10 +17,7 @@ fn ask(h: &H, value: Value) -> Value {
 // rule has is not added again.
 #[tokio::test]
 async fn b101_a_value_is_added_once() {
-    let mut h = H::holder().await;
-    let m = h.started().await;
-    h.serving().await;
-    assert_eq!(h.put_model(&one_rule()).await.0, 204);
+    let (h, m) = H::with_rule().await;
     let body = ask(&h, json!({"domainSuffix": "video.example.com"}));
     let (status, model) = h.post(PATH, body).await;
     assert_eq!(status, 200, "{model}");
@@ -39,10 +36,7 @@ async fn b101_a_value_is_added_once() {
 // B101, B42: what is refused leaves the file as it was.
 #[tokio::test]
 async fn b101_what_is_refused_is_not_written() {
-    let mut h = H::holder().await;
-    let m = h.started().await;
-    h.serving().await;
-    assert_eq!(h.put_model(&one_rule()).await.0, 204);
+    let (h, m) = H::with_rule().await;
     let kept = h.data()["model"].clone();
     let name = json!({"domainSuffix": "a.example"});
     let stale = with(ask(&h, name.clone()), json!({"expected": {"target": "block"}}));
@@ -75,10 +69,7 @@ async fn b101_what_is_refused_is_not_written() {
 // before it is refused, and the `PUT` is not undone.
 #[tokio::test]
 async fn b101_a_model_written_meanwhile_is_not_overwritten() {
-    let mut h = H::holder().await;
-    let m = h.started().await;
-    h.serving().await;
-    assert_eq!(h.put_model(&one_rule()).await.0, 204);
+    let (h, m) = H::with_rule().await;
     let body = ask(&h, json!({"domainSuffix": "a.example"}));
     let mut next = one_rule();
     next["rules"][0]["ipCidrs"] = json!(["192.0.2.0/24"]);

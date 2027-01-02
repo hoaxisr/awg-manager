@@ -55,10 +55,7 @@ async fn b49_the_reasons_of_refusals_are_in_the_state() {
 // B42: what is refused leaves the file as it was.
 #[tokio::test]
 async fn b42_a_bad_model_is_not_written() {
-    let mut h = H::holder().await;
-    let m = h.started().await;
-    h.serving().await;
-    assert_eq!(h.put_model(&one_rule()).await.0, 204);
+    let (h, m) = H::with_rule().await;
     let kept = h.data()["model"].clone();
     let mut unknown = one_rule();
     unknown["colour"] = json!(1);

@@ -144,6 +144,15 @@ impl H {
         (h, m)
     }
 
+    /// Держатель права, чей shoes работает с [`one_rule`].
+    pub(super) async fn with_rule() -> (H, Running) {
+        let mut h = H::holder().await;
+        let m = h.started().await;
+        h.serving().await;
+        assert_eq!(h.put_model(&one_rule()).await.0, 204);
+        (h, m)
+    }
+
     pub(super) fn hold(&self) {
         self.fake.rule(
             "GET",
