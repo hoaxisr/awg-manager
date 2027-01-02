@@ -131,8 +131,8 @@
 
 	header {
 		display: grid;
-		/* Имени — не меньше половины: длинная плашка переносится сама. */
-		grid-template-columns: auto minmax(45%, 1fr) minmax(0, auto) auto auto;
+		/* Имени — не меньше 40 %: длинная плашка переносится сама, а «Работает» помещается и в самой узкой карточке. */
+		grid-template-columns: auto minmax(40%, 1fr) minmax(0, auto) auto auto;
 		grid-template-areas: 'icon name badge toggle menu';
 		align-items: center;
 		column-gap: 12px;
@@ -170,9 +170,10 @@
 	/* Узко: плашка состояния — своей строкой под шапкой. */
 	@container proxy-card (max-width: 420px) {
 		header {
+			grid-template-columns: auto 1fr auto auto;
 			grid-template-areas:
-				'icon name name toggle menu'
-				'badge badge badge badge badge';
+				'icon name toggle menu'
+				'badge badge badge badge';
 			row-gap: 8px;
 		}
 
