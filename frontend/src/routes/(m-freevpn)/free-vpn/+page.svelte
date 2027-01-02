@@ -4,7 +4,7 @@
 	import { page } from '$app/stores';
 	import { locale, m } from '$lib/i18n';
 	import { LoadError, LoadingSpinner, PageContainer, PageHeader } from '$lib/components/layout';
-	import { ProtonControls, ProtonSection, TunnelControls, TunnelWindows, WarpSection, createFreeVpnState, errorReason, pageView, protonRows, warpRows } from '$lib/modules/freevpn';
+	import { ForeignWarp, ProtonControls, ProtonSection, TunnelControls, TunnelWindows, WarpSection, createFreeVpnState, errorReason, pageView, protonRows, warpRows } from '$lib/modules/freevpn';
 
 	const HOME = '/free-vpn';
 
@@ -43,6 +43,7 @@
 	{/if}
 	<div class="vpns">
 		<WarpSection {st} {controls} {rows} {view} {detail} onopen={(id) => goto(`${HOME}?t=${encodeURIComponent(id)}`)} />
+		<ForeignWarp {st} hidden={one} />
 		{#if protonShown}<ProtonSection {st} {controls} {pc} row={proton[0]} />{/if}
 	</div>
 </PageContainer>

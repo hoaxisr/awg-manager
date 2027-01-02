@@ -44,6 +44,8 @@ export interface VpnRow {
 
 export interface WarpRow extends VpnRow {
 	account: PublicWarpAccount | null;
+	/** Туннель добавил пользователь: своего аккаунта у такого подключения нет. */
+	adopted: boolean;
 	/** Аккаунт свой, а не основной: действия страницы над аккаунтом его не касаются. */
 	ownAccount: boolean;
 	/** У подключения своя маскировка, а не подобранная и не та, что в настройках: смена сервера её сотрёт. */
@@ -104,16 +106,23 @@ export function warpRows(
 		.map((t) => {
 			// Запись есть у каждого туннеля модуля; основной аккаунт узнаётся по ключу.
 			const recorded = state.tunnelAccounts.find((a) => a.tunnelId === t.id)?.account;
-			const ownAccount = recorded !== undefined && recorded.publicKey !== main?.publicKey;
+			const adopted = t.adopted === true;
+			const ownAccount = !adopted && recorded !== undefined && recorded.publicKey !== main?.publicKey;
 			const mask = masking.find((x) => x.id === t.id);
 			return {
 				...vpnRow('WARP', t, core, state),
-				account: ownAccount ? recorded : main,
+				account: adopted ? null : ownAccount ? recorded : main,
+				adopted,
 				ownAccount,
 				masking: mask,
 				ownMasking: mask !== undefined && !mask.generated && !sameMasking(mask.awg, state.config.awg),
 			};
 		});
+}
+
+/** WARP, добавленный не этой страницей: его сервер она не меняет, пока её не попросят. */
+export function foreignWarp(targets: TunnelTarget[]): TunnelTarget[] {
+	return targets.filter((t) => t.isWarp && !t.owned && !t.isProton);
 }
 
 /** Строка «Тариф»; без аккаунта — пусто. */

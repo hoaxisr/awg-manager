@@ -1,5 +1,5 @@
 // Запуск из окна: поиск сервера или подбор маскировки. Итоги чужих запусков окну не показываются.
-import { registerAccount } from './accountApi';
+import { ensureAccount } from './accountApi';
 import { notifyFailed } from './controls.svelte';
 import type { FreeVpnState } from './state.svelte';
 
@@ -39,10 +39,7 @@ export class OwnRun<K extends 'scanner' | 'findJunk', S extends { runId: number;
 		this.error = null;
 		this.runId = 0;
 		try {
-			if (!this.#st.data?.account) {
-				await registerAccount();
-				await this.#st.reload();
-			}
+			await ensureAccount(this.#st);
 			if (this.#closed) return;
 			const status = await this.#api.start();
 			if (this.#closed) return void this.#stop(status.runId);

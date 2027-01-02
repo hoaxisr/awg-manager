@@ -6,6 +6,7 @@
 	import LicenseEditor from './LicenseEditor.svelte';
 	import MaskingEditor from './MaskingEditor.svelte';
 	import MaskingSearch from './MaskingSearch.svelte';
+	import ReleaseModal from './ReleaseModal.svelte';
 	import type { WarpRow } from './rows';
 	import SearchSettings from './SearchSettings.svelte';
 	import ServerPicker from './ServerPicker.svelte';
@@ -46,6 +47,8 @@
 	{:else if name === 'license' && (row || !windows.current?.id)}
 		<!-- Без подключения — ключ основного аккаунта. -->
 		<LicenseEditor {st} tunnelId={row?.ownAccount ? row.id : undefined} onclose={windows.close} />
+	{:else if name === 'release' && row}
+		<ReleaseModal {st} {row} onclose={windows.close} />
 	{:else if name === 'import'}
 		<AccountImport {st} onclose={windows.close} />
 	{/if}
