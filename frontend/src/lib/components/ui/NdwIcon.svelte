@@ -1,5 +1,5 @@
 <!-- Иконка ndw-ui-kit (MIT, коммит 5a0b4b287a9a, лицензия — lib/styles/NDW-UI-KIT-LICENSE.txt).
-     24 → *_L.svg, 16 → *_S.svg; цвет — currentColor. -->
+     24 → *_L.svg, 16 → *_S.svg. Набор входит в сборку целиком: одна иконка — `SvgIcon` с её файлом. -->
 <script lang="ts" module>
 	import stat_L from './icons/ndw/stat_L.svg?raw';
 	import stat_S from './icons/ndw/stat_S.svg?raw';
@@ -53,11 +53,11 @@
 	};
 
 	export const isNdwIcon = (name: string): name is NdwIconName => Object.hasOwn(ICONS, name);
-
-	let instance = 0;
 </script>
 
 <script lang="ts">
+	import SvgIcon from './SvgIcon.svelte';
+
 	interface Props {
 		name: NdwIconName;
 		size?: 16 | 24;
@@ -65,26 +65,6 @@
 	}
 
 	let { name, size = 24, ariaHidden = true }: Props = $props();
-
-	// id внутри svg (clipPath, <use href="#…">) уникальны на экземпляр: две одинаковые иконки на странице не делят ссылки.
-	const suffix = `-ndw${++instance}`;
-	const svg = $derived(
-		ICONS[name][size].replace(/\bid="([^"]+)"/g, `id="$1${suffix}"`).replace(/(url\(#|href="#)([^")]+)/g, `$1$2${suffix}`),
-	);
 </script>
 
-<span class="ndw-icon" style:--ndw-icon-size="{size}px" aria-hidden={ariaHidden}>{@html svg}</span>
-
-<style>
-	.ndw-icon {
-		display: inline-flex;
-		flex-shrink: 0;
-		width: var(--ndw-icon-size);
-		height: var(--ndw-icon-size);
-	}
-
-	.ndw-icon :global(svg) {
-		width: 100%;
-		height: 100%;
-	}
-</style>
+<SvgIcon svg={ICONS[name][size]} {size} {ariaHidden} />

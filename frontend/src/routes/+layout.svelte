@@ -3,7 +3,7 @@
 	import { onMount, type Snippet } from 'svelte';
 	import { page } from '$app/state';
 	import { onStream, startEvents } from '$lib/api/events';
-	import { AppShell, DonateModal, LinkLost, Login } from '$lib/components/layout';
+	import { AppShell, DonateModal, LinkLost, Login } from '$lib/components/layout/shell';
 	import { locale, m } from '$lib/i18n';
 	import PageGate from '$lib/shell/PageGate.svelte';
 	import { coreAuth } from '$lib/stores/coreAuth';

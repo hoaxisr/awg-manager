@@ -1,4 +1,7 @@
 @import 'tailwindcss';
+/* Утилит в компонентах нет (utilityGuard.test.ts), а следить за их файлами — значит перезагружать панель в `npm run dev`
+   на каждую правку страницы, которую там отдаёт свой сервер (vite.component.ts). */
+@source not './lib/modules';
 @import '@skeletonlabs/skeleton';
 @import './lib/styles/ndw-tokens.css';
 @import './lib/styles/kv-fields.css';

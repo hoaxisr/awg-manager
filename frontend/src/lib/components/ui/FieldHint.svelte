@@ -2,7 +2,8 @@
      открывается наведением, на телефоне касанием; щелчок закрепляет. -->
 <script lang="ts">
 	import { onDestroy, tick } from 'svelte';
-	import NdwIcon from './NdwIcon.svelte';
+	import question from './icons/ndw/question_S.svg?raw';
+	import SvgIcon from './SvgIcon.svelte';
 	import { portal } from './portal';
 
 	interface Props {
@@ -140,7 +141,7 @@
 		onpointerenter={(e) => hover(e, true)}
 		onpointerleave={(e) => hover(e, false)}
 	>
-		<NdwIcon name="question" size={16} />
+		<SvgIcon svg={question} size={16} />
 	</button>
 </span>
 

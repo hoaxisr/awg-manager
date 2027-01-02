@@ -159,3 +159,14 @@ label {
 .gap-2 { gap: 0.5rem; }
 .gap-3 { gap: 0.75rem; }
 .gap-4 { gap: 1rem; }
+
+/* Текст только для программ чтения с экрана. Объявлен здесь, а не утилитой Tailwind: тех у бандлов компонентов нет. */
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
