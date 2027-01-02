@@ -40,10 +40,10 @@ fn archive(p: &Path, url: &str) -> Result<(Archive, BTreeMap<String, String>), S
     Ok((Archive { url: format!("{url}/{file}"), size, unpacked_size, sha256, light: None }, files))
 }
 
-/// Каталог выпуска из вывода `scripts/pack-modules.sh` (`<имя>-<arch>.tar.zst` и `.meta`, у кого есть —
-/// `<имя>.light-<arch>` такие же, `<имя>.manifest.json`): адрес архива — `<base>/<файл>`. Модули — по имени. `external` — файл со
-/// сторонними (`rust/external.json`), без него их нет.
-pub(super) fn catalog(version: &str, base: &str, dir: &Path, external: Option<&Path>) -> Result<Catalog, String> {
+/// Записи модулей из вывода `scripts/pack-modules.sh` (`<имя>-<arch>.tar.zst` и `.meta`, у кого есть —
+/// `<имя>.light-<arch>` такие же, `<имя>.manifest.json`): адрес архива — `<base>/<файл>`. `only` — архивы одной
+/// архитектуры; `core` — версия ядра, в пакет которого идёт каталог: такому ядру записи обязаны годиться.
+pub(super) fn modules(base: &str, dir: &Path, only: Option<&str>, core: Option<&str>) -> Result<BTreeMap<String, Entry>, String> {
     let io = |p: &Path, e: std::io::Error| format!("{}: {e}", p.display());
     // Имя файла после `?` или `#` в путь не попало бы.
     if base.starts_with("https://") && base.contains(|c: char| c.is_whitespace() || c.is_control() || matches!(c, '?' | '#')) {
@@ -55,7 +55,7 @@ pub(super) fn catalog(version: &str, base: &str, dir: &Path, external: Option<&P
         let Some(file) = p.file_name().and_then(|n| n.to_str()) else { continue };
         let Some(stem) = file.strip_suffix(".tar.zst") else { continue };
         let (name, arch) = stem.rsplit_once('-').ok_or_else(|| format!("{}: нужно <имя>-<arch>.tar.zst", p.display()))?;
-        if name.ends_with(LIGHT) {
+        if name.ends_with(LIGHT) || only.is_some_and(|a| a != arch) {
             continue;
         }
         if !mods.contains_key(name) {
@@ -81,8 +81,8 @@ pub(super) fn catalog(version: &str, base: &str, dir: &Path, external: Option<&P
                 exclusive,
                 archives: BTreeMap::new(),
             };
-            // Каталог идёт в пакет ядра `version`: такое ядро свой же каталог не поставило бы.
-            if let Some(why) = e.misfit(version) {
+            // Такое ядро свой же каталог не поставило бы.
+            if let Some((version, why)) = core.and_then(|v| Some((v, e.misfit(v)?))) {
                 return Err(format!("{}: ядру {version} не годится: {why:?}", mf.display()));
             }
             mods.insert(name.to_owned(), e);
@@ -98,12 +98,21 @@ pub(super) fn catalog(version: &str, base: &str, dir: &Path, external: Option<&P
     if mods.is_empty() {
         return Err(format!("{}: архивов <имя>-<arch>.tar.zst нет", dir.display()));
     }
-    let external: Vec<External> = match external {
-        Some(f) => serde_json::from_slice(&std::fs::read(f).map_err(|e| io(f, e))?).map_err(|e| format!("{}: {e}", f.display()))?,
-        None => Vec::new(),
-    };
+    Ok(mods)
+}
+
+/// Сторонние в нашем списке (`rust/external.json`); без файла их нет.
+pub(super) fn read_external(file: Option<&Path>) -> Result<Vec<External>, String> {
+    let Some(f) = file else { return Ok(Vec::new()) };
+    let at = |e: &dyn std::fmt::Display| format!("{}: {e}", f.display());
+    serde_json::from_slice(&std::fs::read(f).map_err(|e| at(&e))?).map_err(|e| at(&e))
+}
+
+/// Каталог выпуска ядра `version`: все модули из `dir`, по имени.
+pub(super) fn catalog(version: &str, base: &str, dir: &Path, external: Option<&Path>) -> Result<Catalog, String> {
+    let modules = modules(base, dir, None, Some(version))?.into_values().collect();
     // Правила каталога — те же, что у ядра.
-    Catalog::parse(to_json(&Catalog { modules: mods.into_values().collect(), external }).as_bytes())
+    Catalog::parse(to_json(&Catalog { modules, external: read_external(external)? }).as_bytes())
 }
 
 /// Каталоги `up` по умолчанию: `rust/target/dev/<имя>`, у `--release` — `.release` (имя модуля с

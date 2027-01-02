@@ -1,11 +1,14 @@
 //! `awgm-devkit`: ядро dev-сборки с модулем из исходников или с каталогом упакованных модулей
 //! против фейков роутера (`up`), хук ndm руками (`hook`), принятые фейком записи (`ndms`); шаги
-//! упаковки — контракт в манифест (`stamp`) и каталог выпуска (`catalog`);
+//! упаковки — контракт в манифест (`stamp`), каталог выпуска (`catalog`), запись одного компонента (`entry`)
+//! и каталог из записей (`index`);
 //! проверка стилей стороннего модуля (`css`). На роутер не ставится.
 
+mod component;
 mod package;
 mod up;
 
+use component::*;
 use package::*;
 use up::*;
 
@@ -46,6 +49,8 @@ const USAGE: &str = "usage: awgm-devkit up (--module <имя> | --release <ка�
        awgm-devkit ndms [--module <имя> | --dir <каталог>]
        awgm-devkit stamp <manifest.json>
        awgm-devkit catalog --version <v> --base-url <url> [--external <файл>] <каталог архивов>
+       awgm-devkit entry --arch <a> --base-url <url> --changelog <CHANGELOG.md> <каталог архивов>
+       awgm-devkit index [--external <файл>] <entry.json>…
        awgm-devkit css <имя> <каталог ui>
        ключи hook: layer, level, address, system_name
        up без --dir: rust/target/dev/<имя>, с --release — rust/target/dev/.release; данные и
@@ -80,6 +85,9 @@ fn main() -> ExitCode {
         ["css", name, dir] => css::check(name, Path::new(dir)),
         ["catalog", "--version", v, "--base-url", url, dir] => catalog(v, url, Path::new(dir), None).map(|c| log::out(to_json(&c))),
         ["catalog", "--version", v, "--base-url", url, "--external", f, dir] => catalog(v, url, Path::new(dir), Some(Path::new(f))).map(|c| log::out(to_json(&c))),
+        ["entry", "--arch", a, "--base-url", url, "--changelog", f, dir] => entry(a, url, Path::new(f), Path::new(dir)).map(|e| log::out(format!("{:#}", json!(e)))),
+        ["index", "--external", f, files @ ..] if !files.is_empty() => print_index(files, Some(Path::new(f))),
+        ["index", files @ ..] if files.first().is_some_and(|f| !f.starts_with("--")) => print_index(files, None),
         _ => Err(USAGE.to_owned()),
     };
     match r {
@@ -89,6 +97,11 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+fn print_index(files: &[&str], external: Option<&Path>) -> Result<(), String> {
+    let files: Vec<&Path> = files.iter().map(Path::new).collect();
+    index(&files, external).map(|c| log::out(format!("{c:#}")))
 }
 
 /// Корень репозитория — первый каталог над текущим с `rust/Cargo.toml`.

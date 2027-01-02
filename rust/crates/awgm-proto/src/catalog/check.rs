@@ -48,7 +48,7 @@ impl Archive {
 
 impl Entry {
     /// Правила самой записи: связи с другими — `Catalog::check`.
-    fn check(&self) -> Result<(), String> {
+    pub fn check(&self) -> Result<(), String> {
         let at = format!("каталог: {}", self.name);
         for (field, v) in [("version", Some(&self.version)), ("core", self.core.as_ref())] {
             if let Some(v) = v.filter(|v| !version_ok(v)) {
