@@ -21,7 +21,8 @@ let mounted: Mounted | undefined;
 let styles: MutationObserver;
 
 beforeEach(() => {
-	// Потоки страниц (`api.sse`): jsdom `EventSource` не знает.
+	// Потоки страниц (`api.sse`) и шрифт терминала: jsdom ни `EventSource`, ни `document.fonts` не знает.
+	Object.defineProperty(document, 'fonts', { configurable: true, value: { load: async () => [] } });
 	vi.stubGlobal('EventSource', class extends EventTarget { close() {} });
 	for (const kind of ['error', 'warn'] as const) vi.spyOn(console, kind).mockImplementation(loud);
 	process.on('unhandledRejection', loud);
