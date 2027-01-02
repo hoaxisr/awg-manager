@@ -4375,6 +4375,7 @@
 	"m_connections_rule": "Маршрут по доменам",
 	"m_connections_group": "Группа",
 	"m_connections_engine_rule": "Правило",
+	"m_connections_via_shoes": "через Shoes",
 	"m_connections_packets": [
 		{
 			"declarations": [

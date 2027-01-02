@@ -53,6 +53,8 @@ export interface Row {
 	engineGroup?: string;
 	/** Правило Shoes, названное так же, как на его странице. */
 	engineRule?: string | L10n;
+	/** Куда Shoes отправил соединение; `groups` — через что выбран выход, ближнее — первым. */
+	engineExit?: { name: string | L10n; groups?: string[] };
 }
 
 export interface Group {

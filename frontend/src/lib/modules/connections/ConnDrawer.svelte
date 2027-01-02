@@ -56,8 +56,13 @@
 			<KvRow label={m.m_connections_engine_rule()}>{localText(row.engineRule)} <span class="kv-muted">· Shoes</span></KvRow>
 		{/if}
 		<KvRow label={m.m_connections_route()}>
-			{route ? routeName(route) : row.route}
-			{#if way}<span class="kv-muted">· {way}</span>{/if}
+			{#if row.engineExit}
+				{localText(row.engineExit.name)}
+				<span class="kv-muted">· {[...(row.engineExit.groups ?? []), m.m_connections_via_shoes()].join(', ')}</span>
+			{:else}
+				{route ? routeName(route) : row.route}
+				{#if way}<span class="kv-muted">· {way}</span>{/if}
+			{/if}
 		</KvRow>
 		<KvRow label={m.m_connections_traffic()}>
 			{glueUnits(`↓ ${formatBytes(row.bytesIn, 1)} · ↑ ${formatBytes(row.bytesOut, 1)}`)}

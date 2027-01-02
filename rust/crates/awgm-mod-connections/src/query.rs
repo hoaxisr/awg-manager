@@ -13,6 +13,7 @@ use awgm_proto::net::is_global;
 use percent_encoding::percent_decode_str;
 use serde::Serialize;
 
+use crate::flows::Exit;
 use crate::proc::{Mac, STATES, mac};
 use crate::rules::Hit;
 use crate::snapshot::{Addr, Client, ICMP, ICMPV6, Rec, Snapshot, TCP, UDP};
@@ -297,6 +298,8 @@ struct Row<'a> {
     engine_group: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     engine_rule: Option<&'a Text>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    engine_exit: Option<&'a Exit>,
 }
 
 /// Имя протокола; без имени — его номером.
@@ -339,6 +342,7 @@ impl<'a> Row<'a> {
             rules: snap.hits(r),
             engine_group: snap.group(r),
             engine_rule: snap.engine_rule(r),
+            engine_exit: snap.engine_exit(r),
         }
     }
 }

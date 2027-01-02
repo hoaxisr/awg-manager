@@ -369,6 +369,29 @@ describe('подробности и строки о нехватке', () => {
 		expect(screen.getByRole('dialog').textContent!.replace(/\s+/g, ' ')).toContain('Весь QUIC · Shoes');
 	});
 
+	// Мутация: в строке или в панели назвать маршрут роутера, потерять группу или разбор `{ru,en}` → красный.
+	it('куда отправил Shoes — в столбце маршрута и в панели; без выхода — маршрут роутера', async () => {
+		router(undefined, [
+			row({ engineExit: { name: 'Нидерланды 1', groups: ['Мой VPN', 'Кино'] } }),
+			row({ srcPort: 51240, engineExit: { name: { ru: 'Напрямую', en: 'Direct' } } }),
+			row({ srcPort: 51250, engineRule: 'Кино' }),
+		]);
+		await open();
+		const lines = within(list()).getAllByRole('row').slice(1);
+		const ways = lines.map((x) => x.querySelector('.way')!.textContent!.replace(/\s+/g, ' ').trim());
+		expect(ways).toEqual(['Нидерланды 1через Shoes', 'Напрямуючерез Shoes', 'Работа']);
+
+		const inDrawer = async (line: HTMLElement) => {
+			await press(/^Ноутбук/, line);
+			const body = screen.getByRole('dialog').textContent!.replace(/\s+/g, ' ');
+			await press('Закрыть', screen.getByRole('dialog'));
+			return body;
+		};
+		expect(await inDrawer(lines[0])).toContain('Нидерланды 1 · Мой VPN, Кино, через Shoes');
+		expect(await inDrawer(lines[1])).toContain('Напрямую · через Shoes');
+		expect(await inDrawer(lines[2])).toContain('Работа · туннель');
+	});
+
 	it('соединений нет вовсе', async () => {
 		router((url) => (url.pathname.endsWith('/snapshot') ? { body: summary({ total: 0, routes: [] }) } : undefined), []);
 		await open();
