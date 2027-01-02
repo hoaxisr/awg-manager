@@ -42,6 +42,8 @@ export interface State {
 	policies: Policy[];
 	connections: Connection[];
 	devices: Device[];
+	/** Почему в `devices` только назначенные политикам и без имён: список роутера не прочитан. */
+	devicesReason?: { code: string; message: string };
 	/** Имена интерфейсов из `segments`; без имени ключа нет. */
 	segments: Record<string, string>;
 	/** Политика → движки, чьи правила её называют. */

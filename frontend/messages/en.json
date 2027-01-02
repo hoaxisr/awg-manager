@@ -4335,6 +4335,7 @@
 	"m_policies_devices": "Devices",
 	"m_policies_devices_desc": "All other devices follow the default policy.",
 	"m_policies_devices_empty": "No devices in this policy.",
+	"m_policies_devices_unread": "Could not read the router's devices",
 	"m_policies_add_devices": "Add devices",
 	"m_policies_add_count": "Add {count}",
 	"m_policies_show_offline": "Show offline devices",
