@@ -199,7 +199,7 @@ async fn tunnels_v6_endpoint_of_old_server_not_given_to_new_one() {
         x.ev(Event::Enable);
         x.sync().await;
         assert!(!x.t().stale());
-        let lines = x.lines();
+        let lines: Vec<String> = x.lines().into_iter().filter(|l| l.starts_with(WG)).collect();
         assert_eq!(lines.is_empty(), moved, "{case}: {lines:?}");
         if !moved {
             // Повтор правки, полное применение и перенацеливание — с адресом из памяти.

@@ -256,6 +256,14 @@ pub(in crate::tunnel) fn set_endpoint_route(
     Ok(())
 }
 
+/// Строку адреса переставил `id`: остальные, кто вёл её другим путём, её лишились.
+pub(in crate::tunnel) fn take_route(d: &mut CoreData, id: &TunnelId, new: &EndpointRoute) -> Result<(), RecordError> {
+    for (_, t) in d.tunnels.0.iter_mut().filter(|(i, _)| *i != id) {
+        t.owned.endpoint_route.take_if(|o| o.ip == new.ip && !new.same_way(o));
+    }
+    Ok(())
+}
+
 pub(in crate::tunnel) fn set_holds(d: &mut CoreData, id: &TunnelId, holds: Vec<PolicyHold>) -> Result<(), RecordError> {
     record_mut(d, id)?.owned.holds = holds;
     Ok(())

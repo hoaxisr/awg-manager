@@ -20,6 +20,7 @@ pub(super) async fn edit_steps(
     old: &Tunnel,
     t: &Tunnel,
     known: Option<SocketAddr>,
+    wan: Option<WanDev<'_>>,
     pass: Pass,
 ) -> Result<Option<SocketAddr>, Reason> {
     let w = op.w;
@@ -93,6 +94,13 @@ pub(super) async fn edit_steps(
     }
     // До конца шага: пир без сетей не должен попасть во флеш.
     let _hold = if nets.is_some() { Some(w.ndms.saver().hold_for_edit().await) } else { None };
+    // Маршрут — раньше адреса пира; лежащему его поставит старт (B54). За реле его ведёт задача (B47).
+    if !t.needs_route() && (renewed || rebound) {
+        match ep.filter(|_| running) {
+            Some(ep) => aside::put(op, t, ep.ip(), wan).await,
+            None => aside::release(op, t).await?,
+        }
+    }
     let r = op.batch(&cmds, None).await;
     let r = peer::tolerate_gone(op, r, &cmds);
     // И при отказе: батч мог примениться частью.

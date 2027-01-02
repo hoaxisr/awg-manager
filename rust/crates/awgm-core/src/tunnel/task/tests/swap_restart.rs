@@ -50,7 +50,7 @@ impl Fx {
         if matches!(at, Cut::Refused | Cut::Return) {
             self.f.rule(NEW, Reply::Status("nope"));
         }
-        let first = native::apply_edit(&self.w, &self.id, &old, &t, None, false);
+        let first = native::apply_edit(&self.w, &self.id, &old, &t, None, None, false);
         match at {
             Cut::Queued => drop(first),
             Cut::Between => cut(self, first).await,
@@ -58,7 +58,7 @@ impl Fx {
         }
         if at == Cut::Return {
             let t = self.t();
-            cut(self, native::restore(&self.w, &self.id, &t, &t.with(&old.config()), None)).await;
+            cut(self, native::restore(&self.w, &self.id, &t, &t.with(&old.config()), None, None)).await;
         }
         self.f.clear_rules();
     }

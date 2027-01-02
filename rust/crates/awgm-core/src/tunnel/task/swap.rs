@@ -18,8 +18,20 @@ impl Task {
     pub(super) async fn native_edit(&mut self, old: &Tunnel, t: &Tunnel) -> Result<(), Reason> {
         let from = self.base(old, t);
         let known = self.known_endpoint(t).await;
-        let r = native::apply_edit(&self.w, &self.id, &from, t, known, false).await;
+        let r = self.send(&from, t, known, false).await;
         self.put(&from, t, r).await.result
+    }
+
+    /// Правка `from` → `t` — роутеру.
+    async fn send(&self, from: &Tunnel, t: &Tunnel, known: Option<SocketAddr>, again: bool) -> Report<Option<SocketAddr>> {
+        let tg = self.exit_of(t).await;
+        native::apply_edit(&self.w, &self.id, from, t, known, tg.as_ref().and_then(Target::wan), again).await
+    }
+
+    /// Путь записи `t` по карте; неизвестен — правку он не держит.
+    async fn exit_of(&self, t: &Tunnel) -> Option<Target> {
+        let map = self.w.ndms.ifaces().snapshot(Duration::MAX).await.ok()?;
+        self.target(t, &map).ok()
     }
 
     /// Итог постановки `t` вместо `from`.
@@ -61,7 +73,7 @@ impl Task {
         let was = self.old_endpoint(&from, t).await;
         let ready = if self.leads_nowhere(t).await { Err(Reason::ParentGone) } else { self.relay_ready(ev, &from, t).await };
         let (r, ip) = match ready {
-            Ok(ip) => (native::apply_edit(&self.w, &self.id, &from, t, was, !first).await, ip),
+            Ok(ip) => (self.send(&from, t, was, !first).await, ip),
             Err(e) => (Report { result: Err(e), sent: Sent::default() }, None),
         };
         let r = self.put(&from, t, r).await;
@@ -84,7 +96,8 @@ impl Task {
         // роутер ни успел применить.
         if r.sent.any || t.stale() {
             let Some(back) = self.w.store.get().tunnels.get(&self.id).map(|t| t.with(&from.config())) else { return Some(false) };
-            let r = native::restore(&self.w, &self.id, t, &back, was).await;
+            let tg = self.exit_of(&back).await;
+            let r = native::restore(&self.w, &self.id, t, &back, was, tg.as_ref().and_then(Target::wan)).await;
             let mut done = self.put(t, &back, r).await.result;
             // Остатки прошлого неудавшегося возврата — не только в различиях этой правки.
             if done.is_ok() && t.stale() {

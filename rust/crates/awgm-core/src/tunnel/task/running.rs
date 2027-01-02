@@ -41,7 +41,11 @@ impl Task {
                 self.reresolve(t, map).await
             }
             Event::Wan(WanChange::Down(id)) if kernel => self.wan_down(id, t, map).await,
-            Event::Wan(WanChange::Down(id)) => self.v6_wan_down(id, t, map).await,
+            Event::Wan(WanChange::Down(id)) => {
+                self.relead(ev, t, map).await;
+                self.v6_wan_down(id, t, map).await
+            }
+            Event::RouteFreed if !kernel => self.relead(ev, t, map).await,
             // Q8, Р6: перерезолв по смене WAN; kernel — только авто-режим или привязка к этому
             // WAN (ре-ревью: маршрут туннеля на другом WAN событие не касается).
             Event::Wan(WanChange::Up(id) | WanChange::Addr(id)) => {
@@ -152,6 +156,9 @@ impl Task {
         }
         if known != Some(ep.ip()) || kernel || failback || self.v6_lost(t, ep).await {
             self.retarget(t, map, ep).await;
+        } else {
+            // Строка могла уйти вместе с устройством WAN, как у kernel.
+            self.lead(t, map, ep.ip()).await;
         }
     }
 
@@ -162,7 +169,7 @@ impl Task {
     }
 
     /// WAN, на котором туннель работает: память шага; пуста (рестарт ядра) — WAN маршрута
-    /// до endpoint (у nativewg его нет).
+    /// до endpoint.
     fn active_wan(&self, t: &Tunnel) -> Option<String> {
         self.mem.borrow().active_wan.clone().or_else(|| t.endpoint_route().and_then(|r| r.wan.clone()))
     }
@@ -234,7 +241,11 @@ impl Task {
                 (kernel::retarget(&self.w, &self.id, ep, tg.wan(), tg.parent()).await, tg.wan_id, None)
             }
             Backend::NativeWg => match self.native_path(t, map) {
-                Ok((via, wan_id)) => (native::retarget(&self.w, &self.id, ep, via.as_deref()).await, wan_id, via),
+                Ok((via, wan_id)) => {
+                    // Сначала маршрут на новый адрес, затем адрес пиру.
+                    self.lead(t, map, ep.ip()).await;
+                    (native::retarget(&self.w, &self.id, ep, via.as_deref()).await, wan_id, via)
+                }
                 Err(r) => return self.set_reason(Some(r)),
             },
         };

@@ -101,11 +101,12 @@ impl Task {
                     _ => matches!(ev, Event::Enable | Event::Boot | Event::KmodLoaded),
                 },
             };
-        // События поднятого (задача 14); хук — страж endpoint nativewg вне своего окна и пир за реле, которому
+        // События поднятого (задача 14): `RouteFreed` — обычному nativewg без своей строки (B54); хук — страж endpoint nativewg вне своего окна и пир за реле, которому
         // обещан повтор: второго хука о пропавшей связи не будет, а повторённому обещания уже нет.
         let watch = match ev {
             Event::ParentUp(_) => kernel,
             Event::Wan(_) => true,
+            Event::RouteFreed => !t.needs_route(),
             Event::Hook(h) => !kernel && (!self.busy() || self.nudge) && t.link().is_some_and(|l| l.ndms() == h.id),
             _ => false,
         };

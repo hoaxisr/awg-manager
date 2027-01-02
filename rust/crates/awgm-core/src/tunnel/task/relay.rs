@@ -158,7 +158,7 @@ pub(super) fn wan_ours(t: &Tunnel, id: &str) -> bool {
 }
 
 /// WAN, через который стоит маршрут до сервера.
-fn exit(t: &Tunnel) -> Option<String> {
+pub(super) fn exit(t: &Tunnel) -> Option<String> {
     t.endpoint_route().and_then(|r| r.wan.clone())
 }
 
