@@ -1036,6 +1036,7 @@
 	"m_shoes_state_on": "On",
 	"m_shoes_state_off": "Off",
 	"m_shoes_state_working": "Working",
+	"m_shoes_state_no_dns": "DNS is not answering",
 	"m_shoes_state_starting": "Starting",
 	"m_shoes_state_broken": "Not working",
 	"m_shoes_state_not_started": "The engine is not running",
@@ -1110,6 +1111,16 @@
 	"m_shoes_off_text": "The router uses the DNS server {dns}. Without routing it does not answer, and sites will not open on any device. Remove it first on the Internet filters page.",
 	"m_shoes_off_confirm": "Turn off",
 	"m_shoes_dns_down": "If the router has DNS server {dns} set, it does not answer while routing is not working.",
+	"m_shoes_dns_silent": "The DNS servers are not answering",
+	"m_shoes_dns_silent_router": "The router’s DNS is not answering",
+	"m_shoes_dns_silent_text": "Sites from the rules may not open through tunnels. The warning goes away as soon as the servers answer. If that does not happen, set other DNS servers in the settings.",
+	"m_shoes_dns_silent_asked_text": "Sites may not open on devices that ask the engine for addresses. The warning goes away as soon as the servers answer. If that does not happen, set other DNS servers in the settings.",
+	"m_shoes_dns_silent_router_text": "Sites outside the rules may not open. The warning goes away as soon as the router answers. If that does not happen, check the DNS servers in the router settings.",
+	"m_shoes_cause_timed_out": "the wait timed out",
+	"m_shoes_cause_refused": "the connection was refused",
+	"m_shoes_cause_lost": "the connection breaks",
+	"m_shoes_cause_no_way": "there is no network route",
+	"m_shoes_cause_unreadable": "the answer cannot be read",
 	"m_shoes_pending_routes": [
 		{
 			"declarations": [

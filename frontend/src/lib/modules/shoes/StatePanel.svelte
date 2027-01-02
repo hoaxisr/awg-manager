@@ -9,6 +9,7 @@
 	import { errorText, holderName, lastErrorView, routesErrorText } from './errors';
 	import type { Draft } from './model';
 	import RedirectState from './RedirectState.svelte';
+	import SilentDns from './SilentDns.svelte';
 	import { mode, warnings } from './view';
 
 	interface Props {
@@ -46,6 +47,7 @@
 
 	const badge = $derived.by(() => {
 		if (!held) return undefined;
+		if (view === 'on' && s.silentDns?.length) return { state: 'warn', text: m.m_shoes_state_no_dns() } as const;
 		if (view === 'on') return { state: 'ok', text: m.m_shoes_state_working() } as const;
 		if (view === 'starting') return { state: 'off', text: m.m_shoes_state_starting() } as const;
 		return { state: 'err', text: m.m_shoes_state_broken() } as const;
@@ -153,6 +155,8 @@
 		{m.m_shoes_blocked({ count: s.blocked.length })}
 	</Notice>
 {/if}
+
+<SilentDns state={s} />
 
 {#if s.routesError}
 	<Notice tone="warn" details={s.routesError.message}>{routesErrorText(s.routesError)}</Notice>
