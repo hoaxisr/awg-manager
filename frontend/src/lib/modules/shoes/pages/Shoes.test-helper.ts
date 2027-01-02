@@ -48,7 +48,7 @@ vi.mock('$app/stores', async () => {
 	return { page: writable({ url: new URL('http://localhost/engine/shoes') }) };
 });
 
-import Page from './+page.svelte';
+import Page from './Shoes.svelte';
 import { page as location$ } from '$app/stores';
 import type { Writable } from 'svelte/store';
 

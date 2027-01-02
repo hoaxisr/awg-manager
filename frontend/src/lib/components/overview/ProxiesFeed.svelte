@@ -9,7 +9,7 @@
 
 	export const FEEDS: Record<string, 'bundle' | (() => Promise<{ default: Feed }>)> = {
 		firc: () => import('$lib/modules/firc/OverviewProxies.svelte'),
-		shoes: () => import('$lib/modules/shoes/OverviewProxies.svelte'),
+		shoes: 'bundle',
 	};
 </script>
 

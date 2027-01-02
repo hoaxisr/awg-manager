@@ -1,5 +1,5 @@
 // Новая группа прямо из выбора направления: в черновик она попадает вместе с тем, из чего создана.
-import { button, goTo, h, HOME, open, press, reset, tab } from './page.test-helper';
+import { button, goTo, h, HOME, open, press, reset, tab } from './Shoes.test-helper';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { fireEvent, screen, within } from '@testing-library/svelte';
 import { m } from '$lib/i18n';

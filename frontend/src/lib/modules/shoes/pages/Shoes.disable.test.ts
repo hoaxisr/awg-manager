@@ -1,4 +1,4 @@
-import { flush, h, open, reset } from './page.test-helper';
+import { flush, h, open, reset } from './Shoes.test-helper';
 import { expect, it, vi } from 'vitest';
 import { fireEvent, screen } from '@testing-library/svelte';
 import { m } from '$lib/i18n';

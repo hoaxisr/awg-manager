@@ -16,6 +16,18 @@ vi.mock('$lib/api/tunnels', () => ({ list: () => new Promise(() => {}), system: 
 vi.mock('$lib/api/system', () => ({ getSystemStats: () => new Promise(() => {}), getTraffic: () => new Promise(() => {}) }));
 vi.mock('$lib/api/moduleTunnels', () => ({ listModuleTunnels: () => new Promise(() => {}) }));
 
+// Бандл компонента здесь не собран: его вход `overview` — настоящим компонентом из исходников.
+vi.mock('/_x/shoes/1/index.js', async () => {
+	const { mount, unmount } = await import('svelte');
+	const { default: Feed } = await import('$lib/modules/shoes/OverviewProxies.svelte');
+	return {
+		overview: (target: HTMLElement, _: unknown, report: () => void) => {
+			const app = mount(Feed, { target, props: { report } });
+			return () => void unmount(app);
+		},
+	};
+});
+
 const module = (name: string, title?: string) => ({
 	name,
 	source: 'catalog',
@@ -73,7 +85,7 @@ describe('«Обзор»: прокси движка', () => {
 			'fetch',
 			vi.fn(async (url: string) => {
 				const json = (v: unknown) => new Response(JSON.stringify(v));
-				if (url === '/api/modules') return json([{ ...module('shoes'), state }]);
+				if (url === '/api/modules') return json([{ ...module('shoes'), state, entry: '/_x/shoes/1/index.js' }]);
 				if (url === '/api/m/shoes/state') return json(shoesState());
 				if (url === '/api/m/shoes/proxies') return json(proxies);
 				return new Response('{"code":"unavailable","message":"x"}', { status: 503 });

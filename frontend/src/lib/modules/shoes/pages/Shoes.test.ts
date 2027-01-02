@@ -1,7 +1,7 @@
 // Страница целиком; окружение — в `page.test-helper.ts`.
 import {
 	A, address, B, button, chip, edit, flush, goTo, group, h, here, HOME, listProxies, navigate, note, mount, OFF, open, press, reset, tab, type Nav,
-} from './page.test-helper';
+} from './Shoes.test-helper';
 import { describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, screen, within } from '@testing-library/svelte';
 import { tick } from 'svelte';

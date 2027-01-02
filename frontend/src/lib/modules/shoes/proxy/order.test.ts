@@ -17,7 +17,7 @@ vi.mock('../api', async (orig) => ({ ...(await orig<typeof import('../api')>()),
 vi.mock('$app/navigation', () => ({ goto: vi.fn(), beforeNavigate: vi.fn(), afterNavigate: vi.fn() }));
 vi.mock('$app/stores', async () => (await import('$lib/test-utils/kitStores')).pageAt('http://localhost/', () => ({ id: 'p1' })));
 
-import One from '../../../../routes/(m-shoes)/engine/shoes/proxy/[id]/+page.svelte';
+import One from '../pages/Proxy.svelte';
 
 const ALL = Array.from({ length: 20 }, (_, i) => `k${i}`);
 const TEN = ALL.slice(0, 10);
