@@ -53,13 +53,17 @@ export class TabsFit {
 
         $effect(() => {
             if (!this.containerEl) return;
+            const container = this.containerEl;
             const ro = new ResizeObserver((entries) => {
                 // contentRect.width comes free from the ResizeObserver — the
                 // browser already computed layout, no forced reflow.
-                this.#cachedContainerWidth = entries[0].contentRect.width;
+                const own = entries.find((e) => e.target === container);
+                if (own) this.#cachedContainerWidth = own.contentRect.width;
                 this.#recalc();
             });
-            ro.observe(this.containerEl);
+            ro.observe(container);
+            // Чипы меняют ширину и без новых данных: шрифт догружается после первого замера.
+            for (const row of [this.measureEl, this.flatMeasureEl]) if (row) ro.observe(row);
             return () => ro.disconnect();
         });
     }

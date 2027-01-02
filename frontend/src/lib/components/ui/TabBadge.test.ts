@@ -5,12 +5,16 @@ import Tabs from './Tabs.svelte';
 
 /** Ширина строки; без неё помещается всё. */
 let row = 0;
+/** Сменился размер у того, за чем следят. */
+let resized: Record<string, () => void> = {};
 vi.stubGlobal(
 	'ResizeObserver',
 	class {
 		constructor(private seen: (entries: unknown[]) => void) {}
-		observe() {
-			this.seen([{ contentRect: { width: row } }]);
+		observe(target: Element) {
+			const fire = () => this.seen([{ target, contentRect: { width: row } }]);
+			resized[target.classList[0]] = fire;
+			fire();
 		}
 		disconnect() {}
 	},
@@ -18,6 +22,7 @@ vi.stubGlobal(
 afterEach(() => {
 	cleanup();
 	row = 0;
+	resized = {};
 	vi.restoreAllMocks();
 });
 
@@ -68,4 +73,14 @@ it('says which tab is chosen, in the copy for measuring too, and what the «+N»
 	expect([more.getAttribute('aria-haspopup'), more.getAttribute('aria-expanded')]).toEqual(['menu', 'false']);
 	await fireEvent.click(more);
 	expect(more.getAttribute('aria-expanded')).toBe('true');
+});
+
+it('measures again when the tabs themselves grow: the font comes after the first measuring', async () => {
+	row = 170;
+	const width = vi.spyOn(Element.prototype, 'getBoundingClientRect').mockReturnValue({ width: 50 } as DOMRect);
+	render(Tabs, { tabs: ['a', 'b', 'c'].map((id) => ({ id, label: id })), active: 'a', onchange: () => {} });
+	expect(screen.queryByRole('button', { name: '+2' })).toBeNull();
+	width.mockReturnValue({ width: 80 } as DOMRect);
+	resized['measure-row']();
+	expect(await screen.findByRole('button', { name: '+2' })).toBeInTheDocument();
 });
