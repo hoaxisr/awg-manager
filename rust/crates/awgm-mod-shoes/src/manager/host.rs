@@ -1,7 +1,7 @@
 //! The lines and ends of shoes, passed to the manager.
 
 use super::*;
-use crate::process::last_words;
+use crate::process::{last_words, rejection};
 
 pub(super) struct ToManager {
     pub(super) tx: Sender<Msg>,
@@ -29,6 +29,9 @@ impl Host for ToManager {
         }
         if let Some(words) = last_words(&shown) {
             let _ = self.tx.send(Msg::LastWords(words.to_owned()));
+        }
+        if let Some(words) = rejection(&shown) {
+            let _ = self.tx.send(Msg::Rejected(words.to_owned()));
         }
         // The name of a list is looked up, so it is read before the hiding.
         if let Some((name, error)) = rulelist::bootstrap_failure(line) {

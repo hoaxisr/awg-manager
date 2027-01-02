@@ -42,6 +42,7 @@ fn b9_the_lines_of_shoes_are_heard() {
         .map(|msg| match msg {
             Msg::ListFailed { name, error } => format!("{name} failed, route {}", route_refused(&error)),
             Msg::LastWords(words) => format!("last words: …{}", words.rsplit("; ").next().unwrap_or(&words)),
+            Msg::Rejected(words) => format!("rejected: …{}", words.rsplit(": ").next().unwrap_or(&words)),
             Msg::Settled(run) => format!("settled {run}"),
             Msg::Exited(run) => format!("exited {run}"),
             _ => panic!("not of a line"),
@@ -52,6 +53,7 @@ fn b9_the_lines_of_shoes_are_heard() {
         [
             // The refused reload, then the applied one; the first `Servers
             // ready` is of the start. What ends a start is its last words (B104).
+            "rejected: …HTTP status 404 rejected; no direct fallback",
             "missing failed, route false",
             "settled 7",
             "settled 7",

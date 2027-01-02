@@ -96,6 +96,8 @@ pub enum Msg {
     Disable(oneshot::Sender<Result<(), Fail>>),
     /// What shoes said of its end, before [`Msg::Exited`].
     LastWords(String),
+    /// Why shoes refused a reload, before the [`Msg::Settled`] of that attempt.
+    Rejected(String),
     /// shoes could not download the list of this name.
     ListFailed {
         name: String,
@@ -228,6 +230,11 @@ pub struct Manager {
     last_error: Option<LastError>,
     /// Why the shoes that is ending ends, in its words (B104).
     last_words: Option<String>,
+    /// The run whose [`Msg::Settled`] came last, and how many came of it: that of
+    /// the start, then one for each attempt to reload.
+    ends: (u64, u64),
+    /// Why shoes refused a reload, with the number of that attempt in its run.
+    rejected: Option<(u64, String)>,
 }
 
 struct Failed {
@@ -335,6 +342,8 @@ pub fn spawn(setup: Setup, tx: Sender<Msg>, rx: Receiver<Msg>) -> std::io::Resul
         taking: Vec::new(),
         last_error: None,
         last_words: None,
+        ends: (0, 0),
+        rejected: None,
     };
     std::thread::Builder::new()
         .name("shoes-manager".to_owned())
@@ -378,6 +387,7 @@ impl Manager {
                     reply = Box::new(move || drop(done.send(result)));
                 }
                 Msg::LastWords(words) => self.last_words = Some(words),
+                Msg::Rejected(words) => self.rejected = Some((self.ends.1, words)),
                 Msg::ListFailed { name, error } => self.list_failed(&name, &error),
                 Msg::Lists { watch, told } => self.lists_told(watch, told),
                 Msg::Health { watch, told } => self.health_told(watch, told),
@@ -391,7 +401,7 @@ impl Manager {
                     self.route_step();
                 }
                 Msg::Taken(done) => self.taking.push(done),
-                Msg::Settled(run) => self.settled(run),
+                Msg::Settled(run) => self.ended(run),
                 Msg::Exited(run) => self.exited(run),
                 Msg::DnsUnserved(word) => self.dns_unserved(word),
                 Msg::Shutdown(done) => {

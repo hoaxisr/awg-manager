@@ -17,7 +17,7 @@ mod words;
 
 pub use config_file::ConfigFile;
 pub use launch::{CheckError, LaunchSpec};
-pub use words::last_words;
+pub use words::{last_words, rejection};
 #[cfg(test)]
 use launch::{DIAGNOSTIC_LINES, LaunchRefused};
 
@@ -25,10 +25,13 @@ use launch::{DIAGNOSTIC_LINES, LaunchRefused};
 /// after each reload that was applied.
 const SERVING: &str = "Servers ready";
 
+/// How shoes begins the line of a reload it refused.
+const REJECTED: &str = "Reload rejected;";
+
 /// The two lines of shoes after which its reload status is final: it serves, or
 /// it refused the file it was told to read.
 fn ends_a_reload(line: &str) -> bool {
-    line == SERVING || line.starts_with("Reload rejected;")
+    line == SERVING || line.starts_with(REJECTED)
 }
 
 /// What a running shoes tells its owner. Both calls come from the thread that

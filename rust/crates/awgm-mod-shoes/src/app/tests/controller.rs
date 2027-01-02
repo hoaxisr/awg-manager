@@ -134,12 +134,14 @@ pub(super) fn controller(run: PathBuf, open: Open) -> std::sync::mpsc::Receiver<
                 } else if again {
                     accepted.0 += 1;
                 }
+                let hups = std::fs::read_to_string(run.join("../hups")).unwrap_or_default();
+                let attempts = hups.lines().count();
                 let last = refused.then(|| {
                     let error = json!({"stage": "prepare", "kind": "other"});
                     json!({"applied": false, "configSha256": [sha], "error": error})
                 });
                 let reload = json!({"generation": accepted.0, "configSha256": [accepted.1],
-                                    "attempts": u8::from(refused), "last": last});
+                                    "attempts": attempts, "last": last});
                 ("200 OK", json!({ "shoesReload": reload }).to_string())
             } else if path == "GET /shoes/rule-sets" {
                 match sets {

@@ -58,6 +58,72 @@ async fn b104_a_restarted_shoes_has_the_reason_too() {
     assert_eq!(m.stop().await, exit::OK);
 }
 
+async fn serving() -> (H, Running) {
+    let mut h = H::holder().await;
+    let m = h.started().await;
+    h.serving().await;
+    (h, m)
+}
+
+/// The message of the state after a reload for `site` that shoes refuses with `line`.
+async fn refusal(h: &mut H, line: &str, site: &str) -> String {
+    std::fs::write(h.path("reject"), line).expect("written");
+    while h.controller.try_recv().is_ok() {}
+    let rule = json!({"domains": [site], "target": "block"});
+    let state = h.reloaded(&model(json!({"rules": [rule], "dnsServers": ["https://dns.example/personal-id"]}))).await;
+    assert_eq!((&state["ready"], &state["lastError"]["code"]), (&json!(true), &json!("shoes.refused")));
+    state["lastError"]["message"].as_str().expect("a message").to_owned()
+}
+
+// B104, B37, B87. Mutations: the words of a refusal not added, or those of
+// another attempt or run; an attempt numbered from another run; the words said at
+// a later exit; a secret left in: red.
+#[tokio::test]
+async fn b104_the_state_tells_why_a_reload_was_refused() {
+    let (mut h, m) = serving().await;
+    let refused = "shoes refused the configuration (prepare, other)";
+    let said = |words: &str| format!("{refused}; shoes said: {words}");
+    let secret = "Reload rejected; current servers retained: no: https://dns.example/personal-id\n";
+    assert_eq!(refusal(&mut h, secret, "a.example").await, said("no: https://dns.example"));
+
+    std::fs::write(h.path("fail"), "").expect("written");
+    // SAFETY: the shoes of this test.
+    unsafe { libc::kill(h.starts()[0].parse().expect("a pid"), libc::SIGKILL) };
+    while h.get("state").await.1["running"] == true {
+        h.changed().await;
+    }
+    assert_eq!(stopped(&mut h).await, "shoes exited again (exit status: 1) and stays stopped");
+
+    // The new run counts anew, and a refusal whose words are not known has none.
+    for file in ["fail", "reject", "hups"] {
+        std::fs::remove_file(h.path(file)).expect("removed");
+    }
+    assert_eq!(h.post("enable", json!({})).await.0, 204);
+    h.serving().await;
+    for site in ["b.example", "c.example"] {
+        assert_eq!(refusal(&mut h, "Reload rejected;\n", site).await, refused);
+        assert_eq!(refusal(&mut h, REJECTED, &format!("x.{site}")).await, said("x"));
+    }
+    assert_eq!(m.stop().await, exit::OK);
+}
+
+// B104, B37. Mutation: the words left out when the file could not be written back: red.
+#[tokio::test]
+async fn b104_a_refusal_that_was_not_undone_has_the_reason_too() {
+    let (mut h, m) = serving().await;
+    std::fs::write(h.path("reject"), REJECTED).expect("written");
+    // The read before the signal gets its answer, the one after it none (B45).
+    std::fs::write(h.path("run/unread"), "1").expect("written");
+    while h.controller.try_recv().is_ok() {}
+    assert_eq!(h.reloaded(&other_rule()).await["lastError"]["code"], "shoes.controller");
+    std::fs::create_dir(h.path("run/shoes.yaml.next")).expect("made");
+    h.events(1).await;
+    let state = h.state_where(|s| s["lastError"]["code"] == "shoes.refused").await;
+    let message = state["lastError"]["message"].as_str().expect("a message");
+    assert!(message.contains("could not be written back") && message.ends_with("; shoes said: x"), "{message}");
+    assert_eq!(m.stop().await, exit::OK);
+}
+
 // B104, B87. Mutation: the DNS servers not given to what hides: red.
 #[tokio::test]
 async fn b104_the_words_name_no_secret() {

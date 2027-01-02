@@ -208,7 +208,8 @@ tunnel interfaces that already exist, and never passes through the module itself
   level of a line (B9) is the one shoes wrote: `ERROR` and `WARN` of its logger are
   `E` and `W`. What ends shoes is printed without a level, in three forms, and is
   `E`: `shoes: <error>` ahead of exit status 1, a panic with the line after it,
-  `memory allocation of <n> bytes failed`. Any other line is `I`.
+  `memory allocation of <n> bytes failed`. A refused reload, `Reload rejected; …:
+  <error>` (B37), is `W`: shoes goes on. Any other line is `I`.
 
   The last line of those three forms in a run is added to the message of
   `shoes.exited` (`lastError`, B49), and so to its `W` line in the journal, after
@@ -217,6 +218,13 @@ tunnel interfaces that already exist, and never passes through the module itself
   query, maybe hours old. A list that could not be downloaded keeps its own
   message (B48). Failure: a shoes that was killed or said nothing leaves the
   status alone.
+
+  The error of a refused reload is added to `shoes.refused` after the stage and the
+  kind: `…; shoes said: <error>`. It is not a last word: a later exit does not
+  repeat it. Every attempt to reload ends in one line, so the module numbers them
+  in the run and adds an error only to the outcome of the attempt with the same
+  number (`attempts` of B37). Failure: when the status is read ahead of the line of
+  its attempt, the message has the stage and the kind alone.
 
   What is added is cleaned as B20 and B87 say. Of a configuration it refuses,
   shoes `98274cc` quotes single values: a uuid, a short id, a server name, the
