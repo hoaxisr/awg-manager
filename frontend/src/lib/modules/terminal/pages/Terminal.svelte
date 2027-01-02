@@ -246,14 +246,14 @@
 
 <style>
 	/* Страница — всё, что ниже шапки и полосы переноса маршрутов, если та видна. */
-	:global(.shell-content:has(> .main > .terminal-page)) {
+	:global(.shell-content:has(> .main > [data-module] > .terminal-page)) {
 		display: flex;
 		flex-direction: column;
 		box-sizing: border-box;
 		height: 100dvh;
 	}
 
-	:global(.main:has(> .terminal-page)) {
+	:global(.main:has(> [data-module] > .terminal-page)) {
 		min-height: 0;
 	}
 

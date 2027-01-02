@@ -8,7 +8,7 @@ import { m } from '$lib/i18n';
 import { notifications } from '$lib/stores/notifications';
 import type { Deps, Link } from '$lib/modules/terminal/link';
 import type { Phase } from '$lib/modules/terminal';
-import Page from './+page.svelte';
+import Page from './Terminal.svelte';
 
 interface Nav {
 	type?: string;

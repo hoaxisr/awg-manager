@@ -1,7 +1,7 @@
 # terminal — описание поведения
 
 Go-источника нет: прежний терминал на `ttyd` удалён (последний раз — в `a49d7d931`). Страница —
-`frontend/src/routes/(m-terminal)/terminal/`, `frontend/src/lib/modules/terminal/`. Статус: принято.
+`frontend/src/lib/modules/terminal/` (страница — `pages/`). Статус: принято.
 
 ## Назначение
 
