@@ -4,6 +4,7 @@ import '$lib/test-utils/dom';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { FEEDS } from '$lib/components/overview/ProxiesFeed.svelte';
 import { mountThirdParty, type Mounted, type Problem } from '$lib/shell/thirdParty';
 import { flush } from '$lib/test-utils/flush';
 
@@ -57,8 +58,8 @@ describe.each(names)('%s', (name) => {
 		expect(addresses.filter((a) => base(a) === '')).toEqual([]);
 	});
 
-	// Вход `overview` — у движков: его прокси в карточке «Обзора».
-	it.runIf(source.includes('export const overview'))('overview встаёт и снимается', async () => {
+	// Вход `overview` — у тех, кого называет «Обзор»: без него карточки движка молча не будет.
+	it.runIf(FEEDS.includes(name))('overview встаёт и снимается', async () => {
 		vi.stubGlobal('fetch', vi.fn(silent));
 		const target = document.body.appendChild(document.createElement('div'));
 		const report = vi.fn();
