@@ -19,7 +19,7 @@ MODS=("${MODS[@]#awgm-mod-}")
 
 mkdir -p "$R/scripts/lib" "$R/prebuilt/bin" "$R/prebuilt/kmod" "$R/rust" "$T/qemu"
 cp "$ROOT/scripts/"{package-release.sh,verify-release.sh,pack-modules.sh,build-ipk.sh,ipk-pack.sh,version.sh,rust-dev-gate.sh,rust-size-gate.sh} "$R/scripts/"
-cp "$ROOT/scripts/lib/"{elf.sh,ipk-tree.sh,release-names.sh} "$R/scripts/lib/"
+cp "$ROOT/scripts/lib/"{elf.sh,ipk-tree.sh,release-names.sh,verify-archives.sh} "$R/scripts/lib/"
 cp -r "$ROOT/entware" "$R/"
 cp "$ROOT/rust/external.json" "$R/rust/"
 echo notes >"$R/CHANGELOG.md"

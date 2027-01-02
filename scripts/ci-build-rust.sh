@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # Джоба CI: инструментарий одной архитектуры, warpscout, build-rust.sh и tar результата (артефакты
-# GitHub теряют бит исполнения).   ci-build-rust.sh <mipsel|mips|aarch64> <каталог для rust-<арх>.tar>
+# GitHub теряют бит исполнения).   ci-build-rust.sh <mipsel|mips|aarch64> <каталог для rust-<арх>.tar> [компонент]
 # Нужны rustup, docker (mips, mipsel), curl, make. Компилятор ставится в $HOME/toolchains.
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 . "$ROOT/scripts/lib/fetch-pinned.sh"
 die() { echo "ERROR: $*" >&2; exit 1; }
-(( $# == 2 )) || die "usage: $0 <mipsel|mips|aarch64> <dir>"
-arch="$1" out="$2"
+(( $# == 2 || $# == 3 )) || die "usage: $0 <mipsel|mips|aarch64> <dir> [component]"
+arch="$1" out="$2" component="${3:-}"
 
 # Образы musl.cc с gcc 11.2.1 — тот же инструментарий, что у сборки на машине владельца.
 case "$arch" in
@@ -41,11 +41,13 @@ else
 fi
 
 # warpscout — из исходников: собранные файлы в c-core/warpscout/out лежат в git и могли отстать (`-B`).
-zig='zig-linux-x86_64-0.13.0'
-fetch_pinned "$ROOT/build/zig/$zig.tar.xz" "$ROOT/scripts/zig.SHA256SUMS" https://ziglang.org/download/0.13.0
-tar -xJf "$ROOT/build/zig/$zig.tar.xz" -C "$ROOT/build/zig"
-make -B -C "$ROOT/c-core/warpscout" "out/awgm-warpscout-$warpscout" ZIG="$ROOT/build/zig/$zig/zig"
+if [[ -z "$component" || "$component" == freevpn ]]; then
+    zig='zig-linux-x86_64-0.13.0'
+    fetch_pinned "$ROOT/build/zig/$zig.tar.xz" "$ROOT/scripts/zig.SHA256SUMS" https://ziglang.org/download/0.13.0
+    tar -xJf "$ROOT/build/zig/$zig.tar.xz" -C "$ROOT/build/zig"
+    make -B -C "$ROOT/c-core/warpscout" "out/awgm-warpscout-$warpscout" ZIG="$ROOT/build/zig/$zig/zig"
+fi
 
-bash "$ROOT/scripts/build-rust.sh" "$arch"
+bash "$ROOT/scripts/build-rust.sh" "$arch" ${component:+"$component"}
 mkdir -p "$out"
 tar -cf "$out/rust-$arch.tar" -C "$ROOT/build/rust" "$arch"

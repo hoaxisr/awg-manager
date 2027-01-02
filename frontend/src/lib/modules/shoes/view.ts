@@ -1,15 +1,13 @@
 // Вид экрана маршрутизации — чистые функции от снимков состояния, модели, узлов движка и туннелей ядра.
-// Слов здесь нет (кроме имени неизвестного прокси): виды и числа, слова — в компонентах.
+// Слов здесь нет: виды и числа, слова — в компонентах.
 // `tunnels` — туннели, подключения роутера и прокси (`withProxies`).
-import { m } from '$lib/i18n';
 import { destinations, titleOf } from '$lib/components/routing/shoesRule';
+import { tunnelName, tunnelUse, type TunnelUse } from '$lib/components/routing/shoesTargets';
 import type { CoreTunnel, Group, Model, Nodes, Rule, RuleSet, ShoesState, Target } from './api';
 import { ruleIcons } from './icons';
-import { groupTunnels, ifaceOf, listUsers, memberKey, noTarget, proxyOf, targets, type Draft } from './model';
+import { groupTunnels, listUsers, memberKey, noTarget, proxyOf, targets, type Draft } from './model';
 
 export type Mode = 'off' | 'busy' | 'starting' | 'on' | 'failed' | 'noEngine';
-
-export type TunnelUse = 'ok' | 'starting' | 'stopped' | 'failed' | 'deleted' | 'unknown' | 'off';
 
 export interface TunnelView {
 	kind: 'tunnel';
@@ -25,8 +23,8 @@ export type TargetView =
 	| { kind: 'group'; tag: string; title: string; icon?: string; now: TunnelView | null; live: boolean };
 
 export interface RuleRow {
-	/** Что в `what`: имена сайтов, названия списков или адреса; `none` — таких условий нет. */
-	whatKind: 'sites' | 'lists' | 'nets' | 'none';
+	/** Что в `what`: имена сайтов, названия списков, адреса или автосписок; `none` — таких условий нет. */
+	whatKind: 'autolist' | 'sites' | 'lists' | 'nets' | 'none';
 	what: string[];
 	/** Сколько условий этого вида всего: в `what` — первые. */
 	count: number;
@@ -34,6 +32,8 @@ export interface RuleRow {
 	others: number;
 	icons: string[];
 	marks: ('quic' | 'sources')[];
+	/** Сколько сайтов в автосписке правила и есть ли ещё его компонент; нет — правило ещё не сохранено. */
+	autolist?: { sites: number; absent: boolean };
 	target: TargetView;
 }
 
@@ -45,23 +45,6 @@ export function mode(s: ShoesState): Mode {
 	if (s.ready) return 'on';
 	// `shoes.exited` при живом процессе — упал и уже запущен снова.
 	return (s.running || s.starting) && (!s.lastError || s.lastError.code === 'shoes.exited') ? 'starting' : 'failed';
-}
-
-/**
- * Почему туннель не работает, знает ядро: у модуля без связи (`unavailableTunnels`) и остановленный, и тот, что ещё
- * подключается. `external` — интерфейс поднят не ядром, но работает.
- */
-export function tunnelUse(id: string, s: ShoesState | null, tunnels: CoreTunnel[] | null): TunnelUse {
-	const known = tunnels?.find((t) => t.id === id);
-	// О прокси известно только, есть ли он и включён ли.
-	if (proxyOf(id) !== null) return !tunnels ? 'unknown' : !known ? 'deleted' : known.enabled ? 'unknown' : 'off';
-	if (tunnels && !known) return 'deleted';
-	const cut = s?.unavailableTunnels.includes(id);
-	if (!known) return cut ? 'failed' : 'unknown';
-	if (known.state === 'error') return 'failed';
-	if (known.state === 'stopped' || known.state === 'starting') return known.state;
-	// Уже поднялся, но движок его ещё не подхватил.
-	return cut ? 'starting' : 'ok';
 }
 
 /**
@@ -93,17 +76,8 @@ const namedTunnels = (m: Model) =>
 		return [memberKey(t)];
 	});
 
-export function tunnelName(id: string, tunnels: CoreTunnel[] | null): string {
-	return tunnels?.find((t) => t.id === id)?.name ?? (proxyOf(id) === null ? (ifaceOf(id) ?? id) : m.m_shoes_proxy_unnamed());
-}
-
-/** Вторая строка подключения роутера: его id, если имя — описание. */
-export function ifaceNote(id: string, tunnels: CoreTunnel[] | null): string | undefined {
-	const iface = ifaceOf(id);
-	return iface === null || iface === tunnelName(id, tunnels) ? undefined : iface;
-}
-
 export { titleOf };
+export { ifaceNote, tunnelName, tunnelUse, type TunnelUse } from '$lib/components/routing/shoesTargets';
 
 /** Движок не отвечает — прежний ответ о его узлах устарел. */
 const answering = (s: ShoesState | null, nodes: Nodes | null) => (s?.ready === false ? null : nodes);
@@ -160,6 +134,7 @@ export function ruleRow(
 		others: others.reduce((n, c) => n + c.values.length, 0),
 		icons: ruleIcons(r, m),
 		marks,
+		autolist: (r.autolist && s?.autolist) || undefined,
 		target: targetView(r.target, m, s, nodes, tunnels),
 	};
 }

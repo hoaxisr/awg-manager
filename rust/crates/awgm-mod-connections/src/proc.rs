@@ -3,14 +3,14 @@
 use std::io::{self, BufRead};
 use std::net::{IpAddr, Ipv4Addr};
 
+use awgm_proto::hotspot::{Mac, mac};
+
 /// Записей в снимке: около 2,6 МБ памяти. Дальше таблица не читается.
 pub const MAX: usize = 32_768;
 
 /// Состояния TCP, как их пишет ядро Linux (`tcp_conntrack_names`); запись снимка хранит номер.
 pub const STATES: [&str; 9] =
     ["ESTABLISHED", "SYN_SENT", "SYN_SENT2", "SYN_RECV", "FIN_WAIT", "CLOSE_WAIT", "LAST_ACK", "TIME_WAIT", "CLOSE"];
-
-pub type Mac = [u8; 6];
 
 /// Запись conntrack. Исходящее — то, что шлёт открывший соединение.
 #[derive(Debug, PartialEq)]
@@ -114,16 +114,6 @@ pub fn line(text: &str) -> Option<Line> {
     (out.sport, out.dport) = (sport.unwrap_or(0), dport.unwrap_or(0));
     out.bytes_out = bytes_out.unwrap_or(0);
     (!(out.src.is_loopback() && out.dst.is_loopback())).then_some(out)
-}
-
-/// `b0:4a:b4:74:80:f8`, в любом регистре.
-pub fn mac(text: &str) -> Option<Mac> {
-    let mut parts = text.split(':');
-    let mut out = [0; 6];
-    for b in &mut out {
-        *b = parts.next().filter(|p| p.len() == 2).and_then(|p| u8::from_str_radix(p, 16).ok())?;
-    }
-    parts.next().is_none().then_some(out)
 }
 
 #[cfg(test)]

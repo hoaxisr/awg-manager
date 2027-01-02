@@ -89,7 +89,7 @@ impl From<FetchError> for SubError {
             // Not a text, or a longer one than any list is.
             FetchError::BadResponse(_) => SubError::Format,
             FetchError::Cancelled => SubError::Stopped,
-            FetchError::Network(_) | FetchError::Unavailable(_) | FetchError::InvalidRequest(_) => {
+            FetchError::Network(_) | FetchError::Socks(_) | FetchError::Unavailable(_) | FetchError::InvalidRequest(_) => {
                 SubError::Unavailable
             }
         }

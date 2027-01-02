@@ -9,12 +9,13 @@ use std::net::{IpAddr, SocketAddr};
 use awgm_proto::card::Text;
 use awgm_proto::error::Code;
 use awgm_proto::fail::Fail;
+use awgm_proto::hotspot::{Mac, mac, mac_text};
 use awgm_proto::net::is_global;
 use percent_encoding::percent_decode_str;
 use serde::Serialize;
 
 use crate::flows::Exit;
-use crate::proc::{Mac, STATES, mac};
+use crate::proc::STATES;
 use crate::rules::Hit;
 use crate::snapshot::{Addr, Client, ICMP, ICMPV6, Rec, Snapshot, TCP, UDP};
 
@@ -39,11 +40,6 @@ impl Who {
             Who::At(ip) => ip.ip().to_string(),
         }
     }
-}
-
-fn mac_text(m: Mac) -> String {
-    let [a, b, c, d, e, f] = m;
-    format!("{a:02x}:{b:02x}:{c:02x}:{d:02x}:{e:02x}:{f:02x}")
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]

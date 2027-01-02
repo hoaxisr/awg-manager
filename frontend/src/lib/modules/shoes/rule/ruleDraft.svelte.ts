@@ -20,6 +20,8 @@ export class RuleDraft {
 	ruleSets = $state.raw<string[]>([]);
 	/** Отмеченные наборы, которых в модели ещё нет: живут здесь до «Готово». */
 	picked = $state.raw<string[]>([]);
+	/** Сайты компонента «Автосписок»: здесь их только снимают, ставит его страница. */
+	autolist = $state(false);
 	target: Rule['target'] = $state.raw({ tunnel: '' });
 	quic = $state(false);
 	title = $state('');
@@ -32,6 +34,7 @@ export class RuleDraft {
 		this.exact = from.domains;
 		this.nets = from.ipCidrs;
 		this.ruleSets = from.ruleSets;
+		this.autolist = from.autolist ?? false;
 		this.target = from.target;
 		this.quic = from.quic;
 		this.title = from.title ?? '';
@@ -58,6 +61,7 @@ export class RuleDraft {
 		domains: this.result.exact,
 		ipCidrs: this.result.nets,
 		ruleSets: this.ruleSets,
+		autolist: this.autolist || undefined,
 		quic: this.quic,
 		target: this.target,
 		title: this.title.trim() || undefined,
@@ -87,6 +91,7 @@ export class RuleDraft {
 			!same(this.exact, from.domains) ||
 			!same(this.nets, from.ipCidrs) ||
 			!same(this.ruleSets, from.ruleSets) ||
+			this.autolist !== (from.autolist ?? false) ||
 			this.target !== from.target ||
 			this.quic !== from.quic ||
 			this.title.trim() !== (from.title ?? '')

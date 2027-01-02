@@ -6,6 +6,7 @@
 
 use std::collections::BTreeMap;
 use std::fs;
+use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::process::ExitStatus;
 use std::sync::Arc;
@@ -34,6 +35,8 @@ pub enum FetchError {
     InvalidRequest(String),
     Network(String),
     Tls(String),
+    /// Отказал вход SOCKS5, через который шёл запрос: об узле это не говорит ничего.
+    Socks(String),
     BadResponse(String),
 }
 
@@ -54,6 +57,7 @@ impl FetchError {
             | Self::InvalidRequest(m)
             | Self::Network(m)
             | Self::Tls(m)
+            | Self::Socks(m)
             | Self::BadResponse(m) => m,
             Self::Cancelled => "операция прервана при остановке модуля",
         }
@@ -76,6 +80,15 @@ pub struct FetchRequest<'a> {
     pub route: Option<&'a (String, Vec<String>)>,
     pub timeout_sec: Option<u64>,
     pub max_bytes: Option<u64>,
+}
+
+/// Куда подключаться вместо того, что решила бы система (MODULES.md §8).
+#[derive(Clone, Copy, Default)]
+pub struct Reach {
+    /// IP узла вместо разрешения домена из `url`.
+    pub address: Option<IpAddr>,
+    /// Порт входа SOCKS5 на 127.0.0.1.
+    pub socks_port: Option<u16>,
 }
 
 /// Клиент `awgm-fetch request`: хранит путь из `AWGM_FETCH`, сериализует запуски
@@ -114,7 +127,7 @@ impl FetchClient {
         &self,
         req: FetchRequest<'_>,
     ) -> Result<(u16, BTreeMap<String, String>, String), FetchError> {
-        self.send(req, None, None).await
+        self.send(req, Reach::default(), None, None).await
     }
 
     /// [`request`](Self::request), который выполняет до `redirects` перенаправлений (`GET` и `HEAD`).
@@ -123,7 +136,16 @@ impl FetchClient {
         req: FetchRequest<'_>,
         redirects: u8,
     ) -> Result<(u16, BTreeMap<String, String>, String), FetchError> {
-        self.send(req, None, Some(redirects)).await
+        self.send(req, Reach::default(), None, Some(redirects)).await
+    }
+
+    /// [`request`](Self::request) к заданному адресу или через локальный вход SOCKS5.
+    pub async fn request_to(
+        &self,
+        req: FetchRequest<'_>,
+        reach: Reach,
+    ) -> Result<(u16, BTreeMap<String, String>, String), FetchError> {
+        self.send(req, reach, None, None).await
     }
 
     /// Выполняет один HTTPS-запрос через `awgm-fetch request`, при `stop_grace = Some(d)` не
@@ -133,12 +155,13 @@ impl FetchClient {
         req: FetchRequest<'_>,
         stop_grace: Option<Duration>,
     ) -> Result<(u16, BTreeMap<String, String>, String), FetchError> {
-        self.send(req, stop_grace, None).await
+        self.send(req, Reach::default(), stop_grace, None).await
     }
 
     async fn send(
         &self,
         req: FetchRequest<'_>,
+        reach: Reach,
         stop_grace: Option<Duration>,
         redirects: Option<u8>,
     ) -> Result<(u16, BTreeMap<String, String>, String), FetchError> {
@@ -181,8 +204,8 @@ impl FetchClient {
             redirects,
             interface,
             dns,
-            address: None,
-            socks_port: None,
+            address: reach.address.map(|ip| ip.to_string()),
+            socks_port: reach.socks_port,
         };
         let mut payload = serde_json::to_vec(&wire)
             .map_err(|_| FetchError::InvalidRequest("не удалось сформировать запрос".to_owned()))?;
@@ -328,6 +351,11 @@ fn classify_exit(status: ExitStatus, stderr: &[u8]) -> FetchError {
             "ошибка проверки сертификата TLS (проверьте часы роутера)".to_owned()
         } else {
             format!("ошибка сертификата TLS: {reason}")
+        }),
+        Some(fetch::exit::SOCKS) => FetchError::Socks(if reason.is_empty() {
+            "локальный вход SOCKS отказал".to_owned()
+        } else {
+            reason
         }),
         Some(other) => FetchError::Network(if reason.is_empty() {
             format!("ошибка сетевого запроса (код {other})")
