@@ -11,6 +11,13 @@ use super::*;
 /// (`internal/singbox/router/service_lifecycle.go`); shoes' own default is 120.
 const UDP_IDLE_TIMEOUT_SECS: u32 = 300;
 
+/// UDP flows, one client port to one address, open through the TUN at a time.
+///
+/// Each holds a descriptor of shoes, and a torrent client opens thousands: with
+/// all 1024 descriptors taken no site opened for five minutes. Half of them is
+/// left to TCP (B103).
+const MAX_UDP_FLOWS: u32 = 512;
+
 /// A reserved name that no client asks for, always present in the group.
 ///
 /// shoes refuses a group without domain conditions, and the module cannot tell
@@ -164,7 +171,7 @@ pub(crate) fn render_placed(config: &EngineConfig) -> Result<String, Refused> {
     out.push_str(&dns);
     write!(
         out,
-        "- device_name: {}\n  name: {TUN_NAME}\n  external_configuration: true\n  mtu: {}\n  udp_idle_timeout_secs: {UDP_IDLE_TIMEOUT_SECS}\n  sniff: true\n  dns_hijack: true\n  dns: {{servers: {DNS_GROUP}}}\n  rules:\n{rules}",
+        "- device_name: {}\n  name: {TUN_NAME}\n  external_configuration: true\n  mtu: {}\n  udp_idle_timeout_secs: {UDP_IDLE_TIMEOUT_SECS}\n  resource_limits: {{max_udp_destinations: {MAX_UDP_FLOWS}}}\n  sniff: true\n  dns_hijack: true\n  dns: {{servers: {DNS_GROUP}}}\n  rules:\n{rules}",
         quoted(device),
         config.tun.mtu,
     )
