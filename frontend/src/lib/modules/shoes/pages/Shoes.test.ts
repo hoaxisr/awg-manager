@@ -1,4 +1,4 @@
-// Страница целиком; окружение — в `page.test-helper.ts`.
+// Страница целиком; окружение — в `Shoes.test-helper.ts`.
 import {
 	A, address, B, button, chip, edit, flush, goTo, group, h, here, HOME, listProxies, navigate, note, mount, OFF, open, press, reset, tab, type Nav,
 } from './Shoes.test-helper';

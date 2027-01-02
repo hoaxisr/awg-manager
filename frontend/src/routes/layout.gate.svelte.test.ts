@@ -1,10 +1,10 @@
-// Настоящие корневой layout, меню, сторы и поток; подменены fetch, EventSource и `page` из kit.
+// Настоящие корневой layout, меню, страница адреса, сторы и поток; подменены fetch, EventSource, `page` из kit и бандл компонента.
 import '$lib/test-utils/dom';
 import '@testing-library/jest-dom/vitest';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor } from '@testing-library/svelte';
 
-const h = vi.hoisted(() => ({ core: vi.fn<(url: string) => Promise<Response>>(), reload: vi.fn() }));
+const h = vi.hoisted(() => ({ core: vi.fn<(url: string) => Promise<Response>>() }));
 vi.mock('$app/stores', async () => {
 	const { readable } = await import('svelte/store');
 	return { page: readable({ url: new URL('http://router/hello') }) };
@@ -12,11 +12,9 @@ vi.mock('$app/stores', async () => {
 vi.mock('$app/state', () => ({
 	page: {
 		get url() { return new URL(kit.path, 'http://router'); },
-		get error() { return kit.error; },
-		get status() { return kit.status; },
 	},
 }));
-vi.mock('$app/navigation', () => ({ goto: vi.fn(), afterNavigate: vi.fn() }));
+vi.mock('$app/navigation', () => ({ goto: vi.fn(), afterNavigate: vi.fn(), beforeNavigate: vi.fn() }));
 vi.stubGlobal('fetch', h.core);
 
 let hint = (_resource: string) => {};
@@ -30,17 +28,16 @@ vi.stubGlobal('EventSource', class {
 	close() {}
 });
 
-import { createRawSnippet } from 'svelte';
+import { createRawSnippet, mount, unmount } from 'svelte';
 import { m } from '$lib/i18n';
 import { coreAuth } from '$lib/stores/coreAuth';
 import { catalog as catalogStore } from '$lib/stores/moduleCatalog';
 import { modules as modulesStore } from '$lib/stores/modules';
+import { authAnswer, json } from '$lib/test-utils/signedIn';
 import Layout from './+layout.svelte';
+import Address from './[...path]/+page.svelte';
 
-const START = { path: '/hello', error: null as { message: string } | null, status: 200 };
-const kit = $state({ ...START });
-/** Кусок страницы не пришёл: kit ставит страницу ошибки. */
-const brokenChunk = { error: { message: 'Internal Error' }, status: 500 };
+const kit = $state({ path: '/hello' });
 
 const row = (state: string, over = {}) => ({
 	name: 'hello',
@@ -50,29 +47,36 @@ const row = (state: string, over = {}) => ({
 	state,
 	actions: ['uninstall'],
 	menu: [{ section: 'system', id: 'hello', href: '/hello', label: { ru: 'Заметка', en: 'Note' }, order: 900 }],
+	ui: { routes: ['/hello'] },
+	entry: '/_x/hello/1/index.js',
 	...over,
 });
-const catalog = (over = {}) => ({ modules: [{ name: 'hello', title: { ru: 'Заметка', en: 'Note' }, description: { ru: '', en: '' } }], external: [], operation: null, errors: {}, pending: null, installed: {}, ...over });
+const catalog = (over = {}) => ({ modules: [{ name: 'hello', routes: ['/hello'], title: { ru: 'Заметка', en: 'Note' }, description: { ru: '', en: '' } }], external: [], operation: null, errors: {}, pending: null, installed: {}, receivedAt: 1, catalogError: null, ...over });
 
 /** Ответ ядра на `/api/modules` и каталог; `null` — отказ. */
 let rows: unknown[] | null;
 let release: object | null;
-const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
 const answer = (body: unknown) => (body === null ? json({ code: 'internal', message: 'ядро сломалось' }, 500) : json(body));
 const asked = (url: string) => h.core.mock.calls.filter(([u]) => u === url).length;
 
-/** Страница: сколько раз смонтирована и снята. */
+/** Страница компонента: сколько раз смонтирована и снята. */
 const mounted = vi.fn();
 const removed = vi.fn();
-const children = createRawSnippet(() => ({
-	render: () => '<p>страница</p>',
-	setup: () => {
-		mounted();
-		return removed;
+const bundle = vi.hoisted(() => ({ mount: vi.fn() }));
+vi.mock('/_x/hello/1/index.js', () => bundle);
+vi.mock('/_x/other/1/index.js', () => bundle);
+
+/** Страница адреса, которого у панели нет. */
+const address = createRawSnippet(() => ({
+	render: () => '<div></div>',
+	setup: (target) => {
+		const app = mount(Address, { target });
+		return () => void unmount(app);
 	},
 }));
+const plain = createRawSnippet(() => ({ render: () => '<p>страница ядра</p>' }));
 const shown = () => screen.queryByText('страница');
-const open = () => render(Layout, { props: { children } });
+const open = (children = address) => render(Layout, { props: { children } });
 
 /** Ядро не отвечает на `/api/modules`, пока не позвать возвращённое. */
 function holdModules(): () => void {
@@ -94,18 +98,23 @@ async function to(...next: unknown[]) {
 }
 
 beforeEach(async () => {
-	Object.assign(kit, START);
+	kit.path = '/hello';
 	rows = [row('running')];
 	release = catalog();
-	for (const fn of [mounted, removed, h.reload]) fn.mockReset();
+	for (const fn of [mounted, removed]) fn.mockReset();
+	bundle.mount.mockReset().mockImplementation((target: HTMLElement) => {
+		mounted();
+		target.innerHTML = '<p>страница</p>';
+		return removed;
+	});
 	h.core.mockReset().mockImplementation(async (url) => {
-		if (url === '/api/auth/status') return json({ authenticated: true, who: { login: 'admin', method: 'router' }, methods: ['router'] });
-		if (url === '/api/auth/logout') return new Response(null, { status: 204 });
+		const auth = authAnswer(url);
+		if (auth) return auth;
 		if (url === '/api/modules') return answer(rows);
 		if (url === '/api/modules/catalog') return answer(release);
 		return json({ code: 'not_found', message: 'm' }, 404);
 	});
-	vi.stubGlobal('location', { reload: h.reload, href: 'http://router/hello', pathname: '/hello' });
+	vi.stubGlobal('location', { href: 'http://router/hello', origin: 'http://router', pathname: '/hello' });
 	// Вкладка новая: прежних ответов в ней нет.
 	modulesStore.applyMutationResponse(null as never);
 	catalogStore.applyMutationResponse(null as never);
@@ -133,8 +142,8 @@ describe('gate_does_not_render_page_when_not_running', () => {
 		expect(asked('/api/modules/catalog')).toBe(1);
 	});
 
-	it('нет нигде — «Нет такой страницы»', async () => {
-		kit.path = '/x/x-foo';
+	it.each(['/x/x-foo', '/no-such', '/tunnels/a/b'])('%s ничей — «Нет такой страницы»', async (path) => {
+		kit.path = path;
 		open();
 		await waitFor(() => expect(screen.getByRole('heading', { name: m.page_not_found() })).toBeInTheDocument());
 		expect(mounted).not.toHaveBeenCalled();
@@ -156,8 +165,8 @@ it('страница ядра не ждёт списка компонентов 
 	kit.path = '/tunnels';
 	rows = [row('running', { update: true })];
 	const reply = holdModules();
-	open();
-	await waitFor(() => expect(shown()).toBeInTheDocument());
+	open(plain);
+	await waitFor(() => expect(screen.getByText('страница ядра')).toBeInTheDocument());
 	reply();
 	// Значок обновлений считает по списку компонентов.
 	await waitFor(() => expect(screen.getByRole('link', { name: 'Доступно обновлений: 1' })).toBeInTheDocument());
@@ -169,9 +178,20 @@ it('страница ядра не ждёт списка компонентов 
 it('соглашение без входа: ядро о компонентах не спрашивают', async () => {
 	kit.path = '/terms';
 	h.core.mockImplementation(async () => json({ authenticated: false, methods: ['router'] }));
-	open();
-	await waitFor(() => expect(shown()).toBeInTheDocument());
+	open(plain);
+	await waitFor(() => expect(screen.getByText('страница ядра')).toBeInTheDocument());
 	expect(asked('/api/modules')).toBe(0);
+});
+
+it('с компонента на компонент: каждая страница — своя, со своим адресом', async () => {
+	rows = [row('running'), row('running', { name: 'other', ui: { routes: ['/other'] }, entry: '/_x/other/1/index.js', menu: [] })];
+	open();
+	await waitFor(() => expect(mounted).toHaveBeenCalledTimes(1));
+	kit.path = '/other/1';
+	await waitFor(() => expect(mounted).toHaveBeenCalledTimes(2));
+	expect(removed).toHaveBeenCalledTimes(1);
+	const [target, ctx] = bundle.mount.mock.lastCall!;
+	expect([target.dataset.module, ctx.path]).toEqual(['other', '/1']);
 });
 
 describe('gate_switches_on_invalidation', () => {
@@ -188,7 +208,6 @@ describe('gate_switches_on_invalidation', () => {
 		expect(shown()).toBeInTheDocument();
 		expect(mounted).toHaveBeenCalledTimes(2);
 		expect(current()).toHaveTextContent('Заметка');
-		expect(h.reload).not.toHaveBeenCalled();
 	});
 
 	it('подсказка без смены состояния страницу не пересоздаёт', async () => {
@@ -215,6 +234,16 @@ describe('gate_switches_on_invalidation', () => {
 		const before = asked('/api/modules/catalog');
 		await to(row('running'));
 		expect(asked('/api/modules/catalog')).toBe(before);
+	});
+
+	it('удалили при открытой странице — «не установлен», поставили снова — страница', async () => {
+		open();
+		await waitFor(() => expect(shown()).toBeInTheDocument());
+		await to();
+		await waitFor(() => expect(screen.getByText(m.components_mark_absent())).toBeInTheDocument());
+		expect([shown(), removed.mock.calls.length]).toEqual([null, 1]);
+		await to(row('running'));
+		await waitFor(() => expect(shown()).toBeInTheDocument());
 	});
 });
 
@@ -243,64 +272,21 @@ describe('отказ чтения', () => {
 		await retry();
 		await waitFor(() => expect(screen.getByText(m.components_mark_absent())).toBeInTheDocument());
 	});
-});
 
-describe('gate_reloads_once_after_failed_chunk', () => {
-	it('карточка сменилась страницей, а кусок не пришёл — одна перезагрузка; не помогла — страница ошибки', async () => {
-		rows = [];
-		Object.assign(kit, brokenChunk);
-		const tab = open();
-		await waitFor(() => expect(screen.getByText(m.components_mark_absent())).toBeInTheDocument());
-		expect(h.reload).not.toHaveBeenCalled();
-		await to(row('running'));
-		await to(row('running', { actions: [] }));
-		expect(h.reload).toHaveBeenCalledTimes(1);
-		// До перезагрузки страница ошибки не мелькает.
-		expect(mounted).not.toHaveBeenCalled();
-
-		// Вкладка после перезагрузки: компонент работает, куска по-прежнему нет.
-		tab.unmount();
+	it('список не получен самим ядром — так и сказано, «Повторить» просит спросить сервер', async () => {
+		kit.path = '/brandnew';
+		release = catalog({ modules: [], receivedAt: null });
 		open();
-		await waitFor(() => expect(shown()).toBeInTheDocument());
-		await to(row('running'));
-		expect(h.reload).toHaveBeenCalledTimes(1);
-
-		// Компонент выключили и включили — перезагрузка снова доступна.
-		await to(row('stopped'));
-		await to(row('running'));
-		expect(h.reload).toHaveBeenCalledTimes(2);
-	});
-
-	it('установили на другой странице и вернулись — тоже', async () => {
-		rows = [];
-		open();
-		await waitFor(() => expect(screen.getByText(m.components_mark_absent())).toBeInTheDocument());
-		kit.path = '/updates';
-		await waitFor(() => expect(shown()).toBeInTheDocument());
-		await to(row('running'));
-		expect(h.reload).not.toHaveBeenCalled();
-		Object.assign(kit, { path: '/hello', ...brokenChunk });
-		await waitFor(() => expect(h.reload).toHaveBeenCalledTimes(1));
-	});
-
-	it('кусок пришёл, а ошибка случилась позже — перезагрузки нет', async () => {
-		rows = [row('stopped')];
-		open();
-		await waitFor(() => expect(screen.getByText(m.components_state_stopped())).toBeInTheDocument());
-		await to(row('running'));
-		expect(shown()).toBeInTheDocument();
-		Object.assign(kit, brokenChunk);
-		await to(row('running', { actions: [] }));
-		expect(h.reload).not.toHaveBeenCalled();
-	});
-
-	it('адреса нет в самой странице (404) — перезагрузка не поможет', async () => {
-		Object.assign(kit, { path: '/hello/nope', error: { message: 'Not Found' }, status: 404 });
-		rows = [row('stopped')];
-		open();
-		await waitFor(() => expect(screen.getByText(m.components_state_stopped())).toBeInTheDocument());
-		await to(row('running'));
-		expect(shown()).toBeInTheDocument();
-		expect(h.reload).not.toHaveBeenCalled();
+		await waitFor(() => expect(asked('/api/modules/catalog')).toBe(1));
+		expect(screen.queryByRole('heading')).toBeNull();
+		release = catalog({ modules: [], receivedAt: null, catalogError: { code: 'download_failed', message: 'сервер молчит' } });
+		await to();
+		await waitFor(() => expect(screen.getByText(`${m.components_load_failed()}: ${m.components_gate_unlisted()}`)).toBeInTheDocument());
+		expect(screen.getByText(/сервер молчит/)).toBeInTheDocument();
+		await retry();
+		await waitFor(() => expect(asked('/api/update/check')).toBe(1));
+		release = catalog({ modules: [{ name: 'brandnew', routes: ['/brandnew'], title: { ru: 'Новый', en: 'New' }, description: { ru: '', en: '' } }] });
+		await to();
+		await waitFor(() => expect(screen.getByRole('heading', { name: 'Новый' })).toBeInTheDocument());
 	});
 });

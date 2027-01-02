@@ -5,15 +5,12 @@ import tseslint from 'typescript-eslint';
 import svelteParser from 'svelte-eslint-parser';
 import { readdirSync } from 'node:fs';
 
-// Модули лежат в src/lib/modules/<имя>/ (страницы — src/routes/(m-<имя>)/);
-// чужого модуля они импортировать не могут (MODULES.md §6).
+// Модули лежат в src/lib/modules/<имя>/, чужого модуля они импортировать не могут (MODULES.md §6).
 const moduleNames = readdirSync(new URL('./src/lib/modules', import.meta.url), { withFileTypes: true })
 	.filter((e) => e.isDirectory())
 	.map((e) => e.name);
 
-// Скобки группы — классом символов: `(m-*)` minimatch понимает как extglob. Имён в пути нет:
-// страницы без своего каталога в src/lib/modules тоже под правилом.
-const MODULE_FILES = ['src/lib/modules/**', 'src/routes/[(]m-*[)]/**'];
+const MODULE_FILES = ['src/lib/modules/**'];
 
 // Ограничение: относительный импорт чужого модуля ('../other/api') правило не
 // ловит — паттерн '../*' запретил бы и законные импорты внутри своего каталога.
@@ -98,7 +95,7 @@ export default tseslint.config(
 	},
 	// Свой каталог модулю разрешён.
 	...moduleNames.map((x) => ({
-		files: [`src/lib/modules/${x}/**`, `src/routes/(m-${x})/**`],
+		files: [`src/lib/modules/${x}/**`],
 		rules: {
 			'no-restricted-imports': ['error', { patterns: [foreignModule(`!$lib/modules/${x}`, `!$lib/modules/${x}/**`)] }],
 		},

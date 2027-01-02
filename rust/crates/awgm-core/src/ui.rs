@@ -63,9 +63,8 @@ impl Ui {
     }
 
     /// Ответ на запрос вне `/api/*`. `live` — модули не `outdated`, по алфавиту, и их версии: файлы
-    /// модуля — по `/_x/<имя>/<версия>/` (B2, B25). Куски страниц модулей каталога — ещё и по `/_app/`: их туда
-    /// относит разрез общей сборки.
-    pub async fn serve(&self, method: &Method, path: &str, headers: &HeaderMap, live: &[(ModuleName, Option<String>)]) -> Response {
+    /// модуля — только по `/_x/<имя>/<версия>/` (B2, B25).
+    pub async fn serve(&self, method: &Method, path: &str, headers: &HeaderMap, live: &[(ModuleName, String)]) -> Response {
         let mut r = self.answer(method, path, headers, live).await;
         let h = r.headers_mut();
         h.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
@@ -75,7 +74,7 @@ impl Ui {
         r
     }
 
-    async fn answer(&self, method: &Method, path: &str, headers: &HeaderMap, live: &[(ModuleName, Option<String>)]) -> Response {
+    async fn answer(&self, method: &Method, path: &str, headers: &HeaderMap, live: &[(ModuleName, String)]) -> Response {
         if method != Method::GET && method != Method::HEAD {
             let e = ApiError::new(Code::MethodNotAllowed, "метод не поддерживается");
             return ([(header::ALLOW, "GET, HEAD")], e).into_response();
@@ -119,27 +118,15 @@ impl Ui {
     }
 
     /// Порядок B2. Блокирующее.
-    fn find(&self, segs: &[&str], live: &[(ModuleName, Option<String>)]) -> io::Result<Hit> {
+    fn find(&self, segs: &[&str], live: &[(ModuleName, String)]) -> io::Result<Hit> {
         let shell = |segs: &[&str]| open(|| self.shell.canonicalize(), segs);
-        // `current` переключает установщик: ссылка раскрывается один раз, и весь поиск идёт в одной
-        // версии. Сам `ui` ссылкой быть не может — `open` её не примет.
-        let module = |n: &ModuleName, at: &str, segs: &[&str]| open(|| Ok(self.modules.join(n.as_str()).join(at).canonicalize()?.join("ui")), segs);
         let found = match segs {
-            ["_app", ..] => {
-                let mut found = shell(segs)?;
-                for (n, _) in live.iter().filter(|(n, _)| !n.is_third_party()) {
-                    if found.is_some() {
-                        break;
-                    }
-                    found = module(n, "current", segs)?;
-                }
-                found
+            ["_app", ..] => shell(segs)?,
+            // Не `current`: при обновлении ссылка уходит на новую версию раньше реестра. Сам `ui` ссылкой быть не
+            // может — `open` её не примет.
+            ["_x", name, version, rest @ ..] if live.iter().any(|(n, v)| n.as_str() == *name && v == version) => {
+                open(|| Ok(self.modules.join(name).join(version).canonicalize()?.join("ui")), rest)?
             }
-            ["_x", name, version, rest @ ..] => match live.iter().find(|(n, v)| n.as_str() == *name && v.as_deref() == Some(*version)) {
-                // Не `current`: при обновлении ссылка уходит на новую версию раньше реестра.
-                Some((n, _)) => module(n, version, rest)?,
-                None => None,
-            },
             ["_x", ..] => None,
             _ => {
                 if *segs != ["index.html"] && let Some(f) = shell(segs)? {

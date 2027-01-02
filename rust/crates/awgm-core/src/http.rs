@@ -390,7 +390,7 @@ mod tests {
             format!("{COOKIE}={}", self.access.auth.sessions.create(who, None))
         }
 
-        /// Ядро до `open` с файлами панели: `index.html`, значок и куски в `/_app` — оболочки и модуля `aa`.
+        /// Ядро до `open` с файлами панели: `index.html`, значок и кусок в `/_app`; у модуля `aa` — вход страницы.
         fn gate(&self) -> (Router, Gate) {
             let root = self.d.join("panel");
             let aa = root.join("opt/lib/awgm/modules/aa");
@@ -398,12 +398,11 @@ mod tests {
                 (root.join("opt/share/awgm/ui/index.html"), "INDEX"),
                 (root.join("opt/share/awgm/ui/favicon.svg"), "ICON"),
                 (root.join("opt/share/awgm/ui/_app/x"), "X"),
-                (aa.join("1.0/ui/_app/aa.js"), "AA"),
+                (aa.join(crate::VERSION).join("ui/index.js"), "AA"),
             ] {
                 std::fs::create_dir_all(p.parent().unwrap()).unwrap();
                 std::fs::write(p, data).unwrap();
             }
-            std::os::unix::fs::symlink("1.0", aa.join("current")).unwrap();
             gated(crate::ui::Ui::new(&root))
         }
 

@@ -1,4 +1,4 @@
-// Режим политики доступа на странице целиком; окружение — в `page.test-helper.ts`.
+// Режим политики доступа на странице целиком; окружение — в `Shoes.test-helper.ts`.
 import { button, chip, flush, h, here, navigate, OFF, open, press, reset, tab } from './Shoes.test-helper';
 import { describe, expect, it, vi } from 'vitest';
 import { fireEvent, screen } from '@testing-library/svelte';

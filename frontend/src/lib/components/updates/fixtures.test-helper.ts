@@ -13,6 +13,7 @@ export function row(name: string, over: Partial<ModuleRow> = {}): ModuleRow {
 		state: 'running',
 		actions: ['stop', 'install', 'uninstall'],
 		menu: [],
+		ui: { routes: [] },
 		...over,
 	};
 }

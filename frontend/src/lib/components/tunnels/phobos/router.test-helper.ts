@@ -51,6 +51,7 @@ export const moduleRow = (state: ModuleRow['state'] = 'running'): ModuleRow => (
 	state,
 	actions: [],
 	menu: [],
+	ui: { routes: [] },
 });
 
 export const row = (over: Partial<Row> = {}): Row => ({

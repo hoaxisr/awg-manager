@@ -39,13 +39,10 @@ impl Modules {
         self.x.reg.slots().iter().filter_map(|s| s.found.installed()).flat_map(|i| i.manifest.public.iter().cloned()).collect()
     }
 
-    /// Чьи `ui/` отдавать (`Ui::serve`): годные этому ядру (B2), по алфавиту, и их версии. Версия не прочитана —
-    /// у стороннего отдавать нечего, у модуля каталога остаются куски под `/_app/`. По манифесту, а не по состоянию: `outdated` владелец ставит позже.
-    pub fn live_ui(&self) -> Vec<(ModuleName, Option<String>)> {
-        let of = |s: &Arc<Slot>| {
-            let version = s.found.version().map(str::to_owned);
-            (version.is_some() || !s.name().is_third_party()).then(|| (s.name().clone(), version))
-        };
+    /// Чьи `ui/` отдавать (`Ui::serve`): годные этому ядру (B2), по алфавиту, и их версии; версия не прочитана —
+    /// отдавать нечего. По манифесту, а не по состоянию: `outdated` владелец ставит позже.
+    pub fn live_ui(&self) -> Vec<(ModuleName, String)> {
+        let of = |s: &Arc<Slot>| Some((s.name().clone(), s.found.version()?.to_owned()));
         let fits = |s: &&Arc<Slot>| match &s.found {
             Found::Ok(i) => i.fits(),
             Found::Broken(_) => true,

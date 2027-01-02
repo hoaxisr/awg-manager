@@ -2,15 +2,15 @@
 import { ApiError } from '$lib/api/core';
 import type { CatalogEntry, CatalogExternal, CatalogView, ModuleRow, ModuleState, Operation } from '$lib/api/coreModules';
 import { m } from '$lib/i18n';
-import { moduleOf } from '$lib/modules/routes';
 import type { PollingState } from '$lib/stores/polling';
+import { pathIn } from '$lib/utils/pathIn';
 
 export interface GateCard {
 	kind: 'card';
 	/** Имя компонента из адреса; название — в `row`, `entry`, `external` или `operation`. */
 	module: string;
-	/** `absent` — не установлен; `unknown` — такого нет нигде; `busy` — над ним идёт операция. */
-	view: Exclude<ModuleState, 'running'> | 'absent' | 'unknown' | 'busy';
+	/** `absent` — не установлен; `busy` — над ним идёт операция. */
+	view: Exclude<ModuleState, 'running'> | 'absent' | 'busy';
 	row?: ModuleRow;
 	entry?: CatalogEntry;
 	/** Сторонний из нашего списка: ставится по ссылке. */
@@ -19,12 +19,20 @@ export interface GateCard {
 	operation?: Operation;
 }
 
+/** Чей это адрес; `base` — под каким все страницы компонента. */
+interface Owner {
+	module: string;
+	base: string;
+}
+
 export type Gate =
-	| { kind: 'page' }
+	| ({ kind: 'page' } & Owner)
+	/** Адрес ничей. */
+	| { kind: 'none' }
 	/** Ответа ещё нет: ни страницы, ни карточки. */
 	| { kind: 'wait' }
-	/** Прочитать не вышло: состояние неизвестно. */
-	| { kind: 'error'; error: unknown }
+	/** Прочитать не вышло: состояние неизвестно. `unlisted` — списка компонентов нет и у самого ядра. */
+	| { kind: 'error'; error: unknown; unlisted?: true }
 	| GateCard;
 
 /** Читается обращением к `current`: каталог запрашивают, только когда без него не решить. */
@@ -32,7 +40,19 @@ interface Source<T> {
 	readonly current: Pick<PollingState<T>, 'data' | 'error'>;
 }
 
-const PAGE: Gate = { kind: 'page' };
+/** Владелец адреса; из двух подходящих — с более длинным. */
+function ownerOf(pathname: string, all: { name: string; routes: string[] }[]): Owner | undefined {
+	return all
+		.flatMap(({ name, routes }) => routes.map((base) => ({ module: name, base })))
+		.filter(({ base }) => pathIn(base, pathname) !== undefined)
+		.sort((a, b) => b.base.length - a.base.length)[0];
+}
+
+/** Адрес стороннего несёт его имя (panel.md B26). */
+function thirdParty(pathname: string): Owner | undefined {
+	const [base, module] = /^\/x\/(x-[^/]+)/.exec(pathname) ?? [];
+	return base ? { module, base } : undefined;
+}
 
 /** Операция над компонентом идёт или дойдёт до него: прерванный набор неначатого не начинает. */
 const concerns = (op: Operation, name: string) =>
@@ -43,28 +63,39 @@ const signedOut = (e: unknown) => (e instanceof ApiError && e.status === 401) ||
 
 const unread = (error: unknown): Gate => (error && !signedOut(error) ? { kind: 'error', error } : { kind: 'wait' });
 
-export function gateFor(pathname: string, modules: Source<ModuleRow[]>, catalog: Source<CatalogView>): Gate {
-	const module = moduleOf(pathname);
-	if (!module) return PAGE;
+/** Список компонентов ядро берёт с сервера: пока его нет, о незнакомом адресе сказать нечего. */
+function unlisted({ catalogError }: CatalogView): Gate {
+	if (!catalogError) return { kind: 'wait' };
+	return { kind: 'error', unlisted: true, error: new Error(m.components_gate_unlisted(), { cause: new Error(catalogError.message) }) };
+}
 
+/** Установленного называет `GET /api/modules`, остальных — каталог. */
+export function gateFor(pathname: string, modules: Source<ModuleRow[]>, catalog: Source<CatalogView>): Gate {
 	const rows = modules.current;
-	const row = rows.data?.find((r) => r.name === module);
+	const rowOf = (owner?: Owner) => rows.data?.find((r) => r.name === owner?.module);
+	const own = thirdParty(pathname) ?? ownerOf(pathname, rows.data?.map(({ name, ui }) => ({ name, routes: ui.routes })) ?? []);
+	const mine = rowOf(own);
 	// И после отказа перечитывания: открытую страницу с вводом он не снимает.
-	if (row?.state === 'running') return PAGE;
+	if (own && mine?.state === 'running') return { kind: 'page', ...own };
 	if (rows.error || !rows.data) return unread(rows.error);
-	if (row && row.actions.length > 0) return { kind: 'card', module, view: row.state, row };
+	if (mine && mine.state !== 'running' && mine.actions.length > 0) return { kind: 'card', module: mine.name, view: mine.state, row: mine };
 
 	const { data, error } = catalog.current;
 	// Прежний каталог после отказа не годится: операция в нём могла кончиться.
 	if (error || !data) return unread(error);
-	const operation = data.operation ?? undefined;
-	const entry = data.modules.find((e) => e.name === module);
-	const external = data.external.find((e) => e.name === module);
-	const card = { kind: 'card', module, row, entry, external, operation } as const;
-	if (operation && concerns(operation, module)) return { ...card, view: 'busy' };
-	if (row) return { ...card, view: row.state };
-	if (entry || external) return { ...card, view: 'absent' };
-	// Каталог выпуска без компонентов — не прочитан самим ядром: «нет такой страницы» было бы ложью.
-	if (data.modules.length === 0) return { kind: 'error', error: new Error(m.components_catalog_unread()) };
-	return { ...card, view: 'unknown' };
+	// У повреждённого адресов нет, как и у неустановленного: их знает каталог.
+	const owner = own ?? ownerOf(pathname, data.modules);
+	const row = rowOf(owner);
+	if (owner) {
+		const { module } = owner;
+		const operation = data.operation ?? undefined;
+		const entry = data.modules.find((e) => e.name === module);
+		const external = data.external.find((e) => e.name === module);
+		const card = { kind: 'card', module, row, entry, external, operation } as const;
+		if (operation && concerns(operation, module)) return { ...card, view: 'busy' };
+		// Работает, а адреса не называл: страница есть только у версии из каталога.
+		if (row) return row.state === 'running' ? { kind: 'none' } : { ...card, view: row.state };
+		if (entry || external) return { ...card, view: 'absent' };
+	}
+	return data.receivedAt === null ? unlisted(data) : { kind: 'none' };
 }

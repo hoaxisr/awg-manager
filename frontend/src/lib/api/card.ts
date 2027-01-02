@@ -1,5 +1,6 @@
 // Карточка модуля на «Обзоре»: запрос и проверка ответа (awgm-proto/src/card.rs). Ядро ответ не
 // разбирает, поэтому чужому здесь не верят: только текст и ссылки на свои страницы.
+import { pathIn } from '$lib/utils/pathIn';
 import { ApiError, coreFetch } from './core';
 import type { L10n } from './coreModules';
 import { m } from '$lib/i18n';
@@ -35,8 +36,7 @@ const TRICKS = /\.\.|%2e|[\\\u0000- ]/i;
 function link(name: string, thirdParty: boolean, href: unknown): string | undefined {
 	if (typeof href !== 'string' || TRICKS.test(href)) return undefined;
 	if (thirdParty) {
-		const own = `/x/${name}`;
-		return (href === own || href.startsWith(`${own}/`)) && !/[%?#]/.test(href) ? href : undefined;
+		return pathIn(`/x/${name}`, href) !== undefined && !/[%?#]/.test(href) ? href : undefined;
 	}
 	return href.startsWith('/') && !href.startsWith('//') && !/^\/api(\/|$)/.test(href) ? href : undefined;
 }

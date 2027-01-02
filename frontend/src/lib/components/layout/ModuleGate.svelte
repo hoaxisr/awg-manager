@@ -25,7 +25,6 @@
 	import LoadingSpinner from './LoadingSpinner.svelte';
 	import PageContainer from './PageContainer.svelte';
 	import PageHeader from './PageHeader.svelte';
-	import PageProblem from './PageProblem.svelte';
 	import SaveError from './SaveError.svelte';
 
 	let { gate }: { gate: GateCard } = $props();
@@ -38,7 +37,7 @@
 
 	const known = $derived(row ?? gate.entry ?? gate.external);
 	const named = $derived(known ?? (gate.operation?.name === gate.module ? gate.operation : undefined));
-	const title = $derived(gate.view === 'unknown' ? m.page_not_found() : (named?.title?.[locale.current] ?? gate.module));
+	const title = $derived(named?.title?.[locale.current] ?? gate.module);
 	const description = $derived(known?.description[locale.current]);
 
 	let progress = $state.raw<Progress | null>(null);
@@ -114,68 +113,64 @@
 
 <svelte:head><title>{title} - AWG Manager</title></svelte:head>
 
-{#if gate.view === 'unknown'}
-	<PageProblem status={404} />
-{:else}
-	<PageContainer width="narrow">
-		<PageHeader {title} {description} />
-		<section class="kv-section">
-			<div class="state">
-				{#if shown.tone === 'busy'}<LoadingSpinner size="sm" />{:else}<StatusDot variant={DOT[shown.tone]} />{/if}
-				<span role="status">{shown.status}</span>
-				{#if row?.source === 'thirdParty' || gate.external}<Badge>{m.components_third_party()}</Badge>{/if}
-			</div>
-			{#if row && gate.view !== 'busy'}<ComponentReason {row} status={shown.status} fold />{/if}
-			{#if gate.view === 'outdated' && row?.actions.includes('install')}<p>{m.components_gate_outdated()}</p>{/if}
-			{#if gate.view === 'absent'}
+<PageContainer width="narrow">
+	<PageHeader {title} {description} />
+	<section class="kv-section">
+		<div class="state">
+			{#if shown.tone === 'busy'}<LoadingSpinner size="sm" />{:else}<StatusDot variant={DOT[shown.tone]} />{/if}
+			<span role="status">{shown.status}</span>
+			{#if row?.source === 'thirdParty' || gate.external}<Badge>{m.components_third_party()}</Badge>{/if}
+		</div>
+		{#if row && gate.view !== 'busy'}<ComponentReason {row} status={shown.status} fold />{/if}
+		{#if gate.view === 'outdated' && row?.actions.includes('install')}<p>{m.components_gate_outdated()}</p>{/if}
+		{#if gate.view === 'absent'}
+			{#if gate.external}
+				<p>{m.components_gate_external()}</p>
+			{:else if gate.entry}
+				<p class="muted">{m.components_takes({ size: formatBytes(gate.entry.diskBytes, 1) })}</p>
+			{/if}
+		{/if}
+		{#if failed}
+			<FailureNotice failure={failed} title={titleFor} {operating} reload={() => catalog.refetch()} />
+		{/if}
+		{#if acts.error}
+			<div class="refused"><SaveError title={m.failure_not_done()} {...refusal(acts.error, titleFor)} /></div>
+		{/if}
+		{#if gate.view === 'busy'}
+			<p class="muted">{gate.operation?.kind === 'uninstall' ? m.components_leave_removal() : m.components_leave_install()}</p>
+		{:else if operating && lays}
+			<p class="muted">{m.components_gate_operating()}</p>
+		{/if}
+		{#if block}
+			<p><VersionBlock {block} /></p>
+		{:else if gate.view === 'absent'}
+			<div class="kv-actions">
 				{#if gate.external}
-					<p>{m.components_gate_external()}</p>
-				{:else if gate.entry}
-					<p class="muted">{m.components_takes({ size: formatBytes(gate.entry.diskBytes, 1) })}</p>
+					<Button variant="primary" size="md" href={UPDATES_HREF}>{m.components_third_install()}</Button>
+				{:else}
+					<Button
+						variant="primary"
+						size="md"
+						loading={acts.busy}
+						disabled={operating}
+						onclick={() => void act('install', 'keep')}>{m.components_third_install()}</Button
+					>
 				{/if}
-			{/if}
-			{#if failed}
-				<FailureNotice failure={failed} title={titleFor} {operating} reload={() => catalog.refetch()} />
-			{/if}
-			{#if acts.error}
-				<div class="refused"><SaveError title={m.failure_not_done()} {...refusal(acts.error, titleFor)} /></div>
-			{/if}
-			{#if gate.view === 'busy'}
-				<p class="muted">{gate.operation?.kind === 'uninstall' ? m.components_leave_removal() : m.components_leave_install()}</p>
-			{:else if operating && lays}
-				<p class="muted">{m.components_gate_operating()}</p>
-			{/if}
-			{#if block}
-				<p><VersionBlock {block} /></p>
-			{:else if gate.view === 'absent'}
-				<div class="kv-actions">
-					{#if gate.external}
-						<Button variant="primary" size="md" href={UPDATES_HREF}>{m.components_third_install()}</Button>
-					{:else}
-						<Button
-							variant="primary"
-							size="md"
-							loading={acts.busy}
-							disabled={operating}
-							onclick={() => void act('install', 'keep')}>{m.components_third_install()}</Button
-						>
-					{/if}
-				</div>
-			{:else if row}
-				<ComponentActions
-					{row}
-					{title}
-					busy={acts.busy}
-					{operating}
-					page
-					entry={data?.modules.find((e) => e.name === row.name)}
-					onaction={(a, s) => void act(a, s)}
-					fromFile={data?.installed[row.name]?.relink ? updateFromFile : undefined}
-				/>
-			{/if}
-		</section>
-	</PageContainer>
-{/if}
+			</div>
+		{:else if row}
+			<ComponentActions
+				{row}
+				{title}
+				busy={acts.busy}
+				{operating}
+				page
+				entry={data?.modules.find((e) => e.name === row.name)}
+				onaction={(a, s) => void act(a, s)}
+				fromFile={data?.installed[row.name]?.relink ? updateFromFile : undefined}
+			/>
+		{/if}
+	</section>
+</PageContainer>
 
 <style>
 	.state {

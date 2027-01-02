@@ -41,15 +41,15 @@ import { takeHanded } from '$lib/components/updates/thirdPartyUpload.svelte';
 import ModuleGate from './ModuleGate.svelte';
 
 const settled = () => new Promise((r) => setTimeout(r));
-const hello = (over: Partial<ModuleRow> = {}) => row('hello', { title: both('Заметка'), description: both('Пишет заметку'), ...over });
+const hello = (over: Partial<ModuleRow> = {}) => row('hello', { title: both('Заметка'), description: both('Пишет заметку'), ui: { routes: ['/hello'] }, ...over });
 
 /** Карточка — та, что решает настоящий гард по этим ответам. */
-async function show(list: ModuleRow[], cat: Partial<CatalogView> = {}) {
-	const view = catalog({ modules: [entry('hello', { title: both('Заметка'), diskBytes: 2 * 1024 * 1024 })], ...cat });
+async function show(list: ModuleRow[], cat: Partial<CatalogView> = {}, path = '/hello') {
+	const view = catalog({ modules: [entry('hello', { title: both('Заметка'), routes: ['/hello'], diskBytes: 2 * 1024 * 1024 })], ...cat });
 	h.api.listModules.mockResolvedValue(list);
 	h.api.getCatalog.mockResolvedValue(view);
 	const got = <T>(data: T) => ({ current: { data, error: null } });
-	const gate = gateFor('/hello', got(list), got(view));
+	const gate = gateFor(path, got(list), got(view));
 	if (gate.kind !== 'card') throw new Error(gate.kind);
 	const card = render(ModuleGate, { props: { gate } });
 	await settled();
@@ -116,7 +116,7 @@ describe('module_gate_rows', () => {
 	});
 
 	it('absent, нужен более новый AWG Manager: строка вместо кнопки', async () => {
-		await show([], { modules: [entry('hello', { needsCore: '4.0.0' })] });
+		await show([], { modules: [entry('hello', { routes: ['/hello'], needsCore: '4.0.0' })] });
 		expect(text()).toContain('Нужен AWG Manager 4.0.0');
 		expect(screen.getByRole('link', { name: 'AWG Manager 4.0.0' }).getAttribute('href')).toBe('/updates#core');
 		expect(buttons()).toEqual([]);
@@ -137,7 +137,7 @@ describe('module_gate_rows', () => {
 	});
 
 	it('absent, сторонний из списка: только ссылка на «Обновления»', async () => {
-		await show([], { modules: [entry('shoes')], external: [external('hello')] });
+		await show([], { external: [external('x-hello')] }, '/x/x-hello');
 		expect(screen.getByRole('button', { name: 'Установить' }).getAttribute('href')).toBe('/updates');
 		expect(text()).toContain(m.components_third_party());
 		expect(text()).toContain(m.components_gate_external());
@@ -174,12 +174,6 @@ describe('module_gate_rows', () => {
 		h.stream['modules:progress']({ name: null, step: 'download', done: 1024 * 1024, total: 0 });
 		flushSync();
 		expect(status()).toBe(m.components_progress_downloaded({ done: '1' }));
-	});
-
-	it('unknown — тот же вид, что у несуществующей страницы', async () => {
-		await show([], { modules: [entry('shoes')] });
-		expect(screen.getByRole('heading', { name: m.page_not_found() })).toBeTruthy();
-		expect(screen.getByRole('link', { name: m.page_to_overview() }).getAttribute('href')).toBe('/');
 	});
 });
 

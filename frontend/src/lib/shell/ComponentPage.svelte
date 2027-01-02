@@ -104,7 +104,7 @@
 
 <svelte:head>{#if !whole || !entry || failed}<title>{heading} - AWG Manager</title>{/if}</svelte:head>
 
-<LeaveGuard dirty={unsaved} text={m.third_page_unsaved()} ondiscard={() => (unsaved = false)} />
+<LeaveGuard within={base} dirty={unsaved} text={m.third_page_unsaved()} ondiscard={() => (unsaved = false)} />
 {#if question}
 	<ConfirmModal
 		open

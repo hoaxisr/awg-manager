@@ -5,7 +5,6 @@
 	import { onStream, startEvents } from '$lib/api/events';
 	import { AppShell, DonateModal, LinkLost, Login } from '$lib/components/layout/shell';
 	import { locale, m } from '$lib/i18n';
-	import PageGate from '$lib/shell/PageGate.svelte';
 	import { coreAuth } from '$lib/stores/coreAuth';
 	import { openDonateModal } from '$lib/stores/donateModal';
 	import { notifications } from '$lib/stores/notifications';
@@ -44,7 +43,7 @@
 	<Login open={bare || page.url.pathname === '/terms'}>
 		<LinkLost />
 		<main class="main">
-			<PageGate>{@render children()}</PageGate>
+			{@render children()}
 		</main>
 	</Login>
 

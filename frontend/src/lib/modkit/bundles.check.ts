@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { FEEDS } from '$lib/components/overview/ProxiesFeed.svelte';
 import { mountThirdParty, type Mounted, type Problem } from '$lib/shell/thirdParty';
 import { flush } from '$lib/test-utils/flush';
+import { pathIn } from '$lib/utils/pathIn';
 
 vi.mock('$app/navigation', () => ({ goto: vi.fn(async () => {}) }));
 
@@ -72,11 +73,12 @@ describe.each(names)('%s', (name) => {
 	const source = readFileSync(`src/lib/modules/${name}/entry.ts`, 'utf8');
 	const addresses = [...source.matchAll(/^\t?.*'(\/[^']*)': \(\) => import\(/gm)].map(([, id]) => id.replace(/\[[^\]]+\]/g, 'x'));
 	const { routes }: { routes: string[] } = JSON.parse(readFileSync(`../rust/crates/awgm-mod-${name}/manifest.json`, 'utf8')).ui;
-	const base = (address: string) => routes.find((r) => address === r || address.startsWith(`${r}/`)) ?? '';
+	const base = (address: string) => routes.find((r) => pathIn(r, address) !== undefined) ?? '';
 
-	it('адреса страниц — внутри ui.routes манифеста', () => {
-		expect(addresses).not.toEqual([]);
+	it('адреса страниц — внутри ui.routes манифеста, и у каждого из них страница есть', () => {
 		expect(addresses.filter((a) => base(a) === '')).toEqual([]);
+		expect(routes.filter((r) => !addresses.includes(r))).toEqual([]);
+		expect(routes).not.toEqual([]);
 	});
 
 	// Вход `overview` — у тех, кого называет «Обзор»: без него карточки движка молча не будет.

@@ -331,8 +331,8 @@ fn bins() -> PathBuf {
     Path::new(env!("CARGO_BIN_EXE_awgm-devkit")).parent().unwrap().to_owned()
 }
 
-/// Архив модуля `name` из `pack-modules.sh` в `d/pack`. Страницы — заглушка входа `ui/index.js`: без него ядро
-/// годными считает только модули своей версии. Репозиторий под неё — в `d`: настоящий не трогается.
+/// Архив модуля `name` из `pack-modules.sh` в `d/pack`. Страницы — заглушка входа `ui/index.js`: без него
+/// скрипт модуль со страницами не упакует. Репозиторий под неё — в `d`: настоящий не трогается.
 fn pack(d: &Path, name: &str) -> PathBuf {
     let pack = d.join("pack");
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");

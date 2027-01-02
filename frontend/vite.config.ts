@@ -5,6 +5,7 @@ import { svelteTesting } from '@testing-library/svelte/vite';
 import { defineConfig, loadEnv } from 'vite';
 import { paraglideOptions } from './scripts/paraglide.mjs';
 import { componentPages } from './vite.component';
+import { shellOnly } from './vite.shell';
 
 export default defineConfig(({ mode }) => {
 	const env = loadEnv(mode, process.cwd(), '');
@@ -17,6 +18,7 @@ export default defineConfig(({ mode }) => {
 			sveltekit(),
 			svelteTesting(),
 			componentPages,
+			shellOnly,
 		],
 		test: {
 			environment: 'jsdom',
@@ -24,8 +26,6 @@ export default defineConfig(({ mode }) => {
 			setupFiles: ['src/vitest.setup.ts'],
 		},
 		server: {
-			// Манифесты модулей для lib/modules/routes.ts лежат вне frontend/.
-			fs: { allow: ['../rust/crates'] },
 			// Всё API и файлы сторонних страниц — ядро 3.0. Без changeOrigin: ядро сверяет Host с Origin.
 			proxy: coreTarget ? { '/api': { target: coreTarget, ws: true }, '/_x/': coreTarget } : undefined
 		}

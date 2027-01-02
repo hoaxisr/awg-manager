@@ -76,8 +76,9 @@ describe('invalidateResource', () => {
 		expect(warn).toHaveBeenCalledTimes(1);
 	});
 
-	it('registry_silent_on_third_party_key', () => {
-		invalidateResource('x-telegram.state');
+	// Компонент мог выйти позже панели.
+	it('registry_silent_on_unknown_component_key', () => {
+		for (const key of ['x-telegram.state', 'brandnew.state']) invalidateResource(key);
 		expect(warn).not.toHaveBeenCalled();
 	});
 });

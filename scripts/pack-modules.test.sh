@@ -70,7 +70,7 @@ echo MIT >"$BINS/licenses/foo/LICENSE"
 echo MPL >"$BINS/licenses/foo/deps/MPL.txt"
 UI="$R/frontend/build-modules/foo/ui"
 mkdir -p "$UI/_app/many"
-echo 'export {}' >"$UI/_app/a.js"
+echo 'export {}' | tee "$UI/index.js" >"$UI/_app/a.js"
 ln "$UI/_app/a.js" "$UI/_app/hard.js"
 ln -s a.js "$UI/_app/sym.js"
 # Порядок создания — не по имени: порядок записей без --sort выдал бы файловую систему.
@@ -110,7 +110,7 @@ eq "порядок записей" "$(cat "$T/list")" "$(sort "$T/list")"
 mkdir "$T/x"
 tar --zstd -xf "$T/out1/foo-mipsel.tar.zst" -C "$T/x"
 eq "файлы foo" "$(cd "$T/x" && find . -type f ! -path '*/many/*' | sort | tr '\n' ' ')" \
-    "./awgm-mod-foo ./bin/foo-exec ./licenses/LICENSE ./licenses/deps/MPL.txt ./manifest.json ./ui/_app/a.js ./ui/_app/hard.js ./ui/_app/sym.js "
+    "./awgm-mod-foo ./bin/foo-exec ./licenses/LICENSE ./licenses/deps/MPL.txt ./manifest.json ./ui/_app/a.js ./ui/_app/hard.js ./ui/_app/sym.js ./ui/index.js "
 cmp "$T/x/awgm-mod-foo" "$BINS/awgm-mod-foo" || fail "bin foo"
 cmp "$T/x/bin/foo-exec" "$BINS/bin/foo-exec" || fail "исполнитель foo"
 diff -r "$T/x/ui" "$UI" || fail "ui foo"
@@ -169,10 +169,12 @@ mv "$T/x.json" "$X"
 elf mipsel "$BINS/awgm-mod-x-foo" 100
 refused "сторонний модуль" 'x-foo: third-party module' "$T/out3" bar x-foo
 
-# Страницы объявлены, а их нет (или каталог пуст) — отказ; `--no-ui` — архив без ui/, есть они или нет.
+# Страницы объявлены, а их входа нет — отказ; `--no-ui` — архив без ui/, есть они или нет. Мутация: довольствоваться
+# любым файлом в ui/ → принято, красный.
 refused "нет страниц" 'baz has ui.routes' "$T/out3" baz
 mkdir -p "$R/frontend/build-modules/baz/ui/_app"
-refused "пустой каталог страниц" 'baz has ui.routes' "$T/out3" baz
+echo x >"$R/frontend/build-modules/baz/ui/_app/a.js"
+refused "страницы без входа" 'baz has ui.routes' "$T/out3" baz
 pack --no-ui --out "$T/noui" foo baz || fail "--no-ui"
 eq "--no-ui" "$(tar --zstd -tf "$T/noui/foo-mipsel.tar.zst" | tr '\n' ' ')" "./ ./awgm-mod-foo ./bin/ ./bin/foo-exec ./licenses/ ./licenses/LICENSE ./licenses/deps/ ./licenses/deps/MPL.txt ./manifest.json "
 

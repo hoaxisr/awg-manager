@@ -12,12 +12,6 @@ vi.mock('$app/stores', async () => {
 vi.mock('$app/state', () => ({
 	page: {
 		get url() { return new URL(kit.path, 'http://router'); },
-		get params() {
-			const [, , name, ...rest] = kit.path.split('?')[0].split('/');
-			return { name, path: rest.join('/') };
-		},
-		error: null,
-		status: 200,
 	},
 }));
 vi.mock('$app/navigation', () => ({ goto: h.goto, afterNavigate: vi.fn(), beforeNavigate: (fn: (nav: unknown) => void) => h.guards.add(fn) }));
@@ -46,9 +40,10 @@ import { createRawSnippet, mount as mountSvelte, unmount } from 'svelte';
 import { locale, m } from '$lib/i18n';
 import { coreAuth } from '$lib/stores/coreAuth';
 import { modules as modulesStore } from '$lib/stores/modules';
+import { authAnswer, json } from '$lib/test-utils/signedIn';
 import { LISTENER_COALESCE_MS } from '$lib/stores/storeRegistry';
 import Layout from '../../routes/+layout.svelte';
-import Page from '../../routes/x/[name]/[...path]/+page.svelte';
+import Page from '../../routes/[...path]/+page.svelte';
 import type { ThirdPartyCtx } from './thirdParty';
 
 const kit = $state({ path: '/x/x-foo' });
@@ -69,12 +64,12 @@ const row = (over = {}) => ({
 	state: 'running',
 	actions: ['stop', 'uninstall'],
 	menu: [{ section: 'system', id: 'x-foo', href: '/x/x-foo', label: { ru: 'Чужой пункт', en: 'Foreign item' }, order: 900 }],
+	ui: { routes: ['/x/x-foo'] },
 	entry: entry('1.0'),
 	...over,
 });
 
 let rows: unknown[];
-const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
 
 const children = createRawSnippet(() => ({
 	render: () => '<div></div>',
@@ -113,10 +108,10 @@ beforeEach(() => {
 		return Promise.resolve();
 	});
 	h.core.mockReset().mockImplementation(async (url) => {
-		if (url === '/api/auth/status') return json({ authenticated: true, who: { login: 'admin', method: 'router' }, methods: ['router'] });
-		if (url === '/api/auth/logout') return new Response(null, { status: 204 });
+		const auth = authAnswer(url);
+		if (auth) return auth;
 		if (url === '/api/modules') return json(rows);
-		if (url === '/api/modules/catalog') return json({ modules: [{ name: 'hello', title: {}, description: {} }], external: [], operation: null, errors: {}, pending: null, installed: {} });
+		if (url === '/api/modules/catalog') return json({ modules: [{ name: 'hello', routes: ['/hello'], title: {}, description: {} }], external: [], operation: null, receivedAt: 1, catalogError: null, errors: {}, pending: null, installed: {} });
 		if (url === '/api/m/x-foo/items') return json(['a']);
 		return json({ code: 'not_found', message: 'm' }, 404);
 	});
@@ -333,10 +328,7 @@ describe('tp_header_is_drawn_by_shell', () => {
 describe('tp_unsaved_asks_before_leave', () => {
 	/** Уход на адрес; ответ — остановлен ли он. */
 	function go(path: string, type = 'link'): boolean {
-		const side = (p: string) => {
-			const [, first, name] = p.split('/');
-			return { url: new URL(p, 'http://router'), route: { id: first === 'x' ? '/x/[name]/[...path]' : `/${first}` }, params: first === 'x' ? { name } : {} };
-		};
+		const side = (p: string) => ({ url: new URL(p, 'http://router'), route: { id: '/[...path]' }, params: { path: p.slice(1) } });
 		const cancel = vi.fn();
 		for (const guard of h.guards) guard({ type, from: side(kit.path), to: type === 'leave' ? null : side(path), cancel, willUnload: false });
 		return cancel.mock.calls.length > 0;
@@ -349,7 +341,7 @@ describe('tp_unsaved_asks_before_leave', () => {
 		expect(go('/x/x-foo/list')).toBe(false);
 		expect(go('', 'leave')).toBe(true);
 		expect(screen.queryByText(m.third_page_unsaved())).toBeNull();
-		// Маршрут у всех сторонних один: чужое имя — уже уход.
+		// Маршрут у всех компонентов один: чужой адрес — уже уход.
 		expect(go('/x/x-bar')).toBe(true);
 		expect(await screen.findByText(m.third_page_unsaved())).toBeInTheDocument();
 		await fireEvent.click(screen.getByRole('button', { name: m.tunnel_unsaved_confirm() }));

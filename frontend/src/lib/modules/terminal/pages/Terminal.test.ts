@@ -103,7 +103,7 @@ function fakeLink() {
 }
 type FakeLink = ReturnType<typeof fakeLink>;
 
-const PAGE = '/(m-terminal)/terminal';
+const PAGE = '/terminal';
 
 /** Переход внутри панели; возвращает, отменила ли его страница. */
 function navigate(url: URL, over: Partial<Nav> = {}): boolean {

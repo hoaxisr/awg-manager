@@ -73,7 +73,6 @@ scripts/package-component.sh  assets of one component release (archives, catalog
                          scripts/package-component.test.sh
 scripts/fetch-shoes.sh   the `shoes` executor from its pinned release; test: scripts/fetch-shoes.test.sh
 scripts/rust-size-gate.sh, scripts/rust-dev-gate.sh   release gates: size, no `dev` feature
-scripts/split-ui.mjs     splits one frontend build into the shell and module parts
 scripts/file-size-gate.mjs, .jscpd.json   file size and new duplicates (Hard rules); test: scripts/file-size-gate.test.mjs
 ```
 

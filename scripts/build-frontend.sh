@@ -10,7 +10,7 @@ echo "Installing dependencies..."
 npm ci
 
 echo "Building frontend..."
-npm run build:split
-node ../scripts/split-ui.mjs . --check
+npm run build
+npm run build:components
 
-echo "Frontend build complete: frontend/build/"
+echo "Frontend build complete: frontend/build/, frontend/build-modules/"

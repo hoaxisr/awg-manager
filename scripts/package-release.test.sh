@@ -47,7 +47,7 @@ for m in "${MODS[@]}"; do
     # Модуль без страниц (ui.routes пуст) упаковывается без ui/ — как в настоящей сборке.
     [[ "$(jq '.ui.routes | length' "$R/rust/crates/awgm-mod-$m/manifest.json")" != 0 ]] || continue
     mkdir -p "$R/frontend/build-modules/$m/ui"
-    echo page >"$R/frontend/build-modules/$m/ui/a.js"
+    echo page >"$R/frontend/build-modules/$m/ui/index.js"
 done
 mkdir -p "$R/frontend/build"
 echo page >"$R/frontend/build/index.html.gz"
@@ -125,7 +125,7 @@ repack() {
     cp "$T/new.zst" "$file"
     edit "(.modules[] | select(.name == \"shoes\").archives.mips$at) |= (.size = $(stat -c %s "$file") | .sha256 = \"$(sha256sum <"$file" | cut -d' ' -f1)\")"
 }
-refused "другой файл в облегчённом" 'files differ from shoes-mips.tar.zst' repack shoes.light-mips.tar.zst .light sed -i s/page/pace/ ui/a.js
+refused "другой файл в облегчённом" 'files differ from shoes-mips.tar.zst' repack shoes.light-mips.tar.zst .light sed -i s/page/pace/ ui/index.js
 refused "права в облегчённом" 'files differ from shoes-mips.tar.zst' repack shoes.light-mips.tar.zst .light chmod 644 awgm-mod-shoes
 refused "права движка" 'shoes-mips.tar.zst: executables' repack shoes-mips.tar.zst '' chmod 644 bin/shoes
 if bash "$R/scripts/verify-release.sh" "$D" 3.0.0 >"$LOG" 2>&1; then fail "чужая версия принята"; fi

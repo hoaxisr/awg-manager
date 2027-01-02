@@ -20,16 +20,12 @@ pub struct Installed {
     pub source: Source,
     /// От версии остался один манифест (П9): её срезали ради новой, а та не встала. Запускать нечего.
     pub bare: bool,
-    /// Страницы модуля — куски одной сборки с оболочкой (входа `ui/index.js` нет): открываются только под ядром того же
-    /// выпуска.
-    pub shell_pages: bool,
 }
 
 impl Installed {
     /// Чем модуль не годится этому ядру.
     pub(crate) fn misfit(&self) -> Option<Misfit> {
-        let parted = self.shell_pages && self.manifest.version != crate::VERSION;
-        self.manifest.misfit(crate::VERSION).or(parted.then_some(Misfit::Contract))
+        self.manifest.misfit(crate::VERSION)
     }
 
     /// Запускается под этим ядром.
