@@ -12,12 +12,12 @@ use awgm_proto::events::{CoreEvent, Publish};
 use awgm_proto::fetch::client::FetchClient;
 use awgm_proto::invalidate::invalidate;
 use awgm_proto::{log, start};
-use awgm_store::StoreHandle;
+use awgm_store::{StoreHandle, UpdateError};
 use tokio::sync::watch;
 
 use crate::capture::{self, Bridge, Watch};
 use crate::check::{self, Routed, Verdict};
-use crate::data::Data;
+use crate::data::{Data, Mode};
 use crate::desk::{Desk, Job, Problem};
 use crate::shoes::{self, Exit};
 use crate::{api, card};
@@ -75,6 +75,17 @@ impl App {
     pub fn settings_changed(&self) {
         self.desk.settings_changed(self.store.get().enabled);
         self.retarget();
+    }
+
+    /// B14: найденное добавляется сразу. Правку решает файл, а не то, что было до проверки; отказ — сайт остаётся найденным.
+    async fn add_found(&self, job: &Job) {
+        let domain = job.suspect.domain.clone();
+        let add = move |d: &mut Data| if d.add_found(&domain, unix_now()) { Ok(()) } else { Err(()) };
+        match self.store.update(add).await {
+            Ok(_) => self.desk.lists_changed(&self.store.get()),
+            Err(UpdateError::Rejected(()) | UpdateError::Closed) => {}
+            Err(UpdateError::Io(e)) => log::error(e),
+        }
     }
 }
 
@@ -149,7 +160,9 @@ async fn verify(st: &App) -> Infallible {
     loop {
         let (job, exit) = st.desk.job().await;
         let verdict = verdict(st, &fetch, &exit, &job).await;
-        st.desk.settle(&job, verdict, unix_now());
+        if st.desk.settle(&job, verdict, unix_now()) && st.store.get().mode == Mode::Add {
+            st.add_found(&job).await;
+        }
     }
 }
 

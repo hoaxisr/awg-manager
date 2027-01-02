@@ -24,7 +24,7 @@ use serde_json::{Value, json};
 
 use crate::capture::Cause;
 use crate::card;
-use crate::data::{Added, Data, Full, Hidden, Mode};
+use crate::data::{Added, Data, Full, HOURLY, Hidden, Mode};
 use crate::desk::{Problem, View};
 use crate::domain::Domain;
 use crate::life::{SITES, St};
@@ -63,6 +63,8 @@ struct StateOut {
     watching: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     problem: Option<Problem>,
+    added_last_hour: usize,
+    limit: usize,
     added: usize,
     hidden: usize,
     found: Vec<FoundOut>,
@@ -133,6 +135,8 @@ async fn state(State(st): State<St>) -> Json<StateOut> {
         exit: if let Shoes::Ready(exit) = shoes { Some(exit.title) } else { None },
         watching: watching == Ok(true),
         problem: watching.err(),
+        added_last_hour: data.auto_last_hour(unix_now()),
+        limit: HOURLY,
         added: data.added.len(),
         hidden: data.hidden.len(),
         found,
@@ -268,6 +272,7 @@ async fn diagnostics(State(st): State<St>) -> Json<Value> {
         "watching": v.watching == Ok(true),
         "problem": v.watching.err(),
         "added": data.added.len(),
+        "addedLastHour": data.auto_last_hour(unix_now()),
         "hidden": data.hidden.len(),
         "found": v.found.len(),
         "ownDns": v.own_dns.len(),

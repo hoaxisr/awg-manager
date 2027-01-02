@@ -9,6 +9,9 @@ pub const SCHEMA: u32 = 1;
 /// Добавленных доменов: столько читает сосед (MODULES.md §1).
 pub const ADDED_MAX: usize = 2000;
 pub const HIDDEN_MAX: usize = 1000;
+/// Столько доменов за час модуль добавляет сам.
+pub const HOURLY: usize = 50;
+const HOUR: u64 = 3600;
 
 /// Что делать с сайтом, который открывается только через выход.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -71,17 +74,32 @@ impl Data {
         self.hidden.iter().any(|h| h.domain.covers(domain))
     }
 
+    /// Сколько доменов модуль добавил сам за последний час. Часы роутера могли перевести — считается и в будущее.
+    pub fn auto_last_hour(&self, now: u64) -> usize {
+        self.added.iter().filter(|a| a.auto && a.at.abs_diff(now) < HOUR).count()
+    }
+
     /// B12: домены, выбранные человеком. Его слово новее прежнего «Не предлагать» о том же домене.
     pub fn add(&mut self, domains: &[Domain], now: u64) -> Result<(), Full> {
         for domain in domains {
             self.hidden.retain(|h| h.domain != *domain);
-            self.insert(domain, now)?;
+            self.insert(domain, false, now)?;
         }
         Ok(())
     }
 
+    /// B14: домен, который проверил модуль. Пока шла проверка, человек мог передумать: решает то, что записано сейчас.
+    /// `false` — не добавлен.
+    pub fn add_found(&mut self, domain: &Domain, now: u64) -> bool {
+        self.enabled
+            && self.mode == Mode::Add
+            && !self.hides(domain)
+            && self.auto_last_hour(now) < HOURLY
+            && self.insert(domain, true, now).is_ok()
+    }
+
     /// Поддомены нового домена уходят: он действует и на них.
-    fn insert(&mut self, domain: &Domain, now: u64) -> Result<(), Full> {
+    fn insert(&mut self, domain: &Domain, auto: bool, now: u64) -> Result<(), Full> {
         if self.added_over(domain).is_some() {
             return Ok(());
         }
@@ -89,7 +107,7 @@ impl Data {
         if self.added.len() >= ADDED_MAX {
             return Err(Full(ADDED_MAX));
         }
-        self.added.push(Added { domain: domain.clone(), at: now, auto: false });
+        self.added.push(Added { domain: domain.clone(), at: now, auto });
         Ok(())
     }
 
@@ -138,6 +156,10 @@ mod tests {
         data.hidden.iter().map(|h| (h.domain.as_str(), h.by_hand)).collect()
     }
 
+    fn adding() -> Data {
+        Data { enabled: true, mode: Mode::Add, ..Data::default() }
+    }
+
     // B12. Мутации: покрытый домен — второй записью; поддомены остаются рядом; предела нет; «Не предлагать» о том же
     // домене остаётся или уходит и о родителе → красный.
     #[test]
@@ -172,6 +194,29 @@ mod tests {
         }
     }
 
+    // B14. Мутации: снято любое условие; 51-й за час добавлен; добавленное человеком считается; час не сдвигается;
+    // переведённые назад часы снимают предел → красный.
+    #[test]
+    fn data_b14_adds_itself_at_most_fifty_an_hour() {
+        let site = d("forum.example.com");
+        for data in [Data { enabled: false, ..adding() }, Data { mode: Mode::Ask, ..adding() }] {
+            assert!(!data.clone().add_found(&site, NOW), "{data:?}");
+        }
+        let mut data = adding();
+        data.hide(&[d("example.com")], true, NOW).unwrap();
+        assert!(!data.add_found(&site, NOW));
+        data.unhide(&[d("example.com")]);
+        data.add(&[d("hand.example.org")], NOW).unwrap();
+        for n in 0..HOURLY {
+            assert!(data.add_found(&d(&format!("s{n}.example.com")), NOW + n as u64), "{n}");
+        }
+        assert!(!data.add_found(&site, NOW + HOUR - 1));
+        assert!(!data.add_found(&site, NOW - 100));
+        assert_eq!(data.auto_last_hour(NOW + HOUR - 1), 50);
+        assert!(data.add_found(&site, NOW + HOUR));
+        assert_eq!((data.added.len(), added(&data)[51]), (52, ("forum.example.com", true)));
+    }
+
     // B15. Мутации: поддомен скрытого — второй записью; предела нет; снимается не тот домен → красный.
     #[test]
     fn data_b15_hidden_covers_what_is_below() {
@@ -189,8 +234,8 @@ mod tests {
     // Файл: незнакомое поле и негодный домен — отказ без самого домена в тексте. Мутация: проверка снята → красный.
     #[test]
     fn data_file_refuses_a_bad_domain_without_naming_it() {
-        let mut data = Data::default();
-        data.add(&[d("a.example.com")], NOW).unwrap();
+        let mut data = adding();
+        data.add_found(&d("a.example.com"), NOW);
         data.hide(&[d("b.example.com")], true, NOW).unwrap();
         let text = serde_json::to_string(&data).unwrap();
         assert_eq!(serde_json::from_str::<Data>(&text).unwrap(), data);

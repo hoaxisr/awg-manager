@@ -167,7 +167,7 @@ async fn autolist_b12_bad_file_exits_78_untouched() {
 async fn autolist_b20_from_a_broken_site_to_the_list() {
     let up = Up::new("ask", file("ask")).await;
     let v = up.finds("forum.example.com").await;
-    assert_eq!((&v["shoes"], &v["exit"], &v["mode"]), (&json!("ready"), &json!("Нидерланды"), &json!("ask")));
+    assert_eq!((&v["shoes"], &v["exit"], &v["mode"], &v["limit"]), (&json!("ready"), &json!("Нидерланды"), &json!("ask"), &json!(50)));
     let f = &v["found"][0];
     assert_eq!((&f["domain"], &f["cause"], &f["address"], &f["times"]), (&json!("forum.example.com"), &json!("silent"), &json!(SITE), &json!(1)));
     assert_eq!(f["devices"], json!([{"mac": "02:00:00:00:00:01", "name": "Ноутбук"}]));
@@ -184,6 +184,23 @@ async fn autolist_b20_from_a_broken_site_to_the_list() {
     assert_eq!(up.get(api::STATE_PATH).await["found"], json!([]));
     let lists = up.get(LISTS_PATH).await;
     assert_eq!((&lists["added"][0]["auto"], domains(&lists["added"])), (&json!(false), vec!["forum.example.com"]));
+}
+
+// B14. Мутации: при «Добавлять сразу» найденное ждёт человека; 51-й за час добавлен или пропал → красный.
+#[tokio::test]
+async fn autolist_b14_adds_at_once_until_the_limit() {
+    let up = Up::new("add", file("add")).await;
+    up.told(async || up.suspect("forum.example.com")).await;
+    assert_eq!(up.get(LISTS_PATH).await["added"][0]["auto"], true);
+    assert_eq!(up.get(api::STATE_PATH).await["found"], json!([]));
+
+    let now = awgm_proto::clock::unix_now();
+    let full: Vec<Value> = (0..50).map(|n| json!({"domain": format!("s{n}.example.org"), "at": now, "auto": true})).collect();
+    let mut data = file("add");
+    data["added"] = json!(full);
+    let up = Up::new("limit", data).await;
+    let v = up.finds("forum.example.com").await;
+    assert_eq!((domains(&v["found"]), &v["addedLastHour"], &v["added"]), (vec!["forum.example.com"], &json!(50), &json!(50)));
 }
 
 // B11: устройство в политике доступа. Мутации: политика не спрошена; отказ ядра — находка → красный.
@@ -308,8 +325,9 @@ async fn autolist_b21_lists_are_changed_whole_or_not_at_all() {
 #[tokio::test]
 async fn autolist_b22_counts_but_never_names() {
     take_lines();
-    let up = Up::new("quiet", file("ask")).await;
-    up.told(async || assert_eq!(up.post("add", json!({"domains": ["forum.example.com"]})).await.0, 204)).await;
+    let up = Up::new("quiet", file("add")).await;
+    up.told(async || up.suspect("forum.example.com")).await;
+    assert_eq!(up.call("PUT", "/api/m/autolist/settings", json!({"mode": "ask"})).await.0, 204);
     up.finds("photos.example.net").await;
     let secret = ["forum", "photos", "example", "02:00:00", "Ноутбук", SITE];
     let card = up.get(CARD).await;
@@ -317,7 +335,7 @@ async fn autolist_b22_counts_but_never_names() {
     let value = |n: usize| card["rows"][n]["value"].clone();
     assert_eq!((value(1), value(2), &card["rows"][0]["tone"]), (json!("1"), json!("1"), &json!("err")));
     let d = up.get(awgm_proto::DIAGNOSTICS_PATH).await;
-    assert_eq!((&d["found"], &d["added"], &d["checking"]), (&json!(1), &json!(1), &json!(0)));
+    assert_eq!((&d["found"], &d["added"], &d["addedLastHour"], &d["checking"]), (&json!(1), &json!(1), &json!(1), &json!(0)));
     assert_eq!(d["capture"], json!({"packets": 0, "lost": 0, "flows": 0, "names": 0, "missed": 0, "nameless": 0}));
     let said = format!("{d}{:?}", take_lines());
     assert!(secret.iter().all(|s| !said.contains(s)), "{said}");
