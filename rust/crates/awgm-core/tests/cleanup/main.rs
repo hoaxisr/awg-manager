@@ -70,6 +70,10 @@ impl Cx {
             "bin": "run.sh", "executors": [], "requires": {"modules": [], "kmod": false},
             "capabilities": [], "resources": [], "streams": [], "menu": [], "ui": {"routes": []}, "schema": 1
         });
+        // Прочие версии — как у бет 3–6: без номера контракта.
+        if ver == awgm_proto::VERSION {
+            m["contract"] = json!(awgm_proto::CONTRACT);
+        }
         edit(&mut m);
         write(v.join("manifest.json"), &m.to_string());
         executable(&v.join("run.sh"), &format!(

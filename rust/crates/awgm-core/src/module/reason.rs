@@ -21,6 +21,8 @@ pub enum ReasonCode {
     FilesDamaged,
     /// `details.contract` — контракт этого ядра.
     WrongContract,
+    /// `details.core` — самая ранняя годная версия ядра.
+    NeedsCore,
     NoKmod,
     /// `details.module` — имя недостающего.
     ModuleMissing,
@@ -52,8 +54,14 @@ pub enum ReasonCode {
 
 impl WireCode for ReasonCode {}
 
-pub(super) fn wrong_contract_reason() -> Reason {
-    Reason::new(ReasonCode::WrongContract, wrong_contract()).with_details(json!({ "contract": CONTRACT }))
+/// Причина `outdated`. Модулю каталога под другой контракт её даёт каталог выпуска (`http::module_out`).
+pub(super) fn outdated_reason(name: &ModuleName, why: &Misfit) -> Option<Reason> {
+    let (code, details) = match why {
+        Misfit::Core(v) => (ReasonCode::NeedsCore, json!({ "core": v })),
+        Misfit::Contract if name.is_third_party() => (ReasonCode::WrongContract, json!({ "contract": CONTRACT })),
+        Misfit::Contract => return None,
+    };
+    Some(Reason::new(code, misfit_text(why)).with_details(details))
 }
 
 /// Процесс кончился сам, не кодом 0.

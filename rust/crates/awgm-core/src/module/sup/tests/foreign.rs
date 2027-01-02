@@ -2,8 +2,7 @@
 
 use super::*;
 
-// Q11: у стороннего своя версия, сверяется номер контракта. Мутация: сверять версию у всех →
-// `x-foo` не запущен, красный.
+// Q11: у стороннего своя версия, сверяется номер контракта. Мутация: сверять версию → `x-foo` не запущен, красный.
 #[tokio::test]
 async fn third_party_own_version_runs_q11() {
     let third = |i: Installed, contract| {
@@ -41,7 +40,7 @@ async fn third_party_foreign_contract_outdated() {
     x.m.sync().await;
     let why = "нужна версия компонента для контракта 1";
     let i = x.info("x-foo");
-    assert_eq!((i.state, i.reason, i.version.as_deref(), i.startable), (Outdated, Some(crate::module::reason::wrong_contract_reason()), Some("2.0"), false));
+    assert_eq!((i.state, i.reason, i.version.as_deref(), i.startable), (Outdated, crate::module::reason::outdated_reason(&"x-foo".parse().unwrap(), &Misfit::Contract), Some("2.0"), false));
     assert!(i.manifest.is_none());
     assert_eq!(crate::log::take_lines(), Vec::<String>::new());
     for r in [x.m.start("x-foo").await, x.m.stop("x-foo").await, x.m.reset("x-foo").await] {
@@ -58,7 +57,7 @@ async fn third_party_foreign_contract_outdated() {
 }
 
 // Манифест чужого контракта, прочитанный целиком: модуль не запускается, а хук удаления — да.
-// Мутация: не запускать хук при `!compatible` → красный.
+// Мутация: не запускать хук у негодного → красный.
 #[tokio::test]
 async fn third_party_foreign_contract_hook_runs() {
     let mut x = mx(|d| {
@@ -81,7 +80,7 @@ async fn third_party_foreign_contract_hook_runs() {
 #[tokio::test]
 async fn third_party_foreign_contract_at_boot() {
     let x = mx(|_| Vec::new()).await;
-    let f = Foreign { name: "x-foo".parse().unwrap(), version: None };
+    let f = Foreign { name: "x-foo".parse().unwrap(), version: None, why: Misfit::Contract };
     let reg = Registry::new(vec![Found::Foreign(f)]).unwrap();
     let m = crate::module::spawn(reg, paths(&x.d), x.w.bus.clone(), None, Boot::Run);
     m.sync().await;
@@ -91,17 +90,25 @@ async fn third_party_foreign_contract_at_boot() {
     x.fin().await;
 }
 
-// Мутация: номер контракта вместо версии у всех → чужая версия запущена и готова, красный.
+// Модуль каталога — по тому же правилу, что сторонний, своя версия ни при чём. Мутации: сверять версию; не смотреть
+// `requires.core`; причина компоненту беты 6 → красный.
 #[tokio::test]
-async fn catalog_module_still_by_version() {
-    let mut x = mx(|d| vec![module(d, "aa", WAIT_CMD), edit(module(d, "bb", "exit 0"), |m| m.version = "0.0.1".into())]).await;
+async fn catalog_module_by_contract_and_core() {
+    let of = |d: &Path, n: &str, f: fn(&mut Manifest)| edit(module(d, n, WAIT_CMD), f);
+    let mut x = mx(|d| {
+        let aa = of(d, "aa", |m| m.version = "0.0.1".into());
+        vec![aa, of(d, "bb", |m| m.contract = None), of(d, "cc", |m| m.requires.core = Some("99.0".into()))]
+    })
+    .await;
     x.expect("aa", Starting).await;
     x.expect("bb", Outdated).await;
-    assert_eq!((x.count("bb"), x.info("bb").reason), (0, None));
+    x.expect("cc", Outdated).await;
+    assert_eq!((x.count("bb"), x.info("bb").reason, x.count("cc")), (0, None, 0));
+    assert_eq!((x.reason("cc").as_str(), x.code("cc")), ("нужен AWG Manager не старее 99.0", (ReasonCode::NeedsCore, json!({ "core": "99.0" }))));
     x.fin().await;
 }
 
-// Файлы прежнего ядра сняты и без запуска. Мутации: без сверки версии → запуск; без `tidy`,
+// Файлы прежнего ядра сняты и без запуска. Мутации: без сверки контракта → запуск; без `tidy`,
 // когда держателя замка нет, → каталог ядра не пуст — красный.
 #[tokio::test]
 async fn module_outdated_never_started() {
@@ -109,7 +116,7 @@ async fn module_outdated_never_started() {
         std::fs::create_dir_all(d.join("run/mod-hello")).unwrap();
         std::fs::write(d.join("run/mod-hello/conf"), "secret").unwrap();
         std::fs::write(d.join("run/mod-hello.lock"), "").unwrap();
-        vec![edit(module(d, "hello", "exit 0"), |m| m.version = "0.0.1".into())]
+        vec![edit(module(d, "hello", "exit 0"), |m| m.contract = None)]
     })
     .await;
     x.expect("hello", Outdated).await;

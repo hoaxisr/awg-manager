@@ -32,7 +32,7 @@ use awgm_proto::manifest::{Foreign, L10n, Manifest, ManifestError};
 use awgm_proto::name::ModuleName;
 use serde::{Deserialize, Serialize};
 
-use super::{Broken, Found, Installed, NO_KMOD, Source, wrong_contract};
+use super::{Broken, Found, Installed, NO_KMOD, Source, misfit_text};
 use crate::log;
 
 pub use catalog::{empty_catalog, load_catalog};
@@ -115,6 +115,7 @@ mod tests {
     use find::*;
     use super::*;
     use crate::testutil::TmpDir;
+    use awgm_proto::manifest::Misfit;
     use std::collections::BTreeMap;
 
     /// `<d>/<имя>/<версия>/` с манифестом и, если `bin`, файлом `bin`.
@@ -124,6 +125,8 @@ mod tests {
         let mut m = crate::grant::manifest(&[]);
         m.name = name.parse().unwrap();
         m.version = version.into();
+        // Прочие версии — как у бет 3–6: без номера контракта.
+        m.contract = m.contract.filter(|_| version == crate::VERSION);
         std::fs::write(v.join("manifest.json"), serde_json::to_vec(&m).unwrap()).unwrap();
         if bin {
             std::fs::write(v.join(&m.bin), "x").unwrap();

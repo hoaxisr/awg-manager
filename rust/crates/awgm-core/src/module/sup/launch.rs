@@ -3,13 +3,11 @@
 use super::*;
 
 impl Owner {
-    /// Старт ядра и «Запустить» из `stopped`/`failed`: версия или контракт, `requires`, затем запуск.
+    /// Старт ядра и «Запустить» из `stopped`/`failed`: годность ядру, `requires`, затем запуск.
     pub(super) fn begin(&mut self) {
         let m = self.manifest();
-        if !m.compatible(crate::VERSION) {
-            // Модулю каталога причину даёт каталог выпуска (`http::module_out`).
-            let why = m.name.is_third_party().then(wrong_contract_reason);
-            return self.set(ModuleState::Outdated, why);
+        if let Some(why) = self.me.misfit() {
+            return self.set(ModuleState::Outdated, outdated_reason(&m.name, &why));
         }
         if self.reg.unrestored(&m.name) {
             return self.failed(unrestored::reason());

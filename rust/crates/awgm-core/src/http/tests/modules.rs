@@ -20,14 +20,15 @@ async fn modules_list_broken_and_outdated_rows() {
     let d = x.d.join("mods");
     let old = |name: &str| {
         let mut i = test_module(&d, name, "exec sleep 1000");
-        Arc::make_mut(&mut i.manifest).version = "0.0.1".into();
+        let m = Arc::make_mut(&mut i.manifest);
+        (m.version, m.contract) = ("0.0.1".into(), None);
         i
     };
     let broken = |n: &str| Found::Broken(Broken { name: n.parse().unwrap(), version: None, reason: "файлы компонента повреждены: x".into() });
     let mut tap = x.w.bus.tap();
     let reg = Registry::new(vec![broken("aa"), broken("zz"), Found::Ok(old("oo")), Found::Ok(old("pp")), Found::Ok(old("qq"))]).unwrap();
     let m = x.registry(reg);
-    // Чужая версия не отдаётся и до того, как владелец поставил `outdated`. Мутация: отбирать по состоянию → красный.
+    // Негодный ядру не отдаётся и до того, как владелец поставил `outdated`. Мутация: отбирать по состоянию → красный.
     assert_eq!(m.live_ui(), [("aa".parse().unwrap(), None), ("zz".parse().unwrap(), None)]);
     until(&mut tap, &m, "oo", ModuleState::Outdated).await;
     until(&mut tap, &m, "pp", ModuleState::Outdated).await;
@@ -47,8 +48,8 @@ async fn modules_list_broken_and_outdated_rows() {
     m.shutdown().await;
 }
 
-// Q11, Q14. Мутации: `source` всем с диска `catalog`; причина `outdated` стороннего — от каталога
-// выпуска → красный.
+// Q11, Q14. Мутации: `source` всем с диска `catalog`; причина `outdated` стороннего или «нужно новое ядро» — от
+// каталога выпуска; модулю каталога — номер контракта → красный.
 #[tokio::test]
 async fn modules_list_third_party_rows() {
     let mut x = hx().await;
@@ -59,13 +60,17 @@ async fn modules_list_third_party_rows() {
         Found::Ok(i)
     };
     let bad = Found::Broken(Broken { name: "x-bad".parse().unwrap(), version: None, reason: "файлы компонента повреждены: x".into() });
-    let foreign = |n: &str, v: Option<&str>| Found::Foreign(Foreign { name: n.parse().unwrap(), version: v.map(str::to_owned) });
-    let reg = Registry::new(vec![third("x-foo", 1), third("x-new", 2), bad, foreign("x-too", Some("2.0")), foreign("x-two", None)]).unwrap();
+    let foreign = |n: &str, v: Option<&str>, why| Found::Foreign(Foreign { name: n.parse().unwrap(), version: v.map(str::to_owned), why });
+    let core = Misfit::Core("9.0".into());
+    let own = [foreign("aa", Some("2.0"), core), foreign("bb", Some("2.0"), Misfit::Contract)];
+    let reg = Registry::new([third("x-foo", 1), third("x-new", 2), bad, foreign("x-too", Some("2.0"), Misfit::Contract), foreign("x-two", None, Misfit::Contract)].into_iter().chain(own).collect()).unwrap();
     let m = x.registry(reg);
     m.sync().await;
     let (_, v) = x.call("GET", "/api/modules", None).await;
     let rows: Vec<Value> = v.as_array().unwrap().iter().map(|r| json!([r["name"], r["source"], r["state"], r["version"], r["reason"]["message"]])).collect();
     let want = [
+        json!(["aa", "catalog", "outdated", "2.0", "нужен AWG Manager не старее 9.0"]),
+        json!(["bb", "catalog", "outdated", "2.0", "каталог выпуска не прочитан"]),
         json!(["x-bad", "thirdParty", "failed", null, "файлы компонента повреждены: x"]),
         json!(["x-foo", "thirdParty", "starting", "0.4.1", null]),
         json!(["x-new", "thirdParty", "outdated", "0.4.1", "нужна версия компонента для контракта 1"]),
@@ -73,6 +78,7 @@ async fn modules_list_third_party_rows() {
         json!(["x-two", "thirdParty", "outdated", null, "нужна версия компонента для контракта 1"]),
     ];
     assert_eq!(rows, want);
+    assert_eq!((&v[0]["reason"]["code"], &v[0]["reason"]["details"]), (&json!("needs_core"), &json!({"core": "9.0"})));
     // Мутации: версия не отдаётся; `x-bad` без версии — как модуль каталога → красный.
     assert_eq!(m.live_ui(), [("x-foo".parse().unwrap(), Some("0.4.1".to_owned()))]);
     // Что не прочитано, не выдумано: название — имя, версии нет.
@@ -80,7 +86,7 @@ async fn modules_list_third_party_rows() {
         "name": "x-two", "source": "thirdParty", "title": {"ru": "x-two", "en": "x-two"}, "description": {"ru": "", "en": ""},
         "state": "outdated", "reason": {"code": "wrong_contract", "message": "нужна версия компонента для контракта 1", "details": {"contract": 1}}, "actions": ["install", "uninstall"], "hookless": true, "menu": [], "ui": {"routes": []}
     });
-    assert_eq!(v[4], bare);
+    assert_eq!(v[6], bare);
     m.shutdown().await;
 }
 
@@ -151,7 +157,7 @@ async fn modules_list_entry_only_with_index_js() {
 async fn modules_list_outdated_with_unread_catalog() {
     let mut x = hx().await;
     let mut old = test_module(&x.d.join("mods"), "oo", "exec sleep 1000");
-    Arc::make_mut(&mut old.manifest).version = "0.0.1".into();
+    Arc::make_mut(&mut old.manifest).contract = None;
     let mut tap = x.w.bus.tap();
     let m = x.modules(vec![old]);
     until(&mut tap, &m, "oo", ModuleState::Outdated).await;

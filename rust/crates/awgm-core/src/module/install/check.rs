@@ -29,9 +29,9 @@ pub(super) fn archive<'a>(c: &'a Catalog, name: &ModuleName) -> Option<&'a Archi
     c.get(name.as_str())?.archives.get(disk::ARCH)
 }
 
-/// Модуль годен и стоит в версии ядра. Модуль из `--module` — всегда: файлы не наши.
+/// Модуль годен и стоит в версии выпуска. Модуль из `--module` — всегда: файлы не наши.
 fn ready(m: &ModuleInfo) -> bool {
-    m.source != Source::Disk || m.manifest.as_ref().is_some_and(|m| m.version == crate::VERSION)
+    m.source != Source::Disk || m.fits && m.version.as_deref() == Some(crate::VERSION)
 }
 
 /// Что ставить ради `roots`: они сами и зависимости, кроме уже стоящих в этой версии; нужный раньше

@@ -29,7 +29,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use awgm_proto::CONTRACT;
 use awgm_proto::events::{Dep, ModuleState};
-use awgm_proto::manifest::{Foreign, Manifest};
+use awgm_proto::manifest::{Foreign, Manifest, Misfit};
 use awgm_proto::name::ModuleName;
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;

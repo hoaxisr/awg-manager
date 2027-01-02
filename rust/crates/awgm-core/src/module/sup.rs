@@ -41,8 +41,8 @@ use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinSet;
 use tokio::time::{Instant, sleep_until, timeout};
 
-use super::reason::{ended_reason, wrong_contract_reason};
-use super::{ActionError, Boot, Env, Found, HookError, Installed, NO_KMOD, Paths, Reason, ReasonCode, Registry, Shared, Slot, data_path, lock, orphan, released, sock_path, unrestored, wrong_contract};
+use super::reason::{ended_reason, outdated_reason};
+use super::{ActionError, Boot, Env, Found, HookError, Installed, NO_KMOD, Paths, Reason, ReasonCode, Registry, Shared, Slot, data_path, lock, orphan, released, sock_path, unrestored, misfit_text};
 use crate::bus::{Bus, Event};
 use crate::{log, sys::{flock, lines::Lines}};
 use crate::tunnel::record::TunnelId;
@@ -364,7 +364,7 @@ pub(crate) mod tests {
     use awgm_devkit::{executable, fifo};
     use awgm_proto::{CONTRACT, SUN_PATH_MAX};
     use awgm_proto::events::HookName;
-    use awgm_proto::manifest::Foreign;
+    use awgm_proto::manifest::{Foreign, Misfit};
     use serde_json::Value;
     use std::collections::{BTreeMap, VecDeque};
     use std::os::unix::fs::MetadataExt;
@@ -436,7 +436,7 @@ while :; do sleep 1000 & wait; done"#;
         let mut m = crate::grant::manifest(&[]);
         m.name = name.parse().unwrap();
         m.bin = "run.sh".into();
-        Installed { manifest: Arc::new(m), dir, source: Source::Disk, bare: false }
+        Installed { manifest: Arc::new(m), dir, source: Source::Disk, bare: false, shell_pages: false }
     }
 
     pub(crate) fn edit(i: Installed, f: impl FnOnce(&mut Manifest)) -> Installed {

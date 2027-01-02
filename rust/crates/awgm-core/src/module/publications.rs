@@ -366,7 +366,7 @@ mod tests {
     fn installed(name: &str, caps: &[&str]) -> Installed {
         let mut man = manifest(caps);
         man.name = m(name);
-        Installed { manifest: Arc::new(man), dir: PathBuf::new(), source: Source::Disk, bare: false }
+        Installed { manifest: Arc::new(man), dir: PathBuf::new(), source: Source::Disk, bare: false, shell_pages: false }
     }
 
     fn modules() -> Modules {

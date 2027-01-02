@@ -112,7 +112,7 @@ async fn update_during_uninstall_skips_removed() {
     let hook = with_hook("exit 0", "echo hook > \"$D/at\"; read x < \"$D/gate\"");
     let mut x = ux(&[("aa", &[]), ("bb", &[])], |d| {
         tree(d, "aa", |_| {});
-        vec![Found::Ok(put_at(d, "aa", "0.9", &hook, |m| m.version = "0.9".into())), stale(d, "bb")]
+        vec![Found::Ok(put_at(d, "aa", "0.9", &hook, |m| (m.version, m.contract) = ("0.9".into(), None))), stale(d, "bb")]
     })
     .await;
     x.fetch("exit 10");
@@ -227,7 +227,7 @@ async fn update_keeps_right_and_data_b19() {
 // пробовать и их → ошибка под их именем; `--module` — как обычный → `ff` скачан — красный.
 #[tokio::test]
 async fn update_skips_absent_and_flag_b20() {
-    let old = |d: &Path, n: &str| put_at(d, n, "0.9", "exit 0", |m| m.version = "0.9".into());
+    let old = |d: &Path, n: &str| put_at(d, n, "0.9", "exit 0", |m| (m.version, m.contract) = ("0.9".into(), None));
     let other = if disk::ARCH == "mipsel" { "mips" } else { "mipsel" };
     let cat = catalog_of(&[("bb", disk::ARCH, &[]), ("cc", other, &[]), ("ff", disk::ARCH, &[])]);
     let mut x = ix_of(cat, spawn, |d| {

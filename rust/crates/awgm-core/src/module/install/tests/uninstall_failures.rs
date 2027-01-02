@@ -394,7 +394,7 @@ async fn halt_waits_installer_and_modules_in_one_window() {
 
 /// Модуль прежней версии `0.9`: не запускается, и файлы его не растут.
 pub(super) fn asleep(d: &Path, n: &str, hook: &str) -> Found {
-    Found::Ok(put_at(d, n, "0.9", &with_hook("exit 0", hook), |m| m.version = "0.9".into()))
+    Found::Ok(put_at(d, n, "0.9", &with_hook("exit 0", hook), |m| (m.version, m.contract) = ("0.9".into(), None)))
 }
 
 /// Байты файлов каталога, без вложенных; FIFO — 0.

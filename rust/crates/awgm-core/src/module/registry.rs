@@ -84,6 +84,8 @@ pub struct ModuleInfo {
     pub manifest: Option<Arc<Manifest>>,
     pub version: Option<String>,
     pub source: Source,
+    /// Файлы целы, и модуль годен этому ядру.
+    pub fits: bool,
     pub state: ModuleState,
     pub reason: Option<Reason>,
     pub waiting_for: Option<Dep>,

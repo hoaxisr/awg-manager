@@ -68,6 +68,7 @@ async fn lx(v: &'static str, body: &str) -> Ix {
         let i = put_at(d, "aa", v, body, |m| {
             with_engine(m);
             m.version = v.into();
+            m.contract = m.contract.filter(|_| v == crate::VERSION);
         });
         put_engine(&d.join("mods/aa").join(v));
         vec![Found::Ok(i)]

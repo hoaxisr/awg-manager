@@ -188,7 +188,7 @@ async fn claim_replace_starts_after_old_owner() {
 // удаление не вышло. Мутация: всегда `Stopped` → красный.
 #[tokio::test]
 async fn claim_keeps_failed_and_outdated() {
-    let mut x = mx(|d| vec![module(d, "aa", "exit 1"), edit(module(d, "bb", "exit 0"), |m| m.version = "0.1".into())]).await;
+    let mut x = mx(|d| vec![module(d, "aa", "exit 1"), edit(module(d, "bb", "exit 0"), |m| m.contract = None)]).await;
     x.expect("aa", Starting).await;
     x.expect("aa", Failed).await;
     x.expect("bb", Outdated).await;

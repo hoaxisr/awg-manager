@@ -28,7 +28,7 @@ fn load_dev_module(spec: &str, run: &Path) -> Result<Installed, String> {
         return Err(fail(format!("{} — не исполняемый файл", bin.display())));
     }
     awgm_proto::check_sock_len(&module::sock_path(run, &name)).map_err(fail)?;
-    Ok(Installed { manifest: Arc::new(manifest), dir, source: Source::Flag, bare: false })
+    Ok(Installed { manifest: Arc::new(manifest), dir, source: Source::Flag, bare: false, shell_pages: false })
 }
 
 /// Все `--module`: одно имя дважды — отказ (у двух модулей был бы один сокет).

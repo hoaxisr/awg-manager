@@ -215,12 +215,21 @@ fn accept_third_party() {
     m.contract = Some(2);
     put(&m, 0);
     let e = accept(&d, None, ARCH).unwrap_err();
-    assert_eq!((e.code, e.why, e.name.as_ref()), (Code::VersionMismatch, wrong_contract(), Some(&m.name)));
+    assert_eq!((e.code, e.why, e.name.as_ref()), (Code::VersionMismatch, misfit_text(&Misfit::Contract), Some(&m.name)));
     let loose = r#"{"name": "x-foo", "contract": 2, "colour": 1}"#;
     std::fs::write(&mf, loose).unwrap();
     assert_eq!(accept(&d, None, ARCH).unwrap_err().code, Code::VersionMismatch);
-    // Модуль каталога контрактом не меряется.
+    // Ждали другой модуль: дело не в контракте.
     assert_eq!(accept(&d, Some(&aa), ARCH).unwrap_err().code, Code::BadArchive);
+    // Модуль каталога — тем же правилом, и целиком прочитанный, и нет. Мутация: мерить только сторонних → красный.
+    let mut m = Manifest::parse(&own).unwrap();
+    m.contract = None;
+    put(&m, 0);
+    let e = accept(&d, Some(&aa), ARCH).unwrap_err();
+    assert_eq!((e.code, e.why), (Code::VersionMismatch, misfit_text(&Misfit::Contract)));
+    std::fs::write(&mf, r#"{"name": "aa", "contract": 1, "requires": {"core": "99.0"}, "colour": 1}"#).unwrap();
+    let e = accept(&d, Some(&aa), ARCH).unwrap_err();
+    assert_eq!((e.code, e.why.as_str()), (Code::VersionMismatch, "нужен AWG Manager не старее 99.0"));
 }
 
 // Заголовки роутерных архитектур. Мутация: перепутан порядок байт у `mips` → красный.

@@ -81,7 +81,7 @@ async fn reinstall_strips_when_short_p9() {
 async fn install_strip_failure_keeps_outdated() {
     let mut x = ix(|d| {
         tree(d, "aa", |_| {});
-        vec![Found::Ok(put_at(d, "aa", "0.9", "exit 0", |m| m.version = "0.9".into()))]
+        vec![Found::Ok(put_at(d, "aa", "0.9", "exit 0", |m| (m.version, m.contract) = ("0.9".into(), None)))]
     })
     .await;
     x.until("aa", ModuleState::Outdated).await;
@@ -110,7 +110,7 @@ async fn install_replaces_leftover_version_dir() {
         let mut x = ix(|d| {
             tree(d, "aa", |_| {});
             let left = d.join("mods/aa").join(crate::VERSION).join("junk");
-            let v = if old { vec![Found::Ok(put_at(d, "aa", "0.9", "exit 0", |m| m.version = "0.9".into()))] } else { Vec::new() };
+            let v = if old { vec![Found::Ok(put_at(d, "aa", "0.9", "exit 0", |m| (m.version, m.contract) = ("0.9".into(), None)))] } else { Vec::new() };
             std::fs::create_dir_all(left).unwrap();
             v
         })

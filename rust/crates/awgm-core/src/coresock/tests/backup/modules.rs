@@ -150,7 +150,7 @@ async fn export_takes_data_of_running_modules() {
 #[tokio::test]
 async fn export_names_modules_left_out() {
     let broken = Found::Broken(Broken { name: "dd".parse().unwrap(), version: None, reason: "файлы компонента повреждены: x".into() });
-    let foreign = Found::Foreign(Foreign { name: "x-ee".parse().unwrap(), version: None });
+    let foreign = Found::Foreign(Foreign { name: "x-ee".parse().unwrap(), version: None, why: awgm_proto::manifest::Misfit::Contract });
     let m = mx(&["aa", "bb", "cc"], |_| {}, vec![broken, foreign]).await;
     let bad = format!("[\"{MARK}\"]");
     for (n, text) in [("aa", &*bad), ("bb", "{\n\"a\": "), ("cc", "{}")] {
@@ -267,12 +267,12 @@ async fn restore_replaces_data_of_a_stopped_module() {
 }
 
 // Q2, B12, B18. `check` и работа отвечают одно. Мутации: писать файл неустановленного; `>=` вместо `>` в схемах;
-// не смотреть `data.schema` или `schema` части; без `compatible`; `check` восстанавливает → красный.
+// не смотреть `data.schema` или `schema` части; без `fits`; `check` восстанавливает → красный.
 #[tokio::test]
 async fn restore_skips_what_does_not_fit() {
     let old = |d: &std::path::Path| {
         let mut i = test_module(&d.join("stale"), "oo", "exit 0");
-        Arc::make_mut(&mut i.manifest).version = "0.0.1".into();
+        Arc::make_mut(&mut i.manifest).contract = None;
         Found::Ok(i)
     };
     let tmp = TmpDir::new("stale");

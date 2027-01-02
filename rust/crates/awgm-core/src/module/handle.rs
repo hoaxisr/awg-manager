@@ -47,7 +47,7 @@ impl Modules {
             false => Some((s.name().clone(), None)),
         };
         let fits = |s: &&Arc<Slot>| match &s.found {
-            Found::Ok(i) => i.manifest.compatible(crate::VERSION),
+            Found::Ok(i) => i.misfit().is_none(),
             Found::Broken(_) => true,
             Found::Foreign(_) => false,
         };
@@ -82,6 +82,7 @@ impl Modules {
                     manifest: s.found.installed().map(|i| i.manifest.clone()),
                     version: s.found.version().map(str::to_owned),
                     source: s.found.installed().map_or(Source::Disk, |i| i.source),
+                    fits: s.found.installed().is_some_and(|i| i.misfit().is_none()),
                     state: sh.state,
                     reason: sh.reason.clone(),
                     waiting_for: sh.waiting_for.clone(),
@@ -93,7 +94,7 @@ impl Modules {
                         .found
                         .installed()
                         // Вне каталога модулей (`serve --module`) раздача версию не найдёт.
-                        .filter(|i| s.name().is_third_party() && i.source == Source::Disk && i.manifest.compatible(crate::VERSION))
+                        .filter(|i| s.name().is_third_party() && i.source == Source::Disk && i.misfit().is_none())
                         .map(|i| i.dir.with_file_name(&i.manifest.version)),
                 }
             })

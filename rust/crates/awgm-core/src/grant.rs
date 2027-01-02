@@ -64,7 +64,7 @@ impl<C: Cap> Granted<C> {
 #[cfg(test)]
 pub(crate) fn manifest(caps: &[&str]) -> Manifest {
     serde_json::from_value(serde_json::json!({
-        "name": "hello", "version": crate::VERSION,
+        "name": "hello", "version": crate::VERSION, "contract": awgm_proto::CONTRACT,
         "title": {"ru": "П", "en": "H"}, "description": {"ru": "", "en": ""},
         "bin": "awgm-mod-hello", "executors": [], "requires": {"modules": [], "kmod": false},
         "capabilities": caps, "resources": [], "streams": [], "menu": [], "ui": {"routes": []}, "schema": 1

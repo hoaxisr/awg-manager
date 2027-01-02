@@ -130,6 +130,7 @@
 	"components_state_outdated": "Ждёт обновления",
 	"components_reason_files_damaged": "Файлы компонента повреждены. Переустановите компонент",
 	"components_reason_wrong_contract": "Компонент не подходит к этой версии AWG Manager: обновите его (контракт {contract})",
+	"components_reason_needs_core": "Нужна версия AWG Manager не старее {version}: обновите AWG Manager",
 	"components_reason_no_kmod": "Компоненту нужен модуль ядра роутера, а такие не поддерживаются: удалите его",
 	"components_reason_module_missing": "Не хватает компонента {name}: установите его",
 	"components_reason_start_failed": "Компонент не запустился. Запустите его снова, а если не поможет — переустановите или обновите",

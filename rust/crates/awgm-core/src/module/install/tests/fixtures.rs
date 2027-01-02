@@ -140,10 +140,10 @@ pub(super) async fn ux(mods: &[(&str, &[&str])], found: impl FnOnce(&Path) -> Ve
     ix_of(catalog_of(&mods), spawn, found).await
 }
 
-/// Модуль прежней версии `0.9` и архив новой.
+/// Модуль беты 3–6 (без номера контракта) версии `0.9` и архив новой.
 pub(super) fn stale(d: &Path, n: &str) -> Found {
     tree(d, n, |_| {});
-    Found::Ok(put_at(d, n, "0.9", "exit 0", |m| m.version = "0.9".into()))
+    Found::Ok(put_at(d, n, "0.9", "exit 0", |m| (m.version, m.contract) = ("0.9".into(), None)))
 }
 
 /// Помощник отказывает модулю `n`, прочим — удача.

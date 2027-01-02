@@ -277,7 +277,7 @@ mod tests {
     use crate::tunnel::world::{World, test_world};
     use crate::tunnel::{conf, supervisor};
     use awgm_proto::catalog::Catalog;
-    use awgm_proto::manifest::{Foreign, Manifest};
+    use awgm_proto::manifest::{Foreign, Manifest, Misfit};
     use std::sync::Arc;
 
     const KN1810: &str = include_str!("ndms/testdata/show_interface_kn1810.json");
