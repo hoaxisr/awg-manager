@@ -142,6 +142,7 @@ impl Op<'_> {
     /// элемент принят или ответа нет — `Some(dir)`, отвергнут — прежнее.
     pub(super) async fn batch(&mut self, cmds: &[Value], updown: Option<(usize, bool)>) -> Result<Vec<Value>, WriteError> {
         self.mark();
+        self.mtu |= cmds.iter().any(own::sets_mtu);
         let r = self.w.ndms.write_batch(cmds, tolerate_none).await;
         if let Some((i, dir)) = updown
             && may_apply_at(&r, i)

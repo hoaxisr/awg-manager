@@ -24,6 +24,8 @@ struct Boot {
     /// Не наши записи Wireguard, какими их видела прошлая пачка (router-tunnels B4).
     router: BTreeSet<String>,
     deadline: Option<Instant>,
+    /// Чужие MTU, какими их показал прошлый список (`mtu_listed`).
+    mtu: BTreeMap<TunnelId, u16>,
 }
 
 pub(super) async fn run(x: Arc<Inner>, mut msgs: mpsc::UnboundedReceiver<Msg>, mut notices: mpsc::UnboundedReceiver<Notice>) {
@@ -195,6 +197,7 @@ impl Boot {
         if self.started {
             self.wans(x, &map, &[]);
         }
+        x.mtu_listed(&mut self.mtu, &map);
         for (id, t) in x.w.store.get().tunnels.iter() {
             let Some(l) = t.link().filter(|l| self.started && !map.contains_key(l.ndms())) else { continue };
             if self.gone.insert(l.ndms().to_owned()) {

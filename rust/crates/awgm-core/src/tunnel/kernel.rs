@@ -137,15 +137,17 @@ pub(super) struct Op<'a> {
     /// `Sent::lost`. У kernel за `up`/`down` всегда идут свои шаги (маршрут, подмена
     /// устройства, серверы имён) — не ставится никогда; ставит nativewg.
     pub(super) lost: bool,
+    /// `Sent::mtu`; ставит nativewg.
+    pub(super) mtu: bool,
 }
 
 impl<'a> Op<'a> {
     pub(super) fn new(w: &'a World, id: &'a TunnelId) -> Self {
-        Op { w, id, any: AtomicBool::new(false), updown: None, lost: false }
+        Op { w, id, any: AtomicBool::new(false), updown: None, lost: false, mtu: false }
     }
 
     pub(super) fn report<T>(self, result: Result<T, Reason>) -> Report<T> {
-        Report { result, sent: Sent { any: self.any.into_inner(), updown: self.updown, lost: self.lost } }
+        Report { result, sent: Sent { any: self.any.into_inner(), updown: self.updown, lost: self.lost, mtu: self.mtu } }
     }
 
     /// Команда в NDMS сейчас уйдёт (запись, создание, снос).

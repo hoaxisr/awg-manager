@@ -42,6 +42,7 @@ mod commands;
 mod dispatch;
 mod boot;
 mod convert;
+mod mtu;
 mod restore;
 
 use boot::run;
@@ -197,6 +198,7 @@ mod tests {
     mod no_nativewg;
     mod restore;
     mod convert;
+    mod mtu;
 
     use harness::*;
     use super::*;

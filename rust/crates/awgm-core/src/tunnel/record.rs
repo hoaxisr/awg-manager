@@ -295,6 +295,12 @@ impl Tunnel {
         t.wan = wan.unwrap_or(t.wan);
         t
     }
+
+    /// Эта запись с другим MTU.
+    pub(in crate::tunnel) fn with_mtu(mut self, mtu: u16) -> Tunnel {
+        self.interface.mtu = mtu;
+        self
+    }
 }
 
 /// Все записи. Внутренность приватна и `get_mut` нет: изменить запись можно только

@@ -36,7 +36,7 @@ async fn tunnels_n10_native_stop_after_external_down_removes_dns() {
 #[tokio::test]
 async fn tunnels_n2_native_report_updown() {
     let x = linked(tun_with(|_| {}), LABEL, "disabled").await;
-    assert_eq!(x.start(None).await.sent, Sent { any: true, updown: Some(true), lost: false });
+    assert_eq!(x.start(None).await.sent, Sent { any: true, updown: Some(true), lost: false, mtu: true });
     let x = linked(tun_with(|c| c.peer.endpoint = "vpn.example.com:51820".into()), LABEL, "disabled").await;
     assert_eq!(x.start(None).await.sent, Sent::default());
     // `up:true` отклонён в батче — прежнее значение.
@@ -56,12 +56,12 @@ async fn tunnels_n2_native_report_updown() {
     assert!(matches!(r.result, Err(Reason::Rejected(_))), "{:?}", r.result);
     assert_eq!(r.sent.updown, None);
     let x = fresh(tun_with(|_| {})).await;
-    assert_eq!(x.ensure().await.sent, Sent { any: true, updown: Some(false), lost: false });
+    assert_eq!(x.ensure().await.sent, Sent { any: true, updown: Some(false), lost: false, mtu: true });
     let x = linked(tun_with(|_| {}), LABEL, "running").await;
     x.f.rule(&s(remove_b()), Reply::Transport);
     let r = remove(&x.w, &x.id).await;
     assert!(matches!(r.result, Err(Reason::Ndms(_))), "{:?}", r.result);
-    assert_eq!(r.sent, Sent { any: true, updown: Some(false), lost: false });
+    assert_eq!(r.sent, Sent { any: true, updown: Some(false), lost: false, mtu: false });
 }
 
 #[tokio::test]

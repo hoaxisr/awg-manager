@@ -210,6 +210,9 @@ pub struct Tunnel {
     pub tx: u64,
     /// Правка не применена.
     pub stale: bool,
+    /// MTU в роутере, если его сменили в Keenetic и он не тот, что в `interface`; только `nativewg`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub router_mtu: Option<u16>,
     /// Проверка туннеля (§2, `tunnel.check`).
     pub check: TunnelCheck,
     /// Модуль-создатель (право `tunnels.write`); нет ключа — туннель создан пользователем.
@@ -305,6 +308,7 @@ mod tests {
             rx: 1,
             tx: 2,
             stale: true,
+            router_mtu: None,
             check: TunnelCheck { settings: CheckSettings::default(), state: CheckState::Paused, fails: 0, slow: false, failing_since: None, target: "t".into(), last: None, holds: vec![] },
             created_by: None,
             adopted_by: None,
@@ -319,6 +323,9 @@ mod tests {
         );
         assert_eq!(serde_json::to_string(&t).unwrap(), want);
         assert_eq!(serde_json::from_str::<Tunnel>(want).unwrap(), t);
+        let other = Tunnel { router_mtu: Some(1300), ..t.clone() };
+        let want_other = want.replace(r#""stale":true,"#, r#""stale":true,"routerMtu":1300,"#);
+        assert_eq!(serde_json::to_string(&other).unwrap(), want_other);
         // Создатель-модуль (задача 8а) — последним ключом; без него форма прежняя.
         let t = Tunnel { created_by: Some("hello".parse().unwrap()), ..t };
         let want = format!("{}{}", want.strip_suffix('}').unwrap(), r#","createdBy":"hello"}"#);

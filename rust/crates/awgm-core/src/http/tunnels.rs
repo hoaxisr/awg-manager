@@ -44,6 +44,7 @@ pub(crate) fn out(v: &TunnelView) -> proto::Tunnel {
         rx: o.rx,
         tx: o.tx,
         stale: o.stale,
+        router_mtu: o.router_mtu,
         check: v.check.clone(),
         created_by: t.created_by().cloned(),
         adopted_by: t.adopted_by().cloned(),
@@ -148,6 +149,12 @@ pub(super) async fn kmod_reload(State(t): State<Tunnels>) -> Result<StatusCode, 
 
 pub(super) async fn restart(State(t): State<Tunnels>, Path(s): Path<String>) -> Result<StatusCode, ApiError> {
     if t.restart(&id(&s)?)? { Ok(StatusCode::NO_CONTENT) } else { Err(ApiError::new(Code::TunnelNotRunning, "туннель выключен")) }
+}
+
+/// Вернуть роутеру MTU записи (B55); принять его значение — обычный `PUT`.
+pub(super) async fn restore_mtu(State(t): State<Tunnels>, Path(s): Path<String>) -> Result<StatusCode, ApiError> {
+    t.restore_mtu(&id(&s)?).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 /// Текст `.conf` — единственный ответ с закрытыми ключами. `POST`: такой запрос со страницы чужого

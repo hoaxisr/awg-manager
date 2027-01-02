@@ -8,15 +8,26 @@ impl Task {
     /// Запись, которую держит роутер: различия правки — с ней, а не с прежней из события. Пока `Edited`
     /// стояло в очереди, эту правку могло поставить полное применение или соседнее `Edited` — `peer no`
     /// снятому ключу ушёл бы впустую. У первой правки это сама прежняя запись, и имя у неё верное.
-    fn base(&self, old: &Tunnel, t: &Tunnel) -> Tunnel {
+    ///
+    /// MTU меняют и в Keenetic (B55), поэтому у правки самого MTU он — из роутера: принять его значение — не послать
+    /// ничего, вернуть своё — послать. Правка другого чужой MTU не трогает.
+    async fn base(&self, old: &Tunnel, t: &Tunnel) -> Tunnel {
         let known = self.applied.clone().or_else(|| old.on_router().map(|o| t.on_router().unwrap_or(o)));
-        known.unwrap_or_else(|| old.clone())
+        let known = known.unwrap_or_else(|| old.clone());
+        if t.interface().mtu == old.interface().mtu {
+            return known;
+        }
+        let map = self.w.ndms.ifaces().current().await.ok();
+        match map.and_then(|m| router_mtu(t, &self.mem.borrow(), &m)) {
+            Some(mtu) => known.with_mtu(mtu),
+            None => known,
+        }
     }
 
     /// Правка одного имени: запись NDMS — она и есть конфигурация nativewg, правится и у
     /// выключенного. `confirm` → `prove` — внутри `apply_edit`, до первой команды (ревью I4).
     pub(super) async fn native_edit(&mut self, old: &Tunnel, t: &Tunnel) -> Result<(), Reason> {
-        let from = self.base(old, t);
+        let from = self.base(old, t).await;
         let known = self.known_endpoint(t).await;
         let auto = self.auto_wan();
         let r = native::apply_edit(&self.w, &self.id, &from, t, known, auto.as_deref(), false).await;
@@ -53,10 +64,10 @@ impl Task {
             _ if t.backend() == Backend::Kernel => return None,
             // Запись вернули к прежнему серверу (`on_router` есть у прежней) — ожидание снимается здесь же.
             Event::Edited(old) if t.on_router().is_some() || old.on_router().is_some() => {
-                (self.base(old, t), old.on_router().is_none() && self.refusal.is_none())
+                (self.base(old, t).await, old.on_router().is_none() && self.refusal.is_none())
             }
             // У выключенного — тоже: включат и в веб-морде. Но пока он не погашен, раньше правки — «Стоп».
-            _ if again && t.on_router().is_some() && (t.enabled() || self.raised(t).await == Some(false)) => (self.base(t, t), false),
+            _ if again && t.on_router().is_some() && (t.enabled() || self.raised(t).await == Some(false)) => (self.base(t, t).await, false),
             _ => return None,
         };
         // Одно на смену и возврат: между ними пир стоит без сетей.

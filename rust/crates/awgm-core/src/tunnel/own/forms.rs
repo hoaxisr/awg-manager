@@ -42,6 +42,11 @@ pub(super) fn mtu_mss(n: &str, mtu: u16) -> Value {
     own(n, iface::mtu_mss(mtu))
 }
 
+/// Команда [`mtu_mss`] любой записи.
+pub(in crate::tunnel) fn sets_mtu(c: &Value) -> bool {
+    c["interface"].as_object().is_some_and(|o| o.values().any(|i| i["ip"].get("mtu").is_some()))
+}
+
 pub(super) fn ip_global(n: &str) -> Value {
     json!({"interface": {n: {"ip": {"global": {"auto": true}}}}})
 }

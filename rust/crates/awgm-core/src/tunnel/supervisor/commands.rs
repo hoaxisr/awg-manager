@@ -190,7 +190,7 @@ impl Tunnels {
     }
 
     /// Карта наблюдения: `snapshot(MAX)` — её ведут хуки; `None` — NDMS не ответил.
-    async fn map(&self) -> Option<Arc<BTreeMap<String, Iface>>> {
+    pub(super) async fn map(&self) -> Option<Arc<BTreeMap<String, Iface>>> {
         self.x.w.ndms.ifaces().snapshot(Duration::MAX).await.ok()
     }
 

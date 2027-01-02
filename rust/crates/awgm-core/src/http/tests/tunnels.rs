@@ -162,7 +162,7 @@ async fn http_state_external_serialized() {
     let id: TunnelId = x.create("tun", json!("auto")).await.parse().unwrap();
     let tunnel = x.w.store.get().tunnels.get(&id).unwrap().clone();
     let observed =
-        Observed { state: St::External, active_wan: None, endpoint: None, handshake: None, up_since: None, rx: 0, tx: 0, stale: true };
+        Observed { state: St::External, active_wan: None, endpoint: None, handshake: None, up_since: None, rx: 0, tx: 0, stale: true, router_mtu: None };
     let check = x.t.view(&id).await.unwrap().check;
     let v = serde_json::to_value(out(&TunnelView { id, tunnel, observed, check })).unwrap();
     assert_eq!((v["state"].as_str(), v["stale"].as_bool()), (Some("external"), Some(true)));
@@ -366,4 +366,23 @@ async fn http_tunnel_convert() {
     for m in ["GET", "POST"] {
         assert_eq!(x.call(m, "/api/tunnels/t-zzzzzz/convert", None).await.0, StatusCode::NOT_FOUND, "{m}");
     }
+}
+
+// B55: MTU из Keenetic — в ответе, «вернуть своё» доходит до роутера. Мутации: поле не отдавать; ручка ничего не шлёт.
+#[tokio::test(start_paused = true)]
+async fn http_tunnel_router_mtu_and_restore() {
+    let x = hx_with(Some(&Arc::new(FakeProbe::default()))).await;
+    x.t.sync().await;
+    let path = format!("/api/tunnels/{UP}");
+    assert!(x.call("GET", &path, None).await.1.get("routerMtu").is_none());
+    x._f.set_iface("Wireguard2", json!({"mtu": 1300}));
+    x.w.ndms.ifaces().confirm_all().await.unwrap();
+    let v = x.call("GET", &path, None).await.1;
+    assert_eq!((&v["routerMtu"], &v["interface"]["mtu"]), (&json!(1300), &json!(1420)), "{v}");
+    x._f.clear();
+    let (s, v) = x.call("POST", &format!("{path}/restore-mtu"), None).await;
+    assert_eq!(s, StatusCode::NO_CONTENT, "{v}");
+    x.t.sync().await;
+    assert!(format!("{:?}", x._f.posts()).contains(r#""mtu": Number(1420)"#), "{:?}", x._f.posts());
+    assert_eq!(x.call("POST", "/api/tunnels/t-zzzzzz/restore-mtu", None).await.0, StatusCode::NOT_FOUND);
 }
