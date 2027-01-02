@@ -1,0 +1,24 @@
+name: Component
+
+# Заглушка: GitHub даёт ручной запуск только workflow из ветки по умолчанию. Настоящий файл — в ветке 3.0,
+# запускать с `--ref module/30-with-rust`.
+on:
+  workflow_dispatch:
+    inputs:
+      component:
+        description: 'Имя компонента (rust/crates/awgm-mod-<имя>)'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  stub:
+    name: Use --ref module/30-with-rust
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - run: |
+          echo "::error::запускать с --ref module/30-with-rust"
+          exit 1
