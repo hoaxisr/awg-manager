@@ -81,6 +81,11 @@ fn shoes_names_the_site_the_rule_and_the_exit() {
     let s = with(|_| {});
     assert_eq!(names(&s), (json!("film.example"), Some(json!("Видео и музыка"))));
     assert_eq!(groups(&s, "by=dst")["groups"][0]["name"], "film.example");
+    // Домен ищется показанный, написанный как угодно.
+    let loud = with(|c| c["host"] = json!("Film.Example"));
+    for (q, found) in [("film", 1), ("FILM.ex", 1), ("video", 0)] {
+        assert_eq!(rows(&loud, &format!("q={q}"))["total"], found, "{q}");
+    }
     let rest = with(|c| c["rule"] = json!(2));
     assert_eq!(names(&rest).1, Some(json!({"ru": "Всё остальное", "en": "Everything else"})));
     for none in [with(|c| c["rule"] = Value::Null), with(|c| c["rule"] = json!(3))] {
@@ -164,7 +169,7 @@ fn order_is_by_number_and_stable() {
     assert_eq!(s.recs.iter().map(|r| r.bytes()).collect::<Vec<_>>(), [10, 500, 10, 1000, 0, 10]);
 }
 
-// Мутации: любой из отборов пропущен; icmp без icmpv6; поиск с учётом регистра, без порта или без имени → красный.
+// Мутации: любой из отборов пропущен; icmp без icmpv6; поиск с учётом регистра, без порта, без имени или без домена → красный.
 #[test]
 fn filters_narrow_the_list() {
     let s = snap(&[
@@ -194,6 +199,9 @@ fn filters_narrow_the_list() {
         ("q=%3A443+", &[laptop, tablet]),
         ("q=FB:5353", &[ping6]),
         ("q=%D0%BD%D0%BE%D1%83%D1%82%D0%B1%D1%83%D0%BA+%D0%B0%D0%BD%D0%B8", &[laptop]),
+        ("q=ViDeo.Example", &[laptop]),
+        // Ищется показанный домен, а не все, под которыми адрес есть в группах.
+        ("q=cdn.example", &[]),
         ("q=нет+такого", &[]),
         ("proto=tcp&state=ESTABLISHED&q=", &[laptop]),
         ("route=&proto=&state=&q=&client=&dst=&sort=&dir=&offset=&limit=", &[laptop, ping6, router, ping, tablet]),

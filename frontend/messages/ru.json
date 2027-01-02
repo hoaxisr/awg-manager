@@ -4345,7 +4345,7 @@
 	"m_connections_kind_tunnel": "туннель",
 	"m_connections_kind_local": "сам роутер",
 	"m_connections_search": "Поиск",
-	"m_connections_search_hint": "Адрес, порт или имя устройства",
+	"m_connections_search_hint": "Адрес, порт, домен или имя устройства",
 	"m_connections_chip_search": "«{text}»",
 	"m_connections_chip_remove": "Убрать фильтр: {filter}",
 	"m_connections_all": "Все",

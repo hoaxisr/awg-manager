@@ -4232,7 +4232,7 @@
 	"m_connections_kind_tunnel": "tunnel",
 	"m_connections_kind_local": "the router itself",
 	"m_connections_search": "Search",
-	"m_connections_search_hint": "Address, port or device name",
+	"m_connections_search_hint": "Address, port, domain or device name",
 	"m_connections_chip_search": "“{text}”",
 	"m_connections_chip_remove": "Remove filter: {filter}",
 	"m_connections_all": "All",

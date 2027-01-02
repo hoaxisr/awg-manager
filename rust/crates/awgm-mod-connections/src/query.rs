@@ -150,6 +150,9 @@ impl Query {
                     let name = names.get(usize::from(r.client)).map_or("", String::as_str);
                     // В строку пишется всегда.
                     let _ = write!(buf, "{}:{} {}:{} {name}", r.src.ip(), r.sport, r.dst.ip(), r.dport);
+                    if let Some(host) = host(snap, r) {
+                        let _ = write!(buf, " {}", host.to_lowercase());
+                    }
                     buf.contains(t.as_str())
                 })
         };
