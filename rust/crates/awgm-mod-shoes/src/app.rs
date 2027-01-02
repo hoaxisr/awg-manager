@@ -239,6 +239,7 @@ mod tests {
     mod policy;
     mod schedule;
     mod shared;
+    mod traffic;
     mod close;
 
     use controller::*;
