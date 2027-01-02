@@ -5,7 +5,7 @@ import { ESLint } from 'eslint';
 // Правило «чужой модуль не импортировать» (MODULES.md §6) — из eslint.config.js.
 const eslint = new ESLint({ cwd: new URL('../../../', import.meta.url).pathname });
 const FILE = new URL('./hello/index.ts', import.meta.url).pathname;
-const PAGE = new URL('../../routes/(m-hello)/hello/+page.svelte', import.meta.url).pathname;
+const PAGE = new URL('./hello/pages/Hello.svelte', import.meta.url).pathname;
 
 async function restricted(code: string, filePath = FILE, rule = 'no-restricted-imports'): Promise<number> {
 	const [r] = await eslint.lintText(code, { filePath });
@@ -49,13 +49,6 @@ describe('module transport lint rule', () => {
 
 	it('page of module: own request is an error', async () => {
 		expect(await own('<script lang="ts">\n\tvoid fetch(\'/api/m/hello/note\');\n</script>\n', PAGE)).toBe(1);
-	}, 60_000);
-
-	it('pages without their own lib/modules directory are covered', async () => {
-		const page = new URL('../../routes/(m-nolib)/nolib/+page.svelte', import.meta.url).pathname;
-		expect(await own('<script lang="ts">\n\tvoid fetch(\'/x\');\n</script>\n', page)).toBe(1);
-		const code = '<script lang="ts">\n\timport x from \'$lib/modules/hello/api\';\n\tconsole.log(x);\n</script>\n';
-		expect(await restricted(code, page)).toBe(1);
 	}, 60_000);
 
 	it('apiFor is allowed', async () => {

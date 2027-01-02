@@ -1,5 +1,5 @@
 // Проверка собранной оболочки: CSP и версия (panel.md B7, B12).
-//   node scripts/check-ui-build.mjs <frontend-dir>   после npm run build:split
+//   node scripts/check-ui-build.mjs <frontend-dir>   после npm run build
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';

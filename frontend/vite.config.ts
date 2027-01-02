@@ -5,6 +5,7 @@ import { svelteTesting } from '@testing-library/svelte/vite';
 import { defineConfig, loadEnv } from 'vite';
 import { paraglideOptions } from './scripts/paraglide.mjs';
 import { componentPages } from './vite.component';
+import { shellOnly } from './vite.shell';
 
 export default defineConfig(({ mode }) => {
 	const env = loadEnv(mode, process.cwd(), '');
@@ -17,6 +18,7 @@ export default defineConfig(({ mode }) => {
 			sveltekit(),
 			svelteTesting(),
 			componentPages,
+			shellOnly,
 		],
 		test: {
 			environment: 'jsdom',

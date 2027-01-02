@@ -8,7 +8,7 @@
 # шаблоном `*-<arch>.tar.zst`, по которому архивы раскладывает сервер; точки в имени модуля не бывает.
 # `bin` и исполнители берутся из --bins по путям манифеста (бинари модулей под роутер — build/rust/<arch>),
 # licenses/ (тексты лицензий исполнителей) — из <bins>/licenses/<имя>, если есть. ui/ — из
-# frontend/build-modules/<имя>/ui (`npm run build:split`); --no-ui — упаковать без страниц: разработка и тесты,
+# frontend/build-modules/<имя>/ui (`npm run build:components`); --no-ui — упаковать без страниц: разработка и тесты,
 # не выпуск.
 # Опубликованный архив не исправить (ADR-0021): всё, что можно, проверяется до первой записи в --out.
 # Нужны GNU tar, zstd, jq, readelf. Один вход одной версией zstd даёт один и тот же архив.
@@ -62,16 +62,15 @@ for m in "$@"; do
 
     [[ -z "$no_ui" ]] || continue
     ui="$ROOT/frontend/build-modules/$m/ui"
-    pages=''
     if [[ -d "$ui" ]]; then
         # -L: ссылка в архив ложится файлом. FIFO, сокетов, устройств и битых ссылок в нём не бывает
         # (installer.md B8).
         odd="$(find -L "$ui" ! -type f ! -type d)"
         [[ -z "$odd" ]] || die "$m: not a regular file: $odd"
-        pages="$(find -L "$ui" -type f -print -quit)"
     fi
-    [[ -n "$pages" || "$(jq '.ui.routes | length' "$tree/manifest.json")" == 0 ]] ||
-        die "$m has ui.routes but no files in $ui: npm run build:split, or --no-ui"
+    # Страницу открывает вход бандла (MODULES.md §6); упаковка идёт и до сжатия, и после.
+    [[ -f "$ui/index.js" || -f "$ui/index.js.gz" || "$(jq '.ui.routes | length' "$tree/manifest.json")" == 0 ]] ||
+        die "$m has ui.routes but no index.js in $ui: npm run build:components, or --no-ui"
 done
 
 LIGHT_MIN=1048576
