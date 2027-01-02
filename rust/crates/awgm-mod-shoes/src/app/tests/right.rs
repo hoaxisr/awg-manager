@@ -24,7 +24,7 @@ async fn b50_b51_the_holder_brings_up_the_interface_shoes_and_routes() {
     );
     assert_eq!(state["clientDns"], "172.18.0.2");
     assert_eq!(state["right"]["held"], true);
-    assert_eq!(state["engine"]["version"], "0.3.8-awgm.7");
+    assert_eq!(state["engine"]["version"], "0.3.8-awgm.8");
     assert_eq!(state["missing"], json!(["desyncReset", "bandwidthTest"]));
     assert!(h.yaml().contains("device_name: \"opkgtun0\""));
     assert!(h.yaml().contains("bind_interface: \"nwg0\""));

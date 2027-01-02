@@ -158,7 +158,7 @@ pub(super) fn controller(run: PathBuf, open: Open) -> std::sync::mpsc::Receiver<
                     Err(_) => ("503 Service Unavailable", String::new()),
                 }
             } else if path == "GET /shoes/traffic" {
-                // So does `traffic`; without it shoes is one that does not count.
+                // So does `traffic`.
                 match std::fs::read_to_string(run.join("../traffic")) {
                     Ok(answer) => ("200 OK", answer),
                     Err(_) => ("404 Not Found", String::new()),

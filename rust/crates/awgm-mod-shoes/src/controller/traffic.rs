@@ -16,15 +16,12 @@ pub(crate) struct Carried {
 }
 
 impl Client {
-    /// Each way out once. `None`: this shoes does not count, it has no such path.
-    pub(crate) fn traffic(&self, patience: Duration) -> Result<Option<Vec<Carried>>, ControllerError> {
+    /// Each way out once.
+    pub(crate) fn traffic(&self, patience: Duration) -> Result<Vec<Carried>, ControllerError> {
         #[derive(Deserialize)]
         struct Body {
             chains: Vec<Carried>,
         }
-        match self.get::<Body>("/shoes/traffic", patience) {
-            Err(ControllerError::Refused { status: 404, .. }) => Ok(None),
-            answer => Ok(Some(answer?.chains)),
-        }
+        Ok(self.get::<Body>("/shoes/traffic", patience)?.chains)
     }
 }

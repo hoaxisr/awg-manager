@@ -17,7 +17,7 @@ pub const MINIMUM_VERSION: Version = Version {
     major: 0,
     minor: 3,
     patch: 8,
-    awgm: 7,
+    awgm: 8,
 };
 
 /// A shoes version; build metadata after `+` does not order.
@@ -295,11 +295,11 @@ mod tests {
         let dir = TmpDir::new("engine");
         let script = dir.script(
             "shoes",
-            "[ \"$1\" = -V ] || exit 9\necho 'shoes 0.3.8-awgm.7+g6d999799abcd'\necho 'target: x'",
+            "[ \"$1\" = -V ] || exit 9\necho 'shoes 0.3.8-awgm.8+g6d999799abcd'\necho 'target: x'",
         );
         assert_eq!(
             detect(&script, MINIMUM_VERSION).expect("state is readable"),
-            ready(MINIMUM_VERSION, "0.3.8-awgm.7+g6d999799abcd")
+            ready(MINIMUM_VERSION, "0.3.8-awgm.8+g6d999799abcd")
         );
     }
 

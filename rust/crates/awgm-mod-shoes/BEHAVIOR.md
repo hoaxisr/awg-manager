@@ -30,9 +30,12 @@ the connections of the TUN
 (https://github.com/hoaxisr/shoes/releases/tag/awgm-0.3.8-6).
 `0.3.8-awgm.7` (`7aed7cb1`, same branch) makes room for a new UDP flow at the
 limit instead of refusing it (B105)
-(https://github.com/hoaxisr/shoes/releases/tag/awgm-0.3.8-7). It is the oldest
-the module runs; the two were run together in network namespaces on Linux, no
-router.
+(https://github.com/hoaxisr/shoes/releases/tag/awgm-0.3.8-7). The two were run
+together in network namespaces on Linux and on the KN-1810 (2027-01-02).
+`0.3.8-awgm.8` (`20dc8b3e`, same branch) counts the traffic of each exit (B106)
+and makes the list of connections only while it is read
+(https://github.com/hoaxisr/shoes/releases/tag/awgm-0.3.8-8). It is the oldest
+the module runs; not tried on a router.
 Status: Q1-Q26 are decided (2026-12-21 to 2026-12-24); the route of Q21 is the
 core's and not there yet. The module was run on a KN-1810 (`mipsel`, 5.02.C.2)
 with `0.3.8-awgm.5` on 2026-12-24: enable, disable, Fake DNS, each kind of
@@ -66,7 +69,7 @@ tunnel interfaces that already exist, and never passes through the module itself
   `-awgm.<N>` with N of 1 or more marks a build made for AWG Manager. States:
   absent, ready (version and build string), unsupported (cannot be executed,
   unrecognized output, no marker whatever the number, version below the minimum
-  `0.3.8-awgm.7`: `0.3.8-awgm.6` refuses new UDP at the limit of B105,
+  `0.3.8-awgm.8`: `0.3.8-awgm.7` has no `/shoes/traffic` (B106), `0.3.8-awgm.6` refuses new UDP at the limit of B105,
   `0.3.8-awgm.5` has no `/shoes/health` (B102),
   `0.3.8-awgm.3` sends its own dials back into its TUN (Q24)
   and fetches the lists before the TUN exists (Q25), `0.3.8-awgm.2` has no
@@ -1789,14 +1792,13 @@ tunnel interfaces that already exist, and never passes through the module itself
   - A reload, and with it another title, node or group, goes on counting. A start of shoes begins at 0: the numbers
     fall, the core leaves that interval out, and "Total" begins anew, as with an interface made again.
   - shoes keeps 4096 different `chains`; what goes through later ones is in no proxy until it is started again.
-  - A shoes that does not count (404) is no error: the list is empty, and the panel shows no traffic of proxies, not zeros.
   - Of the traffic through a tunnel of the panel the counters of the tunnel have it already: by `uplink` the panel
     counts it once. A connection of the router (B89) has no counters in the panel and is not named. A proxy without an
     uplink goes as the router goes; if that is a tunnel, both are counted.
   - Without proxies there is nothing to ask and the list is empty. shoes that does not serve: 409 `shoes.not_running`;
     one that does not answer in 4 s or not in this form: 502 `shoes.engine_error`. The core keeps the history then.
   - At most 32 proxies, the first in order: the core refuses a longer list whole.
-  - Not tried: a shoes that counts, a router.
+  - Not tried: a router.
 
 ## Start, stop, removal
 

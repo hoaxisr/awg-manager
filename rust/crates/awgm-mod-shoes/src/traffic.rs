@@ -25,11 +25,9 @@ pub(crate) async fn get(State(st): State<St>) -> Result<Json<ProxyTraffic>, Fail
         let client = client(&st)?;
         let read = async { tokio::try_join!(blocking(move || client.traffic(BUDGET)), async { Ok(links(&st, &data).await?) }) };
         let (carried, links) = tokio::time::timeout(BUDGET, read).await.map_err(late)??;
-        // A shoes that does not count has no lines: the panel would show zeros for traffic there is.
-        if let Some(carried) = carried.map_err(engine_error)? {
-            // More than that the core takes none of.
-            lines.extend(data.proxies.iter().take(LINES_MAX).filter_map(|proxy| line(proxy, &carried, &links)));
-        }
+        let carried = carried.map_err(engine_error)?;
+        // More than that the core takes none of.
+        lines.extend(data.proxies.iter().take(LINES_MAX).filter_map(|proxy| line(proxy, &carried, &links)));
     }
     Ok(Json(ProxyTraffic { href: PAGE.to_owned(), lines }))
 }

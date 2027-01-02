@@ -62,18 +62,15 @@ async fn b106_a_proxy_has_what_went_through_its_group() {
     assert_eq!(m.stop().await, exit::OK);
 }
 
-// Mutations: the path shoes does not have is an error, or zeros; a broken answer is an empty
-// one; a shoes that is off is an empty list, which would forget the history; a list
+// Mutations: a broken answer, or none, is an empty one; a shoes that is off is an empty list, which would forget the history; a list
 // so long that the core refuses it whole: red.
 #[tokio::test]
-async fn b106_a_shoes_without_the_counter_is_no_error() {
+async fn b106_what_shoes_did_not_answer_is_not_zero() {
     let mut h = H::holder().await;
     let all: Vec<Value> = (0..=LINES_MAX).map(|n| proxy(&format!("p{n}"), "manual", &["a"])).collect();
     h.store_proxies(&model(json!({})), &all, json!({}));
     let m = h.started().await;
     h.serving().await;
-    assert_eq!(lines(&h).await, json!([]));
-
     carried(&h, &[]);
     let got = lines(&h).await;
     assert_eq!(got.as_array().map(Vec::len), Some(LINES_MAX));
