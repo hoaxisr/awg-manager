@@ -6,7 +6,7 @@ fn up_with_core(repo: &Path, core: &str) -> (Up, Receiver<String>, Vec<String>) 
     for p in ["rust/crates/awgm-mod-hello", "rust/target/debug", "bin"] {
         std::fs::create_dir_all(repo.join(p)).unwrap();
     }
-    for (f, text) in [("rust/Cargo.toml", ""), ("rust/crates/awgm-mod-hello/manifest.json", "{}"), ("rust/target/debug/awgm-mod-hello", "")] {
+    for (f, text) in [("rust/Cargo.toml", ""), ("rust/crates/awgm-mod-hello/manifest.json", r#"{"version":"1.0.0"}"#), ("rust/target/debug/awgm-mod-hello", "")] {
         std::fs::write(repo.join(f), text).unwrap();
     }
     executable(&repo.join("rust/target/debug/awgm-core"), &format!("#!/bin/sh\n{core}\n"));
