@@ -19,6 +19,8 @@ vi.mock('$lib/stores/tunnels', () => ({
 	tunnels: { refetch: async () => {}, peek: () => ({ data: [{ id: 't-new', name: 'Дом' }] }) },
 }));
 
+import type { CatalogView } from '$lib/api/coreModules';
+import { catalog } from '$lib/stores/moduleCatalog';
 import { modules } from '$lib/stores/modules';
 import Page from './+page.svelte';
 
@@ -85,6 +87,19 @@ describe('новый туннель: PhobosWG', () => {
 		expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Добавить' }).disabled).toBe(true);
 		await p.submit();
 		expect(p.api.calls('/api/m/phobos')).toEqual([]);
+	});
+
+	// Мутация: «Установить», не глядя на версию в списке → красный.
+	it('версия компонента под более новый AWG Manager — строка вместо «Установить»', async () => {
+		const p = open(undefined, false);
+		await p.paste(PHOBOS);
+		const entry = { name: 'phobos', version: '1.1.0', update: false, installed: false };
+		const show = (over: object) => catalog.applyMutationResponse({ modules: [{ ...entry, ...over }], errors: {}, operation: null } as unknown as CatalogView);
+		show({});
+		expect(await screen.findByRole('button', { name: 'Установить' })).toBeTruthy();
+		show({ needsCore: '4.0.0' });
+		expect((await screen.findByRole('link', { name: 'AWG Manager 4.0.0' })).getAttribute('href')).toBe('/updates#core');
+		expect(screen.queryByRole('button', { name: 'Установить' })).toBeNull();
 	});
 
 	// Мутация: текст сервера вместо своего по коду → красный.

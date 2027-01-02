@@ -13,6 +13,7 @@ import {
 	probeThirdPartyFile,
 	THIRD_ARCHIVE_MAX_BYTES,
 	uninstallModule,
+	updateAll,
 } from './coreModules';
 
 const fetchMock = vi.fn<typeof fetch>();
@@ -39,6 +40,10 @@ describe('coreModules', () => {
 	it('reads the list and the catalog from the core', async () => {
 		expect(await sent(listModules, '[]', 200)).toEqual({ request: ['GET', '/api/modules', undefined], result: [] });
 		expect((await sent(getCatalog, '{}', 200)).request).toEqual(['GET', '/api/modules/catalog', undefined]);
+	});
+
+	it('updateAll names nothing: the core knows what is behind', async () => {
+		expect(await request(updateAll)).toEqual(['POST', '/api/modules/update', undefined]);
 	});
 
 	it('applySet posts both lists', async () => {

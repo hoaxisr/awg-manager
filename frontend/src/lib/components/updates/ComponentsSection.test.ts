@@ -46,8 +46,8 @@ describe('таблица', () => {
 		});
 		const cells = screen.getAllByRole('row').slice(1).map((r) => within(r).getAllByRole('cell').map((c) => c.textContent?.replace(/\s+/g, ' ').trim()));
 		expect(cells).toEqual([
-			['Терминал Командная строка', 'Работает', '1,2 МБ'],
-			['Чужой Сторонний', 'Остановлен Подробнее', '—'],
+			['Терминал Командная строка', '3.0.0', 'Работает', '1,2 МБ'],
+			['Чужой Сторонний', '3.0.0', 'Остановлен Подробнее', '—'],
 		]);
 		expect(screen.getByRole('link', { name: 'Терминал' }).getAttribute('href')).toBe('/terminal');
 		expect(screen.queryByRole('link', { name: 'Чужой' })).toBeNull();

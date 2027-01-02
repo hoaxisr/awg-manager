@@ -154,11 +154,16 @@ describe('gate_does_not_render_page_when_not_running', () => {
 
 it('страница ядра не ждёт списка компонентов и не спрашивает каталог', async () => {
 	kit.path = '/tunnels';
+	rows = [row('running', { update: true })];
 	const reply = holdModules();
 	open();
 	await waitFor(() => expect(shown()).toBeInTheDocument());
-	expect(asked('/api/modules/catalog')).toBe(0);
 	reply();
+	// Значок обновлений считает по списку компонентов.
+	await waitFor(() => expect(screen.getByRole('link', { name: 'Доступно обновлений: 1' })).toBeInTheDocument());
+	hint('modules');
+	await waitFor(() => expect(asked('/api/modules')).toBe(2));
+	expect(asked('/api/modules/catalog')).toBe(0);
 });
 
 it('соглашение без входа: ядро о компонентах не спрашивают', async () => {

@@ -23,9 +23,14 @@ fn offered(mods: &[(&str, &[&str])]) -> Catalog {
 }
 
 impl Ix {
-    /// Что обновит «Обновить все».
+    /// Что обновит «Обновить все»: каталог и список модулей говорят одно. Мутации: в списке — `all = false`; версия из
+    /// ссылки `current` не прочитана; `update` всегда `false` → красный.
     async fn updates(&self) -> Vec<String> {
-        self.inst.usage(self.inst.listing().catalog).await.updates.iter().map(ToString::to_string).collect()
+        let names: Vec<String> = self.inst.usage(self.inst.listing().catalog).await.updates.iter().map(ToString::to_string).collect();
+        let (_, list) = self.call("GET", "/api/modules", "").await;
+        let told: Vec<&str> = list.as_array().unwrap().iter().filter(|r| r["update"] == true).map(|r| r["name"].as_str().unwrap()).collect();
+        assert_eq!(told, names, "{list}");
+        names
     }
 
     fn links(&self, names: &[&str]) -> Vec<String> {
@@ -102,7 +107,7 @@ async fn b11_fit_dependency_is_left_alone() {
 }
 
 // B20: в каталоге — версия не под это ядро: стоящее не тронуто и помощник не звали, причина — у компонента, у
-// установки и у набора. Мутации: `offer` без сверки; `needs_core` без версии; причина — «в этом выпуске нет» → красный.
+// установки и у набора. Мутации: `offer` без сверки; `needs_core` без версии; причина — «нет в списке» → красный.
 #[tokio::test]
 async fn b20_version_for_another_core_is_refused() {
     let mut c = offered(&[("aa", &[]), ("bb", &[]), ("cc", &["aa"])]);

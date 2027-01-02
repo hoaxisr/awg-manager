@@ -21,9 +21,11 @@
 		u: CoreUpdate;
 		/** Что сейчас делают с компонентами. */
 		operation?: Operation['kind'];
+		/** Список компонентов не получен. */
+		unlisted?: boolean;
 	}
 
-	let { u, operation }: Props = $props();
+	let { u, operation, unlisted = false }: Props = $props();
 
 	onMount(() =>
 		onStream('update:progress', (p) => coreUpdate.patch((d) => ({ ...d, operation: p as CoreOperation }))),
@@ -142,7 +144,7 @@
 				onclick={() => install(version)}>{failed ? m.common_retry() : m.update_to({ version })}</Button
 			>
 		{/if}
-		{#if !failed}
+		{#if !failed || unlisted}
 			<Button variant="secondary" size="md" loading={checks.busy} disabled={u.checking || installs.busy} onclick={check}>
 				{m.update_check()}
 			</Button>

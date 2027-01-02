@@ -30,8 +30,8 @@ describe('tableRows', () => {
 			'Ждёт обновления',
 			'details',
 		]);
-		const gone = row('a', { state: 'outdated', actions: ['reset', 'uninstall'], reason: { code: 'not_in_release', message: 'в этом выпуске компонента нет' } });
-		expect(shown(gone)).toEqual(['warn', 'В этом выпуске компонента нет', 'details']);
+		const gone = row('a', { state: 'outdated', actions: ['reset', 'uninstall'], reason: { code: 'not_in_release', message: 'компонента нет в списке с сервера' } });
+		expect(shown(gone)).toEqual(['warn', 'Компонента нет в списке с сервера', 'details']);
 	});
 
 	it('damaged files are told from a stopped component, whatever is offered', () => {
@@ -67,6 +67,7 @@ describe('tableRows', () => {
 			const p: Progress = { name: 'tg', step: 'download', done: 4194304, total: 9437184 };
 			expect(at(p)).toEqual({
 				name: 'tg',
+				version: { now: '3.0.0', next: null, update: false, size: 0, notes: [], block: null },
 				title: 'Телеграм',
 				description: 'Прокси',
 				href: null,

@@ -48,6 +48,14 @@ describe('страница «Обновления и компоненты»', ()
 		expect(await screen.findByText('3.0.0')).toBeTruthy();
 	});
 
+	it('список не получен — кнопка «Проверить ещё раз» одна, «Повторить» нет', async () => {
+		api.getCatalog.mockResolvedValue(catalog({ catalogError: { code: 'download_failed', message: 'нет связи' } }));
+		render(Page);
+		expect(await screen.findByText('Список компонентов ещё не получен')).toBeTruthy();
+		expect(await screen.findAllByRole('button', { name: 'Проверить ещё раз' })).toHaveLength(1);
+		expect(screen.queryByRole('button', { name: 'Повторить' })).toBeNull();
+	});
+
 	it('opens and closes the set window', async () => {
 		render(Page);
 		await fireEvent.click(await screen.findByRole('button', { name: 'Изменить набор компонентов' }));

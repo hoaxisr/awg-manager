@@ -11,10 +11,11 @@
 </script>
 
 <script lang="ts">
-	import type { ModuleRow } from '$lib/api/coreModules';
+	import type { CatalogEntry, ModuleRow } from '$lib/api/coreModules';
 	import { m } from '$lib/i18n';
 	import { Button, Checkbox, ConfirmModal, FileLink } from '$lib/components/ui';
 	import { ARCHIVE_ACCEPT } from './thirdPartyUpload.svelte';
+	import { olderOf } from './versions';
 	import { actionLabel } from './view';
 
 	interface Props {
@@ -26,16 +27,19 @@
 		operating: boolean;
 		/** Главная кнопка на странице — «Установить»/«Обновить», иначе «Запустить»; в окне главной нет. */
 		page?: boolean;
+		/** Запись списка: по ней видно, что стоит новее и переустановка понизит версию. */
+		entry?: CatalogEntry;
 		onaction: (action: string, settings: KeepSettings) => void;
 		/** У стороннего нет ссылки: «Обновить» заменяет выбор файла. */
 		fromFile?: (file: File) => void;
 	}
 
-	let { row, title, busy, operating, page = false, onaction, fromFile }: Props = $props();
+	let { row, title, busy, operating, page = false, entry, onaction, fromFile }: Props = $props();
 
-	/** Необратимое действие ждёт подтверждения. */
-	let asking = $state<'reset' | 'uninstall' | null>(null);
+	/** Необратимое действие или понижение версии ждёт подтверждения. */
+	let asking = $state<'reset' | 'uninstall' | 'install' | null>(null);
 	let withSettings = $state(false);
+	const older = $derived(olderOf(row, entry));
 
 	const actions = $derived(
 		row.actions.flatMap((id) => {
@@ -48,7 +52,7 @@
 	const ordered = $derived(actions.toSorted((a, b) => Number(b.id === main) - Number(a.id === main)));
 
 	function act(id: string): void {
-		if (id === 'reset' || id === 'uninstall') {
+		if (id === 'reset' || id === 'uninstall' || (id === 'install' && older)) {
 			withSettings = false;
 			asking = id;
 		} else onaction(id, 'keep');
@@ -85,6 +89,15 @@
 	title={m.components_reset_title({ name: title })}
 	message={m.components_reset_message()}
 	confirmLabel={m.components_action_reset()}
+	onConfirm={confirmed}
+	onClose={() => (asking = null)}
+/>
+<ConfirmModal
+	open={asking === 'install' && older !== null}
+	title={m.components_older_title({ name: title })}
+	message={m.components_older_message({ now: row.version ?? '', next: older ?? '' })}
+	confirmLabel={m.components_action_reinstall()}
+	variant="primary"
 	onConfirm={confirmed}
 	onClose={() => (asking = null)}
 />

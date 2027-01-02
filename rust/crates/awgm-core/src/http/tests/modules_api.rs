@@ -66,7 +66,7 @@ async fn http_modules_broken_row() {
     let none = json!({"ru": "", "en": ""});
     let want = json!({
         "name": "aa", "source": "catalog", "title": {"ru": "aa", "en": "aa"}, "description": none, "state": "failed",
-        "reason": {"code": "files_damaged", "message": "файлы компонента повреждены: x"}, "stderrTail": [], "actions": ["uninstall"], "hookless": true, "menu": [], "ui": {"routes": []}
+        "reason": {"code": "files_damaged", "message": "файлы компонента повреждены: x"}, "stderrTail": [], "actions": ["uninstall"], "update": false, "hookless": true, "menu": [], "ui": {"routes": []}
     });
     assert_eq!((&v[0], v[1].get("hookless")), (&want, None));
     assert_eq!((v[1]["name"].as_str(), v[1]["source"].as_str(), v[1]["version"].as_str()), (Some("cc"), Some("catalog"), Some(crate::VERSION)));

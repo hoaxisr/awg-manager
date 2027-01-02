@@ -91,8 +91,8 @@ describe('module_gate_rows', () => {
 		['starting', { state: 'starting', actions: ['stop', 'uninstall'] }, m.components_state_starting, ['Остановить', 'Удалить'], []],
 		['waiting', { state: 'waiting', actions: ['stop', 'reset'], waitingFor: { kind: 'module', id: 'hello' } }, () => 'Ждёт: Заметка', ['Остановить', 'Сбросить настройки'], []],
 		['failed', { state: 'failed', actions: ['start', 'install'] }, m.components_state_failed, ['Запустить', 'Переустановить'], ['Запустить']],
-		['outdated, есть в выпуске', { state: 'outdated', actions: ['install', 'uninstall'] }, m.components_state_outdated, ['Обновить', 'Удалить'], ['Обновить']],
-		['outdated, нет в выпуске', { state: 'outdated', actions: ['uninstall'], reason: { code: 'not_in_release', message: 'в этом выпуске компонента нет' } }, () => 'В этом выпуске компонента нет', ['Удалить'], []],
+		['outdated, есть в списке', { state: 'outdated', actions: ['install', 'uninstall'] }, m.components_state_outdated, ['Обновить', 'Удалить'], ['Обновить']],
+		['outdated, нет в списке', { state: 'outdated', actions: ['uninstall'], reason: { code: 'not_in_release', message: 'компонента нет в списке с сервера' } }, () => 'Компонента нет в списке с сервера', ['Удалить'], []],
 	])('%s', async (_, over, said, labels, main) => {
 		await show([hello(over)]);
 		expect(screen.getByRole('heading', { name: 'Заметка' })).toBeTruthy();
@@ -113,6 +113,27 @@ describe('module_gate_rows', () => {
 		await click('Установить');
 		expect(h.api.installModule).toHaveBeenCalledWith('hello');
 		expect(h.goto).not.toHaveBeenCalled();
+	});
+
+	it('absent, нужен более новый AWG Manager: строка вместо кнопки', async () => {
+		await show([], { modules: [entry('hello', { needsCore: '4.0.0' })] });
+		expect(text()).toContain('Нужен AWG Manager 4.0.0');
+		expect(screen.getByRole('link', { name: 'AWG Manager 4.0.0' }).getAttribute('href')).toBe('/updates#core');
+		expect(buttons()).toEqual([]);
+	});
+
+	it('остановлен, а вышла новее — «Обновить», а не «Переустановить»', async () => {
+		await show([hello({ state: 'failed', actions: ['start', 'install'], update: true })]);
+		expect(buttons()).toEqual(['Запустить', 'Обновить']);
+	});
+
+	it('стоит новее списка — «Переустановить» спрашивает и называет обе версии', async () => {
+		await show([hello({ state: 'failed', version: '1.10.0', actions: ['install'] })], { modules: [entry('hello', { version: '1.9.0' })] });
+		await click('Переустановить');
+		expect(text()).toContain('Стоит 1.10.0, а в списке — более старая 1.9.0');
+		expect(h.api.installModule).not.toHaveBeenCalled();
+		await click('Переустановить');
+		expect(h.api.installModule).toHaveBeenCalledExactlyOnceWith('hello');
 	});
 
 	it('absent, сторонний из списка: только ссылка на «Обновления»', async () => {

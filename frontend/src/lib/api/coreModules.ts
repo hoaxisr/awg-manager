@@ -1,4 +1,4 @@
-// Компоненты (модули ядра 3.0): список, каталог выпуска, установка — MODULES.md §4.
+// Компоненты (модули ядра 3.0): список, каталог, установка — MODULES.md §4.
 import { coreFetch } from './core';
 
 export interface L10n {
@@ -37,6 +37,8 @@ export interface ModuleRow {
 	backupStops?: boolean;
 	/** Пусто, пока над ним идёт операция. */
 	actions: string[];
+	/** «Обновить все» поставит версию новее; какую — в каталоге. */
+	update?: boolean;
 	menu: MenuItem[];
 	/** Файл страницы: у модуля, который принёс её сам; в адресе — версия. */
 	entry?: string;
@@ -199,6 +201,9 @@ export const getCatalog = () => coreFetch<CatalogView>(`${BASE}/catalog`);
 /** Набор одной операцией; `id` — её номер. */
 export const applySet = (install: string[], uninstall: { name: string; settings: KeepSettings }[]) =>
 	send<{ id: number }>('/apply', { install, uninstall });
+
+/** «Обновить все»: компоненты каталога, у которых `update`. */
+export const updateAll = () => send('/update');
 
 export const abortOperation = (id: number) => send(`/operation/${id}`, undefined, 'DELETE');
 

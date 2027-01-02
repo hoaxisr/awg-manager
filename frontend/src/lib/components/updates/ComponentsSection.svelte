@@ -2,17 +2,18 @@
 <script lang="ts">
 	import { abortOperation, hideThirdError, type KeepSettings } from '$lib/api/coreModules';
 	import { locale, m } from '$lib/i18n';
-	import { LoadError, LoadingSpinner, SaveError } from '$lib/components/layout';
-	import { Button, StatusDot } from '$lib/components/ui';
-	import { DOT } from '$lib/components/ui/tones';
-	import { formatBytes } from '$lib/utils/format';
+	import { LoadError, SaveError } from '$lib/components/layout';
+	import { Button } from '$lib/components/ui';
+	import CatalogNotice from './CatalogNotice.svelte';
 	import { runAction } from './ComponentActions.svelte';
 	import ComponentStateModal from './ComponentStateModal.svelte';
+	import ComponentsTable from './ComponentsTable.svelte';
 	import type { ComponentsState } from './componentsState.svelte';
 	import EngineSwapNotice from './EngineSwapNotice.svelte';
 	import FailureNotice from './FailureNotice.svelte';
 	import { Request } from '$lib/utils/request.svelte';
 	import { handOver } from './thirdPartyUpload.svelte';
+	import UpdateAll from './UpdateAll.svelte';
 	import { failures, progressText, refusal, tableRows, thirdFailure, titleOf } from './view';
 
 	interface Props {
@@ -90,6 +91,7 @@
 		if (!openRow) openName = null;
 	});
 	const acts = new Request();
+	const all = new Request();
 	/** Чьё действие в `acts`: окно успевают сменить, пока ядро отвечает. */
 	let actedName = $state<string | null>(null);
 	const actedHere = $derived(actedName === openName);
@@ -125,8 +127,15 @@
 </script>
 
 <section class="kv-section">
-	<h2 class="kv-title">{m.components_title()}</h2>
-	<p class="kv-desc">{m.components_desc()}</p>
+	<div class="head">
+		<div>
+			<h2 class="kv-title">{m.components_title()}</h2>
+			<p class="kv-desc">{m.components_desc()}</p>
+		</div>
+		{#if catalog}<UpdateAll {catalog} request={all} reload={() => components.reload()} />{/if}
+	</div>
+	<SaveError title={m.failure_not_done()} {...refusal(all.error, title)} />
+	{#if catalog}<CatalogNotice {catalog} waiting={list.some((r) => r.state === 'outdated')} />{/if}
 
 	<!-- Обновление панели само останавливает ядро: его молчание тогда не отказ. -->
 	{#if components.reloadError && catalog?.operation?.kind !== 'core'}
@@ -164,45 +173,12 @@
 	{/if}
 
 	{#if rows.length}
-		<table class="kv-table components">
-			<thead>
-				<tr>
-					<th>{m.components_col_name()}</th>
-					<th>{m.components_col_state()}</th>
-					<th>{m.components_col_size()}</th>
-				</tr>
-			</thead>
-			<tbody>
-				{#each rows as row (row.name)}
-					<tr>
-						<td>
-							{#if row.href}<a class="kv-link" href={row.href}>{row.title}</a>{:else}{row.title}{/if}
-							{#if row.thirdParty}<span class="kv-muted">{m.components_third_party()}</span>{/if}
-							{#if row.description}<span class="desc">{row.description}</span>{/if}
-						</td>
-						<td>
-							<span class="status">
-								<!-- Точка с подписью не расстаются: на узком экране вниз уходит только ссылка. -->
-								<span class="what">
-									{#if row.tone === 'busy'}<LoadingSpinner size="sm" />{:else}<StatusDot variant={DOT[row.tone]} />{/if}
-									<span>{row.status}</span>
-								</span>
-								{#if row.more}
-									<Button
-										variant="link"
-										ariaLabel={row.more === 'reason'
-											? m.components_reason_of({ name: row.title })
-											: m.components_details_of({ name: row.title })}
-										onclick={() => (openName = row.name)}>{row.more === 'reason' ? m.components_more_reason() : m.components_more_details()}</Button
-									>
-								{/if}
-							</span>
-						</td>
-						<td>{row.diskBytes === null ? '—' : formatBytes(row.diskBytes, 1)}</td>
-					</tr>
-				{/each}
-			</tbody>
-		</table>
+		<ComponentsTable
+			{rows}
+			locked={Boolean(catalog?.operation) || acts.busy}
+			onopen={(name) => (openName = name)}
+			onupdate={(name) => void act(name, 'install', 'keep')}
+		/>
 	{:else}
 		<div class="kv-plate">{m.components_empty()}</div>
 	{/if}
@@ -228,6 +204,7 @@
 	<ComponentStateModal
 		row={openRow}
 		shown={openShown}
+		entry={catalog?.modules.find((e) => e.name === openName)}
 		busy={acts.busy}
 		operating={Boolean(catalog?.operation)}
 		{...refusal(actedHere ? acts.error : null, title)}
@@ -242,33 +219,11 @@
 		margin-top: 14px;
 	}
 
-	.components td {
-		vertical-align: top;
-	}
-
-	/* Только название с описанием: столбцу состояния перенос внутри слова отдал бы меньше слова. */
-	.components td:first-child {
-		overflow-wrap: anywhere;
-	}
-
-	.desc {
-		display: block;
-		margin-top: 2px;
-		font-size: 13px;
-		color: var(--color-text-muted);
-	}
-
-	.status {
-		display: inline-flex;
-		align-items: center;
-		flex-wrap: wrap;
-		gap: 4px 8px;
-	}
-
-	.what {
-		display: inline-flex;
-		align-items: center;
-		gap: 8px;
+	.head {
+		display: flex;
+		align-items: flex-start;
+		justify-content: space-between;
+		gap: 12px 24px;
 	}
 
 	.kv-actions {
@@ -279,6 +234,13 @@
 		margin: 14px 0 0;
 		font-size: 13px;
 		color: var(--color-text-muted);
+	}
+
+	@media (max-width: 760px) {
+		.head {
+			flex-direction: column;
+			align-items: stretch;
+		}
 	}
 
 	@media (max-width: 640px) {

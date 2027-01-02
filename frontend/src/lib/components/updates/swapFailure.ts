@@ -31,7 +31,7 @@ export function swapFailure(name: string, list: ModuleRow[], cat: CatalogView, t
 	const pair = pairOf(name, cat);
 	if (!pair) return null;
 	const old = cat.errors[pair.old];
-	// Стороннего нового в выпуске нет, а скачанное стёрто.
+	// Стороннего нового в списке нет, а скачанное стёрто.
 	const known = cat.modules.some((e) => e.name === pair.next);
 	// Прежний уже снят — осталось только поставить нового.
 	const stands = list.some((r) => r.name === pair.old);

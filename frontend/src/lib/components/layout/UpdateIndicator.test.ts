@@ -1,13 +1,17 @@
-// Обе подписи об обновлении: значок в шапке и строка у версии на «Обзоре».
+// Подписи об обновлении: значок в шапке и строка у версии на «Обзоре».
 import { render, screen } from '@testing-library/svelte';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CoreUpdate } from '$lib/api/coreUpdate';
 
 const api = vi.hoisted(() => ({ getUpdate: vi.fn() }));
 vi.mock('$lib/api/coreUpdate', () => api);
+const core = vi.hoisted(() => ({ listModules: vi.fn() }));
+vi.mock('$lib/api/coreModules', () => core);
 
 import UpdateNote from '$lib/components/overview/UpdateNote.svelte';
 import { coreUpdate } from '$lib/stores/coreUpdate';
+import { modules } from '$lib/stores/modules';
+import { row } from '$lib/components/updates/fixtures.test-helper';
 import UpdateIndicator from './UpdateIndicator.svelte';
 
 function set(patch: Partial<CoreUpdate>) {
@@ -16,10 +20,18 @@ function set(patch: Partial<CoreUpdate>) {
 	coreUpdate.applyMutationResponse(data);
 }
 
+/** Сколько компонентов обновится; ещё один — нет. */
+function components(count: number) {
+	const data = [row('same'), ...Array.from({ length: count }, (_, i) => row(`c${i}`, { update: true }))];
+	core.listModules.mockResolvedValue(data);
+	modules.applyMutationResponse(data);
+}
+
 const latest = { version: '3.0.1', size: 1 };
 
 beforeEach(() => {
 	vi.resetAllMocks();
+	components(0);
 });
 
 describe('значок в шапке', () => {
@@ -27,6 +39,16 @@ describe('значок в шапке', () => {
 		set({ latest });
 		render(UpdateIndicator);
 		expect(screen.getByRole('link', { name: 'Вышло обновление 3.0.1' }).getAttribute('href')).toBe('/updates');
+	});
+
+	it.each([
+		['компоненты', {}, 2, 'Доступно обновлений: 2'],
+		['компоненты и AWG Manager', { latest }, 2, 'Доступно обновлений: 3'],
+	])('считает и %s', (_, patch, count, name) => {
+		set(patch);
+		components(count);
+		render(UpdateIndicator);
+		expect(screen.getByRole('link', { name }).getAttribute('href')).toBe('/updates');
 	});
 
 	it.each([{ checkedAt: 1 }, { checkedAt: 1, absent: true as const }, {}])('иначе значка нет: %o', (patch) => {
