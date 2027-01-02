@@ -105,6 +105,7 @@ impl Manager {
     }
 
     pub(super) fn exited(&mut self, run: u64) {
+        let why = self.last_words.take().map(|words| format!(": {words}")).unwrap_or_default();
         let Some(supervisor) = &mut self.supervisor else {
             return;
         };
@@ -125,7 +126,7 @@ impl Manager {
                 self.answered = false;
                 self.engine_problem(
                     "shoes.exited",
-                    format_args!("shoes exited ({status}) and was started again"),
+                    format_args!("shoes exited ({status}) and was started again{why}"),
                 );
             }
             Ok(Exited::ReloadGivenUp(status)) => {
@@ -134,7 +135,7 @@ impl Manager {
                 self.answered = false;
                 self.engine_problem(
                     "shoes.exited",
-                    format_args!("shoes exited ({status}) during a reload and runs the previous configuration"),
+                    format_args!("shoes exited ({status}) during a reload and runs the previous configuration{why}"),
                 );
                 self.wanted_failed();
             }
@@ -144,7 +145,7 @@ impl Manager {
                 self.answered = false;
                 self.engine_problem(
                     "shoes.exited",
-                    format_args!("shoes exited again ({status}) and stays stopped"),
+                    format_args!("shoes exited again ({status}) and stays stopped{why}"),
                 );
                 self.wanted_failed();
             }
@@ -152,7 +153,7 @@ impl Manager {
                 self.tried_at = at;
                 self.starting = running;
                 self.answered = false;
-                self.problem("shoes.exited", e);
+                self.problem("shoes.exited", format_args!("{e}{why}"));
             }
         }
         // That nothing runs says more than why another model does not.

@@ -49,6 +49,7 @@ mod choices;
 mod converge;
 mod dns;
 mod health;
+mod host;
 mod interface;
 mod outcome;
 mod policy;
@@ -60,9 +61,13 @@ mod watch;
 
 use choices::write_choices;
 use dns::Dns;
+use host::ToManager;
 use policy::{Policy, beside};
 use routing::Routes;
 use watch::Watch;
+
+#[cfg(test)]
+pub(crate) use host::test_host;
 
 pub use crate::card::{CARD, publish_change};
 pub use crate::snapshot::{FailedList, InterfaceState, LastError, Problem, Snapshot};
@@ -89,6 +94,8 @@ pub enum Msg {
     /// `fircd --release` ended.
     Released(io::Result<ExitStatus>),
     Disable(oneshot::Sender<Result<(), Fail>>),
+    /// What shoes said of its end, before [`Msg::Exited`].
+    LastWords(String),
     /// shoes could not download the list of this name.
     ListFailed {
         name: String,
@@ -147,50 +154,6 @@ pub struct Shared {
 
 pub fn lock(shared: &Mutex<Shared>) -> MutexGuard<'_, Shared> {
     shared.lock().expect("nothing panics under this lock")
-}
-
-/// The lines and ends of shoes, passed to the manager.
-struct ToManager {
-    tx: Sender<Msg>,
-    /// Cut out of the lines and of what is said of a failure.
-    hidden: Mutex<Hidden>,
-}
-
-impl ToManager {
-    fn new(tx: Sender<Msg>) -> Self {
-        Self { tx, hidden: Mutex::default() }
-    }
-
-    fn hide(&self, line: &str) -> String {
-        self.hidden.lock().expect("nothing panics under this lock").hide(line)
-    }
-}
-
-impl Host for ToManager {
-    fn log(&self, line: &str) {
-        let shown = self.hide(line);
-        log::info(shown.strip_prefix("I ").unwrap_or(&shown));
-        // The name of a list is looked up, so it is read before the hiding.
-        if let Some((name, error)) = rulelist::bootstrap_failure(line) {
-            let (name, error) = (name.to_owned(), self.hide(error));
-            let _ = self.tx.send(Msg::ListFailed { name, error });
-        }
-    }
-
-    fn settled(&self, run: u64) {
-        let _ = self.tx.send(Msg::Settled(run));
-    }
-
-    fn exited(&self, run: u64) {
-        let _ = self.tx.send(Msg::Exited(run));
-    }
-}
-
-#[cfg(test)]
-pub(crate) fn test_host(tx: Sender<Msg>, proxies: &[crate::config::ProxyGroup]) -> impl Host {
-    let host = ToManager::new(tx);
-    host.hidden.lock().expect("nothing panics under this lock").learn(proxies);
-    host
 }
 
 pub struct Manager {
@@ -263,6 +226,8 @@ pub struct Manager {
     taking: Vec<oneshot::Sender<()>>,
     /// What went wrong last, unless it is why `failed` did.
     last_error: Option<LastError>,
+    /// Why the shoes that is ending ends, in its words (B104).
+    last_words: Option<String>,
 }
 
 struct Failed {
@@ -369,6 +334,7 @@ pub fn spawn(setup: Setup, tx: Sender<Msg>, rx: Receiver<Msg>) -> std::io::Resul
         selecting: setup.selecting,
         taking: Vec::new(),
         last_error: None,
+        last_words: None,
     };
     std::thread::Builder::new()
         .name("shoes-manager".to_owned())
@@ -411,6 +377,7 @@ impl Manager {
                     command = true;
                     reply = Box::new(move || drop(done.send(result)));
                 }
+                Msg::LastWords(words) => self.last_words = Some(words),
                 Msg::ListFailed { name, error } => self.list_failed(&name, &error),
                 Msg::Lists { watch, told } => self.lists_told(watch, told),
                 Msg::Health { watch, told } => self.health_told(watch, told),

@@ -96,8 +96,8 @@ tunnel interfaces that already exist, and never passes through the module itself
   is ready: B58 tells that.
 
 - **B9 - Output goes to the journal.** Source: `MODULES.md` §1. Every line of
-  stdout and stderr is passed on as `I shoes: <text>`, cut at 1024 bytes, with
-  the secret replaced. After the last line the host is told once that the run
+  stdout and stderr is passed on as `<level> shoes: <text>` (B104), cut at 1024
+  bytes, with the secret replaced. After the last line the host is told once that the run
   ended.
 
   The module sets no `RUST_LOG`: by itself shoes logs errors only, and nothing
@@ -203,6 +203,25 @@ tunnel interfaces that already exist, and never passes through the module itself
 - **B20 - The secret stays out of sight.** Source: `MODULES.md` §8. It exists in
   the 0600 file only: not in argv, in the journal (B9), in check diagnostics
   (B7) or in `Debug` output. The servers and credentials of proxies: B87.
+
+- **B104 - Why shoes ended.** Source: shoes `src/logging.rs`, `src/cli.rs`. The
+  level of a line (B9) is the one shoes wrote: `ERROR` and `WARN` of its logger are
+  `E` and `W`. What ends shoes is printed without a level, in three forms, and is
+  `E`: `shoes: <error>` ahead of exit status 1, a panic with the line after it,
+  `memory allocation of <n> bytes failed`. Any other line is `I`.
+
+  The last line of those three forms in a run is added to the message of
+  `shoes.exited` (`lastError`, B49), and so to its `W` line in the journal, after
+  the exit status. The page shows its own words first and the message under
+  "Details". An error of the logger is not added: it is of one connection or
+  query, maybe hours old. A list that could not be downloaded keeps its own
+  message (B48). Failure: a shoes that was killed or said nothing leaves the
+  status alone.
+
+  What is added is cleaned as B20 and B87 say. Of a configuration it refuses,
+  shoes `98274cc` quotes single values: a uuid, a short id, a server name, the
+  address of a DNS server, a path, the name of a list. Of passwords, keys and the
+  addresses of lists it says what is wrong without the value.
 
 - **B21 - The controller client.** Source: `internal/singbox/clash.go`, shoes
   `src/clash_api`. One request per connection on the socket of B18, with the
@@ -485,7 +504,7 @@ tunnel interfaces that already exist, and never passes through the module itself
   tells.
 
 - **B40 - Journal.** Source: `MODULES.md` §1. Lines of the module and of shoes go
-  through `awgm_proto::log`; a line of shoes reads `I shoes: <text>` (B9).
+  through `awgm_proto::log`; a line of shoes reads `<level> shoes: <text>` (B9).
 
 - **B41 - Data file.** Source: `MODULES.md` §5, Q2. Schema 3: `model`, which
   has `rules`, `groups`, `ruleSets` (remote lists, B35), `rewrites`,
@@ -1516,7 +1535,10 @@ tunnel interfaces that already exist, and never passes through the module itself
   server, and from what follows `TCP connect to`. What was learned stays until
   the module ends, so a removed node stays hidden. Not covered: shorter values;
   another spelling of a value; an address shoes says in other words and without
-  the name. Rule lists, DNS servers and tunnels are not touched.
+  the name; a value cut in two by the end of a line of 1024 bytes. Of a DNS
+  server given with a path (`https://`, `h3://`) the path and what follows it go,
+  for they can be personal; the host stays, as in the module's own words. Rule
+  lists and tunnels are not touched.
 
 - **B88 - The proxies in the diagnostics report.** Source: P45. `proxyCounts` of
   `GET state`: the number of proxies and sources, of nodes by protocol (of an
