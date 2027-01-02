@@ -266,7 +266,7 @@ describe('разрыв', () => {
 		expect(text()).toContain('1 соединение ');
 		expect(text()).toContain('TCP 1');
 		expect(screen.getByRole('table', { name: 'Соединения по маршрутам' }).textContent).toMatch(/Работа.*\b1\b/);
-		expect(toasts()).toEqual(['Соединение Ноутбук → video.example.net:443 разорвано. Программа может открыть его заново.']);
+		expect(toasts()).toEqual(['Роутер забыл соединение Ноутбук → video.example.net:443. Если программа продолжит его, оно пойдёт по нынешним правилам.']);
 	});
 
 	it('отказ: строка остаётся, причина названа', async () => {

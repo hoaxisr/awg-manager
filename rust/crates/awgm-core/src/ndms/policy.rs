@@ -51,7 +51,10 @@ struct Wire {
 
 #[derive(Deserialize)]
 struct Permit {
-    interface: String,
+    /// Нет — только у записи с отказом в `status`.
+    interface: Option<String>,
+    #[serde(default)]
+    status: Vec<Value>,
     #[serde(default)]
     enabled: bool,
     #[serde(default)]
@@ -65,10 +68,19 @@ fn policies(v: &Value) -> Result<Vec<Policy>, String> {
     }
     let wire = BTreeMap::<String, Wire>::deserialize(v).map_err(|e| e.to_string())?;
     let of = |(name, w): (String, Wire)| {
-        let permits = w.permit.into_iter().filter(|p| p.enabled && !p.no).map(|p| p.interface).collect();
-        Policy { name, description: w.description, permits, standalone: w.standalone }
+        let mut permits = Vec::new();
+        for p in w.permit {
+            match p.interface {
+                Some(i) if p.enabled && !p.no => permits.push(i),
+                Some(_) => {}
+                // Интерфейс только что удалён: около секунды вместо записи стоит отказ (стенд 02.01).
+                None if p.status.iter().any(|s| s["status"] == "error") => {}
+                None => return Err(format!("{name}: запись permit без interface")),
+            }
+        }
+        Ok(Policy { name, description: w.description, permits, standalone: w.standalone })
     };
-    Ok(wire.into_iter().map(of).collect())
+    wire.into_iter().map(of).collect()
 }
 
 impl Ndms {
@@ -108,6 +120,20 @@ mod tests {
         assert_eq!(policies(&v).unwrap()[0].permits, ["C"]);
         let v = json!({"Policy0": {"standalone": true}, "Policy1": {}});
         assert_eq!(policies(&v).unwrap().iter().map(|p| p.standalone).collect::<Vec<_>>(), [true, false]);
+    }
+
+    // Ответ роутера сразу после удаления Wireguard5 (стенд 02.01). Мутации: отказ — ошибка всего чтения; отказ занимает
+    // место; запись без `interface` и без отказа — пропуск — красный.
+    #[test]
+    fn refused_permit_of_removed_interface_is_skipped() {
+        let refused = |status: &str| {
+            json!({"Policy1": {"permit": [
+                {"enabled": true, "interface": "Wireguard3"},
+                {"status": [{"status": status, "code": "6553609", "ident": "Network::Interface::L3Base", "message": "unable to find Wireguard5 in \"Network::Interface::L3Base\"."}]},
+                {"enabled": true, "interface": "PPPoE0"}]}})
+        };
+        assert_eq!(policies(&refused("error")).unwrap()[0].permits, ["Wireguard3", "PPPoE0"]);
+        assert!(policies(&refused("message")).is_err());
     }
 
     // Мутации: `standard` — только префикс; без проверки непустого номера — красный.
