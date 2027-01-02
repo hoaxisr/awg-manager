@@ -85,7 +85,7 @@ fn peer(p: &Value, net: Net, server: Ipv4Addr) -> Result<SeenPeer, Fail> {
     Ok(SeenPeer { key, name, address, enabled: p["connect"]["no"] != true, subnets })
 }
 
-/// Чем роутер разошёлся с записью: порт, адрес, клиенты. Пусто — совпадает.
+/// Чем роутер разошёлся с записью: клиенты, порт, адрес, MTU, маскировка. Пусто — совпадает.
 pub fn drift(s: &Server, now: &Seen) -> Vec<String> {
     let mut all = Vec::new();
     for p in now.peers.iter().filter(|p| s.peers.iter().all(|r| r.public_key != p.key)) {
@@ -103,6 +103,13 @@ pub fn drift(s: &Server, now: &Seen) -> Vec<String> {
     }
     if (s.address, s.prefix) != (now.address, now.prefix) {
         all.push(format!("адрес {}/{} → {}/{}", s.address, s.prefix, now.address, now.prefix));
+    }
+    if s.mtu != now.mtu {
+        all.push(format!("MTU {} → {}", s.mtu, now.mtu));
+    }
+    // Значений в ответе нет: среди них ключ.
+    if Stands::of(s).asc.as_ref() != Some(&now.asc) {
+        all.push("параметры маскировки".into());
     }
     all
 }

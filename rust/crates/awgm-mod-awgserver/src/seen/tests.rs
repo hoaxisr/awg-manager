@@ -84,7 +84,7 @@ fn recorded() -> Server {
     };
     let data: Data = crate::fixtures::data();
     let old = data.servers[0].clone();
-    Server { mode: now.mode, address: now.address, prefix: now.prefix, port: now.port, nat: Nat::None, peers: now.peers.into_iter().map(peer).collect(), ..old }
+    Server { mode: now.mode, address: now.address, prefix: now.prefix, port: now.port, mtu: now.mtu, asc: now.asc, nat: Nat::None, peers: now.peers.into_iter().map(peer).collect(), ..old }
 }
 
 // B33. Мутации: любая строка разницы снята; правка клиента (имя, выключение, сеть) не замечена: красный.
@@ -95,10 +95,12 @@ fn seen_b33_drift_names_what_changed() {
     let all = drift(|rc| {
         rc["wireguard"]["listen-port"]["port"] = json!("51901");
         rc["ip"]["address"]["mask"] = json!("255.255.0.0");
+        rc["ip"]["mtu"] = json!("1300");
+        rc["wireguard"]["asc"] = json!({"jc": "4", "jmin": "70", "jmax": "300", "s1": "20", "s2": "25", "s3": "10", "s4": "8", "h1": "1", "h2": "2", "h3": "3", "h4": "4"});
         rc["wireguard"]["peer"][0] = json!({"key": key(3), "comment": "Телефон", "allow-ips": [{"address": "10.20.0.4", "mask": "255.255.255.255"}]});
         rc["wireguard"]["peer"][1]["connect"] = json!({});
     });
-    let want = ["добавлен «Телефон»", "удалён «Ноутбук»", "изменён «Клиент 10.20.0.3»", "порт 51900 → 51901", "адрес 10.20.0.1/24 → 10.20.0.1/16"];
+    let want = ["добавлен «Телефон»", "удалён «Ноутбук»", "изменён «Клиент 10.20.0.3»", "порт 51900 → 51901", "адрес 10.20.0.1/24 → 10.20.0.1/16", "MTU 1400 → 1300", "параметры маскировки"];
     assert_eq!(all, want);
     let first = "изменён «Ноутбук»";
     assert_eq!(drift(|rc| rc["wireguard"]["peer"][0]["comment"] = json!("Мак")), [first]);

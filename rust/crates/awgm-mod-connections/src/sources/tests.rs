@@ -27,7 +27,7 @@ async fn every_source_answers() {
     assert_eq!(s.groups.get(&groups::part(268_434_092)), None);
 }
 
-// Мутации: отказ источника — отказ всего; отказ не назван; нет компонента сервера — `peers` в `missing`; нет FIRC —
+// Мутации: отказ источника — отказ всего; отказ не назван; нет компонента соседа — он в `missing`; остановлен —
 // не сказано; ответ роутера — в журнале; сосед остановлен — строка журнала → красный.
 #[tokio::test]
 async fn refusal_of_each_source_is_named() {
@@ -37,7 +37,7 @@ async fn refusal_of_each_source_is_named() {
         ("/ndms/interfaces", 504, &["routes"], true),
         ("/ndms/rci/show/ip/hotspot", 504, &["clients"], true),
         ("/ndms/rci/show/object-group/fqdn", 502, &["rules"], true),
-        ("/shared/firc.groups", 404, &["groups"], false),
+        ("/shared/firc.groups", 404, &[], false),
         ("/shared/firc.groups", 503, &["groups"], false),
         ("/shared/firc.groups", 502, &["groups"], true),
         ("/shared/awgserver.clients", 404, &[], false),
