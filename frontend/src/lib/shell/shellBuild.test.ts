@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { existsSync, globSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { foreignCode } from '../../../vite.shell';
@@ -33,5 +34,13 @@ describe('сторож сборки оболочки', () => {
 			),
 		];
 		expect(foreignCode(['hello', 'terminal'], chunks)).toEqual([]);
+	});
+
+	// Свой маршрут обошёл бы страницу адреса, а с ней карточку неустановленного и остановленного. Мутация: вернуть routes/autolist → красный.
+	it('у адресов компонентов нет своих маршрутов', () => {
+		const manifests = globSync(join(LIB, '../../../rust/crates/awgm-mod-*/manifest.json'));
+		const routes: string[] = manifests.flatMap((file) => JSON.parse(readFileSync(file, 'utf8')).ui?.routes ?? []);
+		expect(routes).toContain('/autolist');
+		expect(routes.filter((route) => existsSync(join(LIB, '../routes', route)))).toEqual([]);
 	});
 });

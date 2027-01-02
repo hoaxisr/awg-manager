@@ -5,7 +5,8 @@ use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 /// Ставит `path` с текстом `body`, 0755, с каталогом до него. Совпавшее содержимое не переписывается
-/// (флеш), только права; иначе `.part` → fsync → rename. `warn` — о том, что установку не отменяет.
+/// (флеш), только права; иначе `.part` → fsync → rename. `.part` лежит над каталогом хуков: в самом каталоге
+/// прошивка успевает взять его за хук. `warn` — о том, что установку не отменяет.
 pub fn install(path: &Path, body: &[u8], warn: impl FnOnce(String)) -> io::Result<()> {
     let dir = path.parent().unwrap_or(Path::new("."));
     std::fs::DirBuilder::new().recursive(true).mode(0o755).create(dir)?;
@@ -22,8 +23,10 @@ pub fn install(path: &Path, body: &[u8], warn: impl FnOnce(String)) -> io::Resul
         Err(e) if e.kind() == io::ErrorKind::NotFound => {}
         Err(e) => return Err(e),
     }
-    let mut part = path.as_os_str().to_owned();
-    part.push(".part");
+    let mut part = dir.as_os_str().to_owned();
+    for s in [".".as_ref(), path.file_name().unwrap_or_default(), ".part".as_ref()] {
+        part.push(s);
+    }
     let part = PathBuf::from(part);
     let r = (|| {
         let _ = std::fs::remove_file(&part);
@@ -50,5 +53,22 @@ pub fn remove(path: &Path) -> io::Result<()> {
     match std::fs::remove_file(path) {
         Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
         _ => Ok(()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use awgm_devkit::TmpDir;
+
+    // Мутации: `.part` в каталоге хуков (занятое имя не даст поставить); `.part` остаётся после замены → красный.
+    #[test]
+    fn the_part_is_never_in_the_hooks_directory() {
+        let ndm = TmpDir::new("hookfile");
+        let hooks = ndm.join("netfilter.d");
+        std::fs::create_dir_all(hooks.join("50-awgm-x.sh.part")).unwrap();
+        install(&hooks.join("50-awgm-x.sh"), b"#!/bin/sh\n", |w| panic!("{w}")).unwrap();
+        assert_eq!(std::fs::read(hooks.join("50-awgm-x.sh")).unwrap(), b"#!/bin/sh\n");
+        assert_eq!(std::fs::read_dir(&*ndm).unwrap().count(), 1);
     }
 }

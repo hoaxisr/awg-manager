@@ -1336,7 +1336,7 @@
 	"m_autolist_hidden": "Do not suggest",
 	"m_autolist_hidden_desc": "These domains and their subdomains never get into “Found” and are never added by themselves. What you hide goes here too.",
 	"m_autolist_by_hand": "entered by you",
-	"m_autolist_hidden_on": "hidden on {when}",
+	"m_autolist_hidden_on": "hidden {when}",
 	"m_autolist_unhide": "Remove",
 	"m_autolist_unhide_site": "Remove: {site}",
 	"m_autolist_unhide_failed": "Not removed",
