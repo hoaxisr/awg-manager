@@ -76,6 +76,7 @@
 					{#each plan.moved as item}<li>{bound(item)}</li>{/each}
 				</ul>
 			{/if}
+			<p class="kv-desc">{m.tunnel_convert_left()}</p>
 			<p class="kv-desc">{m.tunnel_convert_one_way()}</p>
 		</div>
 	{:else if !error}

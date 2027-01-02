@@ -1,4 +1,4 @@
-<!-- Подробности соединения. «Правило DNS» и «Группа» видны, только когда известны. -->
+<!-- Подробности соединения. «Маршрут по доменам» и «Группа» видны, только когда известны. -->
 <script lang="ts">
 	import { Badge, Button, KvRow, SideDrawer } from '$lib/components/ui';
 	import { localText, locale, m } from '$lib/i18n';
