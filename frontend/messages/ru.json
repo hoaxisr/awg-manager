@@ -146,6 +146,8 @@
 	"components_reason_prior_gone": "Прошлый запуск компонента закрылся, компонент можно запустить",
 	"components_reason_not_in_release": "В этом выпуске компонента нет",
 	"components_reason_catalog_unread": "Не прочитан список компонентов этой версии AWG Manager. Перезапустите AWG Manager",
+	"components_reason_no_version": "Нет версии компонента для этого AWG Manager",
+	"components_reason_update_unfinished": "Обновление не закончено: новая версия не загрузилась. Настройки целы, нажмите «Обновить» ещё раз",
 	"components_action_reset": "Сбросить настройки",
 	"components_action_reinstall": "Переустановить",
 	"components_fail_install": "Не удалось установить «{name}»",

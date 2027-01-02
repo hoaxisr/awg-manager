@@ -22,6 +22,8 @@ const TEXTS: ReasonTexts = {
 	prior_gone: m.components_reason_prior_gone,
 	not_in_release: m.components_reason_not_in_release,
 	catalog_unread: m.components_reason_catalog_unread,
+	no_version: m.components_reason_no_version,
+	update_unfinished: m.components_reason_update_unfinished,
 	restore_incomplete: m.components_reason_restore_incomplete,
 };
 

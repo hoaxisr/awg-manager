@@ -41,7 +41,7 @@ pub(super) async fn settle(ctx: &Ctx, m: &Manifest, new: PathBuf, claim: &mut Op
 
 /// Установить или переустановить один модуль и запустить его (B12). Файл данных и право на группу
 /// не трогаются (B13). После отказа занятый модуль получает запись по тому, что осталось на диске:
-/// прежняя версия цела — работает снова, срезана — «файлы повреждены» или `outdated` (П9).
+/// прежняя версия цела — работает снова, срезана — `outdated`, «обновление не закончено» (П9).
 async fn install(ctx: &Ctx, view: &Mutex<View>, name: &ModuleName, stop: &mut watch::Receiver<()>) -> Result<(), OpError> {
     put(ctx, view, name, None, stop).await
 }
@@ -191,7 +191,7 @@ async fn lay_pending(ctx: &Ctx, view: &Mutex<View>, p: Pending, old: Option<&Mod
 /// `root` и то, чего ему не хватает (B11). Отказ останавливает цепочку, поставленное остаётся;
 /// отказ — под именем того модуля, на котором встали.
 pub(super) async fn install_all(ctx: &Ctx, view: &Mutex<View>, root: &ModuleName, stop: &mut watch::Receiver<()>) -> Result<(), (ModuleName, OpError)> {
-    for name in plan(&ctx.cfg.catalog, &ctx.modules.list(), std::slice::from_ref(root)) {
+    for name in plan(&ctx.catalog, &ctx.modules.list(), std::slice::from_ref(root)) {
         lock(view).begin(&name, "install");
         ctx.bus.publish(changed("install"));
         install(ctx, view, &name, stop).await.map_err(|e| (name, e))?;
@@ -208,7 +208,7 @@ pub(super) async fn update_all(ctx: &Ctx, view: &Mutex<View>, todo: Vec<ModuleNa
         if stop.has_changed().is_err() {
             return;
         }
-        if ctx.cfg.catalog.get(name.as_str()).is_some_and(|e| e.requires.iter().any(|n| failed.contains(n))) {
+        if ctx.catalog.get(name.as_str()).is_some_and(|e| e.requires.iter().any(|n| failed.contains(n))) {
             failed.push(name);
             continue;
         }
@@ -242,7 +242,7 @@ pub(super) async fn apply_all(ctx: &Ctx, view: &Mutex<View>, todo: Vec<Todo>, ow
         if !matches!(lock(view).steps[i].state, StepState::Pending) {
             continue;
         }
-        if gone.is_none() && let Some(e) = lacking(&ctx.cfg.catalog, view, name) {
+        if gone.is_none() && let Some(e) = lacking(&ctx.catalog, view, name) {
             set(i, StepState::Skipped);
             fail(view, *gone, "установка", name.clone(), e);
             continue;

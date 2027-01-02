@@ -292,6 +292,19 @@ fn start_up(args: &[&str], d: &Path) -> Dev {
     Dev { up, seen, addr, ev, rx }
 }
 
+/// Список компонентов ядро берёт из файла `up` уже после старта.
+fn until_listed(addr: &Panel, ev: &Receiver<(String, Value)>) -> Value {
+    loop {
+        let (st, b) = call(addr, "GET", "/api/modules/catalog", None);
+        assert_eq!(st, 200, "{b}");
+        let c: Value = serde_json::from_str(&b).unwrap();
+        if c["modules"] != json!([]) {
+            return c;
+        }
+        until_event(ev, invalidated("modules", "catalog"));
+    }
+}
+
 /// Ядро остановилось само, а не убито: его файлов и файлов модуля в каталоге сокетов нет.
 fn stopped_clean(d: &Path, name: &str) {
     for f in ["core.sock".to_owned(), format!("mod-{name}.sock"), format!("mod-{name}")] {

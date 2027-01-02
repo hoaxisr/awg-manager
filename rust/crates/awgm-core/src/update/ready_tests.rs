@@ -47,7 +47,7 @@ async fn q6_only_a_tunnel_that_came_back_is_a_reason() {
     r.bus.publish(touched());
     r.told("checked").await;
     r.quiet(5).await;
-    assert!(r.server.calls()[1..].iter().all(|c| c["interface"] == json!("nwg2")));
+    assert!(r.server.calls()[2..].iter().all(|c| c["interface"] == json!("nwg2")));
     r.updates.shutdown().await;
 }
 
@@ -59,7 +59,7 @@ async fn q6_a_dead_new_path_is_checked_once() {
     r.bus.publish(touched());
     r.quiet(1).await;
     lower(&r.w, &r.f);
-    let ready = r.updates.ready();
+    let ready = r.updates.0.ready.subscribe();
     r.updates.edit(None, Some(UP.parse().unwrap())).await.unwrap();
     assert_eq!(r.told("checked").await, ["settings changed", "update settings", "update checking", "update checked"]);
     r.quiet(1).await;

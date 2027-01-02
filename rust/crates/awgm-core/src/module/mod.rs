@@ -41,6 +41,7 @@ use crate::tunnel::supervisor::Tunnels;
 use sup::{Cmd, Said, Verb};
 pub use types::{Source, Installed, Broken, Found};
 pub use reason::{Reason, ReasonCode};
+pub(crate) use reason::no_version;
 pub use registry::{Registry, Paths, data_path, sock_path, ModuleInfo};
 pub use errors::{ReadyError, ActionError, HookError};
 pub use claim::Claim;

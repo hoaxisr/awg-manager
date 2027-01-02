@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Сборка Rust-бинарей под роутеры: build-rust.sh <mipsel|mips|aarch64|all>
+# Сборка Rust-бинарей под роутеры: build-rust.sh <mipsel|mips|aarch64|all> [компонент]
+# С компонентом (его отдельный выпуск) — только он и его исполнители, без ядра и соседей.
 # Результат: build/rust/<arch>/<bin> для awgm-core, awgm-fetch и модулей (MODS); исполнители модулей —
 # в bin/, тексты их лицензий — в licenses/<модуль>/ (install_executors).
 # Рецепт — как в ibbur (scripts/build-keenetic.sh): musl, статика; mips/mipsel
@@ -13,6 +14,10 @@ OUT="$ROOT/build/rust"
 BINS=(awgm-core awgm-fetch)
 # Список модулей выпуска: пакет берёт собранные отсюда, его же читает package-release.test.sh.
 MODS=(awgm-mod-autolist awgm-mod-awgserver awgm-mod-backup awgm-mod-connections awgm-mod-firc awgm-mod-freevpn awgm-mod-phobos awgm-mod-policies awgm-mod-shoes awgm-mod-terminal)
+if [[ -n "${2:-}" ]]; then
+    [[ " ${MODS[*]} " == *" awgm-mod-$2 "* ]] || { echo "ERROR: $2: not a release component (MODS)" >&2; exit 2; }
+    BINS=() MODS=("awgm-mod-$2")
+fi
 # Пакеты, а не `--bin`: с одними `--bin` выбраны все члены workspace, и features их
 # зависимостей (axum и др. у модулей и devkit) объединяются с ядром. Имя пакета = имя бинаря.
 # `--features` не передаётся: dev-сборка отсюда не выходит.
@@ -55,14 +60,16 @@ install_bin() { # $1 = built file, $2 = dest, $3 = arch
 
 # Исполнители не собираются здесь: warpscout — `make -C c-core/warpscout cross`, shoes — из его выпуска.
 install_executors() { # $1 = arch, $2 = arch in warpscout file names
-    local warpscout="$ROOT/c-core/warpscout"
-    local built="$warpscout/out/awgm-warpscout-$2"
-    [[ -f "$built" ]] || { echo "ERROR: no $built: make -C c-core/warpscout cross" >&2; exit 1; }
-    install_bin "$built" "$OUT/$1/bin/awgm-warpscout" "$1"
-    install -D -m644 "$warpscout/vendor/MONOCYPHER-LICENCE.md" "$OUT/$1/licenses/freevpn/MONOCYPHER-LICENCE.md"
-    # Из неё перенесён signature.rs модуля.
-    install -m644 "$ROOT/rust/crates/awgm-mod-freevpn/PAYLOADGEN-LICENSE" "$OUT/$1/licenses/freevpn/PAYLOADGEN-LICENSE"
-    "$ROOT/scripts/fetch-shoes.sh" "$1" "$OUT/$1"
+    if [[ " ${MODS[*]} " == *" awgm-mod-freevpn "* ]]; then
+        local warpscout="$ROOT/c-core/warpscout"
+        local built="$warpscout/out/awgm-warpscout-$2"
+        [[ -f "$built" ]] || { echo "ERROR: no $built: make -C c-core/warpscout cross" >&2; exit 1; }
+        install_bin "$built" "$OUT/$1/bin/awgm-warpscout" "$1"
+        install -D -m644 "$warpscout/vendor/MONOCYPHER-LICENCE.md" "$OUT/$1/licenses/freevpn/MONOCYPHER-LICENCE.md"
+        # Из неё перенесён signature.rs модуля.
+        install -m644 "$ROOT/rust/crates/awgm-mod-freevpn/PAYLOADGEN-LICENSE" "$OUT/$1/licenses/freevpn/PAYLOADGEN-LICENSE"
+    fi
+    [[ " ${MODS[*]} " != *" awgm-mod-shoes "* ]] || "$ROOT/scripts/fetch-shoes.sh" "$1" "$OUT/$1"
 }
 
 build_mips_family() { # $1 = mipsel|mips
@@ -79,7 +86,7 @@ build_mips_family() { # $1 = mipsel|mips
         "CARGO_TARGET_${var}_RUSTFLAGS=-C target-feature=+crt-static -C link-self-contained=no -L native=$shim $MIPS_SIZE_RUSTFLAGS $REMAP_RUSTFLAGS"
         cargo "+$NIGHTLY" build -q --locked --manifest-path "$MANIFEST" "${MIPS_BUILD_STD[@]}"
         --release --target "$triple")
-    "${build[@]}" "${PKGS[@]}"
+    (( ${#BINS[@]} == 0 )) || "${build[@]}" "${PKGS[@]}"
     "${build[@]}" "${MOD_PKGS[@]}"
     for bin in "${BINS[@]}" "${MODS[@]}"; do
         install_bin "$TARGET_DIR/$triple/release/$bin" "$OUT/$arch/$bin" "$arch"
@@ -92,7 +99,7 @@ build_aarch64() {
     need_toolchain "$STABLE" "$triple"
     local build=(env CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_RUSTFLAGS="-C linker=rust-lld -C linker-flavor=ld.lld -C target-feature=+crt-static $REMAP_RUSTFLAGS"
         cargo "+$STABLE" build -q --locked --manifest-path "$MANIFEST" --release --target "$triple")
-    "${build[@]}" "${PKGS[@]}"
+    (( ${#BINS[@]} == 0 )) || "${build[@]}" "${PKGS[@]}"
     "${build[@]}" "${MOD_PKGS[@]}"
     for bin in "${BINS[@]}" "${MODS[@]}"; do
         install_bin "$TARGET_DIR/$triple/release/$bin" "$OUT/aarch64/$bin" aarch64

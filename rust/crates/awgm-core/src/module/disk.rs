@@ -1,7 +1,6 @@
 //! Установленные модули на диске (B2, B3): `<каталог>/<имя>/<версия>/` и ссылка `current` на
 //! версию. Модуль установлен, когда ссылка есть; годны ли его файлы — отдельный вопрос (B14).
 
-mod catalog;
 mod sweep;
 mod space;
 mod accept;
@@ -26,7 +25,6 @@ use std::os::unix::fs::{OpenOptionsExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use awgm_proto::catalog::{Catalog, FILE_URL_DEV_ONLY};
 use awgm_proto::error::Code;
 use awgm_proto::manifest::{Foreign, L10n, Manifest, ManifestError};
 use awgm_proto::name::ModuleName;
@@ -35,7 +33,6 @@ use serde::{Deserialize, Serialize};
 use super::{Broken, Found, Installed, NO_KMOD, Source, misfit_text};
 use crate::log;
 
-pub use catalog::{empty_catalog, load_catalog};
 pub use sweep::{sweep, remove_modules, remove_hook_files, try_remove};
 pub(crate) use layout::{at, create_upload};
 pub use space::{need, packed, freed, occupied, resumable, free_space};

@@ -69,6 +69,8 @@ pub enum Refused {
     Installed(ModuleName),
     /// Набор: снимаемый `name` нужен устанавливаемому `by`.
     Needed { name: ModuleName, by: ModuleName },
+    /// Версия каталога — не для этого ядра.
+    Misfit(ModuleName, Misfit),
     /// Место движка занято этим модулем (B5): ставить — только вместо него.
     Occupied(ModuleName),
     /// Не хватает места (B9), байт.
@@ -158,6 +160,8 @@ pub struct Usage {
     pub installed: BTreeMap<ModuleName, (u64, u64)>,
     /// Сколько скачает установка, если меньше полного архива: движок у стоящей версии тот же.
     pub light: BTreeMap<ModuleName, u64>,
+    /// Что обновит «Обновить все».
+    pub updates: BTreeSet<ModuleName>,
     /// Сторонние без ссылки: «Обновить» им откажет (`relink`), новую версию ставят файлом или по ссылке.
     pub unlinked: BTreeSet<ModuleName>,
 }

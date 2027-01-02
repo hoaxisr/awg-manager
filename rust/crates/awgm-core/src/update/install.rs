@@ -93,7 +93,7 @@ impl Inner {
     /// Просят то, что в индексе сейчас, и оно поместится.
     async fn prepare(&self, version: String, installer: Installer) -> Result<Job, ApiError> {
         let stale = |latest: Option<String>| ApiError::new(Code::Stale, "в репозитории уже другая версия").with_details(json!({ "latest": latest }));
-        let (feed, entry) = match self.check().await {
+        let (feed, entry) = match self.check(false).await {
             None => return Err(refused("", Refused::Closed)),
             Some(Found { feed: Some(feed), outcome: Checked::Newer(e) }) if e.version == version => (feed, e),
             Some(Found { outcome: Checked::Newer(e), .. }) => return Err(stale(Some(e.version))),

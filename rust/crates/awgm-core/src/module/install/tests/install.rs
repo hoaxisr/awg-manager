@@ -18,8 +18,12 @@ async fn catalog_route_shape() {
     .await;
     std::fs::write(x.d.join("space"), "5000").unwrap();
     let row = |n: &str, req: Value, installed: bool| {
-        json!({"name": n, "title": {"ru": format!("М {n}"), "en": n}, "description": {"ru": "о", "en": "d"}, "group": "rules", "requires": req,
-            "size": 7, "unpackedSize": 9, "diskBytes": 9, "installed": installed})
+        let mut v = json!({"name": n, "title": {"ru": format!("М {n}"), "en": n}, "description": {"ru": "о", "en": "d"}, "group": "rules", "requires": req,
+            "routes": [], "version": crate::VERSION, "size": 7, "unpackedSize": 9, "diskBytes": 9, "installed": installed, "update": installed});
+        if installed {
+            v["installedVersion"] = json!("0.9");
+        }
+        v
     };
     let modules = |aa: bool| json!([row("aa", json!([]), aa), row("bb", json!(["aa"]), false)]);
     let mods = x.d.join("mods");
@@ -37,7 +41,7 @@ async fn catalog_route_shape() {
     let both = || json!({"aa": disk("aa/0.9"), "x-foo": foo()});
     let before = both();
     assert_ne!(before["aa"], before["x-foo"]);
-    let want = |aa: bool, errors: Value, disk: Value| json!({"modules": modules(aa), "external": [], "operation": null, "errors": errors, "pending": null, "probeError": null, "freeBytes": 5000, "reserveBytes": 4 << 20, "installed": disk});
+    let want = |aa: bool, errors: Value, disk: Value| json!({"modules": modules(aa), "external": [], "receivedAt": null, "catalogError": null, "operation": null, "errors": errors, "pending": null, "probeError": null, "freeBytes": 5000, "reserveBytes": 4 << 20, "installed": disk});
     assert_eq!(x.call("GET", "/api/modules/catalog", "").await, (200, want(true, json!({}), before)));
     let e = x.uninstall("aa", Settings::Keep, false).await.unwrap();
     assert_eq!(x.call("GET", "/api/modules/catalog", "").await, (200, want(true, json!({"aa": {"kind": "uninstall", "force": true, "settings": "keep", "code": "hook_failed", "message": e.message}}), both())));
