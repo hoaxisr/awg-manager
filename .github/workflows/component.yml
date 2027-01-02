@@ -14,7 +14,8 @@ on:
         type: string
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  # Кандидаты разных компонентов с одной ветки друг друга не ждут и не вытесняют.
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ inputs.component }}
   cancel-in-progress: false
 
 permissions:
