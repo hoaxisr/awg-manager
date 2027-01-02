@@ -1,5 +1,6 @@
 {
   "name": "mcp",
+  "version": "1.0.0",
   "title": {"ru": "MCP-сервер", "en": "MCP server"},
   "description": {"ru": "Доступ ИИ-агентов к роутеру по протоколу MCP", "en": "Router access for AI agents over MCP"},
   "bin": "awgm-mod-mcp",

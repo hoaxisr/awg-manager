@@ -1,5 +1,6 @@
 {
   "name": "firc",
+  "version": "1.0.0",
   "title": {"ru": "Маршрутизация и прокси (FIRC)", "en": "Routing and proxies (FIRC)"},
   "description": {
     "ru": "Сайты и адреса через выбранный туннель или прокси. Прокси по ссылкам и подпискам: VLESS, Hysteria2, TrustTunnel. Обход блокировок без VPN",

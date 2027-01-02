@@ -1,5 +1,6 @@
 {
   "name": "connections",
+  "version": "1.0.0",
   "title": {"ru": "Соединения", "en": "Connections"},
   "description": {"ru": "Что открыто через роутер: кто, куда и каким путём", "en": "What is open through the router: who, where to and which way"},
   "bin": "awgm-mod-connections",

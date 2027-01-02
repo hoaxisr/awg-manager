@@ -101,13 +101,13 @@ pub(super) fn lock_dir(dir: &Path) -> Result<std::fs::File, String> {
     Ok(f)
 }
 
-/// `<dir>/module`: манифест с `version` (В2, `stamp`) и ссылка на бинарь модуля.
+/// `<dir>/module`: манифест с `contract` (В2, `stamp`) и ссылка на бинарь модуля.
 fn prepare_module(dir: &Path, src: &Sources) -> Result<(), String> {
     let io = |p: &Path, e: std::io::Error| format!("{}: {e}", p.display());
     let m = dir.join("module");
     std::fs::create_dir_all(&m).map_err(|e| io(&m, e))?;
     let bytes = std::fs::read(&src.manifest).map_err(|e| io(&src.manifest, e))?;
-    let stamped = manifest::stamp(&bytes, VERSION).map_err(|e| format!("{}: {e}", src.manifest.display()))?;
+    let stamped = manifest::stamp(&bytes).map_err(|e| format!("{}: {e}", src.manifest.display()))?;
     let mf = m.join("manifest.json");
     std::fs::write(&mf, stamped).map_err(|e| io(&mf, e))?;
     relink(&src.module, &m.join(src.module.file_name().expect("путь бинаря с именем")))

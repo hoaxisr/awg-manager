@@ -2,10 +2,10 @@
 
 use super::*;
 
-/// Манифест с `version` (В2), у стороннего — своей, из исходника. Разбирается целиком: негодный не доедет до архива.
-pub(super) fn stamp(file: &Path, version: &str) -> Result<String, String> {
+/// Манифест с `contract` (В2), у стороннего — своим, из исходника. Разбирается целиком: негодный не доедет до архива.
+pub(super) fn stamp(file: &Path) -> Result<String, String> {
     let at = |e: &dyn std::fmt::Display| format!("{}: {e}", file.display());
-    let out = manifest::stamp(&std::fs::read(file).map_err(|e| at(&e))?, version).map_err(|e| at(&e))?;
+    let out = manifest::stamp(&std::fs::read(file).map_err(|e| at(&e))?).map_err(|e| at(&e))?;
     Manifest::parse(&out).map_err(|e| at(&e))?;
     String::from_utf8(out).map_err(|e| at(&e))
 }
@@ -61,8 +61,8 @@ pub(super) fn catalog(version: &str, base: &str, dir: &Path, external: Option<&P
         if !mods.contains_key(name) {
             let mf = dir.join(format!("{name}.manifest.json"));
             let m = Manifest::parse(&std::fs::read(&mf).map_err(|e| io(&mf, e))?).map_err(|e| format!("{}: {e}", mf.display()))?;
-            if m.name.as_str() != name || m.version != version {
-                return Err(format!("{}: модуль {} версии {}, а нужен {name} версии {version}", mf.display(), m.name, m.version));
+            if m.name.as_str() != name {
+                return Err(format!("{}: модуль {}, а нужен {name}", mf.display(), m.name));
             }
             let group = m.group.ok_or_else(|| format!("{}: нужно поле group", mf.display()))?;
             let contract = m.contract.ok_or_else(|| format!("{}: нужно поле contract", mf.display()))?;
@@ -81,7 +81,7 @@ pub(super) fn catalog(version: &str, base: &str, dir: &Path, external: Option<&P
                 exclusive,
                 archives: BTreeMap::new(),
             };
-            // Компоненты и ядро — одного выпуска: такое ядро свой же каталог не поставило бы.
+            // Каталог идёт в пакет ядра `version`: такое ядро свой же каталог не поставило бы.
             if let Some(why) = e.misfit(version) {
                 return Err(format!("{}: ядру {version} не годится: {why:?}", mf.display()));
             }

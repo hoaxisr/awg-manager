@@ -34,7 +34,6 @@ done
 [[ -n "$bins" && -n "$out" ]] && (( $# )) || usage
 case "$arch" in mipsel|mips|aarch64|x86_64) ;; *) usage ;; esac
 [[ -x "$devkit" ]] || die "no $devkit: cargo build --locked --manifest-path rust/Cargo.toml -p awgm-devkit"
-version="$(bash "$ROOT/scripts/version.sh")"
 
 mkdir -p "$HOME/.cache"
 work="$(mktemp -d "$HOME/.cache/awgm-pack.XXXXXX")" stage=''
@@ -47,7 +46,7 @@ for m in "$@"; do
     [[ ! -e "$out/$name.tar.zst" ]] || die "$out/$name.tar.zst already exists, archives are never overwritten"
     mkdir "$tree"
     # `stamp` разбирает манифест целиком: пути в нём относительные, без `..`.
-    "$devkit" stamp "$ROOT/rust/crates/awgm-mod-$m/manifest.json" "$version" > "$tree/manifest.json"
+    "$devkit" stamp "$ROOT/rust/crates/awgm-mod-$m/manifest.json" > "$tree/manifest.json"
     # Манифест один на все архитектуры: рядом с архивами он обязан быть тем же. Без архивов — остаток
     # прерванной упаковки, перезаписывается. Архитектуры перечислены: `$m-*` взял бы и `$m-x-mips`.
     for a in mipsel mips aarch64 x86_64; do

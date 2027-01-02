@@ -617,7 +617,7 @@ let got = tokio::time::timeout(Duration::from_secs(10), core.shared::<Groups>("f
 }
 ```
 
-- `version` и `contract` в исходном `manifest.json` модуля каталога **нет**: их дописывает упаковка (`awgm-devkit stamp`; при разработке — `awgm-devkit up`), а готовое значение в исходнике для неё — отказ. У стороннего наоборот: оба поля стоят в исходнике, и упаковка их не меняет. Форма одна: `[0-9A-Za-z][0-9A-Za-z.+_~-]{0,31}`, кроме слова `current`, — это имя каталога.
+- `version` — своя у каждого модуля и стоит в исходном `manifest.json`; упаковка её не меняет, без неё отказ. `contract` в исходнике модуля каталога **нет**: его дописывает упаковка (`awgm-devkit stamp`; при разработке — `awgm-devkit up`), а готовое значение для неё — отказ. У стороннего `contract` тоже стоит в исходнике. Форма версии одна: `[0-9A-Za-z][0-9A-Za-z.+_~-]{0,31}`, кроме слова `current`, — это имя каталога.
 - `contract` — номер контракта, под который собран модуль, целое число. Другой номер или никакого (компоненты бет 3–6) — модуль не запускается, состояние `outdated`. `author` — автор стороннего модуля, строка для панели.
 - Строки, которые видит пользователь, — без управляющих и невидимых символов: `title`, `author`, `label`, `icon` раздела, `executors[].name`, `exclusive.group`, `exclusive.locks[].title` — 1…64 символа; `description` — до 256, можно пустую; `bin`, `executors[].path`, `public[]`, `exclusive.locks[].path` — до 256.
 - `bin`, `executors[].path` — относительно `AWGM_MODULE_DIR`, без `..`. Исполнитель — внешний бинарь, дочерний процесс модуля; ядро знает о нём только из манифеста. О готовности исполнитель сообщает сам: модуль передаёт ему конец канала (`--ready-fd <fd>`), исполнитель, начав слушать, пишет один байт `1` и закрывает канал; канал закрылся без байта — запуск не удался. Опроса порта, сокета или журнала нет. Исключение одно: исполнитель чужой, и `--ready-fd` в нём нет. Тогда готовность — одна строка его stderr, дословно названная в `BEHAVIOR.md` модуля, а конец трубы без неё — неудачный запуск. Исполнителю, код которого ведём мы, исключение не даётся. Сейчас так живёт один — `wg-obfuscator` модуля `phobos`.
@@ -696,13 +696,13 @@ let got = tokio::time::timeout(Duration::from_secs(10), core.shared::<Groups>("f
 
 ```
 mkdir x-foo
-awgm-devkit stamp manifest.json - > x-foo/manifest.json
+awgm-devkit stamp manifest.json > x-foo/manifest.json
 install -m755 awgm-mod-x-foo x-foo/
 cp -r ui x-foo/                                  # если есть страницы
 tar --format=ustar --owner=0 --group=0 --numeric-owner -C x-foo -cf - . | zstd -19 -o x-foo-mipsel.tar.zst
 ```
 
-`stamp` здесь проверяет поля манифеста и печатает его в едином виде; второй аргумент обязателен, но у стороннего модуля не используется. Размер (64 КиБ), номер контракта и `requires.kmod` он не проверяет: это сделает ядро, когда скачает архив. Бинарь — `rust/target/debug/awgm-devkit`, собирается из этого репозитория (§7). `scripts/pack-modules.sh` имена `x-…` не берёт. Проверить архив до публикации — §7.
+`stamp` здесь проверяет поля манифеста и печатает его в едином виде. Размер (64 КиБ), номер контракта и `requires.kmod` он не проверяет: это сделает ядро, когда скачает архив. Бинарь — `rust/target/debug/awgm-devkit`, собирается из этого репозитория (§7). `scripts/pack-modules.sh` имена `x-…` не берёт. Проверить архив до публикации — §7.
 
 ## 4. Жизненный цикл
 
@@ -1132,9 +1132,9 @@ rust/target/debug/awgm-devkit up --module hello      # или --module terminal,
 | `awgm-devkit hook --module <имя> <ifcreated\|ifdestroyed\|iflayerchanged\|ifipchanged> <id> [ключ=значение…]` | подать ядру хук NDMS. Ключи: `layer`, `level`, `address`, `system_name` |
 | `awgm-devkit hook --module <имя> time` | подать ядру сверку часов (`clock.set`) |
 | `awgm-devkit ndms --module <имя>` | показать POST-запросы, принятые фейком RCI, по строке JSON на запрос |
-| `awgm-devkit stamp <manifest.json> <версия>` | проверить манифест, дописать `version` и напечатать; у стороннего версия своя (§3) |
+| `awgm-devkit stamp <manifest.json>` | проверить манифест, дописать `contract` и напечатать; у стороннего он свой (§3) |
 | `awgm-devkit css <имя> <каталог ui>` | найти в файлах `.css` стороннего модуля селекторы, которые заденут панель (§6); нашлись — печатает их и выходит с ошибкой |
-| `awgm-devkit catalog --version <v> --base-url <url> <каталог архивов>` | напечатать каталог выпуска по архивам `pack-modules.sh`, вместе с облегчёнными; манифесты обязаны быть версии `<v>` и годиться ядру этой версии |
+| `awgm-devkit catalog --version <v> --base-url <url> <каталог архивов>` | напечатать каталог выпуска по архивам `pack-modules.sh`, вместе с облегчёнными; манифесты обязаны годиться ядру версии `<v>` |
 
 `hook` и `ndms` работают при запущенном `up`; если он запущен с `--dir` или `--release`, им вместо `--module` передаётся `--dir` с его каталогом. Каталог занимает один `up`. Путь сокета модуля ограничен 107 байтами — на длинный каталог `up` откажет и попросит `--dir` короче.
 
@@ -1156,14 +1156,15 @@ api $A/api/m/hello/note
 Проверить упаковку и установку модуля каталога (нужны GNU tar, `zstd`, `jq`); `A`, вход и `api` — как выше:
 
 ```
-scripts/pack-modules.sh --arch x86_64 --bins rust/target/debug --out <каталог архивов> --no-ui hello
+(cd frontend && npm run build:component hello)
+scripts/pack-modules.sh --arch x86_64 --bins rust/target/debug --out <каталог архивов> hello
 rust/target/debug/awgm-devkit up --release <каталог архивов>
 api -X POST $A/api/modules/hello/install
 api $A/api/modules/catalog    # дальше — когда "operation":null
 api -X POST -d '{"settings":"keep"}' $A/api/modules/hello/uninstall
 ```
 
-Без `--no-ui` скрипт берёт страницы из `frontend/build-modules/<имя>/ui` (§6) и отказывает, если в манифесте есть `ui.routes`, а их нет. Готовый архив он не перезаписывает.
+Скрипт берёт страницы из `frontend/build-modules/<имя>/ui` (§6) и отказывает, если в манифесте есть `ui.routes`, а их нет; `--no-ui` пакует без них, но такой модуль ядро примет только своей версии. Готовый архив скрипт не перезаписывает.
 
 Проверить архив стороннего модуля — при любом запущенном `up`; архив собран под архитектуру этой машины:
 

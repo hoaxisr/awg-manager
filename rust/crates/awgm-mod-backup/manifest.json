@@ -1,5 +1,6 @@
 {
   "name": "backup",
+  "version": "1.0.0",
   "title": {"ru": "Резервное копирование", "en": "Backup"},
   "description": {"ru": "Сохранение настроек в файл и восстановление из него", "en": "Save settings to a file and restore them"},
   "bin": "awgm-mod-backup",

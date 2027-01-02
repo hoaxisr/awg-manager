@@ -50,7 +50,7 @@ async fn freevpn_b10_failed_converge_exit_codes() {
 #[test]
 fn freevpn_manifest_matches_code() {
     let raw = include_bytes!("../../manifest.json");
-    let m = Manifest::parse(&stamp(raw, VERSION).unwrap()).unwrap();
+    let m = Manifest::parse(&stamp(raw).unwrap()).unwrap();
     assert_eq!(m.name.as_str(), NAME);
     assert_eq!(m.bin, env!("CARGO_PKG_NAME"));
     assert_eq!(

@@ -34,7 +34,7 @@ state() { [[ ! -d "$1" ]] || find "$1" -mindepth 1 -printf '%P %i %T@\n' -type f
 manifest() { # $1 = имя, $2 = исполнители, $3 = страницы
     mkdir -p "$R/rust/crates/awgm-mod-$1"
     cat >"$R/rust/crates/awgm-mod-$1/manifest.json" <<JSON
-{"name": "$1", "title": {"ru": "М", "en": "M"}, "description": {"ru": "", "en": ""}, "bin": "awgm-mod-$1",
+{"name": "$1", "version": "9.8.7", "title": {"ru": "М", "en": "M"}, "description": {"ru": "", "en": ""}, "bin": "awgm-mod-$1",
  "executors": $2, "requires": {"modules": [], "kmod": false}, "group": "system", "capabilities": [], "resources": [],
  "streams": [], "menu": [], "ui": {"routes": $3}, "schema": 1}
 JSON
@@ -57,10 +57,9 @@ elf() { # $1 = arch или порча mipsel, $2 = файл, $3 = байт по�
 
 # foo — с исполнителем и страницами (в них ссылки: архив их нести не может), bar — один бинарь.
 mkdir -p "$R/scripts" "$BINS/bin"
-cp "$ROOT/scripts/pack-modules.sh" "$ROOT/scripts/version.sh" "$R/scripts/"
+cp "$ROOT/scripts/pack-modules.sh" "$R/scripts/"
 mkdir "$R/scripts/lib"
 cp "$ROOT/scripts/lib/elf.sh" "$R/scripts/lib/"
-echo 9.8.7 >"$R/VERSION"
 manifest foo '[{"name": "exec", "path": "bin/foo-exec"}]' '["/foo"]'
 manifest bar '[]' '[]'
 elf mipsel "$BINS/awgm-mod-foo" 300000
@@ -107,7 +106,7 @@ done
 tar --zstd -tf "$T/out1/foo-mipsel.tar.zst" | grep '/many/.' >"$T/list"
 eq "порядок записей" "$(cat "$T/list")" "$(sort "$T/list")"
 
-# Содержимое — то, что лежало; версия — из VERSION.
+# Содержимое — то, что лежало; версия — из манифеста.
 mkdir "$T/x"
 tar --zstd -xf "$T/out1/foo-mipsel.tar.zst" -C "$T/x"
 eq "файлы foo" "$(cd "$T/x" && find . -type f ! -path '*/many/*' | sort | tr '\n' ' ')" \
@@ -165,7 +164,7 @@ refused "повтор модуля" 'bar: named twice' "$T/out3" bar bar
 # Сторонний модуль в выпуск не входит, даже с годным манифестом. Мутация: снять проверку → принято, красный.
 manifest x-foo '[]' '[]'
 X="$R/rust/crates/awgm-mod-x-foo/manifest.json"
-jq '. + {version: "0.4.1", contract: 1, author: "a"}' "$X" >"$T/x.json"
+jq '. + {contract: 1, author: "a"}' "$X" >"$T/x.json"
 mv "$T/x.json" "$X"
 elf mipsel "$BINS/awgm-mod-x-foo" 100
 refused "сторонний модуль" 'x-foo: third-party module' "$T/out3" bar x-foo
@@ -207,9 +206,10 @@ for a in mips aarch64 x86_64; do
 done
 
 # Другая версия (или правленый манифест) рядом с архивами другой архитектуры — отказ.
-echo 9.9.0 >"$R/VERSION"
+ver() { sed -i "s/\"version\": \"[^\"]*\"/\"version\": \"$2\"/" "$R/rust/crates/awgm-mod-$1/manifest.json"; }
+ver bar 9.9.0
 refused "две версии" 'bar.manifest.json is missing or differs' "$T/arch" bar
-echo 9.8.7 >"$R/VERSION"
+ver bar 9.8.7
 mv "$T/arch/bar.manifest.json" "$T/kept"
 refused "архив без манифеста" 'bar.manifest.json is missing or differs' "$T/arch" bar
 mv "$T/kept" "$T/arch/bar.manifest.json"
@@ -241,15 +241,14 @@ mkdir "$T/out4"
 refused "упавший tar" 'file name is too long' "$T/out4" bar foo
 rm "$long"
 
-# version_from_env (package.md B1): версия из окружения, а не из файла; в имени файла её нет (GitHub
-# переименовывает вложения с `~`), адрес в каталоге указывает на лежащий архив.
-# Мутации: версия мимо version.sh → 9.8.7; версия в имени архива → другой состав каталога.
-(export AWGM_VERSION='3.0.0~beta1+r5' && pack --out "$T/env" bar) || fail "версия из окружения"
-eq "версия из окружения: состав" "$(ls -A "$T/env" | tr '\n' ' ')" "bar-mipsel.meta bar-mipsel.tar.zst bar.manifest.json "
+# Версия компонента — из его манифеста, версия ядра из окружения её не трогает; адрес в каталоге указывает на
+# лежащий архив. Мутация: `stamp` берёт `AWGM_VERSION` → 3.0.0~beta1+r5, красный.
+(export AWGM_VERSION='3.0.0~beta1+r5' && pack --out "$T/env" bar) || fail "версия ядра в окружении"
+eq "версия ядра в окружении: состав" "$(ls -A "$T/env" | tr '\n' ' ')" "bar-mipsel.meta bar-mipsel.tar.zst bar.manifest.json "
 tar --zstd -xOf "$T/env/bar-mipsel.tar.zst" ./manifest.json >"$T/x.json"
-eq "версия из окружения: манифест" "$(jq -r .version "$T/x.json")" '3.0.0~beta1+r5'
+eq "версия ядра в окружении: манифест" "$(jq -r .version "$T/x.json")" 9.8.7
 cat_json="$("$DEVKIT" catalog --version '3.0.0~beta1+r5' --base-url "file://$T/env" "$T/env" 2>"$LOG")" || fail "каталог беты"
-eq "каталог беты: версия" "$(jq -r ".modules[].version" <<<"$cat_json")" '3.0.0~beta1+r5'
+eq "каталог беты: версия" "$(jq -r ".modules[].version" <<<"$cat_json")" 9.8.7
 url="$(jq -r '.modules[0].archives.mipsel.url' <<<"$cat_json")"
 [[ -f "${url#file://}" ]] || fail "адрес каталога не указывает на архив: $url"
 

@@ -1,6 +1,6 @@
 //! `awgm-devkit`: ядро dev-сборки с модулем из исходников или с каталогом упакованных модулей
 //! против фейков роутера (`up`), хук ndm руками (`hook`), принятые фейком записи (`ndms`); шаги
-//! упаковки — версия в манифест (`stamp`) и каталог выпуска (`catalog`);
+//! упаковки — контракт в манифест (`stamp`) и каталог выпуска (`catalog`);
 //! проверка стилей стороннего модуля (`css`). На роутер не ставится.
 
 mod package;
@@ -44,10 +44,9 @@ const USAGE: &str = "usage: awgm-devkit up (--module <имя> | --release <ка�
        awgm-devkit hook [--module <имя> | --dir <каталог>] <ifcreated|ifdestroyed|iflayerchanged|ifipchanged> <id> [ключ=значение…]
        awgm-devkit hook [--module <имя> | --dir <каталог>] time
        awgm-devkit ndms [--module <имя> | --dir <каталог>]
-       awgm-devkit stamp <manifest.json> <версия>
+       awgm-devkit stamp <manifest.json>
        awgm-devkit catalog --version <v> --base-url <url> [--external <файл>] <каталог архивов>
        awgm-devkit css <имя> <каталог ui>
-       stamp и up: у стороннего модуля (x-…) версия своя, из исходного манифеста
        ключи hook: layer, level, address, system_name
        up без --dir: rust/target/dev/<имя>, с --release — rust/target/dev/.release; данные и
        установленные модули остаются там до следующего запуска. Для hook и ndms при up --release
@@ -77,7 +76,7 @@ fn main() -> ExitCode {
         },
         ["hook", rest @ ..] => hook(rest),
         ["ndms", rest @ ..] => rt.block_on(ndms(rest)),
-        ["stamp", file, version] => stamp(Path::new(file), version).map(log::out),
+        ["stamp", file] => stamp(Path::new(file)).map(log::out),
         ["css", name, dir] => css::check(name, Path::new(dir)),
         ["catalog", "--version", v, "--base-url", url, dir] => catalog(v, url, Path::new(dir), None).map(|c| log::out(to_json(&c))),
         ["catalog", "--version", v, "--base-url", url, "--external", f, dir] => catalog(v, url, Path::new(dir), Some(Path::new(f))).map(|c| log::out(to_json(&c))),

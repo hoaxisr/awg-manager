@@ -6,7 +6,7 @@ use super::*;
 // or less, another title, lock, page or menu item: red.
 #[test]
 fn b38_the_manifest_matches_the_code() {
-    let m = Manifest::parse(&stamp(include_bytes!("../../../manifest.json"), VERSION).expect("stamps"))
+    let m = Manifest::parse(&stamp(include_bytes!("../../../manifest.json")).expect("stamps"))
         .expect("valid");
     assert_eq!(m.name.as_str(), NAME);
     assert_eq!(m.bin, env!("CARGO_PKG_NAME"));

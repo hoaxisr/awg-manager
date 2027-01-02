@@ -281,7 +281,7 @@ async fn b20_last_use_is_listed_and_lives_in_memory() {
 // Мутации: другой ключ в коде или манифесте; лишнее право; путь в `public` без транспорта.
 #[test]
 fn manifest_is_valid_and_matches_code() {
-    let m = Manifest::parse(&stamp(include_bytes!("../manifest.json"), VERSION).unwrap()).unwrap();
+    let m = Manifest::parse(&stamp(include_bytes!("../manifest.json")).unwrap()).unwrap();
     assert_eq!(m.name.as_str(), NAME);
     assert_eq!(m.bin, env!("CARGO_PKG_NAME"));
     assert_eq!(m.resources, [api::KEYS_RESOURCE, api::SETTINGS_RESOURCE]);

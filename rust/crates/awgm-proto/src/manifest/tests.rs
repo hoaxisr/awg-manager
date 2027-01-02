@@ -50,20 +50,18 @@ pub(super) fn with(f: impl FnOnce(&mut Value)) -> Vec<u8> {
 #[test]
 fn manifest_parses_contract_example() {
     assert_eq!(Manifest::parse(INGRESS.as_bytes()).unwrap(), expected());
-    // В2(б): исходник без `version` и `contract`, их дописывает упаковка.
-    let src = with(|v| v.as_object_mut().unwrap().retain(|k, _| k != "version" && k != "contract"));
-    assert!(matches!(Manifest::parse(&src), Err(ManifestError::Json(e)) if e.contains("version")));
-    assert_eq!(Manifest::parse(&stamp(&src, "3.1.0").unwrap()).unwrap(), expected());
+    // В2(б): исходник без `contract`, его дописывает упаковка; `version` — своя, из исходника.
+    let src = with(|v| drop(v.as_object_mut().unwrap().remove("contract")));
+    assert_eq!(Manifest::parse(&stamp(&src).unwrap()).unwrap(), expected());
     // Без `public` — пустой список (MODULES.md §3).
     let src = with(|v| {
         v.as_object_mut().unwrap().remove("public");
     });
     assert_eq!(Manifest::parse(&src).unwrap(), expected());
-    // Уже со штампом — отказ.
-    for field in ["version", "contract"] {
-        let src = with(|v| v.as_object_mut().unwrap().retain(|k, _| k == field || k != "version" && k != "contract"));
-        assert!(matches!(stamp(&src, "3.1.0"), Err(ManifestError::Invalid(e)) if e.starts_with(field)), "{field}");
-    }
+    // Уже со штампом — отказ; без своей версии — тоже.
+    assert!(matches!(stamp(INGRESS.as_bytes()), Err(ManifestError::Invalid(e)) if e.starts_with("contract")));
+    let src = with(|v| v.as_object_mut().unwrap().retain(|k, _| k != "version" && k != "contract"));
+    assert!(matches!(stamp(&src), Err(ManifestError::Invalid(e)) if e.starts_with("version")));
     // Новый раздел меню.
     let m = Manifest::parse(&with(|v| {
         v["menu"][0]["section"] = json!({"id": "vpn", "label": {"ru": "ВПН", "en": "VPN"}, "icon": "globe"});
@@ -364,19 +362,17 @@ fn manifest_catalog_routes_not_reserved() {
     let all: Vec<_> = std::fs::read_dir(crates).unwrap().filter_map(|d| std::fs::read(d.unwrap().path().join("manifest.json")).ok()).collect();
     assert!(all.len() >= 6, "{}", all.len());
     for src in all {
-        Manifest::parse(&stamp(&src, "3.1.0").unwrap()).unwrap();
+        Manifest::parse(&stamp(&src).unwrap()).unwrap();
     }
 }
 
-// Q11: версия стороннего — его. Мутации: подставить версию выпуска; не требовать своей; не
-// отказывать модулю каталога → красный.
+// Q11: номер контракта стороннего — его. Мутации: дописывать и стороннему; не требовать версии → красный.
 #[test]
-fn stamp_third_party_keeps_own_version() {
-    let m = Manifest::parse(&stamp(&third(|_| {}), "3.1.0").unwrap()).unwrap();
-    assert_eq!((m.name.as_str(), m.version.as_str()), ("x-foo", "0.4.1"));
+fn stamp_third_party_keeps_own_contract() {
+    let m = Manifest::parse(&stamp(&third(|v| v["contract"] = json!(9))).unwrap()).unwrap();
+    assert_eq!((m.name.as_str(), m.version.as_str(), m.contract), ("x-foo", "0.4.1", Some(9)));
     let src = third(|v| drop(v.as_object_mut().unwrap().remove("version")));
-    assert!(matches!(stamp(&src, "3.1.0"), Err(ManifestError::Invalid(e)) if e.starts_with("version") && e.contains("сторонн")));
-    assert!(matches!(stamp(INGRESS.as_bytes(), "3.1.0"), Err(ManifestError::Invalid(e)) if e.contains("дописывает упаковка")));
+    assert!(matches!(stamp(&src), Err(ManifestError::Invalid(e)) if e.starts_with("version")));
 }
 
 // Мутация на каждое правило: снять проверку → свой случай красный (случаи независимы:

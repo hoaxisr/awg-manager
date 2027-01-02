@@ -12,23 +12,21 @@ use crate::opkg::compare_versions;
 /// Новое поле — новая строка: без неё краснеет `every_field_is_known_or_listed`.
 const SINCE: &[(&str, &str)] = &[("requires.core", "3.0.0~beta7")];
 
-/// Дописывает `version` и `contract` в исходный манифест (упаковка, решение В2). Поле уже есть — отказ: их ставит
-/// только упаковка. У стороннего модуля наоборот: оба свои (Q11), версии нет — отказ, `version` не нужна.
+/// Дописывает `contract` в исходный манифест (упаковка, решение В2). Поле уже есть — отказ: его ставит только
+/// упаковка. У стороннего модуля наоборот: своё (Q11). `version` у всех своя, из исходника; без неё — отказ.
 /// Результат — канонический вид: ключи по алфавиту, с отступами; порядок ключей в контракт не входит.
-pub fn stamp(source: &[u8], version: &str) -> Result<Vec<u8>, ManifestError> {
+pub fn stamp(source: &[u8]) -> Result<Vec<u8>, ManifestError> {
     let mut v: Value = serde_json::from_slice(source).map_err(|e| ManifestError::Json(e.to_string()))?;
     needs_core(&v, SINCE)?;
     let Some(obj) = v.as_object_mut() else {
         return Err(ManifestError::Invalid("манифест — не объект JSON".into()));
     };
-    let third = obj.get("name").and_then(Value::as_str).is_some_and(|n| n.starts_with(THIRD_PARTY));
-    if third && !obj.contains_key("version") {
-        return Err(ManifestError::Invalid("version: сторонний модуль (имя x-…) указывает свою версию в исходнике".into()));
+    if !obj.contains_key("version") {
+        return Err(ManifestError::Invalid("version: модуль указывает свою версию в исходном манифесте".into()));
     }
-    for (field, v) in [("version", version.into()), ("contract", CONTRACT.into())].into_iter().filter(|_| !third) {
-        if obj.insert(field.into(), v).is_some() {
-            return Err(ManifestError::Invalid(format!("{field} уже есть в исходнике: его дописывает упаковка")));
-        }
+    let third = obj.get("name").and_then(Value::as_str).is_some_and(|n| n.starts_with(THIRD_PARTY));
+    if !third && obj.insert("contract".to_owned(), CONTRACT.into()).is_some() {
+        return Err(ManifestError::Invalid("contract уже есть в исходнике: его дописывает упаковка".into()));
     }
     serde_json::to_vec_pretty(&v).map_err(|e| ManifestError::Json(e.to_string()))
 }

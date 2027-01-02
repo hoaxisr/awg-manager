@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use awgm_proto::log::take_lines;
 use awgm_proto::manifest::{Manifest, stamp};
-use awgm_proto::{CONTRACT, VERSION, env as ev, exit};
+use awgm_proto::{CONTRACT, env as ev, exit};
 use serde_json::json;
 
 use crate::rig::{Rig, Stop, Vars, ended, exited, has_error, orphan};
@@ -81,7 +81,7 @@ where
         let _ = tx.send((r.body.clone(), m.file_type().is_socket(), m.permissions().mode() & 0o777));
     });
     let m = h.started(run).await;
-    assert_eq!(at_ready.recv().await.unwrap(), (json!({"version": VERSION, "contract": CONTRACT}), true, 0o600));
+    assert_eq!(at_ready.recv().await.unwrap(), (json!({"version": crate::rig::MODULE_VERSION, "contract": CONTRACT}), true, 0o600));
     assert_eq!(h.requests()[0], "GET /events");
     assert!(!h.data().exists(), "файл данных при старте не создаётся");
 
@@ -160,7 +160,7 @@ pub async fn uninstall_is_idle(h: &Rig, bin: &str) {
 
 /// Манифест крейта (`src`), как его увидит ядро: разбирается, имя — `name`, бинарь — пакет.
 pub fn manifest(src: &[u8], name: &str, package: &str) -> Manifest {
-    let m = Manifest::parse(&stamp(src, VERSION).expect("манифест")).expect("манифест годен");
+    let m = Manifest::parse(&stamp(src).expect("манифест")).expect("манифест годен");
     assert_eq!((m.name.as_str(), m.bin.as_str()), (name, package));
     m
 }

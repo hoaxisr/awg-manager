@@ -1,5 +1,6 @@
 {
   "name": "policies",
+  "version": "1.0.0",
   "title": {"ru": "Политики доступа", "en": "Access policies"},
   "description": {"ru": "Через какие подключения и в каком порядке устройства выходят в интернет", "en": "Which connections, and in what order, devices use to reach the internet"},
   "bin": "awgm-mod-policies",

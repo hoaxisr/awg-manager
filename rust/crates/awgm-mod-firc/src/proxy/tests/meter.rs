@@ -177,6 +177,6 @@ async fn core_gets_names_and_uplinks() {
         {"id": "d", "name": "sub.example:8443", "rx": 0, "tx": 0},
         {"id": "e", "name": "sub.example", "rx": 0, "tx": 0},
     ]}));
-    let manifest = Manifest::parse(&stamp(include_bytes!("../../../manifest.json"), awgm_proto::VERSION).unwrap()).unwrap();
+    let manifest = Manifest::parse(&stamp(include_bytes!("../../../manifest.json")).unwrap()).unwrap();
     ProxyTraffic::parse(got.to_string().as_bytes(), &manifest).unwrap();
 }
