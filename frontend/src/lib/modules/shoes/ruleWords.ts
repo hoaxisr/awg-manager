@@ -12,13 +12,24 @@ export function whatText(row: RuleRow): string {
 	return row.marks.includes('quic') ? m.m_shoes_rule_all_quic() : m.m_shoes_rule_no_sites();
 }
 
-export function whatNote(row: RuleRow): string {
+/** Чего перечень не показывает. */
+function hidden(row: RuleRow): string[] {
 	const parts: string[] = [];
-	if (row.whatKind !== 'none') parts.push(row.count === 1 ? ONE[row.whatKind]() : MANY[row.whatKind]({ count: row.count }));
 	if (row.others > 0) parts.push(m.m_shoes_rest_more({ count: row.others }));
 	if (row.marks.includes('quic') && row.whatKind !== 'none') parts.push(m.m_shoes_mark_quic());
 	if (row.marks.includes('sources')) parts.push(m.m_shoes_mark_sources());
-	return parts.join(' · ');
+	return parts;
+}
+
+export function whatNote(row: RuleRow): string {
+	const count =
+		row.whatKind === 'none' ? [] : [row.count === 1 ? ONE[row.whatKind]() : MANY[row.whatKind]({ count: row.count })];
+	return [...count, ...hidden(row)].join(' · ');
+}
+
+/** Что в правиле — под его названием. */
+export function ruleContent(row: RuleRow): string {
+	return [whatText(row), ...hidden(row)].join(' · ');
 }
 
 const LABELS = { direct: m.m_shoes_target_direct, block: m.m_shoes_target_block, none: m.m_shoes_target_none };

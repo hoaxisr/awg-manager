@@ -9,7 +9,7 @@
 	import SectionBar from '$lib/components/routing/SectionBar.svelte';
 	import type { Rule, ShoesState } from './api';
 	import type { Draft, Spot } from './model';
-	import { targetNote, targetNow, targetText, whatNote, whatText } from './ruleWords';
+	import { ruleContent, targetNote, targetNow, targetText, whatNote, whatText } from './ruleWords';
 	import Unrouted from './Unrouted.svelte';
 	import type { RuleRow, TargetView } from './view';
 	import { USE_DOTS } from './words';
@@ -82,8 +82,8 @@
 		rows.map((row, i): RouteRow<Rule> => ({
 			key: draft.model.rules[i],
 			icons: row.icons,
-			title: whatText(row),
-			note: whatNote(row),
+			title: draft.model.rules[i].title ?? whatText(row),
+			note: draft.model.rules[i].title ? ruleContent(row) : whatNote(row),
 			bad: error?.index === i ? error.text : undefined,
 			target: { ...placeOf(row.target), title: targetText(row.target) },
 		})),

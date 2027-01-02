@@ -11,6 +11,8 @@ export type Member = { tunnel: string } | { iface: string } | { proxy: string };
 export type Target = 'direct' | 'block' | Member | { group: string };
 
 export interface Rule {
+	/** Название, которое дал пользователь; без него правило называется по содержимому. */
+	title?: string;
 	/** Условие по устройству: страница его не предлагает, но сохраняет. */
 	sources: string[];
 	/** Точные имена, без поддоменов. */

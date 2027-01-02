@@ -6,6 +6,7 @@ import type { CoreTunnel } from '../api';
 import { model, proxy, rule, shoesState } from '../fixtures.test-helper';
 import { withProxies } from '../targets';
 import RuleEditor from './RuleEditor.svelte';
+import { RuleDraft } from './ruleDraft.svelte';
 import { M, R, TUNNELS, add, box, done, radio, sent, show, type } from './rule.test-helper';
 
 vi.mock('$app/stores', async () => {
@@ -145,5 +146,35 @@ describe('shoes rule page: frame', () => {
 	it('while the settings are being saved the draft takes nothing', () => {
 		show(R, { busy: true });
 		expect([done().disabled, screen.getByRole<HTMLButtonElement>('button', { name: 'Удалить правило' }).disabled]).toEqual([true, true]);
+	});
+});
+
+describe('shoes rule page: the name', () => {
+	const name = () => screen.getByRole<HTMLInputElement>('textbox', { name: 'Название' });
+
+	// Мутация: не класть `title` в правило / не обрезать пробелы → красный.
+	it('a typed name goes with the rule, without the spaces around it', async () => {
+		const { ondone } = show();
+		await fireEvent.input(name(), { target: { value: '  Кино ' } });
+		await fireEvent.click(done());
+		expect(sent(ondone)[0].title).toBe('Кино');
+	});
+
+	// Мутация: пустое поле оставить строкой `''` → красный.
+	it('a named rule is headed by its name, over what is in it; cleared, it has no name', async () => {
+		const { ondone } = show({ ...R, title: 'Кино' });
+		expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('Кино');
+		expect(screen.getByText('Мой Телеграм · ещё 1 условие')).toBeInTheDocument();
+		await fireEvent.input(name(), { target: { value: '' } });
+		await fireEvent.click(done());
+		expect(sent(ondone)[0].title).toBeUndefined();
+	});
+
+	// Мутация: не сравнивать название в `touched` → красный.
+	it('the name alone is a change', async () => {
+		const draft = new RuleDraft(R, () => M);
+		expect(draft.touched).toBe(false);
+		draft.title = 'Кино';
+		expect(draft.touched).toBe(true);
 	});
 });
