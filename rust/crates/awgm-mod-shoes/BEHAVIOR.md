@@ -232,7 +232,7 @@ tunnel interfaces that already exist, and never passes through the module itself
   `{"connections":[{"proto","src","dst","host"?,"rule"?}],"rules"}`: the source as
   it enters the TUN, the destination the client sent it to, the site shoes knows and
   the number of the rule. Nothing else of `/connections` is told: no nodes, no secret.
-  - `rules` are the names of the page: up to three lists, else sites, else
+  - `rules` are the names of the page: the rule's own title, else up to three lists, else sites, else
     ranges; "All QUIC", "No sites or addresses" and, last, "Everything else" in both languages.
     They are of the model shoes runs, not of a saved one it refused.
   - shoes gives a connection no number of its rule, only the text. The module finds the text
