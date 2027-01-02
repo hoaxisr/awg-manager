@@ -1,6 +1,5 @@
 @import 'tailwindcss';
-/* Утилит в компонентах нет (utilityGuard.test.ts), а следить за их файлами — значит перезагружать панель в `npm run dev`
-   на каждую правку страницы, которую там отдаёт свой сервер (vite.component.ts). */
+/* Утилит в них нет (utilityGuard.test.ts), а обход перезагружал бы панель в dev на каждую правку компонента. */
 @source not './lib/modules';
 @import '@skeletonlabs/skeleton';
 @import './lib/styles/ndw-tokens.css';
@@ -27,8 +26,6 @@
 
 /* Вращающаяся иконка (lucide) на время операции: class="spin". Общий класс —
    scoped-правило в компоненте до svg дочернего компонента не дотягивается. */
-
-/* Loading-centered wrapper (used by tab-loading panels and full-page loaders) */
 
 /* Page layout */
 .page {
