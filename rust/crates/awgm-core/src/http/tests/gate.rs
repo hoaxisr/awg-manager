@@ -71,17 +71,18 @@ async fn gate_serves_ui_before_open() {
     let (app, gate) = x.gate();
     let ask = async |host, path| said(app.clone().oneshot(lan("GET", host, path, "")).await.unwrap()).await;
     let is = |s: u16, t: &str| (s, t.to_owned());
+    let page = format!("/_x/aa/{}/index.js", crate::VERSION);
     for host in ["192.168.1.1", "evil.example"] {
         assert_eq!(ask(host, "/").await, is(200, "INDEX"), "{host}");
         assert_eq!(ask(host, "/tunnels").await, is(200, "INDEX"), "{host}");
     }
     assert_eq!(ask("192.168.1.1", "/api/tunnels").await, is(503, "unavailable"));
-    assert_eq!(ask("192.168.1.1", "/_app/aa.js").await, is(404, "not_found"));
+    assert_eq!(ask("192.168.1.1", &page).await, is(404, "not_found"));
     let aa = test_module(&x.d.join("mods"), "aa", "exit 0");
     gate.open(x.app.clone(), x.access.auth.clone(), Modules::fixed(vec![(aa, None)]));
     assert_eq!(ask("evil.example", "/").await, is(200, "INDEX"));
     assert_eq!(ask("evil.example", "/api/tunnels").await, is(403, "forbidden"));
-    assert_eq!(ask("192.168.1.1", "/_app/aa.js").await, is(200, "AA"));
+    assert_eq!(ask("192.168.1.1", &page).await, is(200, "AA"));
 }
 
 // B2, api B13. Мутации: без проверки (GET — 200 `index.html`, POST — 405); только GET; `starts_with("/mcp")`

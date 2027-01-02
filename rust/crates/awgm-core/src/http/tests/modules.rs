@@ -24,12 +24,12 @@ async fn modules_list_broken_and_outdated_rows() {
         (m.version, m.contract) = ("0.0.1".into(), None);
         i
     };
-    let broken = |n: &str| Found::Broken(Broken { name: n.parse().unwrap(), version: None, reason: "файлы компонента повреждены: x".into() });
+    let broken = |n: &str, v: Option<&str>| Found::Broken(Broken { name: n.parse().unwrap(), version: v.map(str::to_owned), reason: "файлы компонента повреждены: x".into() });
     let mut tap = x.w.bus.tap();
-    let reg = Registry::new(vec![broken("aa"), broken("zz"), Found::Ok(old("oo")), Found::Ok(old("pp")), Found::Ok(old("qq"))]).unwrap();
+    let reg = Registry::new(vec![broken("aa", None), broken("zz", Some("1.0")), Found::Ok(old("oo")), Found::Ok(old("pp")), Found::Ok(old("qq"))]).unwrap();
     let m = x.registry(reg);
     // Негодный ядру не отдаётся и до того, как владелец поставил `outdated`. Мутация: отбирать по состоянию → красный.
-    assert_eq!(m.live_ui(), [("aa".parse().unwrap(), None), ("zz".parse().unwrap(), None)]);
+    assert_eq!(m.live_ui(), [("zz".parse().unwrap(), "1.0".to_owned())]);
     until(&mut tap, &m, "oo", ModuleState::Outdated).await;
     until(&mut tap, &m, "pp", ModuleState::Outdated).await;
     until(&mut tap, &m, "qq", ModuleState::Outdated).await;
@@ -43,8 +43,8 @@ async fn modules_list_broken_and_outdated_rows() {
         assert_eq!((&r["state"], &r["reason"], &r["actions"]), (&json!("outdated"), &json!({"code": "not_in_release", "message": "компонента нет в списке с сервера"}), &json!(["reset", "uninstall"])), "{r}");
     }
     assert_eq!((&pp["state"], pp.get("reason"), &pp["actions"]), (&json!("outdated"), None, &json!(["reset", "install", "uninstall"])), "{pp}");
-    // Файлы страниц — всех, кроме `outdated` (panel B2). Мутация: отдавать и их → красный.
-    assert_eq!(m.live_ui(), [("aa".parse().unwrap(), None), ("zz".parse().unwrap(), None)]);
+    // Файлы страниц — всех, чья версия известна, кроме `outdated` (panel B2). Мутация: отдавать и их → красный.
+    assert_eq!(m.live_ui(), [("zz".parse().unwrap(), "1.0".to_owned())]);
     m.shutdown().await;
 }
 
@@ -79,8 +79,8 @@ async fn modules_list_third_party_rows() {
     ];
     assert_eq!(rows, want);
     assert_eq!((&v[0]["reason"]["code"], &v[0]["reason"]["details"]), (&json!("needs_core"), &json!({"core": "9.0"})));
-    // Мутации: версия не отдаётся; `x-bad` без версии — как модуль каталога → красный.
-    assert_eq!(m.live_ui(), [("x-foo".parse().unwrap(), Some("0.4.1".to_owned()))]);
+    // Мутации: чужая версия; `x-bad` без версии → красный.
+    assert_eq!(m.live_ui(), [("x-foo".parse().unwrap(), "0.4.1".to_owned())]);
     // Что не прочитано, не выдумано: название — имя, версии нет.
     let bare = json!({
         "name": "x-two", "source": "thirdParty", "title": {"ru": "x-two", "en": "x-two"}, "description": {"ru": "", "en": ""},

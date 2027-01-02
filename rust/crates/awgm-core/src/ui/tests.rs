@@ -44,14 +44,14 @@ impl Root {
         self.put(self.ui(name, "1.0").join(rel), data)
     }
 
-    async fn ask(&self, method: Method, path: &str, h: &[(header::HeaderName, &str)], live: &[(&str, Option<&str>)]) -> Got {
+    async fn ask(&self, method: Method, path: &str, h: &[(header::HeaderName, &str)], live: &[(&str, &str)]) -> Got {
         let h: HeaderMap = h.iter().map(|(n, v)| (n.clone(), HeaderValue::from_str(v).unwrap())).collect();
-        let live: Vec<_> = live.iter().map(|(n, v)| (n.parse().unwrap(), v.map(str::to_owned))).collect();
+        let live: Vec<_> = live.iter().map(|(n, v)| (n.parse().unwrap(), v.to_string())).collect();
         let (p, b) = Ui::new(&self.0).serve(&method, path, &h, &live).await.into_parts();
         Got { status: p.status.as_u16(), headers: p.headers, body: b.collect().await.unwrap().to_bytes() }
     }
 
-    async fn get(&self, path: &str, live: &[(&str, Option<&str>)]) -> Got {
+    async fn get(&self, path: &str, live: &[(&str, &str)]) -> Got {
         self.ask(Method::GET, path, &[], live).await
     }
 }
@@ -82,9 +82,8 @@ fn none() -> (u16, String) {
     (404, "not_found".to_owned())
 }
 
-// B2, B4. Мутации: `/tunnels/` — 404; `/favicon.svg/` — файл; черта снята и под `/_app`; модуль раньше
-// оболочки; `live` с конца; модули — все с диска, а не из `live`; нет под `/_app/` → `index.html`; сторонний — и
-// под `/_app/` → красный.
+// B2, B4. Мутации: `/tunnels/` — 404; `/favicon.svg/` — файл; черта снята и под `/_app`; `/_app/` — ещё и из
+// компонента; нет под `/_app/` → `index.html` → красный.
 // Мутации: каталог — тоже файл; файл посреди пути (`ENOTDIR`) — отказ → красный.
 #[tokio::test]
 async fn ui_order_of_lookup() {
@@ -92,20 +91,12 @@ async fn ui_order_of_lookup() {
     r.shell("_app/a.js", "shell");
     r.shell("favicon.svg", "icon");
     r.shell("_app/immutable/z.js", "z");
-    for (m, body) in [("aa", "aa"), ("bb", "bb"), ("old", "old"), ("x-foo", "foo")] {
-        r.module(m, "_app/a.js", body);
-        r.module(m, &format!("_app/{m}.js"), body);
-    }
-    r.module("aa", "_app/both.js", "aa");
-    r.module("bb", "_app/both.js", "bb");
-    let live = [("aa", Some("1.0")), ("bb", None), ("x-foo", Some("1.0"))];
+    r.module("aa", "_app/a.js", "aa");
+    r.module("aa", "_app/aa.js", "aa");
+    let live = [("aa", "1.0")];
     for (path, want) in [
         ("/_app/a.js", ok("shell")),
-        ("/_app/both.js", ok("aa")),
-        ("/_app/bb.js", ok("bb")),
-        ("/_app/old.js", none()),
-        ("/_app/x-foo.js", none()),
-        ("/_app/none.js", none()),
+        ("/_app/aa.js", none()),
         ("/_app", none()),
         ("/_x", none()),
         ("/favicon.svg", ok("icon")),
@@ -115,7 +106,8 @@ async fn ui_order_of_lookup() {
         ("/tunnels/", ok("INDEX")),
         ("/favicon.svg/", ok("INDEX")),
         ("/_app/a.js/", none()),
-        ("/_x/x-foo/1.0/_app/a.js/", none()),
+        ("/_x/aa/1.0/_app/a.js", ok("aa")),
+        ("/_x/aa/1.0/_app/a.js/", none()),
         ("/favicon.svg/x", ok("INDEX")),
         // Каталог — не файл.
         ("/_app/immutable", none()),
@@ -163,9 +155,10 @@ async fn ui_refuses_escape() {
     std::fs::remove_dir(&x).unwrap();
     symlink(secret.parent().unwrap(), &x).unwrap();
     r.shell("../out.js", "SECRET");
-    let live = [("aa", None), ("x-foo", Some("1.0"))];
+    let live = [("aa", "1.0"), ("x-foo", "1.0")];
     for p in [
-        "/_app/link.js", "/_app/link2.js", "/_app/dir/secret.js", "/_x/x-foo/1.0/secret.js", "/_app/../index.html",
+        "/_app/link.js", "/_app/link2.js", "/_app/dir/secret.js", "/_x/aa/1.0/_app/link.js", "/_x/aa/1.0/_app/link2.js",
+        "/_x/aa/1.0/_app/dir/secret.js", "/_x/x-foo/1.0/secret.js", "/_app/../index.html",
         "/_app/../../out.js", "/_app/%2e%2e/index.html", "/../out.js", "/_x/x-foo/1.0/../manifest.json",
     ] {
         assert_eq!(r.get(p, &live).await.is(), none(), "{p}");
@@ -174,28 +167,16 @@ async fn ui_refuses_escape() {
     assert_eq!(r.get("/_app/inside/a.js", &live).await.is(), ok("a"));
 }
 
-// `current` переключили и прежнюю версию стёрли — отдаётся новая. Мутация: корень модуля без `canonicalize`
-// `current` (путь с ссылкой не начало раскрытого) → красный.
-#[tokio::test]
-async fn ui_follows_current() {
-    let r = Root::new();
-    r.module("aa", "_app/a.js", "1");
-    assert_eq!(r.get("/_app/a.js", &[("aa", None)]).await.is(), ok("1"));
-    r.put(r.ui("aa", "2.0").join("_app/a.js"), "2");
-    std::fs::remove_dir_all(r.0.join("opt/lib/awgm/modules/aa/1.0")).unwrap();
-    assert_eq!(r.get("/_app/a.js", &[("aa", None)]).await.is(), ok("2"));
-}
-
 // B25. Мутации: версия не сверяется; только сторонним → красный.
 #[tokio::test]
 async fn ui_module_needs_exact_version() {
     let r = Root::new();
     r.module("x-foo", "index.js", "foo");
-    for n in ["hello", "bad", "old"] {
+    for n in ["hello", "old"] {
         r.module(n, "index.js", n);
     }
-    // У `bad` версия не прочитана, `old` ядру не годен.
-    let live = [("bad", None), ("hello", Some("1.0")), ("x-foo", Some("1.0"))];
+    // `old` ядру не годен.
+    let live = [("hello", "1.0"), ("x-foo", "1.0")];
     for (path, want) in [
         ("/_x/x-foo/1.0/index.js", ok("foo")),
         ("/_x/x-foo/1.1/index.js", none()),
@@ -205,7 +186,6 @@ async fn ui_module_needs_exact_version() {
         ("/_x/hello/1.0/index.js", ok("hello")),
         ("/_x/hello/1.1/index.js", none()),
         ("/_x/hello/current/index.js", none()),
-        ("/_x/bad/1.0/index.js", none()),
         ("/_x/old/1.0/index.js", none()),
         ("/_x/x-bar/1.0/index.js", none()),
     ] {
@@ -220,7 +200,7 @@ async fn ui_module_address_keeps_its_version() {
     let r = Root::new();
     r.module("x-foo", "index.js", "1");
     r.put(r.ui("x-foo", "2.0").join("index.js"), "2");
-    let live = [("x-foo", Some("1.0"))];
+    let live = [("x-foo", "1.0")];
     assert_eq!(r.get("/_x/x-foo/1.0/index.js", &live).await.is(), ok("1"));
     assert_eq!(r.get("/_x/x-foo/2.0/index.js", &live).await.is(), none());
     std::fs::remove_dir_all(r.0.join("opt/lib/awgm/modules/x-foo/1.0")).unwrap();
@@ -236,11 +216,9 @@ async fn ui_cache_by_found_file() {
     r.shell("_app/immutable/a.js", "a");
     r.shell("_app/immutable/z.js.gz", "z");
     r.shell("fonts/f.woff2", "f");
-    r.module("aa", "_app/immutable/m.js", "m");
     r.module("x-foo", "_app/immutable/x.js", "x");
     for (path, status, cache) in [
         ("/_app/immutable/a.js", 200, IMMUTABLE),
-        ("/_app/immutable/m.js", 200, IMMUTABLE),
         ("/_app/immutable/none.js", 404, "no-store"),
         ("/_app/immutable/z.js", 406, "no-store"),
         ("/_app/version.json", 200, "no-store"),
@@ -250,7 +228,7 @@ async fn ui_cache_by_found_file() {
         ("/fonts/f.woff2", 200, "no-cache"),
         ("/_x/x-foo/1.0/_app/immutable/x.js", 200, "no-store"),
     ] {
-        let got = r.get(path, &[("aa", None), ("x-foo", Some("1.0"))]).await;
+        let got = r.get(path, &[("x-foo", "1.0")]).await;
         assert_eq!((got.status, got.h(header::CACHE_CONTROL)), (status, cache), "{path}");
         assert_eq!(got.headers.contains_key(header::ETAG), cache == "no-cache", "{path}");
     }
@@ -366,11 +344,11 @@ async fn ui_headers_by_kind() {
         r.shell(name, "x");
         r.module("x-foo", name, "x");
         for path in [format!("/{name}"), format!("/_x/x-foo/1.0/{name}")] {
-            assert_eq!(head(&r.get(&path, &[("x-foo", Some("1.0"))]).await), [want, "sandbox", "", "nosniff"], "{path}");
+            assert_eq!(head(&r.get(&path, &[("x-foo", "1.0")]).await), [want, "sandbox", "", "nosniff"], "{path}");
         }
     }
     r.module("x-foo", "index.html", "x");
-    assert_eq!(head(&r.get("/_x/x-foo/1.0/index.html", &[("x-foo", Some("1.0"))]).await)[1..], ["sandbox", "", "nosniff"]);
+    assert_eq!(head(&r.get("/_x/x-foo/1.0/index.html", &[("x-foo", "1.0")]).await)[1..], ["sandbox", "", "nosniff"]);
     for path in ["/", "/index.html", "/tunnels/a.b"] {
         assert_eq!(head(&r.get(path, &[]).await), ["text/html; charset=utf-8", "frame-ancestors 'none'", "DENY", "nosniff"], "{path}");
     }

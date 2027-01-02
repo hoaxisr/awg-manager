@@ -436,7 +436,7 @@ while :; do sleep 1000 & wait; done"#;
         let mut m = crate::grant::manifest(&[]);
         m.name = name.parse().unwrap();
         m.bin = "run.sh".into();
-        Installed { manifest: Arc::new(m), dir, source: Source::Disk, bare: false, shell_pages: false }
+        Installed { manifest: Arc::new(m), dir, source: Source::Disk, bare: false }
     }
 
     pub(crate) fn edit(i: Installed, f: impl FnOnce(&mut Manifest)) -> Installed {

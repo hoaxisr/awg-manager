@@ -95,7 +95,7 @@ async fn listen_panel_port_is_foreign_to_modules() {
     let name: ModuleName = "hello".parse().unwrap();
     let mut manifest = crate::grant::manifest(&["ports", "publications"]);
     manifest.name = name.clone();
-    let installed = Installed { manifest: Arc::new(manifest), dir: Default::default(), source: Source::Disk, bare: false, shell_pages: false };
+    let installed = Installed { manifest: Arc::new(manifest), dir: Default::default(), source: Source::Disk, bare: false };
     // Группа модуля — не группа ядра.
     let modules = Modules::fixed(vec![(installed, Some(i32::MAX))]);
     let (ports, publications) = (crate::testutil::ports_over(&w, modules.clone()), crate::testutil::publications_over(&w, modules));

@@ -60,9 +60,7 @@ fn load(home: &Path, name: &ModuleName, link: io::Result<PathBuf>) -> Result<Fou
         }
     };
     let bare = !std::fs::symlink_metadata(dir.join(&m.bin)).is_ok_and(|b| b.is_file());
-    let pages = !m.name.is_third_party() && !m.ui.routes.is_empty();
-    let shell_pages = pages && !crate::ui::has_entry(&dir).map_err(|e| at(&dir.join("ui"), e))?;
-    let i = Installed { manifest: Arc::new(m), dir: home.join("current"), source: Source::Disk, bare, shell_pages };
+    let i = Installed { manifest: Arc::new(m), dir: home.join("current"), source: Source::Disk, bare };
     Ok(match fit(&dir, name, &i) {
         Ok(()) => Found::Ok(i),
         Err(e) => broken(name.clone(), Some(i.manifest.version.clone()), e),

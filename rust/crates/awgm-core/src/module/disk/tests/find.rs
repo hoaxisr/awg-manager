@@ -54,27 +54,20 @@ fn find_third_party_by_contract() {
     assert!(why.contains("awgm-mod-hello"), "{why}");
 }
 
-// Своя версия модулю каталога не мешает; его страницы из общей с оболочкой сборки — только под ядром того же выпуска.
-// Мутации: сверять версию; `shell_pages` всегда `false`; всегда `true`; не смотреть `ui.routes` → красный.
+// Своя версия компоненту каталога не мешает: решает номер контракта. Мутация: сверять версию → красный.
 #[test]
-fn find_catalog_by_contract_and_pages() {
+fn find_catalog_by_contract() {
     let t = TmpDir::new("find");
-    for (n, version, routes, entry) in [("aa", "1.0", false, false), ("bb", "1.0", true, false), ("cc", "1.0", true, true), ("dd", crate::VERSION, true, false)] {
-        put(&t, n, n, version, true);
-        let dir = t.join(n).join(version);
-        let mut m = Manifest::parse(&std::fs::read(dir.join("manifest.json")).unwrap()).unwrap();
-        m.contract = Some(awgm_proto::CONTRACT);
-        m.ui.routes.extend(routes.then(|| "/p".to_owned()));
-        std::fs::write(dir.join("manifest.json"), serde_json::to_vec(&m).unwrap()).unwrap();
-        std::fs::create_dir(dir.join("ui")).unwrap();
-        if entry {
-            std::fs::write(dir.join("ui/index.js.gz"), "").unwrap();
-        }
-        link(&t, n, version);
+    for (n, contract) in [("aa", Some(awgm_proto::CONTRACT)), ("bb", None)] {
+        put(&t, n, n, "1.0", true);
+        let mf = t.join(n).join("1.0/manifest.json");
+        let mut m = Manifest::parse(&std::fs::read(&mf).unwrap()).unwrap();
+        m.contract = contract;
+        std::fs::write(&mf, serde_json::to_vec(&m).unwrap()).unwrap();
+        link(&t, n, "1.0");
     }
-    let fits: BTreeMap<_, _> = find(&t).unwrap().iter().map(|f| (f.name().to_string(), f.installed().unwrap().misfit())).collect();
-    let want = [("aa", None), ("bb", Some(Misfit::Contract)), ("cc", None), ("dd", None)];
-    assert_eq!(fits, want.map(|(n, w)| (n.to_owned(), w)).into());
+    let fits: Vec<_> = find(&t).unwrap().iter().map(|f| (f.name().to_string(), f.installed().unwrap().misfit())).collect();
+    assert_eq!(fits, [("aa".to_owned(), None), ("bb".to_owned(), Some(Misfit::Contract))]);
 }
 
 // Q11: незнакомое поле чужого контракта — не порча, своего — порча; имя сверяется и здесь.

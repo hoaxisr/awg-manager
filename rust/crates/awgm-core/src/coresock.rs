@@ -479,7 +479,7 @@ mod tests {
         m.name = name.parse().unwrap();
         m.resources = resources.iter().map(|s| s.to_string()).collect();
         m.streams = streams.iter().map(|s| s.to_string()).collect();
-        Installed { manifest: Arc::new(m), dir: PathBuf::new(), source: Source::Disk, bare: false, shell_pages: false }
+        Installed { manifest: Arc::new(m), dir: PathBuf::new(), source: Source::Disk, bare: false }
     }
 
     /// `hello` — все права; `other` и сторонний `x-vpn` — `tunnels.read` и `tunnels.write`; `ro` — только

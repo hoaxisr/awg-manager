@@ -14,6 +14,29 @@ async fn update_on_start_installs_own_version_b18() {
     x.fin().await;
 }
 
+// Роутер с беты 6: у компонента нет номера контракта, страницы — куски `ui/_app/` без входа `index.js`. Новое ядро
+// считает его устаревшим и ставит своё. Мутация: манифест без номера годен → ничего не скачано, висит, красный.
+#[tokio::test]
+async fn update_on_start_replaces_beta6_component() {
+    let mut x = ux(&[("aa", &[])], |d| {
+        tree(d, "aa", |_| {});
+        let beta6 = put_at(d, "aa", "3.0.0~beta6", "exit 0", |m| {
+            (m.version, m.contract) = ("3.0.0~beta6".into(), None);
+            m.ui.routes.push("/aa".into());
+        });
+        std::fs::create_dir_all(beta6.dir.join("ui/_app/immutable")).unwrap();
+        std::fs::write(beta6.dir.join("ui/_app/immutable/aa.js.gz"), "").unwrap();
+        let found = disk::find(&d.join("mods")).unwrap();
+        assert_eq!(found[0].installed().unwrap().misfit(), Some(Misfit::Contract));
+        found
+    })
+    .await;
+    assert_eq!(x.done("aa").await, None);
+    assert_eq!(x.fetched(), ["aa"]);
+    x.fresh("aa");
+    x.fin().await;
+}
+
 // Q2: на событие — одна попытка, без события — ни одной. Мутации: повтор по таймеру; `wan_ups`
 // или ручка ни к чему не ведут → висит, красный.
 #[tokio::test(start_paused = true)]
