@@ -59,7 +59,7 @@ async fn policy_b24a_binds_and_unbinds() {
 }
 
 // B24а: незнакомая политика и непрочитанный список — отказ без команд; прежняя, не менявшаяся, другой правке не
-// мешает, даже если её больше нет. Мутации: `known` снят или спрашивается всегда; отказ чтения — «политики нет»:
+// мешает, даже если её больше нет. Мутации: `known` снят или спрашивается всегда; отказ чтения или внутри ответа — «политики нет»:
 // красный.
 #[tokio::test]
 async fn policy_b24a_the_name_is_checked_first() {
@@ -67,6 +67,8 @@ async fn policy_b24a_the_name_is_checked_first() {
     let m = h.started().await;
     let (status, answer) = choose(&h, Some("Policy7")).await;
     assert!(status == 400 && answer["message"].as_str().unwrap().contains("Policy7"), "{answer}");
+    h.stand().rci.insert("show/ip/policy", awgm_devkit::unread());
+    assert_eq!(choose(&h, Some("Policy0")).await.0, 503);
     h.stand().rci.remove("show/ip/policy");
     assert_eq!(choose(&h, Some("Policy0")).await.0, 404);
     assert_eq!(h.writes(), [""; 0]);

@@ -2,10 +2,10 @@
 //! and a default route. Forms: KN-1810, 5.02.C.2, 2027-01-01.
 
 use awgm_proto::core::{Core, CoreError};
-use awgm_proto::ndms::route::{GONE, configured, default_add, default_no};
+use awgm_proto::ndms::route::{GONE, default_add, default_no};
 use serde_json::{Value, json};
 
-use crate::tun::{COMMENT, settings_of, write};
+use crate::tun::{COMMENT, list, settings_of, write};
 
 /// Below every other connection: the default route of the router stays where it is.
 const PRIORITY: u64 = 1;
@@ -56,5 +56,38 @@ fn global(id: &str, value: Value) -> Value {
 async fn is_routed(core: &Core, id: &str) -> Result<bool, CoreError> {
     let routes = core.ndms_rci("ip/route").await?;
     let ours = |e: &Value| e["default"] == true && e["interface"] == id && e["comment"] == COMMENT;
-    Ok(configured(&routes).iter().any(ours))
+    Ok(list("ip/route", &routes)?.iter().any(ours))
+}
+
+#[cfg(test)]
+mod tests {
+    use awgm_devkit::unread;
+
+    use super::*;
+    use crate::tun::{routes_of, tests::core};
+
+    // B51, B99: a refusal inside an answer of 200 is not "nothing there": the
+    // route and `ip global` would stay, forgotten. Mutations: the refusal is not
+    // looked at in `tun::list` or in `settings_of`: red.
+    #[tokio::test]
+    async fn b99_what_was_not_read_is_not_absent() {
+        let (_dir, fake, core) = core().await;
+        let id = "OpkgTun0";
+        let settings = json!({ "ip": { "global": { "priority": PRIORITY } } });
+        let fine = [("ip/route", json!([])), ("ipv6/route", json!([])), ("show/rc/interface/OpkgTun0", settings)];
+        for (refused, want) in [
+            (None, [false; 4]),
+            (Some("ip/route"), [true; 4]),
+            (Some("ipv6/route"), [true, false, false, false]),
+            (Some("show/rc/interface/OpkgTun0"), [false, true, true, false]),
+        ] {
+            for (path, answer) in &fine {
+                let answer = if refused == Some(*path) { unread() } else { answer.clone() };
+                fake.rule("GET", &format!("/ndms/rci/{path}"), 200, answer);
+            }
+            let routes = routes_of(&core, id).await.is_err();
+            let (set, unset) = (set(&core, id).await.is_err(), unset(&core, id).await.is_err());
+            assert_eq!([routes, set, unset, unroute(&core, id).await.is_err()], want, "{refused:?}");
+        }
+    }
 }

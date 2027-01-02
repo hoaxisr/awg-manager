@@ -2,11 +2,14 @@
 //! клиентов, адреса интерфейсов, маршруты из `show/ip/route` и статические из настроек `ip/route`.
 //! Одних `show/ip/route` мало: там нет опущенных интерфейсов и части поднятых (KN-1810, 5.2.2).
 
+use std::fmt::Display;
+
 use awgm_proto::core::{Core, CoreError};
 use awgm_proto::error::Code;
 use awgm_proto::fail::Fail;
 use awgm_proto::name::OwnId;
-use awgm_proto::ndms::route::{configured, destination, entries};
+use awgm_proto::ndms::answer::listed;
+use awgm_proto::ndms::route::{destination, entries};
 use awgm_proto::ndms::{IfaceOut, LABEL_OPEN};
 use awgm_proto::net::Net;
 use serde_json::Value;
@@ -25,12 +28,25 @@ pub enum Editing<'a> {
     Peer(&'a OwnId, Option<&'a str>),
 }
 
-fn unreadable() -> Fail {
-    Fail::common(Code::Unavailable, "таблица маршрутов роутера (show/ip/route) не разобрана")
+fn unreadable(why: impl Display) -> Fail {
+    Fail::common(Code::Unavailable, format!("таблица маршрутов роутера (show/ip/route) не прочитана: {why}"))
 }
 
-pub fn unreadable_static() -> Fail {
-    Fail::common(Code::Unavailable, "статические маршруты роутера (ip/route) не разобраны")
+fn unreadable_static(why: impl Display) -> Fail {
+    Fail::common(Code::Unavailable, format!("статические маршруты роутера (ip/route) не прочитаны: {why}"))
+}
+
+/// Незнакомая форма одной записи.
+const ODD: &str = "незнакомая форма маршрута";
+
+/// Статические маршруты из ответа `ip/route`, кроме маршрутов по умолчанию.
+pub fn static_routes(answer: &Value) -> Result<impl Iterator<Item = &Value>, Fail> {
+    Ok(listed(answer).map_err(unreadable_static)?.iter().filter(|r| r["default"] != true))
+}
+
+/// Сеть статического маршрута.
+pub fn static_net(route: &Value) -> Result<Net, Fail> {
+    destination(route).ok_or_else(|| unreadable_static(ODD))
 }
 
 /// Сеть из роутера: первой названный владелец остаётся, поэтому интерфейс называется интерфейсом,
@@ -79,19 +95,19 @@ pub fn occupied(
             add(&mut out, net, &i.id, ifaces);
         }
     }
-    for route in entries(&routes).ok_or_else(unreadable)? {
-        let destination = route["destination"].as_str().ok_or_else(unreadable)?;
+    for route in entries(&routes).map_err(unreadable)? {
+        let destination = route["destination"].as_str().ok_or_else(|| unreadable(ODD))?;
         if destination == "default" {
             continue;
         }
-        let net = Net::parse(destination).ok_or_else(unreadable)?;
+        let net = Net::parse(destination).ok_or_else(|| unreadable(ODD))?;
         let id = route["interface"].as_str().unwrap_or_default();
         if Some(id) != own {
             add(&mut out, net, id, ifaces);
         }
     }
-    for route in configured(&statics).iter().filter(|r| r["default"] != true) {
-        let net = destination(route).ok_or_else(unreadable_static)?;
+    for route in static_routes(&statics)? {
+        let net = static_net(route)?;
         let id = route["interface"].as_str().unwrap_or_default();
         if Some(id) != own {
             add(&mut out, net, id, ifaces);

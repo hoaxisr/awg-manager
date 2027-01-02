@@ -140,7 +140,7 @@ fn acl_parse_keeps_foreign_lines() {
 }
 
 // Мутации: обратный порядок; без проверки направления; нет интерфейса или форма
-// незнакома — «не привязан» → красный.
+// незнакома, у записи отказ — «не привязан» → красный.
 #[tokio::test]
 async fn acl_bound_in_inbound_in_order() {
     let c = chan(RC_BOUND, "[]").await;
@@ -149,7 +149,7 @@ async fn acl_bound_in_inbound_in_order() {
     c.answer(RC_FREE, "[]");
     assert_eq!(c.bound("PPPoE0").await.unwrap(), Vec::<String>::new());
     assert_eq!(c.bound("Bridge0").await.unwrap(), Vec::<String>::new());
-    for bad in [r#"{"PPPoE0":{"ip":{"access-group":[{"acl":"X"}]}}}"#, r#"{"PPPoE0":{"ip":{"access-group":{"acl":"X"}}}}"#] {
+    for bad in [r#"{"PPPoE0":{"ip":{"access-group":[{"acl":"X"}]}}}"#, r#"{"PPPoE0":{"ip":{"access-group":{"acl":"X"}}}}"#, r#"{"PPPoE0":{"status":[{"status":"error"}]}}"#] {
         c.answer(bad, "[]");
         assert!(c.bound("PPPoE0").await.is_err(), "{bad}");
     }

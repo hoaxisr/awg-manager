@@ -13,7 +13,7 @@ use serde_json::Value;
 
 /// Адрес интерфейса маршрута по умолчанию: `routes` — `show/ip/route`.
 pub fn wan(routes: &Value, ifaces: &[IfaceOut]) -> Option<IpAddr> {
-    let id = default_iface(routes)?;
+    let id = default_iface(routes).ok()??;
     ifaces.iter().find(|i| i.id == id)?.address.parse().ok()
 }
 

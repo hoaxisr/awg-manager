@@ -113,8 +113,7 @@ async fn tunnels_b52_bound_refused_leaves_all_as_was() {
         ("\"gateway\"", lost(), "статический маршрут 10.5.0.0/16: на новом интерфейсе запись не такая же"),
         ("\"group\":\"last\"", lost(), "маршрут по доменам «last»: на новом интерфейсе запись не такая же"),
     ];
-    let refused = r#"{"route":[],"status":[{"status":"error","code":"5046282","message":"unable to resolve interface names."}]}"#;
-    let unread = LISTS.map(|l| (l, refused, "unable to resolve interface names."));
+    let unread = LISTS.map(|l| (l, awgm_devkit::UNREAD, "unable to resolve interface names."));
     let unordered = r#"{"first":[{"interface":"OpkgTun3"},{"interface":"Wireguard2"}],"other":{"interface":"PPPoE0"}}"#;
     let gets = unread.into_iter().chain([("dns-proxy/route", unordered, "маршрут по доменам «first»: роутер не назвал его место")]);
     let cases = cases.into_iter().map(|(at, r, why)| (at, Some(r), "", why)).chain(gets.map(|(list, body, why)| (list, None, body, why)));

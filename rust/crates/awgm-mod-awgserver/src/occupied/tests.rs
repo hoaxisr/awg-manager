@@ -1,5 +1,6 @@
 //! Случаи `service_occupied` 2.x.
 
+use awgm_devkit::unread;
 use serde_json::json;
 
 use super::*;
@@ -81,12 +82,12 @@ fn occupied_b38_own_nets_do_not_count() {
 }
 
 // «Чтение не удалось» и неразобранный ответ — отказ, а не пустой список. Мутации: `unwrap_or_default`
-// на чтении; не-массив как пустой; непонятная запись пропускается: красный.
+// на чтении; отказ внутри ответа или не-массив как пустой; непонятная запись пропускается: красный.
 #[test]
 fn occupied_b38_unread_routes_refuse() {
     let refused = |routes: Result<Value, CoreError>| occupied(routes, Ok(json!([])), &ifaces(), &data(), Editing::Create).err().map(|e| e.0.as_u16());
     assert_eq!(refused(Err(CoreError::Transport("обрыв".into()))), Some(503));
-    for wrong in [json!({}), json!(null), json!([{"interface": "PPPoE0"}]), json!([{"destination": "x"}])] {
+    for wrong in [unread(), json!({}), json!(null), json!([{"interface": "PPPoE0"}]), json!([{"destination": "x"}])] {
         assert_eq!(refused(Ok(wrong.clone())), Some(503), "{wrong}");
     }
     assert_eq!(refused(Ok(json!([]))), None);
@@ -121,7 +122,7 @@ fn occupied_b38_interfaces_missing_from_the_table() {
 }
 
 // Статические маршруты опущенных интерфейсов есть только в настройках. Мутации: `ip/route` не в счёте;
-// маршрут по умолчанию из настроек отвергает всё; свой интерфейс в счёте; отказ чтения или чужая
+// маршрут по умолчанию из настроек отвергает всё; свой интерфейс в счёте; отказ чтения, отказ внутри ответа или чужая
 // форма — «занятых нет»: красный.
 #[test]
 fn occupied_b38_static_routes_of_down_interfaces() {
@@ -142,6 +143,8 @@ fn occupied_b38_static_routes_of_down_interfaces() {
     assert!(taken.iter().all(|o| !o.router));
     let refused = |statics| occupied(Ok(json!([])), statics, &[], &data, Editing::Create).err().map(|e| e.0.as_u16());
     assert_eq!(refused(Err(CoreError::Transport("обрыв".into()))), Some(503));
-    assert_eq!(refused(Ok(json!([{"interface": "PPPoE0"}]))), Some(503));
+    for wrong in [unread(), json!([{"interface": "PPPoE0"}]), json!(null), json!([[]])] {
+        assert_eq!(refused(Ok(wrong.clone())), Some(503), "{wrong}");
+    }
     assert_eq!(refused(Ok(json!({}))), None);
 }

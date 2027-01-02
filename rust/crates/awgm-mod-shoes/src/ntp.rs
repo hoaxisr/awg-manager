@@ -5,13 +5,13 @@
 use std::time::{Duration, Instant, SystemTime};
 
 use awgm_proto::core::{Core, CoreError};
-use awgm_proto::error::{Code, ErrorBody};
+use awgm_proto::error::Code;
 use awgm_store::StoreHandle;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::data::Data;
-use crate::tun;
+use crate::tun::{self, unread};
 
 /// VNIIFTRI and MSK-IX.
 pub const ADDRESSES: [&str; 2] = ["89.109.251.21", "194.190.168.1"];
@@ -110,14 +110,7 @@ async fn keep_there(core: &Core, ours: &mut Vec<String>) -> Option<Vec<String>> 
 /// servers of the user's could be among what was not read. So is `status`, by which
 /// RCI tells of an error.
 async fn servers(core: &Core) -> Result<Vec<String>, CoreError> {
-    // As the core says it of an answer that it cannot read.
-    let unknown = |form| CoreError::Api {
-        status: Code::Internal.status(),
-        body: ErrorBody::new(
-            Code::Internal,
-            format!("time servers of an unknown form, {form}"),
-        ),
-    };
+    let unknown = |form| unread(format!("time servers of an unknown form, {form}"));
     let answer = core.ndms_rci("ntp").await?;
     let settings = answer.as_object().filter(|s| !s.contains_key("status"));
     let Some(settings) = settings else {

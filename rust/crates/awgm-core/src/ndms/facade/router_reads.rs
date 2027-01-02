@@ -33,9 +33,7 @@ impl Ndms {
 
     /// На каждую попытку, без кэша.
     pub async fn http_config(&self) -> Result<HttpConfig, RciError> {
-        const PATH: &str = "show/rc/ip/http";
-        let v = self.rci.get(PATH).await?;
-        http_config(&v).ok_or_else(|| RciError::Body { op: format!("GET /rci/{PATH}"), msg: "порт или lockout-policy не разобраны".into() })
+        self.rc("show/rc/ip/http", |v| http_config(&v).ok_or_else(|| "порт или lockout-policy не разобраны".into())).await
     }
 
     /// Адрес `Bridge0` из карты как есть: её ведут хуки, а список на каждую попытку входа держал бы очередь RCI и
