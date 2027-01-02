@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # Джоба CI: инструментарий одной архитектуры, warpscout, build-rust.sh и tar результата (артефакты
-# GitHub теряют бит исполнения).   ci-build-rust.sh <mipsel|mips|aarch64> <каталог для rust-<арх>.tar> [компонент]
+# GitHub теряют бит исполнения).   ci-build-rust.sh <mipsel|mips|aarch64> <каталог для rust-<арх>.tar> [компонент|core]
 # Нужны rustup, docker (mips, mipsel), curl, make. Компилятор ставится в $HOME/toolchains.
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 . "$ROOT/scripts/lib/fetch-pinned.sh"
 die() { echo "ERROR: $*" >&2; exit 1; }
-(( $# == 2 || $# == 3 )) || die "usage: $0 <mipsel|mips|aarch64> <dir> [component]"
+(( $# == 2 || $# == 3 )) || die "usage: $0 <mipsel|mips|aarch64> <dir> [component|core]"
 arch="$1" out="$2" component="${3:-}"
 
 # Образы musl.cc с gcc 11.2.1 — тот же инструментарий, что у сборки на машине владельца.

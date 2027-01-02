@@ -1,7 +1,7 @@
 name: Package
 
-# Вложения выпуска 3.0 (package.md B37): интерфейс → три архитектуры Rust → архивы модулей,
-# catalog.json и IPK с их сверкой. Ничего не публикует: артефакт release-assets забирает вызвавший.
+# Вложения выпуска ядра 3.0 (package.md B37): интерфейс → три архитектуры Rust → IPK с их сверкой.
+# Компоненты выпускаются отдельно (component.yml). Ничего не публикует: артефакт release-assets забирает вызвавший.
 on:
   workflow_call:
     inputs:
@@ -45,7 +45,7 @@ jobs:
           ./scripts/build-frontend.sh
           node scripts/check-ui-build.mjs frontend
           # tar: артефакт не хранит время файлов, а из него складывается ETag (B4).
-          tar -cf ui.tar -C frontend build build-modules
+          tar -cf ui.tar -C frontend build
 
       - name: Upload frontend build
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
@@ -67,7 +67,7 @@ jobs:
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
 
       - name: Build
-        run: bash scripts/ci-build-rust.sh ${{ matrix.arch }} dist
+        run: bash scripts/ci-build-rust.sh ${{ matrix.arch }} dist core
 
       - name: Upload binaries
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
@@ -77,7 +77,7 @@ jobs:
           if-no-files-found: error
 
   assets:
-    name: Modules, catalog, IPK
+    name: IPK
     needs: [ui, rust]
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -104,8 +104,6 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends qemu-user-binfmt
-          rustup toolchain install 1.96.0 --profile minimal
-          cargo +1.96.0 build --locked --manifest-path rust/Cargo.toml -p awgm-devkit
 
       - name: Package and verify
         run: bash scripts/package-release.sh --rust build/rust --out dist

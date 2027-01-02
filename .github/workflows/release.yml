@@ -1,7 +1,7 @@
 name: Release
 
-# Выпуск 3.0: тег vX.Y.Z[-betaN] → вложения выпуска GitHub. На repo.hoaxisr.ru их забирает сервер:
-# сверяет sha256 с catalog.json, выкладывает архивы и только потом индекс (package.md B37).
+# Выпуск ядра 3.0: тег vX.Y.Z[-betaN] → вложения выпуска GitHub. На repo.hoaxisr.ru их забирает сервер:
+# сверяет их с SHA256SUMS, выкладывает пакеты и только потом индекс (package.md B37).
 on:
   push:
     tags:

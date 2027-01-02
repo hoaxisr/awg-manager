@@ -48,18 +48,12 @@ VITE_CORE_TARGET=http://127.0.0.1:8090 npm run dev   # dev-сервер, /api у
 
 ## Сборка
 
-IPK-пакет 3.0 для Entware (Keenetic) собирается из готовых частей; весь выпуск целиком — `.github/workflows/package.yml` (его зовут `release.yml` по тегу `v*` и `build.yml` вручную). Локально, для одной архитектуры:
+IPK-пакет 3.0 для Entware (Keenetic) собирается из готовых частей; весь выпуск ядра — `.github/workflows/package.yml` (его зовут `release.yml` по тегу `v*` и `build.yml` вручную). Компоненты в пакет не входят, у каждого свой выпуск (`component.yml`, [rust/MODULES.md](rust/MODULES.md) §3). Локально, для одной архитектуры:
 
 ```bash
 ./scripts/build-frontend.sh
-./scripts/build-rust.sh mipsel            # или mips, aarch64
-cargo build --locked --manifest-path rust/Cargo.toml -p awgm-devkit
-./scripts/pack-modules.sh --arch mipsel --bins build/rust/mipsel --out build/modules firc freevpn shoes terminal
-rust/target/debug/awgm-devkit catalog --version "$(./scripts/version.sh)" \
-    --base-url "https://repo.hoaxisr.ru/modules/$(./scripts/version.sh)/mipsel" \
-    --external rust/external.json build/modules > build/catalog.json
-./scripts/build-ipk.sh --arch mipsel-3.4 --bins build/rust/mipsel --ui frontend/build \
-    --catalog build/catalog.json --out dist
+./scripts/build-rust.sh mipsel core       # или mips, aarch64
+./scripts/build-ipk.sh --arch mipsel-3.4 --bins build/rust/mipsel --ui frontend/build --out dist
 ```
 
 Только фронтенд:

@@ -199,7 +199,7 @@ pub(super) async fn up(repo: &Path, a: UpArgs) -> Result<(), String> {
         }
         What::Release(archives) => {
             let archives = absolute(archives)?;
-            let catalog = catalog(VERSION, &format!("file://{}", archives.display()), &archives, None)?;
+            let catalog = catalog(&format!("file://{}", archives.display()), &archives)?;
             catalog.modules.iter().try_for_each(|e| check_sock_len(&dir, &e.name))?;
             // `awgm-fetch` ядро ищет рядом с собой — здесь, как и на роутере.
             Input::Release { core: built(repo, &a.what.bin())?.0, catalog }

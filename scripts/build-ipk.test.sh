@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Проверка build-ipk.sh на репозитории-заготовке с подставными ELF. Нужны GNU tar, jq, readelf.
+# Проверка build-ipk.sh на репозитории-заготовке с подставными ELF. Нужны GNU tar, readelf.
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 . "$ROOT/scripts/lib/assert.sh"
@@ -38,14 +38,13 @@ fixture() { # $1 = arch; чистые входы
     fake_elf mipsel "$R/prebuilt/bin/awg-mipsle"
     fake_elf mips "$R/prebuilt/bin/awg-mips"
     fake_elf aarch64 "$R/prebuilt/bin/awg-arm64"
-    echo "{\"version\": \"$AWGM_VERSION\"}" >"$T/in/catalog.json"
     echo page >"$T/in/ui/index.html.gz"
     echo js >"$T/in/ui/_app/a.js"
     touch -d '2001-02-03 04:05:06 UTC' "$T/in/ui/_app/a.js"
 }
 build() { # $1 = arch IPK
     rm -rf "$T/out"
-    bash "$R/scripts/build-ipk.sh" --arch "$1" --bins "$T/in/bins" --ui "$T/in/ui" --catalog "$T/in/catalog.json" --out "$T/out" >"$LOG" 2>&1
+    bash "$R/scripts/build-ipk.sh" --arch "$1" --bins "$T/in/bins" --ui "$T/in/ui" --out "$T/out" >"$LOG" 2>&1
 }
 unpack() { # IPK из $T/out → $T/x/{data.tar.gz,control/}
     rm -rf "$T/x"
@@ -65,8 +64,8 @@ consts() {
         if [[ "$i" == /* ]]; then echo "${i#/}"; else const "$i"; fi
     done | sort
 }
-KMOD="$(const KMOD_DIR)" UI="$(const UI_DIR)" CATALOG="$(const CATALOG_FILE)"
-[[ -n "$KMOD" && -n "$UI" && -n "$CATALOG" ]] || fail "нет констант путей в package.rs"
+KMOD="$(const KMOD_DIR)" UI="$(const UI_DIR)"
+[[ -n "$KMOD" && -n "$UI" ]] || fail "нет констант путей в package.rs"
 PACKAGE_FILES="$(consts PACKAGE_FILES)" PACKAGE_DIRS="$(consts PACKAGE_DIRS)"
 [[ -n "$PACKAGE_FILES" && -n "$PACKAGE_DIRS" ]] || fail "нет списков пакета в leftovers.rs"
 
@@ -86,7 +85,6 @@ for arch in mipsel-3.4 mips-3.4 aarch64-3.10; do
 opt/bin/awgm-core
 opt/bin/awgm-fetch
 opt/etc/init.d/S99awgm
-$CATALOG
 opt/lib/awgm/panel-terminal.sh
 $KMOD/amneziawg-$cpu.ko
 opt/sbin/awg
@@ -143,8 +141,6 @@ append() { echo "$2" >>"$1"; }
 gate "gate_dev_marker core" 'awgm-core: dev build' $M append "$T/in/bins/awgm-core" AWGM-DEV-UNSIGNED-MODULES
 gate "gate_dev_marker fetch" 'awgm-fetch: dev build' $M append "$T/in/bins/awgm-fetch" AWGM-DEV-UNSIGNED-MODULES
 gate "gate_size" 'awgm-core: 5242881 bytes' $M truncate -s 5242881 "$T/in/bins/awgm-core"
-gate "gate_catalog_version" 'catalog.json: version 3.0.0, build is' $M \
-    bash -c 'echo "{\"version\": \"3.0.0\"}" >"$1"' _ "$T/in/catalog.json"
 gate "gate_binary_version" 'is version 9.9.9, build is' $M export QEMU_SAYS=9.9.9
 unset QEMU_SAYS
 # Без qemu в CI — отказ; настоящий qemu машины прячется подменой `command`, переданной дочернему bash.

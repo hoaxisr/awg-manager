@@ -13,9 +13,6 @@ pub const MODULES_DIR: &str = "/opt/lib/awgm/modules";
 /// Модули ядра Linux (`sys/kmod.rs`).
 pub const KMOD_DIR: &str = "/opt/lib/awgm/kmod";
 
-/// Каталог компонентов, который пакет ещё несёт; ядро его не читает — список приходит с сервера (`catalog::FILE`).
-pub const CATALOG_FILE: &str = "/opt/lib/awgm/catalog.json";
-
 /// Файлы панели: ядро их только читает.
 pub const UI_DIR: &str = "/opt/share/awgm/ui";
 

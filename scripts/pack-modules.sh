@@ -2,8 +2,8 @@
 # Архивы модулей выпуска (ADR-0021):
 #   pack-modules.sh --arch <arch> --bins <каталог> --out <каталог> [--no-ui] [--devkit <бинарь>] <модуль>…
 # На каждый модуль в --out: <имя>-<arch>.tar.zst (manifest.json, bin, исполнители, ui/, licenses/),
-# <имя>-<arch>.meta (`size unpackedSize sha256`) и <имя>.manifest.json; из них `awgm-devkit catalog`
-# собирает catalog.json. У кого bin/ и licenses/ распакованными больше 1 МиБ — ещё облегчённый архив без них,
+# <имя>-<arch>.meta (`size unpackedSize sha256`) и <имя>.manifest.json; из них `awgm-devkit entry` собирает запись
+# каталога. У кого bin/ и licenses/ распакованными больше 1 МиБ — ещё облегчённый архив без них,
 # <имя>.light-<arch>.tar.zst, и его .meta: после первой строки — пропущенное, как у `sha256sum`. Имя — под тем же
 # шаблоном `*-<arch>.tar.zst`, по которому архивы раскладывает сервер; точки в имени модуля не бывает.
 # `bin` и исполнители берутся из --bins по путям манифеста (бинари модулей под роутер — build/rust/<arch>),

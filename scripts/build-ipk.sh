@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # IPK ядра 3.0 (package.md B2–B5, B39) из готовых частей:
 #   build-ipk.sh --arch <mipsel-3.4|mips-3.4|aarch64-3.10> --bins <build/rust/арх> --ui <frontend/build>
-#                --catalog <catalog.json> --out <каталог>
-# Ничего не собирает: --bins — build-rust.sh, --ui — build-frontend.sh, --catalog — `awgm-devkit catalog`.
-# Версия — scripts/version.sh, она же должна быть у бинарей и каталога. Все стражи — до упаковки.
-# Нужны GNU tar, jq, readelf; qemu-<арх>[-static] проверяет `awgm-core --version`: без него отказ в CI
+#                --out <каталог>
+# Ничего не собирает: --bins — build-rust.sh, --ui — build-frontend.sh.
+# Версия — scripts/version.sh, она же должна быть у бинарей. Все стражи — до упаковки.
+# Нужны GNU tar, readelf; qemu-<арх>[-static] проверяет `awgm-core --version`: без него отказ в CI
 # (задана `CI`), вне CI проверка пропускается.
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -13,19 +13,19 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 . "$ROOT/scripts/lib/release-names.sh"
 
 usage() {
-    echo "usage: $0 --arch <mipsel-3.4|mips-3.4|aarch64-3.10> --bins <dir> --ui <dir> --catalog <file> --out <dir>" >&2
+    echo "usage: $0 --arch <mipsel-3.4|mips-3.4|aarch64-3.10> --bins <dir> --ui <dir> --out <dir>" >&2
     exit 2
 }
 die() { echo "ERROR: $*" >&2; exit 1; }
 
-arch='' bins='' ui='' catalog='' out=''
+arch='' bins='' ui='' out=''
 while (( $# )); do
     case "$1" in
-        --arch|--bins|--ui|--catalog|--out) (( $# >= 2 )) || usage; declare "${1#--}=$2"; shift 2 ;;
+        --arch|--bins|--ui|--out) (( $# >= 2 )) || usage; declare "${1#--}=$2"; shift 2 ;;
         *) usage ;;
     esac
 done
-[[ -n "$bins" && -n "$ui" && -n "$catalog" && -n "$out" ]] || usage
+[[ -n "$bins" && -n "$ui" && -n "$out" ]] || usage
 case "$arch" in
     mipsel-3.4) cpu=mipsel awg="$ROOT/prebuilt/bin/awg-mipsle" ;;
     mips-3.4) cpu=mips awg="$ROOT/prebuilt/bin/awg-mips" ;;
@@ -41,8 +41,6 @@ done
 "$ROOT/scripts/rust-dev-gate.sh" "$bins/awgm-core"
 "$ROOT/scripts/rust-dev-gate.sh" "$bins/awgm-fetch"
 [[ "$cpu" != mipsel ]] || "$ROOT/scripts/rust-size-gate.sh" "$bins/awgm-core"
-got="$(jq -r .version "$catalog")"
-[[ "$got" == "$version" ]] || die "$catalog: version $got, build is $version"
 [[ -f "$ui/index.html" || -f "$ui/index.html.gz" ]] || die "$ui: no index.html(.gz)"
 # В Ubuntu 26.04 и новее имя — без -static.
 if qemu="$(command -v "qemu-$cpu-static" || command -v "qemu-$cpu")"; then
@@ -66,7 +64,7 @@ done
 mkdir -p "$HOME/.cache"
 work="$(mktemp -d "$HOME/.cache/awgm-ipk-tree.XXXXXX")"
 trap 'rm -rf "$work"' EXIT
-ipk_tree "$work/data" "$work/control" "$arch" "$version" "$bins" "$awg" "$ui" "$catalog" "${kmods[@]}"
+ipk_tree "$work/data" "$work/control" "$arch" "$version" "$bins" "$awg" "$ui" "${kmods[@]}"
 
 ipk="$out/$(ipk_name "$version" "$arch")"
 "$ROOT/scripts/ipk-pack.sh" "$work/data" "$work/control" "$ipk"

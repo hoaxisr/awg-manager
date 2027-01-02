@@ -1,4 +1,4 @@
-//! Команды `stamp` и `catalog`: упаковка модулей.
+//! Команда `stamp`, записи модулей по архивам и список для `up --release`.
 
 use super::*;
 
@@ -42,7 +42,7 @@ fn archive(p: &Path, url: &str) -> Result<(Archive, BTreeMap<String, String>), S
 
 /// Записи модулей из вывода `scripts/pack-modules.sh` (`<имя>-<arch>.tar.zst` и `.meta`, у кого есть —
 /// `<имя>.light-<arch>` такие же, `<имя>.manifest.json`): адрес архива — `<base>/<файл>`. `only` — архивы одной
-/// архитектуры; `core` — версия ядра, в пакет которого идёт каталог: такому ядру записи обязаны годиться.
+/// архитектуры; `core` — версия ядра, которое возьмёт список: такому ядру записи обязаны годиться.
 pub(super) fn modules(base: &str, dir: &Path, only: Option<&str>, core: Option<&str>) -> Result<BTreeMap<String, Entry>, String> {
     let io = |p: &Path, e: std::io::Error| format!("{}: {e}", p.display());
     // Имя файла после `?` или `#` в путь не попало бы.
@@ -108,11 +108,11 @@ pub(super) fn read_external(file: Option<&Path>) -> Result<Vec<External>, String
     serde_json::from_slice(&std::fs::read(f).map_err(|e| at(&e))?).map_err(|e| at(&e))
 }
 
-/// Каталог выпуска ядра `version`: все модули из `dir`, по имени.
-pub(super) fn catalog(version: &str, base: &str, dir: &Path, external: Option<&Path>) -> Result<Catalog, String> {
-    let modules = modules(base, dir, None, Some(version))?.into_values().collect();
+/// Список для ядра этой сборки (`up --release`): все модули из `dir`, по имени.
+pub(super) fn catalog(base: &str, dir: &Path) -> Result<Catalog, String> {
+    let modules = modules(base, dir, None, Some(VERSION))?.into_values().collect();
     // Правила каталога — те же, что у ядра.
-    Catalog::parse(to_json(&Catalog { modules, external: read_external(external)? }).as_bytes())
+    Catalog::parse(to_json(&Catalog { modules, external: Vec::new() }).as_bytes())
 }
 
 /// Каталоги `up` по умолчанию: `rust/target/dev/<имя>`, у `--release` — `.release` (имя модуля с

@@ -11,6 +11,5 @@ npm ci
 
 echo "Building frontend..."
 npm run build
-npm run build:components
 
-echo "Frontend build complete: frontend/build/, frontend/build-modules/"
+echo "Frontend build complete: frontend/build/"

@@ -68,7 +68,7 @@ rust/
                          page `/policies`
 frontend/src/lib/modules/<name>/                              module pages, pages/ (MODULES.md §6)
 scripts/build-rust.sh    cross build (repository root)
-scripts/pack-modules.sh  release module archives (MODULES.md §7); test: scripts/pack-modules.test.sh
+scripts/pack-modules.sh  module archives for one arch (MODULES.md §7), packed by package-component.sh; test: scripts/pack-modules.test.sh
 scripts/package-component.sh  assets of one component release (archives, catalog entry, sums); test:
                          scripts/package-component.test.sh
 scripts/fetch-shoes.sh   the `shoes` executor from its pinned release; test: scripts/fetch-shoes.test.sh

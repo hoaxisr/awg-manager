@@ -4,7 +4,7 @@ use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 
 use awgm_proto::RUN_DIR;
-use awgm_proto::package::{self, CATALOG_FILE, KMOD_DIR, UI_DIR};
+use awgm_proto::package::{self, KMOD_DIR, UI_DIR};
 
 use crate::args::under;
 use crate::log;
@@ -17,7 +17,7 @@ pub(crate) const CORE_BIN: &str = "/opt/bin/awgm-core";
 pub(crate) const INIT: &str = "/opt/etc/init.d/S99awgm";
 
 /// Файлы пакета вне `PACKAGE_DIRS`. Состав IPK с ними сверяет `scripts/build-ipk.test.sh`.
-pub const PACKAGE_FILES: &[&str] = &[CORE_BIN, "/opt/bin/awgm-fetch", "/opt/sbin/awg", INIT, CATALOG_FILE, "/opt/lib/awgm/panel-terminal.sh"];
+pub const PACKAGE_FILES: &[&str] = &[CORE_BIN, "/opt/bin/awgm-fetch", "/opt/sbin/awg", INIT, "/opt/lib/awgm/panel-terminal.sh"];
 /// Каталоги, где всё — из пакета.
 pub const PACKAGE_DIRS: &[&str] = &[KMOD_DIR, UI_DIR];
 

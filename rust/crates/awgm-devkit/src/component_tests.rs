@@ -63,7 +63,8 @@ fn entry_of_one_component() {
     assert!(entry("aarch64", "https://h/c", &log, &d).unwrap_err().contains("архивов"));
 }
 
-// Мутации: записи не по имени; незнакомое поле теряется; каталог не проверяется; сторонние не добавлены → красный.
+// Мутации: записи не по имени; незнакомое поле теряется; каталог не проверяется; сторонние не добавлены или файл не
+// прочитан → красный. `external` здесь — файл репозитория: он проходит те же правила.
 #[test]
 fn index_from_entries() {
     let d = TmpDir::new("index");
@@ -87,4 +88,10 @@ fn index_from_entries() {
     assert!(index(&[&bb], None).unwrap_err().contains("bb.requires"));
     assert!(index(&[&aa, &aa], None).unwrap_err().contains("имя повторено"));
     assert!(index(&[&d.join("нет")], None).unwrap_err().contains("нет: "));
+    let own = d.join("external.json");
+    std::fs::write(&own, r#"[{"name":"foo","title":{"ru":"Т","en":"T"},"description":{"ru":"","en":""},"group":"servers","author":"a","archives":{"mips":"https://h/x"}}]"#).unwrap();
+    assert!(index(&[&aa], Some(&own)).unwrap_err().contains("\"foo\""));
+    std::fs::write(&own, "{").unwrap();
+    assert!(index(&[&aa], Some(&own)).unwrap_err().contains("external.json: "));
+    assert!(index(&[&aa], Some(&d.join("нет"))).is_err());
 }
