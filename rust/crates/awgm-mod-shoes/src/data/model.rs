@@ -191,6 +191,13 @@ impl std::fmt::Display for Member {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RuleModel {
+    /// The name the user reads; shoes is told nothing of it. Blank is none.
+    #[serde(
+        default,
+        deserialize_with = "named",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub title: Option<String>,
     #[serde(default)]
     pub sources: Vec<String>,
     #[serde(default)]
@@ -272,6 +279,11 @@ pub struct RewriteModel {
 fn trimmed<'de, D: Deserializer<'de>>(from: D) -> Result<Option<String>, D::Error> {
     let title = Option::<String>::deserialize(from)?;
     Ok(title.map(|t| t.trim().to_owned()))
+}
+
+/// [`trimmed`], where a blank title is none.
+fn named<'de, D: Deserializer<'de>>(from: D) -> Result<Option<String>, D::Error> {
+    Ok(trimmed(from)?.filter(|title| !title.is_empty()))
 }
 
 /// The name shoes gets for `set`, which is how it reports the list: the first

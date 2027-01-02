@@ -19,7 +19,7 @@ fn b41_the_default_file() {
 #[test]
 fn b41_title_is_kept_and_optional() {
     let bare = serde_json::to_value(rich()).expect("serializes");
-    for place in ["/groups/0", "/ruleSets/0"] {
+    for place in ["/rules/0", "/groups/0", "/ruleSets/0"] {
         assert_eq!(bare.pointer(place).expect(place).get("title"), None);
         let mut titled = bare.clone();
         titled.pointer_mut(place).expect(place)["title"] = json!("Для телевизора");
@@ -28,12 +28,29 @@ fn b41_title_is_kept_and_optional() {
     }
 }
 
+// B41: the name of a rule goes without the spaces around it, a blank one is
+// none, and it is as long as the name of a group may be.
+#[test]
+fn b41_the_name_of_a_rule() {
+    let named = |title: &str| {
+        let mut file = serde_json::to_value(rich()).expect("serializes");
+        file["rules"][0]["title"] = json!(title);
+        serde_json::from_value::<Model>(file).expect("reads")
+    };
+    assert_eq!(named("  Кино ").rules[0].title.as_deref(), Some("Кино"));
+    assert_eq!(named("   "), rich());
+    assert!(build(&named(&"я".repeat(64)), &[]).is_ok());
+    let refused = build(&named(&"я".repeat(65)), &[]).expect_err("too long");
+    assert_eq!(refused.field.as_deref(), Some("rules[0].title"));
+}
+
 // B10, B41: shoes is told nothing of a title.
 #[test]
 fn b10_a_title_alone_changes_nothing_for_shoes() {
     let mut titled = serde_json::to_value(rich()).expect("serializes");
     titled["groups"][0]["title"] = json!("Для телевизора");
     titled["ruleSets"][0]["title"] = json!("Реклама");
+    titled["rules"][0]["title"] = json!("Кино");
     let titled: Model = serde_json::from_value(titled).expect("reads");
     assert_ne!(titled, rich());
     let (with, without) = (build(&titled, &[]), build(&rich(), &[]));
