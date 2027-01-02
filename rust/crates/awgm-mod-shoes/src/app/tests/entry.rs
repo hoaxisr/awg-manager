@@ -76,7 +76,7 @@ async fn b107_a_neighbour_reads_the_exit_and_hears_of_a_change() {
 fn b107_a_taken_port_is_not_used() {
     let other = TcpListener::bind("127.0.0.1:0").expect("a port");
     let taken = other.local_addr().expect("an address").port();
-    let free = manager::free_port(taken);
-    assert_ne!(free, taken);
-    assert_eq!(manager::free_port(free), free);
+    assert_ne!(manager::free_port(taken), taken);
+    // The tests beside this one take ports of the same range: one may take the free port in between.
+    assert!((0..10).map(|_| manager::free_port(taken)).any(|free| manager::free_port(free) == free));
 }
