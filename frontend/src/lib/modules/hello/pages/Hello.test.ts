@@ -8,7 +8,7 @@ import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
 import { tick } from 'svelte';
 import { m } from '$lib/i18n';
 import { deferred } from '$lib/test-utils/deferred';
-import Page from './+page.svelte';
+import Page from './Hello.svelte';
 
 const h = vi.hoisted(() => ({
 	getNote: vi.fn(),

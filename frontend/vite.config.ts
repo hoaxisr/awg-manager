@@ -4,6 +4,7 @@ import tailwindcss from '@tailwindcss/vite';
 import { svelteTesting } from '@testing-library/svelte/vite';
 import { defineConfig, loadEnv } from 'vite';
 import { paraglideOptions } from './scripts/paraglide.mjs';
+import { componentPages } from './vite.component';
 
 export default defineConfig(({ mode }) => {
 	const env = loadEnv(mode, process.cwd(), '');
@@ -15,6 +16,7 @@ export default defineConfig(({ mode }) => {
 			tailwindcss(),
 			sveltekit(),
 			svelteTesting(),
+			componentPages,
 		],
 		test: {
 			environment: 'jsdom',

@@ -1,4 +1,4 @@
-import { existsSync, readdirSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { MODULE_ROUTES, moduleOf } from './routes';
@@ -10,13 +10,17 @@ describe('таблица адресов модулей (B14)', () => {
 		const groups = readdirSync(ROUTES_DIR)
 			.map((entry) => /^\(m-(.+)\)$/.exec(entry)?.[1])
 			.filter((name): name is string => name !== undefined);
-		expect(groups.length).toBeGreaterThan(0);
+		const bundled = (module: string) => existsSync(resolve('src/lib/modules', module, 'entry.ts'));
+		const modules = [...new Set(MODULE_ROUTES.map((r) => r.module))].sort();
 
-		// У каждой группы — манифест с непустым ui.routes.
-		expect([...new Set(MODULE_ROUTES.map((r) => r.module))].sort()).toEqual(groups.sort());
-		// У каждого ui.routes — страница в своей группе.
-		for (const { prefix, module } of MODULE_ROUTES)
-			expect(existsSync(resolve(ROUTES_DIR, `(m-${module})`, `.${prefix}`, '+page.svelte')), `${module}: ${prefix}`).toBe(true);
+		// У каждой группы — манифест с непустым ui.routes; у своего бандла группы нет.
+		expect(modules.filter((module) => !bundled(module))).toEqual(groups.sort());
+		// У каждого ui.routes — страница: в своей группе или та, что открывает бандл этого модуля.
+		for (const { prefix, module } of MODULE_ROUTES) {
+			const page = bundled(module) ? resolve(ROUTES_DIR, `.${prefix}`, '[...path]/+page.svelte') : resolve(ROUTES_DIR, `(m-${module})`, `.${prefix}`, '+page.svelte');
+			expect(existsSync(page), `${module}: ${prefix}`).toBe(true);
+			if (bundled(module)) expect(readFileSync(page, 'utf8')).toContain(`name="${module}" base="${prefix}"`);
+		}
 	});
 
 	it('module_of_by_segment', () => {

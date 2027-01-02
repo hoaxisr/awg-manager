@@ -74,7 +74,6 @@
 	<PageHeader title={m.m_hello_title()} />
 	<Card>
 		<form
-			class="flex flex-col gap-3"
 			onsubmit={(e) => {
 				e.preventDefault();
 				void save();
@@ -92,7 +91,7 @@
 				<p>{m.m_hello_tunnels_running({ count: tunnelsRunning })}</p>
 			{/if}
 			{#if loadError}
-				<p class="text-error" role="alert">{loadError}</p>
+				<p class="failed" role="alert">{loadError}</p>
 			{/if}
 			<div>
 				<Button type="submit" loading={saving} disabled={!loaded}>{m.m_hello_save()}</Button>
@@ -100,3 +99,15 @@
 		</form>
 	</Card>
 </PageContainer>
+
+<style>
+	form {
+		display: flex;
+		flex-direction: column;
+		gap: 12px;
+	}
+
+	.failed {
+		color: var(--color-error);
+	}
+</style>
