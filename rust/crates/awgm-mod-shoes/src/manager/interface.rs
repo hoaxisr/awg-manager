@@ -80,6 +80,10 @@ impl Manager {
                 self.block(crate::policy::unroute(&self.core, id))?;
             }
         }
+        // Ahead of the interface: without it the firmware resets netfilter and would
+        // look for a hook that is being removed (B96).
+        self.dns.redirect.unhook()
+            .map_err(|e| CoreError::Transport(format!("the hook of the DNS rules stays: {e}")))?;
         for id in ids.iter().filter(|_| !stays) {
             self.block(self.core.ndms_drop_iface(id))?;
         }
@@ -90,8 +94,6 @@ impl Manager {
                 o.routes.clear();
             })?;
         }
-        self.dns.redirect.unhook()
-            .map_err(|e| CoreError::Transport(format!("the hook of the DNS rules stays: {e}")))?;
         self.iface = None;
         self.configured = None;
         self.policy = Policy::default();

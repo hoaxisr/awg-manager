@@ -233,7 +233,8 @@ async fn b94_a_shoes_that_stays_stopped_loses_the_rules() {
 }
 
 // B94: at a stop of the module and at a disable the rules go before shoes is asked
-// to leave. Mutation: `halt_engine` first: red.
+// to leave. At a disable the hook goes before the interface, whose end makes the firmware
+// call the hooks (B96). Mutations: `halt_engine` first; `unhook` after the interface: red.
 #[tokio::test]
 async fn b94_the_rules_go_before_shoes() {
     let taken_off = [&REMOVED[..], &["TERM"]].concat();
@@ -246,7 +247,11 @@ async fn b94_the_rules_go_before_shoes() {
 
     let (h, m) = led().await;
     let port = port(&h, A);
+    let there = Arc::new(Mutex::new(Vec::new()));
+    let (path, seen) = (hook(&h), there.clone());
+    h.fake.on("DELETE", "/ndms/interfaces", move |_| seen.lock().unwrap().push(path.exists()));
     assert_eq!(h.post("disable", json!({})).await.0, 204);
+    assert_eq!(*there.lock().unwrap(), [false]);
     assert_eq!(h.calls(), taken_off);
     assert!(!hook(&h).exists());
     assert_eq!(redirect(&h).await, off("off"));
