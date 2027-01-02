@@ -13,9 +13,11 @@ use crate::engine::EngineInfo;
 
 mod config_file;
 mod launch;
+mod words;
 
 pub use config_file::ConfigFile;
 pub use launch::{CheckError, LaunchSpec};
+pub use words::{last_words, rejection};
 #[cfg(test)]
 use launch::{DIAGNOSTIC_LINES, LaunchRefused};
 
@@ -23,17 +25,21 @@ use launch::{DIAGNOSTIC_LINES, LaunchRefused};
 /// after each reload that was applied.
 const SERVING: &str = "Servers ready";
 
+/// How shoes begins the line of a reload it refused.
+const REJECTED: &str = "Reload rejected;";
+
 /// The two lines of shoes after which its reload status is final: it serves, or
 /// it refused the file it was told to read.
 fn ends_a_reload(line: &str) -> bool {
-    line == SERVING || line.starts_with("Reload rejected;")
+    line == SERVING || line.starts_with(REJECTED)
 }
 
 /// What a running shoes tells its owner. Both calls come from the thread that
 /// reads the process output, so they must not call back into the process.
 pub trait Host: Send + Sync + 'static {
-    /// One line of output as `I shoes: <text>`, without a line break: the form
-    /// the core's journal expects on the module's stderr.
+    /// One line of output as `<level> shoes: <text>`, without a line break: the
+    /// form the core's journal expects on the module's stderr. The level is the
+    /// one shoes says (B104).
     fn log(&self, line: &str);
 
     /// The process with this run number finished starting, as it said on
@@ -107,12 +113,14 @@ impl ShoesProcess {
         // The first such line belongs to the start, which the descriptor
         // reports.
         let mut serving = false;
+        let mut words = words::Words::default();
         let process = Process::spawn(
             "shoes",
             command,
             secret.expose().to_owned(),
             move |line| {
-                told.log(&format!("I shoes: {line}"));
+                let text = line.to_string();
+                told.log(&format!("{} shoes: {text}", words.level(&text)));
                 if !serving && line.is(|raw| raw == SERVING) {
                     serving = true;
                 } else if line.is(ends_a_reload) {

@@ -44,6 +44,16 @@ impl Manager {
         }
     }
 
+    /// shoes of this run finished starting or reloading.
+    pub(super) fn ended(&mut self, run: u64) {
+        if self.ends.0 != run {
+            self.ends = (run, 0);
+            self.rejected = None;
+        }
+        self.ends.1 += 1;
+        self.settled(run);
+    }
+
     pub(super) fn settled(&mut self, run: u64) {
         let Some(supervisor) = &mut self.supervisor else {
             return;
@@ -56,6 +66,11 @@ impl Manager {
         let waits = supervisor.waits();
         let runs = supervisor.accepted().cloned();
         let generation = supervisor.generation();
+        // The words of another attempt are not about this outcome.
+        let attempt = supervisor.attempts();
+        let why = (self.rejected.as_ref().filter(|(of, _)| *of == attempt))
+            .map(|(_, words)| format!("; shoes said: {words}"))
+            .unwrap_or_default();
         // The delay history went with the generation before (B23).
         if generation.is_some() && generation != self.generation {
             self.generation = generation;
@@ -73,12 +88,12 @@ impl Manager {
             Ok(Some(Reload::Refused(e))) => {
                 self.engine_problem(
                     "shoes.refused",
-                    format_args!("shoes refused the configuration ({}, {})", e.stage, e.kind),
+                    format_args!("shoes refused the configuration ({}, {}){why}", e.stage, e.kind),
                 );
                 self.wanted_failed();
             }
             Err(e @ SettleError::Restore { .. }) => {
-                self.problem("shoes.refused", e);
+                self.problem("shoes.refused", format_args!("{e}{why}"));
                 self.wanted_failed();
             }
             Err(e @ SettleError::Controller(_)) => self.engine_problem("shoes.controller", e),
@@ -105,6 +120,7 @@ impl Manager {
     }
 
     pub(super) fn exited(&mut self, run: u64) {
+        let why = self.last_words.take().map(|words| format!(": {words}")).unwrap_or_default();
         let Some(supervisor) = &mut self.supervisor else {
             return;
         };
@@ -125,7 +141,7 @@ impl Manager {
                 self.answered = false;
                 self.engine_problem(
                     "shoes.exited",
-                    format_args!("shoes exited ({status}) and was started again"),
+                    format_args!("shoes exited ({status}) and was started again{why}"),
                 );
             }
             Ok(Exited::ReloadGivenUp(status)) => {
@@ -134,7 +150,7 @@ impl Manager {
                 self.answered = false;
                 self.engine_problem(
                     "shoes.exited",
-                    format_args!("shoes exited ({status}) during a reload and runs the previous configuration"),
+                    format_args!("shoes exited ({status}) during a reload and runs the previous configuration{why}"),
                 );
                 self.wanted_failed();
             }
@@ -144,7 +160,7 @@ impl Manager {
                 self.answered = false;
                 self.engine_problem(
                     "shoes.exited",
-                    format_args!("shoes exited again ({status}) and stays stopped"),
+                    format_args!("shoes exited again ({status}) and stays stopped{why}"),
                 );
                 self.wanted_failed();
             }
@@ -152,7 +168,7 @@ impl Manager {
                 self.tried_at = at;
                 self.starting = running;
                 self.answered = false;
-                self.problem("shoes.exited", e);
+                self.problem("shoes.exited", format_args!("{e}{why}"));
             }
         }
         // That nothing runs says more than why another model does not.

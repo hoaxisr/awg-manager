@@ -188,6 +188,8 @@ struct Running {
     stale_file: bool,
     /// As the last status that was read had it.
     generation: Option<u64>,
+    /// The same of the attempts to reload that are over.
+    attempts: u64,
 }
 
 struct Pending {
@@ -285,6 +287,12 @@ impl<H: Host> Supervisor<H> {
             .map(|generation| (running.run, generation))
     }
 
+    /// The attempts to reload that were over in this run, by the last status that
+    /// was read.
+    pub fn attempts(&self) -> u64 {
+        self.running.as_ref().map_or(0, |running| running.attempts)
+    }
+
     /// Brings shoes to `wanted`: starts it when it is stopped, otherwise does
     /// as little as the difference needs. The new file passes `shoes check`
     /// before the running process is touched.
@@ -356,6 +364,7 @@ impl<H: Host> Supervisor<H> {
         let status = Client::new(&running.config.controller).reload_status()?;
         self.restart_spent = false;
         running.generation = Some(status.generation);
+        running.attempts = status.attempts;
         // shoes may have taken an older file while a newer one waits.
         let taken = running
             .pending
@@ -441,6 +450,7 @@ impl<H: Host> Supervisor<H> {
             pending: Vec::new(),
             stale_file: false,
             generation: None,
+            attempts: 0,
         });
         Ok(())
     }

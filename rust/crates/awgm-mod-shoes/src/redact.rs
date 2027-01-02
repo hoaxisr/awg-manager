@@ -1,13 +1,14 @@
 //! What of the proxies is cut out of what shoes prints before it reaches the
 //! journal or the state (P43, P45): the servers of the nodes, the names they
 //! are asked for by, and their credentials. A server becomes the node in the
-//! controller's words, a credential `***`.
+//! controller's words, a credential `***`. Of a DNS server goes the path.
 
 use std::collections::BTreeMap;
 use std::net::{IpAddr, SocketAddr};
 
 use crate::config::{ProxyGroup, ProxyNode, Secret, node_name, proxy_name};
 use crate::link::{Layers, Proto, Security, Transport};
+use crate::rulelist::shown_origin;
 
 /// Shorter secrets would cut pieces out of ordinary words; shoes prints none
 /// of them.
@@ -29,6 +30,25 @@ impl Hidden {
             for node in &group.nodes {
                 self.node(&node_name(&name, &node.key), node);
             }
+        }
+    }
+
+    /// The address of a DoH server can be personal, as in `/dns-query/<id>`; what
+    /// is left of it is what the module shows itself (B48).
+    pub(crate) fn resolvers(&mut self, servers: &[String]) {
+        for server in servers {
+            let origin = shown_origin(server);
+            if origin == *server {
+                continue;
+            }
+            // shoes also says the path by itself.
+            let rest = server.split_once("://").map_or("", |(_, rest)| rest);
+            let path = rest.find('/').map_or("", |at| &rest[at..]);
+            let path = path.split(['?', '#']).next().unwrap_or_default();
+            if path.len() >= SECRET_LEN {
+                self.secrets.insert(path.to_owned(), "***".to_owned());
+            }
+            self.secrets.insert(server.clone(), origin);
         }
     }
 

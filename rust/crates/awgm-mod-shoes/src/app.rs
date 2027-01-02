@@ -200,6 +200,7 @@ mod tests {
     mod dns;
     mod harness;
     mod fixtures;
+    mod last_words;
     mod lifecycle;
     mod right;
     mod reload;

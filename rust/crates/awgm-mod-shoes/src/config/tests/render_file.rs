@@ -4,6 +4,7 @@ use super::*;
 
 // B13, B18: the minimal file is the controller entry and the TUN entry;
 // the host owns the device, UDP flows idle for 300 s, names are sniffed.
+// B105: UDP flows take at most half of the descriptors.
 #[test]
 fn b13_b18_minimal_file() {
     assert_eq!(
@@ -21,6 +22,7 @@ fn b13_b18_minimal_file() {
          \x20 external_configuration: true\n\
          \x20 mtu: 1500\n\
          \x20 udp_idle_timeout_secs: 300\n\
+         \x20 resource_limits: {max_udp_destinations: 512}\n\
          \x20 sniff: true\n\
          \x20 dns_hijack: true\n\
          \x20 dns: {servers: awgm-dns}\n\

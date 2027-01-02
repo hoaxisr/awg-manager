@@ -27,7 +27,10 @@ ones under QEMU.
 the author's `1665c5b0` with fixes on top) says on `GET /shoes/health` what does
 not work while it serves (B102), and a reload that changes only the rules keeps
 the connections of the TUN
-(https://github.com/hoaxisr/shoes/releases/tag/awgm-0.3.8-6). It is the oldest
+(https://github.com/hoaxisr/shoes/releases/tag/awgm-0.3.8-6).
+`0.3.8-awgm.7` (`7aed7cb1`, same branch) makes room for a new UDP flow at the
+limit instead of refusing it (B105)
+(https://github.com/hoaxisr/shoes/releases/tag/awgm-0.3.8-7). It is the oldest
 the module runs; the two were run together in network namespaces on Linux, no
 router.
 Status: Q1-Q26 are decided (2026-12-21 to 2026-12-24); the route of Q21 is the
@@ -63,7 +66,8 @@ tunnel interfaces that already exist, and never passes through the module itself
   `-awgm.<N>` with N of 1 or more marks a build made for AWG Manager. States:
   absent, ready (version and build string), unsupported (cannot be executed,
   unrecognized output, no marker whatever the number, version below the minimum
-  `0.3.8-awgm.6`: `0.3.8-awgm.5` has no `/shoes/health` (B102),
+  `0.3.8-awgm.7`: `0.3.8-awgm.6` refuses new UDP at the limit of B105,
+  `0.3.8-awgm.5` has no `/shoes/health` (B102),
   `0.3.8-awgm.3` sends its own dials back into its TUN (Q24)
   and fetches the lists before the TUN exists (Q25), `0.3.8-awgm.2` has no
   `--ready-fd` (B58), and `0.3.8-awgm.1` also refuses `close_on_failure` (B34) and `dns_https_records`
@@ -96,8 +100,8 @@ tunnel interfaces that already exist, and never passes through the module itself
   is ready: B58 tells that.
 
 - **B9 - Output goes to the journal.** Source: `MODULES.md` §1. Every line of
-  stdout and stderr is passed on as `I shoes: <text>`, cut at 1024 bytes, with
-  the secret replaced. After the last line the host is told once that the run
+  stdout and stderr is passed on as `<level> shoes: <text>` (B104), cut at 1024
+  bytes, with the secret replaced. After the last line the host is told once that the run
   ended.
 
   The module sets no `RUST_LOG`: by itself shoes logs errors only, and nothing
@@ -136,7 +140,8 @@ tunnel interfaces that already exist, and never passes through the module itself
 - **B13 - The host owns the TUN device.** Source: agreed scope, shoes
   `external_configuration`. shoes opens the named device; address, MTU, link
   state and routes are the host's. The entry repeats the host's MTU. UDP flows
-  idle for 300 s are closed (`internal/singbox/router/service_lifecycle.go`).
+  idle for 300 s are closed (`internal/singbox/router/service_lifecycle.go`);
+  how many there can be: B105.
   Names are sniffed from TLS, HTTP and QUIC. DNS to any resolver through the TUN
   is answered by shoes, as with `dns_mode: hijack`
   (`internal/singbox/router/config_fakeip.go`).
@@ -203,6 +208,33 @@ tunnel interfaces that already exist, and never passes through the module itself
 - **B20 - The secret stays out of sight.** Source: `MODULES.md` §8. It exists in
   the 0600 file only: not in argv, in the journal (B9), in check diagnostics
   (B7) or in `Debug` output. The servers and credentials of proxies: B87.
+
+- **B104 - Why shoes ended.** Source: shoes `src/logging.rs`, `src/cli.rs`. The
+  level of a line (B9) is the one shoes wrote: `ERROR` and `WARN` of its logger are
+  `E` and `W`. What ends shoes is printed without a level, in three forms, and is
+  `E`: `shoes: <error>` ahead of exit status 1, a panic with the line after it,
+  `memory allocation of <n> bytes failed`. A refused reload, `Reload rejected; …:
+  <error>` (B37), is `W`: shoes goes on. Any other line is `I`.
+
+  The last line of those three forms in a run is added to the message of
+  `shoes.exited` (`lastError`, B49), and so to its `W` line in the journal, after
+  the exit status. The page shows its own words first and the message under
+  "Details". An error of the logger is not added: it is of one connection or
+  query, maybe hours old. A list that could not be downloaded keeps its own
+  message (B48). Failure: a shoes that was killed or said nothing leaves the
+  status alone.
+
+  The error of a refused reload is added to `shoes.refused` after the stage and the
+  kind: `…; shoes said: <error>`. It is not a last word: a later exit does not
+  repeat it. Every attempt to reload ends in one line, so the module numbers them
+  in the run and adds an error only to the outcome of the attempt with the same
+  number (`attempts` of B37). Failure: when the status is read ahead of the line of
+  its attempt, the message has the stage and the kind alone.
+
+  What is added is cleaned as B20 and B87 say. Of a configuration it refuses,
+  shoes `98274cc` quotes single values: a uuid, a short id, a server name, the
+  address of a DNS server, a path, the name of a list. Of passwords, keys and the
+  addresses of lists it says what is wrong without the value.
 
 - **B21 - The controller client.** Source: `internal/singbox/clash.go`, shoes
   `src/clash_api`. One request per connection on the socket of B18, with the
@@ -485,7 +517,7 @@ tunnel interfaces that already exist, and never passes through the module itself
   tells.
 
 - **B40 - Journal.** Source: `MODULES.md` §1. Lines of the module and of shoes go
-  through `awgm_proto::log`; a line of shoes reads `I shoes: <text>` (B9).
+  through `awgm_proto::log`; a line of shoes reads `<level> shoes: <text>` (B9).
 
 - **B41 - Data file.** Source: `MODULES.md` §5, Q2. Schema 3: `model`, which
   has `rules`, `groups`, `ruleSets` (remote lists, B35), `rewrites`,
@@ -1516,7 +1548,10 @@ tunnel interfaces that already exist, and never passes through the module itself
   server, and from what follows `TCP connect to`. What was learned stays until
   the module ends, so a removed node stays hidden. Not covered: shorter values;
   another spelling of a value; an address shoes says in other words and without
-  the name. Rule lists, DNS servers and tunnels are not touched.
+  the name; a value cut in two by the end of a line of 1024 bytes. Of a DNS
+  server given with a path (`https://`, `h3://`) the path and what follows it go,
+  for they can be personal; the host stays, as in the module's own words. Rule
+  lists and tunnels are not touched.
 
 - **B88 - The proxies in the diagnostics report.** Source: P45. `proxyCounts` of
   `GET state`: the number of proxies and sources, of nodes by protocol (of an
@@ -1723,6 +1758,22 @@ tunnel interfaces that already exist, and never passes through the module itself
   - Tried with shoes at `74dbb123` in network namespaces, 2027-01-02: both groups silent and answering again, a directory
     of copies without the right to write and with it, a shoes killed while its DNS was silent, both with and without Fake
     DNS. Not tried: a router, and a site through a proxy while the servers are silent.
+
+- **B105 - UDP flows leave room for TCP.** Source: KN-1810, 2027-01-02; shoes `src/tun/udp_manager.rs`. A flow is one client port
+  talking to one address. Each takes a descriptor of shoes, or a connection to the server of a proxy, for the 300 s of
+  B13. A torrent client opens a thousand in seconds: on the router all 1024 descriptors were taken and no site opened for
+  about 5 minutes, while the page said "Working". So the TUN has at most 512 flows (`max_udp_destinations`), for all
+  clients together, and the other half is left to TCP.
+
+  - 1024 is the soft limit shoes inherits; the core raises it only when it needs more itself. The module does not raise
+    it: it bounds the memory of TCP too, about 45 KB for each idle connection and up to 512 KB for a busy one.
+  - At the limit shoes closes the flow that has been silent for longest, first those whose client did not send again after a
+    reply. `0.3.8-awgm.6` refused the new flow instead, until an old one had been silent for 300 s: a DNS query through
+    the TUN is such a flow too, one for each port it comes from, so a few hundred queries were enough to stop new UDP of
+    every client. Hence the version of B2.
+  - Tried in network namespaces on `x86_64` with 1024 descriptors, 400 new addresses a second. Without the limit: 1024 taken, 18
+    of 73 connections opened after 3000 addresses. With it and `0.3.8-awgm.7`: 528 taken, 73 of 73, and a flow that is silent
+    for 15 s at a time keeps its port. Not tried: a router.
 
 ## Start, stop, removal
 
@@ -2233,7 +2284,7 @@ are not reviewed yet and belong to later parts.
 | `TestRestartBackoff_*` (10 tests) | not needed: pauses are forbidden, B12, Q1 |
 | `TestFakeIPTunInboundUDPTimeout` | ported in part: B13, fixed at 300 s |
 | `TestEnsureUDPTimeoutRule` | not needed: shoes has one timeout for all UDP flows |
-| `TestUDPNATMax_AppliedToEveryEngineInbound`, `TestNormalizeSettings_UDPNATMax` | not needed: no such limit is set |
+| `TestUDPNATMax_AppliedToEveryEngineInbound`, `TestNormalizeSettings_UDPNATMax` | another limit, not of the settings: B105 |
 | `TestEnsureFakeIPOverlay_DNSModeHijack`, `TestEnsureFakeIPOverlay_HijackDNSForcedFirst` | ported: B13 |
 | `TestEnsureFakeIPOverlay_OmitV6`, `TestEnsureFakeIPOverlay_FakeIPRuleRestrictedToAAAA` | B16; shoes synthesizes A and AAAA only |
 | `TestEnsureFakeIPOverlay_RefreshesTunName` | B10, B13 |

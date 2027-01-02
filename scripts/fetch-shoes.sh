@@ -6,7 +6,7 @@
 # SHOES_URL_BASE — зеркало выпуска.
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-TAG=awgm-0.3.8-6
+TAG=awgm-0.3.8-7
 URL_BASE="${SHOES_URL_BASE:-https://github.com/hoaxisr/shoes/releases/download/$TAG}"
 . "$ROOT/scripts/lib/fetch-pinned.sh"
 

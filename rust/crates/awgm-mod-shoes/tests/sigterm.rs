@@ -10,7 +10,7 @@ use serde_json::json;
 /// Ignores SIGTERM, and says on the FIFO `up` that it does.
 const SHOES: &str = r#"D=$(dirname "$0")/../..
 case "$1" in
--V) echo 'shoes 0.3.8-awgm.6+gtest' ;;
+-V) echo 'shoes 0.3.8-awgm.7+gtest' ;;
 check) ;;
 *) trap '' TERM
    echo 'Servers ready'; printf 1 >"/dev/fd/$3"

@@ -297,6 +297,7 @@ pub(crate) mod tests {
   external_configuration: true
   mtu: 1500
   udp_idle_timeout_secs: 300
+  resource_limits: {max_udp_destinations: 512}
   sniff: true
   dns_hijack: true
   dns: {servers: awgm-dns}

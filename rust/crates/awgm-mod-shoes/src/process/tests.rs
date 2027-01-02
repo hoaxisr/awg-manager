@@ -14,7 +14,7 @@ const SECRET: &str = "controller-secret";
 fn ready() -> EngineInfo {
     EngineInfo::Ready {
         version: MINIMUM_VERSION,
-        build: "0.3.8-awgm.6".to_owned(),
+        build: "0.3.8-awgm.7".to_owned(),
     }
 }
 
@@ -238,7 +238,7 @@ fn b37_b58_the_line_that_ends_a_reload_is_told() {
             line("not Servers ready"),
             line("Servers ready"),
             Event::Settled(7),
-            line("Reload rejected; current servers retained: x"),
+            Event::Line("W shoes: Reload rejected; current servers retained: x".to_owned()),
             Event::Settled(7),
             not_ready(),
             Event::Exited(7),

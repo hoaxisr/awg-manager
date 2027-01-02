@@ -152,7 +152,11 @@ impl Manager {
         }
         self.tried_at = Some((self.now)());
         // Before shoes is given them: it may name one in its first line.
-        self.host.hidden.lock().expect("nothing panics under this lock").learn(&config.proxies);
+        {
+            let mut hidden = self.host.hidden.lock().expect("nothing panics under this lock");
+            hidden.learn(&config.proxies);
+            hidden.resolvers(&config.dns.servers);
+        }
         match supervisor.apply(config.clone()) {
             Ok(applied) => {
                 let waits = supervisor.waits();
