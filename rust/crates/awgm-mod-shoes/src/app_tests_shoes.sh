@@ -1,6 +1,6 @@
 D=$(dirname "$0")/../..
 case "$1" in
--V) echo >> "$D/asked"; echo 'shoes 0.3.8-awgm.7+gtest' ;;
+-V) echo >> "$D/asked"; echo 'shoes 0.3.8-awgm.8+gtest' ;;
 check)
   if [ -f "$D/pause" ]; then mv "$D/pause" "$D/paused"; while [ -f "$D/paused" ]; do sleep 0.02; done; fi
   if [ -f "$D/refuse" ]; then cat "$D/refuse" >&2; exit 1; fi ;;

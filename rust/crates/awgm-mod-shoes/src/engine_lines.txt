@@ -1,9 +1,9 @@
-# shoes 0.3.8-awgm.7+g7aed7cb18d52
+# shoes 0.3.8-awgm.8+g20dc8b3e908e
 Starting SOCKS TCP server at /w/socks.sock
 Servers ready
 Reload rejected; current servers retained: Could not validate config files ["shoes.yaml"]: rule bootstrap missing: HTTP status 404 rejected; no direct fallback
 Starting SOCKS TCP server at /w/socks.sock
 Servers ready
 shoes: Could not validate config files ["refused.yaml"]: rule bootstrap refused: the route to 203.0.113.9:80 is refused: Host is unreachable (os error 113); no direct fallback
-[2027-01-02T13:24:04.468 ERROR shoes::loop_guard::linux] Refused a direct TCP connection to 203.0.113.9:80: its route leads into shoes' own TUN opkgtun0 and no default route avoids it
+[2027-01-02T15:51:46.593 ERROR shoes::loop_guard::linux] Refused a direct TCP connection to 203.0.113.9:80: its route leads into shoes' own TUN opkgtun0 and no default route avoids it
 shoes: Could not validate config files ["looped.yaml"]: rule bootstrap looped: the route to 203.0.113.9:80 leads into shoes' own TUN and no default route avoids it; no direct fallback
