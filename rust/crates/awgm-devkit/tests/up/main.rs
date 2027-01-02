@@ -18,7 +18,6 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
 use awgm_devkit::{FakeNdms, KN1810, TmpDir, executable, exit_within, ndm_bus};
-use awgm_proto::VERSION;
 use serde_json::{Value, json};
 use tokio_tungstenite::tungstenite::{Message, WebSocket, client};
 
@@ -293,6 +292,19 @@ fn start_up(args: &[&str], d: &Path) -> Dev {
     Dev { up, seen, addr, ev, rx }
 }
 
+/// Список компонентов ядро берёт из файла `up` уже после старта.
+fn until_listed(addr: &Panel, ev: &Receiver<(String, Value)>) -> Value {
+    loop {
+        let (st, b) = call(addr, "GET", "/api/modules/catalog", None);
+        assert_eq!(st, 200, "{b}");
+        let c: Value = serde_json::from_str(&b).unwrap();
+        if c["modules"] != json!([]) {
+            return c;
+        }
+        until_event(ev, invalidated("modules", "catalog"));
+    }
+}
+
 /// Ядро остановилось само, а не убито: его файлов и файлов модуля в каталоге сокетов нет.
 fn stopped_clean(d: &Path, name: &str) {
     for f in ["core.sock".to_owned(), format!("mod-{name}.sock"), format!("mod-{name}")] {
@@ -319,13 +331,22 @@ fn bins() -> PathBuf {
     Path::new(env!("CARGO_BIN_EXE_awgm-devkit")).parent().unwrap().to_owned()
 }
 
-/// Архив модуля `name` из `pack-modules.sh` в `d/pack`.
+/// Архив модуля `name` из `pack-modules.sh` в `d/pack`. Страницы — заглушка входа `ui/index.js`: без него ядро
+/// годными считает только модули своей версии. Репозиторий под неё — в `d`: настоящий не трогается.
 fn pack(d: &Path, name: &str) -> PathBuf {
     let pack = d.join("pack");
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+    let tree = d.join("tree");
+    for file in ["scripts/pack-modules.sh", "scripts/lib/elf.sh", &format!("rust/crates/awgm-mod-{name}/manifest.json")] {
+        std::fs::create_dir_all(tree.join(file).parent().unwrap()).unwrap();
+        std::fs::copy(repo.join(file), tree.join(file)).unwrap();
+    }
+    let ui = tree.join(format!("frontend/build-modules/{name}/ui"));
+    std::fs::create_dir_all(&ui).unwrap();
+    std::fs::write(ui.join("index.js"), "export function mount() {}").unwrap();
     let out = Command::new("bash")
-        .arg(repo.join("scripts/pack-modules.sh"))
-        .args(["--arch", std::env::consts::ARCH, "--no-ui", "--devkit", env!("CARGO_BIN_EXE_awgm-devkit"), "--bins"])
+        .arg(tree.join("scripts/pack-modules.sh"))
+        .args(["--arch", std::env::consts::ARCH, "--devkit", env!("CARGO_BIN_EXE_awgm-devkit"), "--bins"])
         .arg(bins())
         .arg("--out")
         .arg(&pack)

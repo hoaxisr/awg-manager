@@ -244,7 +244,7 @@ mod tests {
     }
 
     fn check(body: &Value) {
-        let m = crate::manifest::stamp(include_bytes!("../../awgm-mod-hello/manifest.json"), crate::VERSION).unwrap();
+        let m = crate::manifest::stamp(include_bytes!("../../awgm-mod-hello/manifest.json")).unwrap();
         assert_tunnels(body, &Manifest::parse(&m).unwrap(), &["пароль"]);
     }
 

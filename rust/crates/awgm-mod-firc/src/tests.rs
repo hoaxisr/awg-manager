@@ -196,9 +196,9 @@ async fn firc_b39_corrupt_or_newer_data_exits_78_untouched() {
 #[test]
 fn firc_b39_manifest_is_valid_and_minimal() {
     let src = include_bytes!("../manifest.json");
-    let m = Manifest::parse(&stamp(src, VERSION).unwrap()).unwrap();
+    let m = Manifest::parse(&stamp(src).unwrap()).unwrap();
     assert_eq!(m.name.as_str(), NAME);
-    assert_eq!(m.version, VERSION);
+    assert_eq!(m.version, "1.0.0");
     assert_eq!(m.bin, env!("CARGO_PKG_NAME"));
     assert_eq!(m.capabilities, Vec::<Capability>::new());
     assert_eq!(m.resources, [RESOURCE_STATUS, RESOURCE_DATA]);

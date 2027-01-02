@@ -67,6 +67,8 @@ rust/
 frontend/src/lib/modules/<name>/                              module pages, pages/ (MODULES.md §6)
 scripts/build-rust.sh    cross build (repository root)
 scripts/pack-modules.sh  release module archives (MODULES.md §7); test: scripts/pack-modules.test.sh
+scripts/package-component.sh  assets of one component release (archives, catalog entry, sums); test:
+                         scripts/package-component.test.sh
 scripts/fetch-shoes.sh   the `shoes` executor from its pinned release; test: scripts/fetch-shoes.test.sh
 scripts/rust-size-gate.sh, scripts/rust-dev-gate.sh   release gates: size, no `dev` feature
 scripts/split-ui.mjs     splits one frontend build into the shell and module parts
@@ -105,6 +107,7 @@ cargo +1.96.0 test   --locked --manifest-path rust/Cargo.toml --features awgm-co
 cargo +1.96.0 clippy --locked --manifest-path rust/Cargo.toml --all-targets --features awgm-core/dev -- -D warnings
 cargo +1.96.0 build  --locked --manifest-path rust/Cargo.toml -p awgm-core -p awgm-fetch -p awgm-mod-hello -p awgm-mod-firc -p awgm-mod-freevpn -p awgm-mod-terminal -p awgm-mod-mcp -p awgm-mod-awgserver -p awgm-mod-backup -p awgm-mod-connections -p awgm-mod-phobos -p awgm-mod-policies -p awgm-devkit --features awgm-core/dev
 bash scripts/pack-modules.test.sh
+bash scripts/package-component.test.sh
 bash scripts/fetch-shoes.test.sh
 cargo +1.96.0 test   --locked --manifest-path rust/Cargo.toml --features awgm-core/dev,awgm-devkit/e2e
 cargo +1.96.0 clippy --locked --manifest-path rust/Cargo.toml --all-targets --features awgm-core/dev,awgm-devkit/e2e -- -D warnings

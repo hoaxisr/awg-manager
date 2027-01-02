@@ -2,10 +2,10 @@
 
 use super::*;
 
-/// Манифест с `version` (В2), у стороннего — своей, из исходника. Разбирается целиком: негодный не доедет до архива.
-pub(super) fn stamp(file: &Path, version: &str) -> Result<String, String> {
+/// Манифест с `contract` (В2), у стороннего — своим, из исходника. Разбирается целиком: негодный не доедет до архива.
+pub(super) fn stamp(file: &Path) -> Result<String, String> {
     let at = |e: &dyn std::fmt::Display| format!("{}: {e}", file.display());
-    let out = manifest::stamp(&std::fs::read(file).map_err(|e| at(&e))?, version).map_err(|e| at(&e))?;
+    let out = manifest::stamp(&std::fs::read(file).map_err(|e| at(&e))?).map_err(|e| at(&e))?;
     Manifest::parse(&out).map_err(|e| at(&e))?;
     String::from_utf8(out).map_err(|e| at(&e))
 }
@@ -40,10 +40,10 @@ fn archive(p: &Path, url: &str) -> Result<(Archive, BTreeMap<String, String>), S
     Ok((Archive { url: format!("{url}/{file}"), size, unpacked_size, sha256, light: None }, files))
 }
 
-/// Каталог выпуска из вывода `scripts/pack-modules.sh` (`<имя>-<arch>.tar.zst` и `.meta`, у кого есть —
-/// `<имя>.light-<arch>` такие же, `<имя>.manifest.json`): адрес архива — `<base>/<файл>`. Модули — по имени. `external` — файл со
-/// сторонними (`rust/external.json`), без него их нет.
-pub(super) fn catalog(version: &str, base: &str, dir: &Path, external: Option<&Path>) -> Result<Catalog, String> {
+/// Записи модулей из вывода `scripts/pack-modules.sh` (`<имя>-<arch>.tar.zst` и `.meta`, у кого есть —
+/// `<имя>.light-<arch>` такие же, `<имя>.manifest.json`): адрес архива — `<base>/<файл>`. `only` — архивы одной
+/// архитектуры; `core` — версия ядра, в пакет которого идёт каталог: такому ядру записи обязаны годиться.
+pub(super) fn modules(base: &str, dir: &Path, only: Option<&str>, core: Option<&str>) -> Result<BTreeMap<String, Entry>, String> {
     let io = |p: &Path, e: std::io::Error| format!("{}: {e}", p.display());
     // Имя файла после `?` или `#` в путь не попало бы.
     if base.starts_with("https://") && base.contains(|c: char| c.is_whitespace() || c.is_control() || matches!(c, '?' | '#')) {
@@ -55,14 +55,14 @@ pub(super) fn catalog(version: &str, base: &str, dir: &Path, external: Option<&P
         let Some(file) = p.file_name().and_then(|n| n.to_str()) else { continue };
         let Some(stem) = file.strip_suffix(".tar.zst") else { continue };
         let (name, arch) = stem.rsplit_once('-').ok_or_else(|| format!("{}: нужно <имя>-<arch>.tar.zst", p.display()))?;
-        if name.ends_with(LIGHT) {
+        if name.ends_with(LIGHT) || only.is_some_and(|a| a != arch) {
             continue;
         }
         if !mods.contains_key(name) {
             let mf = dir.join(format!("{name}.manifest.json"));
             let m = Manifest::parse(&std::fs::read(&mf).map_err(|e| io(&mf, e))?).map_err(|e| format!("{}: {e}", mf.display()))?;
-            if m.name.as_str() != name || m.version != version {
-                return Err(format!("{}: модуль {} версии {}, а нужен {name} версии {version}", mf.display(), m.name, m.version));
+            if m.name.as_str() != name {
+                return Err(format!("{}: модуль {}, а нужен {name}", mf.display(), m.name));
             }
             let group = m.group.ok_or_else(|| format!("{}: нужно поле group", mf.display()))?;
             let contract = m.contract.ok_or_else(|| format!("{}: нужно поле contract", mf.display()))?;
@@ -81,8 +81,8 @@ pub(super) fn catalog(version: &str, base: &str, dir: &Path, external: Option<&P
                 exclusive,
                 archives: BTreeMap::new(),
             };
-            // Компоненты и ядро — одного выпуска: такое ядро свой же каталог не поставило бы.
-            if let Some(why) = e.misfit(version) {
+            // Такое ядро свой же каталог не поставило бы.
+            if let Some((version, why)) = core.and_then(|v| Some((v, e.misfit(v)?))) {
                 return Err(format!("{}: ядру {version} не годится: {why:?}", mf.display()));
             }
             mods.insert(name.to_owned(), e);
@@ -98,12 +98,21 @@ pub(super) fn catalog(version: &str, base: &str, dir: &Path, external: Option<&P
     if mods.is_empty() {
         return Err(format!("{}: архивов <имя>-<arch>.tar.zst нет", dir.display()));
     }
-    let external: Vec<External> = match external {
-        Some(f) => serde_json::from_slice(&std::fs::read(f).map_err(|e| io(f, e))?).map_err(|e| format!("{}: {e}", f.display()))?,
-        None => Vec::new(),
-    };
+    Ok(mods)
+}
+
+/// Сторонние в нашем списке (`rust/external.json`); без файла их нет.
+pub(super) fn read_external(file: Option<&Path>) -> Result<Vec<External>, String> {
+    let Some(f) = file else { return Ok(Vec::new()) };
+    let at = |e: &dyn std::fmt::Display| format!("{}: {e}", f.display());
+    serde_json::from_slice(&std::fs::read(f).map_err(|e| at(&e))?).map_err(|e| at(&e))
+}
+
+/// Каталог выпуска ядра `version`: все модули из `dir`, по имени.
+pub(super) fn catalog(version: &str, base: &str, dir: &Path, external: Option<&Path>) -> Result<Catalog, String> {
+    let modules = modules(base, dir, None, Some(version))?.into_values().collect();
     // Правила каталога — те же, что у ядра.
-    Catalog::parse(to_json(&Catalog { modules: mods.into_values().collect(), external }).as_bytes())
+    Catalog::parse(to_json(&Catalog { modules, external: read_external(external)? }).as_bytes())
 }
 
 /// Каталоги `up` по умолчанию: `rust/target/dev/<имя>`, у `--release` — `.release` (имя модуля с

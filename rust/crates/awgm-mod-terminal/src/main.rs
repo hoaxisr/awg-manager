@@ -191,7 +191,7 @@ mod tests {
     #[test]
     fn terminal_manifest_declares_nothing() {
         let src = include_bytes!("../manifest.json");
-        let m = Manifest::parse(&stamp(src, VERSION).unwrap()).unwrap();
+        let m = Manifest::parse(&stamp(src).unwrap()).unwrap();
         assert_eq!((m.name.as_str(), m.bin.as_str(), m.schema), (NAME, env!("CARGO_PKG_NAME"), 1));
         assert_eq!(m.capabilities, []);
         assert_eq!(m.executors, []);

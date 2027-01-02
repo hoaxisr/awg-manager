@@ -1,5 +1,6 @@
 {
   "name": "freevpn",
+  "version": "1.0.0",
   "title": {"ru": "Бесплатные VPN", "en": "Free VPN"},
   "description": {"ru": "Cloudflare WARP и ProtonVPN: учётные записи, туннели и маскировка", "en": "Cloudflare WARP and ProtonVPN: accounts, tunnels and obfuscation"},
   "bin": "awgm-mod-freevpn",

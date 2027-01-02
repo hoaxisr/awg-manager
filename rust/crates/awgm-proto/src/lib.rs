@@ -59,8 +59,8 @@ use std::path::Path;
 
 use name::ModuleName;
 
-/// Версия того, что собирают, из файла VERSION (через build.rs или AWGM_VERSION сборщика). У модуля она своя: версию
-/// ядра он читает из `AWGM_CORE_VERSION`.
+/// Версия ядра, из файла VERSION (через build.rs или AWGM_VERSION сборщика). Модулю она не своя: его версия — в его
+/// `manifest.json`, версию ядра он читает из `AWGM_CORE_VERSION`.
 pub const VERSION: &str = env!("AWGM_VERSION");
 
 /// Номер контракта (Q11): `core.sock`, манифест и жизненный цикл. Растёт только при несовместимой

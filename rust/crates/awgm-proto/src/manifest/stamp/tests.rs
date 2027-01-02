@@ -72,7 +72,7 @@ fn every_field_is_known_or_listed() {
 }
 
 fn refusal(src: &[u8]) -> Option<String> {
-    stamp(src, "9.0").err().map(|e| e.to_string())
+    stamp(src).err().map(|e| e.to_string())
 }
 
 // Мутации: `SINCE` не сверяется; сторонний не сверяется; равная версия — отказ → красный.
@@ -80,7 +80,7 @@ fn refusal(src: &[u8]) -> Option<String> {
 fn stamp_wants_core_for_new_fields() {
     let own = |core: &str| {
         with(|v| {
-            v.as_object_mut().unwrap().retain(|k, _| k != "version" && k != "contract");
+            v.as_object_mut().unwrap().remove("contract");
             v["requires"]["core"] = json!(core);
         })
     };

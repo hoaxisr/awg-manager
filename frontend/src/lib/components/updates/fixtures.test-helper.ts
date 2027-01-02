@@ -24,6 +24,9 @@ export function entry(name: string, over: Partial<CatalogEntry> = {}): CatalogEn
 		description: both(''),
 		requires: [],
 		group: 'rules',
+		routes: [],
+		version: '3.0.0',
+		update: false,
 		size: 100,
 		unpackedSize: 1000,
 		diskBytes: 1000,
@@ -55,6 +58,8 @@ export function catalog(over: Partial<CatalogView> = {}): CatalogView {
 	return {
 		modules: [],
 		external: [],
+		receivedAt: null,
+		catalogError: null,
 		operation: null,
 		errors: {},
 		pending: null,

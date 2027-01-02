@@ -54,6 +54,15 @@ impl TmpDir {
         path
     }
 
+    /// Копия ядра `core` и `awgm-fetch` с телом `fetch` рядом с ней: помощника ядро ищет возле себя. Копирует `cp`,
+    /// не этот процесс: см. [`executable`].
+    pub fn core_with_fetch(&self, core: impl AsRef<Path>, fetch: &str) -> PathBuf {
+        let to = self.join("awgm-core");
+        assert!(Command::new("cp").arg(core.as_ref()).arg(&to).status().unwrap().success());
+        self.script("awgm-fetch", fetch);
+        to
+    }
+
     pub fn fifo(&self, name: &str) -> PathBuf {
         let path = self.join(name);
         fifo(&path);

@@ -25,7 +25,7 @@ use crate::ports::{PortState, PortView, Proto};
 use crate::publications::{Label, PublicationPut, PublicationView, Route};
 use crate::sse::{Frames, Oversized};
 use crate::tunnel::{Tunnel, TunnelId};
-use crate::{CONTRACT, HEADER_MODULE, VERSION};
+use crate::{CONTRACT, HEADER_MODULE};
 
 /// Срока на запросы нет: смерть ядра закрывает сокет, вызов кончается обрывом
 /// (`Transport`), поток событий — `CoreGone` (MODULES.md §2).
@@ -33,6 +33,8 @@ use crate::{CONTRACT, HEADER_MODULE, VERSION};
 pub struct Core {
     sock: PathBuf,
     module: ModuleName,
+    /// `manifest.json` модуля: оттуда `ready` берёт версию. `None` — ядро названо без окружения модуля.
+    manifest: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -75,15 +77,18 @@ pub struct Events {
 
 impl Core {
     pub fn new(sock: PathBuf, module: ModuleName) -> Core {
-        Core { sock, module }
+        Core { sock, module, manifest: None }
     }
 
     pub fn from_env(env: &Env, module: ModuleName) -> Core {
-        Core::new(env.core_sock.clone(), module)
+        Core { manifest: Some(env.module_dir.join("manifest.json")), ..Core::new(env.core_sock.clone(), module) }
     }
 
     pub async fn ready(&self) -> Result<(), CoreError> {
-        self.call(Method::POST, "/ready", Some(&Ready { version: VERSION.to_owned(), contract: CONTRACT })).await.map(drop)
+        // Версия — справочная, ядро сверяет только контракт: не прочиталась — пустая, «готов» не срывается.
+        let read = |p: &PathBuf| serde_json::from_slice::<serde_json::Value>(&std::fs::read(p).ok()?).ok();
+        let version = self.manifest.as_ref().and_then(read).and_then(|m| m["version"].as_str().map(str::to_owned)).unwrap_or_default();
+        self.call(Method::POST, "/ready", Some(&Ready { version, contract: CONTRACT })).await.map(drop)
     }
 
     pub async fn blocked(&self, dep: Dep) -> Result<(), CoreError> {

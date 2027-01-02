@@ -64,6 +64,8 @@ reference/
 # vendor/, и `go mod vendor` каждый раз клал три файла, которые git молча
 # выбрасывал — вендор переставал быть побайтово воспроизводимым.
 CHANGELOG.md
+# «Что нового» компонента: из него упаковка берёт notes записи каталога.
+!/rust/crates/awgm-mod-*/CHANGELOG.md
 /README.md
 INSTALL.md
 package.json

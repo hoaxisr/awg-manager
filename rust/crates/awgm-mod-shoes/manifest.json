@@ -1,5 +1,6 @@
 {
   "name": "shoes",
+  "version": "1.0.0",
   "title": {"ru": "Маршрутизация и прокси (Shoes)", "en": "Routing and proxies (Shoes)"},
   "description": {"ru": "Сайты и адреса через выбранный туннель или прокси. Прокси по ссылкам и подпискам: VLESS, VMess, Trojan, Shadowsocks, Hysteria2, TUIC, AnyTLS, NaiveProxy", "en": "Sites and addresses through a chosen tunnel or proxy. Proxies from links and subscriptions: VLESS, VMess, Trojan, Shadowsocks, Hysteria2, TUIC, AnyTLS, NaiveProxy"},
   "bin": "awgm-mod-shoes",

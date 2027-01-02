@@ -71,10 +71,9 @@ pub(crate) fn parse_common(args: &[&str]) -> Option<CommonArgs> {
     Some(CommonArgs { data_dir: data_dir.unwrap_or(DATA_DIR).into(), rci, sys_root: sys_root.unwrap_or("/").into() })
 }
 
-/// Метка dev-сборки: её строку `scripts/rust-dev-gate.sh` ищет в бинаре и не пускает такой
-/// бинарь в выпуск. Печатается при старте `serve` — оптимизатор строку не выбросит.
+/// Печатается при старте `serve` — оптимизатор строку не выбросит.
 #[cfg(feature = "dev")]
-pub(super) const DEV_MARKER: &str = "AWGM-DEV-UNSIGNED-MODULES";
+pub(super) use awgm_proto::package::DEV_MARKER;
 
 /// Системный путь под `--sys-root` (на роутере — `/`, путь не меняется).
 pub(crate) fn under(root: &Path, abs: impl AsRef<Path>) -> PathBuf {

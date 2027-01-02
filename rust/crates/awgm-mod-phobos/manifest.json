@@ -1,5 +1,6 @@
 {
   "name": "phobos",
+  "version": "1.0.0",
   "title": {"ru": "PhobosWG", "en": "PhobosWG"},
   "description": {"ru": "Туннели WireGuard через обфускатор wg-obfuscator из проекта Ground-Zerro/Phobos (GPL-3.0)", "en": "WireGuard tunnels through the wg-obfuscator of the Ground-Zerro/Phobos project (GPL-3.0)"},
   "bin": "awgm-mod-phobos",

@@ -46,7 +46,7 @@ fn up_release_install_end_to_end() {
         seen
     };
     assert_eq!(modules(&addr), [] as [Value; 0]);
-    let c = catalog();
+    let c = until_listed(&addr, &ev);
     assert_eq!((c["modules"][0]["name"].as_str(), &c["modules"][0]["installed"]), (Some("hello"), &json!(false)), "{c}");
 
     // Установка: ход, раскладка, модуль работает.
@@ -60,7 +60,7 @@ fn up_release_install_end_to_end() {
     steps.dedup();
     assert_eq!(steps, ["download", "verify", "unpack", "start"]);
     let home = d.join("root/opt/lib/awgm/modules/hello");
-    assert_eq!(std::fs::read_link(home.join("current")).unwrap(), Path::new(VERSION));
+    assert_eq!(std::fs::read_link(home.join("current")).unwrap(), Path::new("1.0.0"));
     until_running(&addr, &ev, "hello");
     assert_eq!(catalog()["modules"][0]["installed"], true);
     let (st, b) = call(&addr, "PUT", "/api/m/hello/note", Some(json!({"note": "e2e"})));

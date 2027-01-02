@@ -1,5 +1,6 @@
 {
   "name": "terminal",
+  "version": "1.0.0",
   "title": {"ru": "Терминал", "en": "Terminal"},
   "description": {"ru": "Командная строка роутера на странице панели", "en": "Router command line on a panel page"},
   "bin": "awgm-mod-terminal",

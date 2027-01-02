@@ -75,15 +75,15 @@ async fn cleanup_with(data_dir: &Path, root: &Path, cfg: NdmsConfig, runner: Arc
             None
         }
     };
-    // Каталог выпуска и помощник — для установки: её здесь нет.
-    let icfg = install::Cfg { modules: dir.clone(), ndm: ndm.clone(), data, catalog: Arc::new(disk::empty_catalog()), fetch: PathBuf::new(), space: disk::free_space };
+    // Помощник и каталог компонентов — для установки: её здесь нет.
+    let icfg = install::Cfg { modules: dir.clone(), ndm: ndm.clone(), data, fetch: PathBuf::new(), space: disk::free_space };
     // Модель и версия прошивки нужны только запуску.
     let kmod = Kmod::new(under(root, KMOD_DIR), under(root, "/sys/module"), under(root, "/proc"), None);
     let sys = (under(root, "/sys/class/net"), under(root, "/proc"));
     let w = World { run: runner, ..World::system(ndms.clone(), store.clone(), kmod, sys, None, bus.clone(), Speed::new(root, bus.clone())) };
     let guests = Guests::new(w.clone(), modules.clone());
     let unrestored = Unrestored::load(store.clone(), reg, false).await;
-    let ctx = install::Ctx { cfg: icfg, modules, exclusive: exclusive.clone(), ports, publications, guests, unrestored, ndms: ndms.clone(), bus, via: None };
+    let ctx = install::Ctx { cfg: icfg, catalog: Default::default(), modules, exclusive: exclusive.clone(), ports, publications, guests, unrestored, ndms: ndms.clone(), bus, via: None };
     let refused: BTreeSet<_> = install::remove_all(&ctx).await.into_iter().map(|(n, _)| n).collect();
     if let Some(cs) = cs {
         failed.extend(stop_core_sock(cs, &cs_path, Instant::now() + HTTP_DRAIN_BOUND).await.err());

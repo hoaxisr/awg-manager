@@ -128,7 +128,10 @@ jobs:
 
       - name: pack modules test
         # zstd и jq есть в образе раннера.
-        run: bash scripts/pack-modules.test.sh
+        run: |
+          set -euo pipefail
+          bash scripts/pack-modules.test.sh
+          bash scripts/package-component.test.sh
 
       - name: build ipk test
         # jq и readelf есть в образе раннера.

@@ -33,7 +33,7 @@ impl Drop for Reserved {
             return;
         }
         if lock(&self.inner.view).end() {
-            self.inner.want.send_replace(());
+            self.inner.want.send_modify(|_| {});
         }
         self.inner.bus.publish(changed("finished"));
     }

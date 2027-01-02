@@ -60,7 +60,7 @@ fn fake_repo(manifest: bool, bins: bool) -> TmpDir {
     std::fs::create_dir_all(r.join("rust/crates/awgm-mod-hello")).unwrap();
     std::fs::write(r.join("rust/Cargo.toml"), "").unwrap();
     if manifest {
-        std::fs::write(r.join("rust/crates/awgm-mod-hello/manifest.json"), "{}").unwrap();
+        std::fs::write(r.join("rust/crates/awgm-mod-hello/manifest.json"), r#"{"version": "1.0.0"}"#).unwrap();
     }
     if bins {
         std::fs::create_dir_all(r.join("rust/target/debug")).unwrap();
@@ -194,9 +194,9 @@ async fn up_missing_binary_refused() {
 
 /// Архив-заглушка модуля `name` под `arch`: манифест и `.meta` — как у `pack-modules.sh`.
 /// Группа — `home` у `aa`, `rules` у прочих.
-fn put_archive(dir: &Path, name: &str, arch: &str, requires: &[&str]) {
+pub(crate) fn put_archive(dir: &Path, name: &str, arch: &str, requires: &[&str]) {
     let group = if name == "aa" { "home" } else { "rules" };
-    let mut src = json!({"name": name, "title": {"ru": "М", "en": "M"}, "description": {"ru": "О", "en": "D"}, "bin": "b",
+    let mut src = json!({"name": name, "version": "1.2.3", "title": {"ru": "М", "en": "M"}, "description": {"ru": "О", "en": "D"}, "bin": "b",
         "executors": [], "requires": {"modules": requires, "kmod": false}, "group": group, "capabilities": [], "resources": [],
         "streams": [], "menu": [], "ui": {"routes": []}, "schema": 1});
     if group == "rules" {
@@ -205,22 +205,22 @@ fn put_archive(dir: &Path, name: &str, arch: &str, requires: &[&str]) {
     }
     let raw = dir.join("src.json");
     std::fs::write(&raw, src.to_string()).unwrap();
-    std::fs::write(dir.join(format!("{name}.manifest.json")), stamp(&raw, VERSION).unwrap()).unwrap();
+    std::fs::write(dir.join(format!("{name}.manifest.json")), stamp(&raw).unwrap()).unwrap();
     std::fs::remove_file(&raw).unwrap();
     std::fs::write(dir.join(format!("{name}-{arch}.tar.zst")), name).unwrap();
     std::fs::write(dir.join(format!("{name}-{arch}.meta")), format!("{} 70 {}\n", name.len(), "ab".repeat(32))).unwrap();
 }
 
-// Мутации: вывод `stamp` не разбирать → негодный исходник принят; версию не вписать → красный.
+// Мутации: вывод `stamp` не разбирать → негодный исходник принят; контракт не вписать или версию подменить → красный.
 #[test]
-fn stamp_adds_version_and_parses() {
+fn stamp_adds_contract_and_parses() {
     let d = TmpDir::new("stamp");
     let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("../awgm-mod-hello/manifest.json");
-    let m = Manifest::parse(stamp(&src, "9.8.7").unwrap().as_bytes()).unwrap();
-    assert_eq!((m.name.as_str(), m.version.as_str()), ("hello", "9.8.7"));
+    let m = Manifest::parse(stamp(&src).unwrap().as_bytes()).unwrap();
+    assert_eq!((m.name.as_str(), m.version.as_str(), m.contract), ("hello", "1.0.0", Some(awgm_proto::CONTRACT)));
     let bad = d.join("m.json");
     std::fs::write(&bad, std::fs::read_to_string(&src).unwrap().replace("\"awgm-mod-hello\"", "\"../x\"")).unwrap();
-    let e = stamp(&bad, "9.8.7").unwrap_err();
+    let e = stamp(&bad).unwrap_err();
     assert!(e.starts_with(&bad.display().to_string()), "{e}");
 }
 
@@ -238,7 +238,7 @@ async fn third_party_version_from_source() {
         "capabilities": [], "resources": [], "streams": [], "menu": [], "ui": {"routes": []}, "schema": 1});
     std::fs::write(&src, m.to_string()).unwrap();
     let version = |b: &[u8]| Manifest::parse(b).unwrap().version;
-    assert_eq!(version(stamp(&src, "9.8.7").unwrap().as_bytes()), "0.4.1");
+    assert_eq!(version(stamp(&src).unwrap().as_bytes()), "0.4.1");
     let dir = repo.join("dev");
     let args = |dir: &Path| UpArgs { what: What::Module("x-foo".parse().unwrap()), ..up_args(dir) };
     up(&repo, args(&dir)).await.unwrap();
@@ -246,7 +246,7 @@ async fn third_party_version_from_source() {
     m.as_object_mut().unwrap().remove("version");
     std::fs::write(&src, m.to_string()).unwrap();
     // Каталог другой: замок первого ещё может держать копия дескриптора в чужом `fork` до `exec`.
-    for e in [stamp(&src, "9.8.7").unwrap_err(), up(&repo, args(&repo.join("dev2"))).await.unwrap_err()] {
+    for e in [stamp(&src).unwrap_err(), up(&repo, args(&repo.join("dev2"))).await.unwrap_err()] {
         assert!(e.starts_with(&src.display().to_string()) && e.contains("version"), "{e}");
     }
 }
@@ -260,7 +260,7 @@ fn module_manifests_name_a_group() {
     for e in std::fs::read_dir(crates).unwrap() {
         let f = e.unwrap().path().join("manifest.json");
         if f.is_file() {
-            let m = Manifest::parse(stamp(&f, VERSION).unwrap().as_bytes()).unwrap();
+            let m = Manifest::parse(stamp(&f).unwrap().as_bytes()).unwrap();
             assert!(m.group.is_some(), "{}: нет group", f.display());
             seen.push(m.name.to_string());
         }
@@ -290,7 +290,7 @@ fn catalog_from_archives() {
     let l = |ru: &str, en: &str| manifest::L10n { ru: ru.into(), en: en.into() };
     let entry = |name: &str, group: ShellSection, requires: Vec<ModuleName>, archs: &[&str]| Entry {
         name: name.parse().unwrap(),
-        version: VERSION.to_owned(),
+        version: "1.2.3".to_owned(),
         contract: awgm_proto::CONTRACT,
         core: (name == "bb").then(|| "0.1".to_owned()),
         routes: if name == "bb" { vec!["/bb".to_owned()] } else { vec![] },
@@ -310,12 +310,11 @@ fn catalog_from_archives() {
 #[test]
 fn catalog_refuses_bad_input() {
     type Case = (&'static str, &'static str, fn(&Path), &'static str);
-    let cases: [Case; 13] = [
-        ("версия", "0.0.1", |_| {}, "aa.manifest.json: модуль aa версии"),
+    let cases: [Case; 12] = [
         ("чужой манифест", VERSION, |d| {
             put_archive(d, "bb", "mips", &[]);
             std::fs::copy(d.join("bb.manifest.json"), d.join("aa.manifest.json")).unwrap();
-        }, "aa.manifest.json: модуль bb версии"),
+        }, "aa.manifest.json: модуль bb, а нужен aa"),
         ("нет манифеста", VERSION, |d| std::fs::remove_file(d.join("aa.manifest.json")).unwrap(), "aa.manifest.json: "),
         ("нет group", VERSION, |d| {
             edit(d, "aa", |m| drop(m.as_object_mut().unwrap().remove("group").unwrap()));
@@ -425,20 +424,20 @@ async fn up_release_gives_core_catalog_only() {
     up(&repo, args()).await.unwrap();
     let argv = std::fs::read_to_string(repo.join("argv")).unwrap();
     assert!(argv.contains(&format!("--sys-root {}", dir.join("root").display())) && !argv.contains("--module"), "{argv}");
-    let c = Catalog::parse(&std::fs::read(dir.join("root/opt/lib/awgm/catalog.json")).unwrap()).unwrap();
+    let c = Catalog::parse(&std::fs::read(dir.join("root/components-1.json")).unwrap()).unwrap();
     assert_eq!(c.modules[0].archives["mips"].url, format!("file://{}/aa-mips.tar.zst", pack.display()));
     assert!(!dir.join("module").exists());
 }
 
-// Строка — как в журнале ядра (`disk::load_catalog`); дальше ядро работает с пустым каталогом.
-// Мутации: строку не смотреть → `up` не выходит сам; не остановить ядро → то же, красный.
+// Ядро выпуска файла со списком не читает и работало бы со списком с сервера: его выдаёт журнал без метки dev-сборки.
+// Мутации: метку не смотреть → `up` не выходит сам; не остановить ядро → то же, красный.
 #[tokio::test]
 async fn up_release_core_without_dev_refused() {
     let repo = fake_repo(false, false);
     std::fs::create_dir_all(repo.join("rust/target/debug")).unwrap();
     std::fs::write(repo.join("rust/target/debug/awgm-fetch"), "").unwrap();
     put_archive(&repo, "aa", "mips", &[]);
-    stub_core(&repo, &format!("echo 'E каталог выпуска /c: модуль aa: {FILE_URL_DEV_ONLY}' >&2\nexec tail -f /dev/null"));
+    stub_core(&repo, "echo 'I HTTP: 127.0.0.1:1' >&2\nexec tail -f /dev/null");
     let a = UpArgs { what: What::Release(repo.to_path_buf()), ..up_args(&repo.join("dev")) };
     let r = tokio::time::timeout(std::time::Duration::from_secs(60), up(&repo, a)).await.expect("ядро не остановлено");
     let e = r.unwrap_err();

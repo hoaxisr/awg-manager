@@ -20,6 +20,9 @@ use tokio::task::JoinHandle;
 
 use crate::{TmpDir, exit_within, within};
 
+/// Версия в манифесте каталога модуля: не та, что у ядра.
+pub(crate) const MODULE_VERSION: &str = "7.7.7";
+
 /// Окружение и остановка, какими их берёт `run` модуля.
 pub type Vars = Box<dyn Fn(&str) -> Option<String> + Send>;
 pub type Stop = Pin<Box<dyn Future<Output = ()> + Send>>;
@@ -56,6 +59,8 @@ impl Rig {
     pub async fn new(name: &str, module: &str) -> Rig {
         let d = TmpDir::new(name);
         std::fs::create_dir(d.join("data")).unwrap();
+        std::fs::create_dir(d.join("mod")).unwrap();
+        std::fs::write(d.join("mod/manifest.json"), format!(r#"{{"version": "{MODULE_VERSION}"}}"#)).unwrap();
         let fake = FakeCore::start(&d.join("c.sock")).await;
         let p = |s: &str| d.join(s).to_string_lossy().into_owned();
         let env = HashMap::from([

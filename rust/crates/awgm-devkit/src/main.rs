@@ -1,11 +1,14 @@
 //! `awgm-devkit`: ядро dev-сборки с модулем из исходников или с каталогом упакованных модулей
 //! против фейков роутера (`up`), хук ndm руками (`hook`), принятые фейком записи (`ndms`); шаги
-//! упаковки — версия в манифест (`stamp`) и каталог выпуска (`catalog`);
+//! упаковки — контракт в манифест (`stamp`), каталог выпуска (`catalog`), запись одного компонента (`entry`)
+//! и каталог из записей (`index`);
 //! проверка стилей стороннего модуля (`css`). На роутер не ставится.
 
+mod component;
 mod package;
 mod up;
 
+use component::*;
 use package::*;
 use up::*;
 
@@ -18,10 +21,10 @@ use std::process::ExitCode;
 
 use awgm_devkit::auth::{AuthSeed, FakeAuth, Scheme, random_bytes};
 use awgm_devkit::{FakeNdms, KN1810, SPOOL_FILE, push_hook_line};
-use awgm_proto::catalog::{Archive, Catalog, Entry, External, FILE_URL_DEV_ONLY, Light};
+use awgm_proto::catalog::{self, Archive, Catalog, Entry, External, Light};
 use awgm_proto::manifest::{self, Manifest};
 use awgm_proto::name::ModuleName;
-use awgm_proto::package::{CATALOG_FILE, UI_DIR};
+use awgm_proto::package::{DEV_MARKER, MODULES_DIR, UI_DIR};
 use awgm_proto::{RUN_DIR, SPOOL_DIR, VERSION, module_sock_file};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
@@ -44,10 +47,11 @@ const USAGE: &str = "usage: awgm-devkit up (--module <имя> | --release <ка�
        awgm-devkit hook [--module <имя> | --dir <каталог>] <ifcreated|ifdestroyed|iflayerchanged|ifipchanged> <id> [ключ=значение…]
        awgm-devkit hook [--module <имя> | --dir <каталог>] time
        awgm-devkit ndms [--module <имя> | --dir <каталог>]
-       awgm-devkit stamp <manifest.json> <версия>
+       awgm-devkit stamp <manifest.json>
        awgm-devkit catalog --version <v> --base-url <url> [--external <файл>] <каталог архивов>
+       awgm-devkit entry --arch <a> --base-url <url> --changelog <CHANGELOG.md> <каталог архивов>
+       awgm-devkit index [--external <файл>] <entry.json>…
        awgm-devkit css <имя> <каталог ui>
-       stamp и up: у стороннего модуля (x-…) версия своя, из исходного манифеста
        ключи hook: layer, level, address, system_name
        up без --dir: rust/target/dev/<имя>, с --release — rust/target/dev/.release; данные и
        установленные модули остаются там до следующего запуска. Для hook и ndms при up --release
@@ -77,10 +81,13 @@ fn main() -> ExitCode {
         },
         ["hook", rest @ ..] => hook(rest),
         ["ndms", rest @ ..] => rt.block_on(ndms(rest)),
-        ["stamp", file, version] => stamp(Path::new(file), version).map(log::out),
+        ["stamp", file] => stamp(Path::new(file)).map(log::out),
         ["css", name, dir] => css::check(name, Path::new(dir)),
         ["catalog", "--version", v, "--base-url", url, dir] => catalog(v, url, Path::new(dir), None).map(|c| log::out(to_json(&c))),
         ["catalog", "--version", v, "--base-url", url, "--external", f, dir] => catalog(v, url, Path::new(dir), Some(Path::new(f))).map(|c| log::out(to_json(&c))),
+        ["entry", "--arch", a, "--base-url", url, "--changelog", f, dir] => entry(a, url, Path::new(f), Path::new(dir)).map(|e| log::out(format!("{:#}", json!(e)))),
+        ["index", "--external", f, files @ ..] if !files.is_empty() => print_index(files, Some(Path::new(f))),
+        ["index", files @ ..] if files.first().is_some_and(|f| !f.starts_with("--")) => print_index(files, None),
         _ => Err(USAGE.to_owned()),
     };
     match r {
@@ -90,6 +97,11 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+fn print_index(files: &[&str], external: Option<&Path>) -> Result<(), String> {
+    let files: Vec<&Path> = files.iter().map(Path::new).collect();
+    index(&files, external).map(|c| log::out(format!("{c:#}")))
 }
 
 /// Корень репозитория — первый каталог над текущим с `rust/Cargo.toml`.

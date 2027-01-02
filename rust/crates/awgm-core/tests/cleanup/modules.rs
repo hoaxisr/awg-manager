@@ -1,29 +1,19 @@
 use super::*;
 
 // B26, Q4. Мутации: остановиться на первом отказе → `bb` или `aa` не тронут; порядок по имени → `aa`
-// раньше зависимого; установщик с каталогом выпуска → `awgm-fetch` запущен; не удалять каталог или
+// раньше зависимого; `awgm-fetch` запущен; не удалять каталог или
 // скрипты хуков — красный.
 #[tokio::test]
 async fn cleanup_removes_modules_keeps_settings_b26() {
     let mut x = Cx::new("clean").await;
-    // Помощник ищется рядом с бинарём ядра.
-    let bin = x.t.join("awgm-core");
-    // Копирует `cp`, не этот процесс: см. `awgm_devkit::executable`.
-    assert!(Command::new("cp").arg(&x.bin).arg(&bin).status().unwrap().success());
-    x.bin = bin;
-    x.t.script("awgm-fetch", &format!("echo x >> '{}/fetched'\nexit 10", x.t.display()));
+    x.bin = x.t.core_with_fetch(&x.bin, &format!("echo x >> '{}/fetched'\nexit 10", x.t.display()));
 
     x.put("aa", "0.9", "echo aa >> \"$D/hooks\"; echo 'E не снялось' >&2; exit 1", |m| m["exclusive"] = json!({"group": "routing", "locks": []}));
     x.put("bb", awgm_proto::VERSION, "echo bb >> \"$D/hooks\"; echo \"$AWGM_FETCH\" > \"$D/hook-fetch\"", |m| {
         m["exclusive"] = json!({"group": "dns", "locks": []});
         m["requires"]["modules"] = json!(["aa"]);
     });
-    let ar = json!({"url": "https://127.0.0.1:1/a", "size": 1, "unpackedSize": 1, "sha256": "0".repeat(64)});
-    let text = json!({"ru": "А", "en": "A"});
-    let catalog = json!({"modules": [
-        {"name": "aa", "version": awgm_proto::VERSION, "contract": awgm_proto::CONTRACT, "routes": [], "title": text, "description": text, "group": "system", "requires": [], "archives": {std::env::consts::ARCH: ar}}
-    ]});
-    write(x.t.join("root/opt/lib/awgm/catalog.json"), &catalog.to_string());
+    write(x.t.join("root/opt/lib/awgm/other"), "файл пакета");
     x.core_json(json!({"schema": 1, "exclusive": {"routing": "aa", "dns": "bb"}}));
     write(x.t.join("data/modules/aa.json"), "{\"a\":1}");
     write(x.t.join("root/opt/etc/ndm/netfilter.d/50-other.sh"), "x");
@@ -37,7 +27,7 @@ async fn cleanup_removes_modules_keeps_settings_b26() {
     assert_eq!(x.text("hook-fetch").trim_end(), x.t.join("awgm-fetch").to_str().unwrap());
     assert!(log.lines().any(|l| l.starts_with("E модуль aa: ") && l.contains("не снялось")), "{log}");
     assert!(log.lines().any(|l| l.starts_with("E модуль bb: ") && l.contains("Wireguard9: ") && l.contains("занят")), "{log}");
-    assert!(!x.mods().exists() && x.has("root/opt/lib/awgm/catalog.json"));
+    assert!(!x.mods().exists() && x.has("root/opt/lib/awgm/other"));
     assert_eq!(x.text("data/modules/aa.json"), "{\"a\":1}");
     assert_eq!(x.rights(), Value::Null);
     assert!(x.removals("Wireguard8") == 1 && x.removals("Wireguard9") >= 1, "{:?}", x.posts());

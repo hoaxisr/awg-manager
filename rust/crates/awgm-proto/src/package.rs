@@ -13,8 +13,12 @@ pub const MODULES_DIR: &str = "/opt/lib/awgm/modules";
 /// Модули ядра Linux (`sys/kmod.rs`).
 pub const KMOD_DIR: &str = "/opt/lib/awgm/kmod";
 
-/// Каталог выпуска: какие модули в нём есть и откуда их качать.
+/// Каталог компонентов, который пакет ещё несёт; ядро его не читает — список приходит с сервера (`catalog::FILE`).
 pub const CATALOG_FILE: &str = "/opt/lib/awgm/catalog.json";
 
 /// Файлы панели: ядро их только читает.
 pub const UI_DIR: &str = "/opt/share/awgm/ui";
+
+/// Метка dev-сборки ядра в строке его журнала: `scripts/rust-dev-gate.sh` не пускает бинарь с ней в выпуск,
+/// а `awgm-devkit up` без неё не работает.
+pub const DEV_MARKER: &str = "AWGM-DEV-UNSIGNED-MODULES";

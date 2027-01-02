@@ -18,12 +18,12 @@ impl Installer {
             let url = spawn_blocking(move || link(&root, &m)).await.ok().flatten().ok_or(Refused::NoOrigin)?;
             return self.look(url, Some(name));
         }
-        let name = &x.catalog.get(name).ok_or(Refused::NotFound)?.name;
-        let todo = plan(&x.catalog, &list, std::slice::from_ref(name));
-        vacant(&x.catalog, &list, &todo, |_| false)?;
-        let todo = todo.into_iter().map(|n| Some((archive(&x.catalog, &n)?.clone(), n)));
-        // Нет архива под это ядро — модуля для него нет.
-        let todo: Vec<_> = todo.collect::<Option<_>>().ok_or(Refused::NotFound)?;
+        let c = self.listing().catalog;
+        let name = &c.get(name).ok_or(Refused::NotFound)?.name;
+        let todo = plan(&c, &list, std::slice::from_ref(name));
+        vacant(&c, &list, &todo, |_| false)?;
+        let todo = todo.into_iter().map(|n| Ok((offer(&c, &n)?.1.clone(), n)));
+        let todo: Vec<_> = todo.collect::<Result<_, Refused>>()?;
         let (space, root) = (x.space, x.root.clone());
         let fits = spawn_blocking(move || todo.iter().try_for_each(|(a, n)| fit(space, &root, n, a).map(drop))).await;
         let hand = lock(&x.hand);
@@ -40,7 +40,7 @@ impl Installer {
         }
         v.begin(name, "install");
         // Приёмник жив, пока отправитель в `hand`; о начале панели скажет сама операция.
-        let _ = h.tx.send(Op::Install(name.clone()));
+        let _ = h.tx.send(Op::Install(name.clone(), c.clone()));
         Ok(())
     }
 
@@ -108,7 +108,7 @@ impl Installer {
             if list.iter().any(|m| (m.name == p.manifest.name || Some(&m.name) == old) && m.source == Source::Flag) {
                 return Err(FLAG);
             }
-            may_replace(&self.0.catalog, &list, &p.manifest, old)?;
+            may_replace(&self.listing().catalog, &list, &p.manifest, old)?;
             let p = p.clone();
             v.pending = None;
             v.begin(&p.manifest.name, "install");
@@ -159,14 +159,15 @@ impl Installer {
     /// не сделан.
     pub async fn apply(&self, install: &[String], uninstall: &[Removal]) -> Result<u64, Refused> {
         let x = &self.0;
-        let todo = self.todo(install, uninstall)?;
-        let (space, root, c) = (x.space, x.root.clone(), x.catalog.clone());
+        let catalog = self.listing().catalog;
+        let todo = self.todo(&catalog, install, uninstall)?;
+        let (space, root, c) = (x.space, x.root.clone(), catalog.clone());
         let held = self.view().pending.map_or(0, |p| p.unpacked_size);
         let lack = spawn_blocking(move || short(space, &root, &c, &todo, held)).await;
         let mut id = 0;
         self.begin(|v, h| {
             // Пока читался диск, другая операция могла начаться и кончиться: набор — по нынешнему реестру.
-            let todo = self.todo(install, uninstall)?;
+            let todo = self.todo(&catalog, install, uninstall)?;
             if let Ok(Some((need, have))) = lack {
                 return Err(Refused::NoSpace { need, have });
             }
@@ -177,7 +178,7 @@ impl Installer {
             id = v.id;
             let (tx, stop) = watch::channel(());
             h.apply = Some(tx);
-            Ok(Op::Apply { todo, stop })
+            Ok(Op::Apply { todo, catalog, stop })
         })?;
         x.bus.publish(changed("apply"));
         Ok(id)
@@ -213,8 +214,8 @@ impl Installer {
 
     /// Проверенный набор по порядку исполнения (П3). Имена ищутся только в каталоге и в реестре: диск не
     /// читается.
-    fn todo(&self, install: &[String], uninstall: &[Removal]) -> Result<Vec<Todo>, Refused> {
-        let (c, list) = (&self.0.catalog, self.0.modules.list());
+    fn todo(&self, c: &Catalog, install: &[String], uninstall: &[Removal]) -> Result<Vec<Todo>, Refused> {
+        let list = self.0.modules.list();
         let mut names = BTreeSet::new();
         if !install.iter().chain(uninstall.iter().map(|r| &r.name)).all(|n| names.insert(n.as_str())) {
             return Err(Refused::Invalid("компонент назван дважды"));
@@ -252,10 +253,7 @@ impl Installer {
         let settings = |n: &ModuleName| uninstall.iter().find(|r| r.name == n.as_str()).map(|r| r.settings);
         let mut todo: Vec<Todo> = dependents_first(gone).into_iter().map(|m| (m.name.clone(), settings(&m.name))).collect();
         for n in put {
-            // Нет архива под это ядро — модуля для него нет.
-            if archive(c, &n).is_none() {
-                return Err(Refused::Unknown(n.to_string()));
-            }
+            offer(c, &n).map_err(|e| if e == Refused::NotFound { Refused::Unknown(n.to_string()) } else { e })?;
             todo.push((n, None));
         }
         Ok(todo)
@@ -282,10 +280,10 @@ impl Installer {
         take(&mut v, h)
     }
 
-    /// Поставить свои версии всем модулям прежних (B18). Идёт операция — заявка запоминается, одна
+    /// «Обновить все» (B18): и годные, чья версия старше каталога. Идёт операция — заявка запоминается, одна
     /// на все поводы за это время (П15).
     pub fn update(&self) {
-        self.0.want.send_replace(());
+        self.0.want.send_modify(|n| *n += 1);
     }
 
     pub fn view(&self) -> View {
@@ -293,27 +291,29 @@ impl Installer {
     }
 
     /// Читает диск при каждом вызове: файлов у модуля десятки, кэша нет.
-    pub async fn usage(&self) -> Usage {
+    pub async fn usage(&self, c: Arc<Catalog>) -> Usage {
         let x = &self.0;
         let mods: Vec<_> = x.modules.list().into_iter().filter(|m| m.source == Source::Disk).collect();
-        let (space, root, c) = (x.space, x.root.clone(), x.catalog.clone());
+        let (space, root) = (x.space, x.root.clone());
         let read = move || {
             let free = space(&root);
             let ubifs = free.is_some_and(|(_, u)| u);
             let bytes = |n: &ModuleName| disk::current_dir(&root.join(n.as_str())).map_or((0, 0), |d| (disk::occupied(&d, ubifs), disk::freed(&d, ubifs)));
             let unlinked = mods.iter().filter(|m| m.name.is_third_party() && link(&root, m).is_none()).map(|m| m.name.clone()).collect();
+            let updates = mods.iter().filter(|m| behind(&c, &root, m, true)).map(|m| m.name.clone()).collect();
             let light = c.modules.iter().filter_map(|e| {
                 let a = e.archives.get(disk::ARCH)?;
                 let n = download_size(space, &root, &e.name, a);
                 (n != a.size).then(|| (e.name.clone(), n))
             });
-            Usage { free: free.map(|(n, _)| n), ubifs, unlinked, light: light.collect(), installed: mods.into_iter().map(|m| (m.name.clone(), bytes(&m.name))).collect() }
+            Usage { free: free.map(|(n, _)| n), ubifs, updates, unlinked, light: light.collect(), installed: mods.into_iter().map(|m| (m.name.clone(), bytes(&m.name))).collect() }
         };
         spawn_blocking(read).await.unwrap_or_default()
     }
 
-    pub fn catalog(&self) -> &Catalog {
-        &self.0.catalog
+    /// Список компонентов сейчас; ответ и операция берут его раз.
+    pub fn listing(&self) -> Listing {
+        self.0.listing.borrow().clone()
     }
 
     /// Новых операций нет с момента вызова, идущее скачивание снято; будущее ждёт конца начатой.
@@ -330,11 +330,11 @@ impl Installer {
         }
     }
 
-    /// Без задачи: каталог для чтения, операции — `Closed`.
+    /// Без задачи: список для чтения, операции — `Closed`.
     #[cfg(test)]
-    pub(crate) fn idle(catalog: Catalog) -> Installer {
+    pub(crate) fn idle(listing: Listing) -> Installer {
         let (modules, bus) = (Modules::fixed(Vec::new()), Bus::new("idle".into()));
-        let (catalog, root) = (Arc::new(catalog), PathBuf::new());
-        Installer(Arc::new(Inner { modules, bus, catalog, root, space: |_| None, want: watch::channel(()).0, view: Arc::default(), hand: Mutex::new(None) }))
+        let (listing, root) = (watch::channel(listing).1, PathBuf::new());
+        Installer(Arc::new(Inner { modules, bus, listing, root, space: |_| None, want: watch::channel(0).0, view: Arc::default(), hand: Mutex::new(None) }))
     }
 }

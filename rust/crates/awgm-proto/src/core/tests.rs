@@ -168,12 +168,18 @@ async fn core_maps_error_body() {
     assert!(matches!(core.ndms_interfaces(false).await, Err(CoreError::Transport(_))));
 }
 
-// Мутации: версия не `VERSION`; номер контракта не `CONTRACT` → красный.
+// Мутации: версия ядра вместо своей; манифест из каталога модуля не читается; без него `ready` не уходит; номер
+// контракта не `CONTRACT` → красный.
 #[tokio::test]
 async fn core_ready_sends_own_version() {
-    let (_s, fake, core) = setup().await;
+    let (dir, fake, core) = setup().await;
     core.ready().await.unwrap();
-    assert_eq!(fake.requests()[0].body, json!({ "version": VERSION, "contract": CONTRACT }));
+    std::fs::write(dir.join("manifest.json"), r#"{"version": "7.1.0"}"#).unwrap();
+    let env = Env::read(|k| Some(if k == "AWGM_MODULE_DIR" { dir.to_string_lossy().into_owned() } else { format!("/v/{k}") })).unwrap();
+    let module = Core { sock: core.sock.clone(), ..Core::from_env(&env, "hello".parse().unwrap()) };
+    module.ready().await.unwrap();
+    let sent: Vec<_> = fake.requests().into_iter().map(|r| r.body).collect();
+    assert_eq!(sent, [json!({ "version": "", "contract": CONTRACT }), json!({ "version": "7.1.0", "contract": CONTRACT })]);
 }
 
 // Кадры приходят и по одному, и по два в куске, и кадр — двумя кусками (в том числе по

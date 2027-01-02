@@ -3,6 +3,7 @@
 
 pub mod apply;
 mod check;
+mod components;
 mod feed;
 mod index;
 mod install;
@@ -12,6 +13,7 @@ mod ready;
 mod via;
 
 pub use check::{Updates, View, spawn};
+pub use components::Listing;
 pub use feed::Channel;
 pub use via::Via;
 

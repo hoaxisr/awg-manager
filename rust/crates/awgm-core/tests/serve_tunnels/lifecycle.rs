@@ -33,26 +33,27 @@ fn serve_native_lifecycle_against_fake_ndms() {
     assert!(ok, "{lines:?}");
 }
 
-// B18, Q2 установщика: поводы обновить модуль — старт ядра и подъём WAN; скачать неоткуда — каждая
-// попытка оставляет одну строку `E`. Мутация: установщику отдан не счёт `Tunnels` → второй строки
+// B18, Q2 установщика: список компонентов пришёл с сервера на старте, подъём WAN — повод ещё раз; архив не скачался —
+// каждая попытка оставляет одну строку `E`. Мутации: установщику отдан не тот список или не тот повод → строк
 // нет, красный по предохранителю.
 #[test]
 fn serve_updates_modules_on_start_and_wan_up() {
     let (d, f) = (TmpDir::new("modupd"), Fake::start());
     f.list.lock().unwrap()["PPPoE0"]["summary"]["layer"]["ipv4"] = json!("pending");
     let root = sys_root(&d, None);
-    let lib = root.join("opt/lib/awgm");
-    let old = lib.join("modules/aa/0.9");
+    let home = root.join("opt/lib/awgm/modules/aa");
+    let old = home.join("0.9");
     std::fs::create_dir_all(&old).unwrap();
     std::fs::write(old.join("manifest.json"), "{}").unwrap();
-    std::os::unix::fs::symlink("0.9", lib.join("modules/aa/current")).unwrap();
+    std::os::unix::fs::symlink("0.9", home.join("current")).unwrap();
     let ar = json!({"url": "https://127.0.0.1:1/a", "size": 1, "unpackedSize": 1, "sha256": "0".repeat(64)});
     let text = json!({"ru": "А", "en": "A"});
     let c = json!({"modules": [
         {"name": "aa", "version": awgm_proto::VERSION, "contract": awgm_proto::CONTRACT, "routes": [], "title": text, "description": text, "group": "system", "requires": [], "archives": {std::env::consts::ARCH: ar}}
     ]});
-    std::fs::write(lib.join("catalog.json"), c.to_string()).unwrap();
-    let s = Serve::start(&d, &root, f.addr);
+    d.file("list", format!("{}\n{c}", json!({"status": 200, "headers": {}})));
+    let fetch = format!("if [ \"$1\" = module ]; then echo сеть >&2; exit 10; fi\nread -r q\ncase $q in *components-1.json*) cat '{}' ;; *) exit 10 ;; esac", d.join("list").display());
+    let s = Serve::of(Command::new(d.core_with_fetch(env!("CARGO_BIN_EXE_awgm-core"), &fetch)), &d, &root, f.addr);
     let tries = |l: &[String]| l.iter().filter(|l| l.starts_with("E модуль aa: обновление: ")).count();
     wait_for(&s, "попытка старта", || tries(&s.lines.lock().unwrap()) == 1);
     let up = b"type=iflayerchanged&id=PPPoE0&system_name=ppp0&layer=ipv4&level=running&address=&t=0.00\n";

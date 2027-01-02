@@ -108,7 +108,7 @@ async fn modules_catalog_lists_external_b29() {
         ext("x-bb", json!({ARCH: "https://h/bb"})),
         ext("x-cc", json!({other: "https://h/cc"})),
     ]});
-    x.catalog = Catalog::parse(c.to_string().as_bytes()).unwrap();
+    x.listing.catalog = Arc::new(Catalog::parse(c.to_string().as_bytes()).unwrap());
     let broken = Found::Broken(Broken { name: "x-aa".parse().unwrap(), version: None, reason: "x".into() });
     let m = x.registry(Registry::new(vec![broken]).unwrap());
     let (s, v) = x.call("GET", "/api/modules/catalog", None).await;

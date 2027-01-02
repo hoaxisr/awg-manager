@@ -41,7 +41,7 @@ use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinSet;
 use tokio::time::{Instant, sleep_until, timeout};
 
-use super::reason::{ended_reason, outdated_reason};
+use super::reason::{self, ended_reason, outdated_reason};
 use super::{ActionError, Boot, Env, Found, HookError, Installed, NO_KMOD, Paths, Reason, ReasonCode, Registry, Shared, Slot, data_path, lock, orphan, released, sock_path, unrestored, misfit_text};
 use crate::bus::{Bus, Event};
 use crate::{log, sys::{flock, lines::Lines}};

@@ -84,7 +84,7 @@ pub struct ModuleInfo {
     pub manifest: Option<Arc<Manifest>>,
     pub version: Option<String>,
     pub source: Source,
-    /// Файлы целы, и модуль годен этому ядру.
+    /// Файлы на месте, и модуль годен этому ядру.
     pub fits: bool,
     pub state: ModuleState,
     pub reason: Option<Reason>,
@@ -103,5 +103,10 @@ impl ModuleInfo {
     /// Файлы повреждены (B14); чужой контракт — не порча.
     pub fn broken(&self) -> bool {
         self.manifest.is_none() && self.state == ModuleState::Failed
+    }
+
+    /// Обновление не закончено: от версии остался один манифест (`Installed::bare`). Сторонних не срезают.
+    pub fn stripped(&self) -> bool {
+        self.manifest.is_some() && self.hookless && !self.name.is_third_party()
     }
 }
