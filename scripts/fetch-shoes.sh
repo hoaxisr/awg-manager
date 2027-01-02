@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Исполнитель модуля shoes из выпуска форка: fetch-shoes.sh <mipsel|mips|aarch64> <каталог>
 # Результат: <каталог>/bin/shoes и <каталог>/licenses/shoes/. Архив выпуска остаётся в build/shoes и
-# с верной суммой второй раз не качается. Новый выпуск — TAG и shoes.SHA256SUMS (его SHA256SUMS) вместе.
+# с верной суммой второй раз не качается. Новый выпуск — TAG, shoes.SHA256SUMS (его SHA256SUMS) и запись
+# его строк (record-shoes-lines.sh) вместе.
 # SHOES_URL_BASE — зеркало выпуска.
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
