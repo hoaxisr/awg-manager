@@ -115,3 +115,4 @@
 {#snippet remove()}
 	<Button size="md" variant="outline-danger" disabled={busy} onclick={() => ondelete?.()}>{m.m_shoes_rule_delete()}</Button>
 {/snippet}
+

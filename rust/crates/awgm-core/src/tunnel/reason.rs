@@ -1,8 +1,10 @@
 //! Причина отказа шага туннеля: что отказало, по-русски — для журнала и интерфейса.
 
+use std::net::{IpAddr, SocketAddr};
+
 use awgm_proto::tunnel::NDMS_SILENT;
 
-use crate::ndms::write::WriteError;
+use crate::ndms::write::{WriteError, redact_keys};
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum Reason {
@@ -50,6 +52,33 @@ impl Reason {
             r => r,
         }
     }
+
+    /// Для журнала: без адресов, ключей и имени сервера — оно в тексте `Dns`.
+    pub(super) fn for_log(&self) -> String {
+        match self {
+            Reason::Dns(_) => "не удалось узнать адрес сервера через DNS".to_owned(),
+            r => redact_keys(&without_addresses(&r.to_string())),
+        }
+    }
+}
+
+/// IPv4 и IPv6, с портом и без, — `<адрес>`.
+fn without_addresses(s: &str) -> String {
+    let part = |c: char| c.is_ascii_hexdigit() || c == ':' || c == '.';
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(start) = rest.find(part) {
+        let (before, run) = rest.split_at(start);
+        let (run, after) = run.split_at(run.find(|c| !part(c)).unwrap_or(run.len()));
+        // Двоеточие и точка в конце — знаки текста.
+        let word = run.trim_end_matches([':', '.']);
+        let address = word.parse::<IpAddr>().is_ok() || word.parse::<SocketAddr>().is_ok();
+        out.push_str(before);
+        out.push_str(if address { "<адрес>" } else { word });
+        out.push_str(&run[word.len()..]);
+        rest = after;
+    }
+    out + rest
 }
 
 impl From<WriteError> for Reason {
@@ -93,5 +122,22 @@ mod tests {
     fn tunnels_reason_no_module_text_not_doubled() {
         let e = crate::sys::kmod::KmodError::NoFile("/d/kmod/amneziawg-KN-1810.ko".into());
         assert_eq!(Reason::NoModule(e.to_string()).to_string(), "нет модуля ядра /d/kmod/amneziawg-KN-1810.ko");
+    }
+
+    // Строка журнала уходит и в журнал роутера. Мутации: без замены адресов; без `redact_keys`; текст `Dns` как есть →
+    // красный.
+    #[test]
+    fn tunnels_r057_log_text_has_no_addresses_keys_or_names() {
+        let key = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+        let of = |s: String| Reason::Kernel(s).for_log();
+        assert_eq!(
+            of("нет маршрута до сервера: ip route replace 192.0.2.1/32 via 10.1.1.1 dev ppp0: код 2: File exists".into()),
+            "ядро: нет маршрута до сервера: ip route replace <адрес>/32 via <адрес> dev ppp0: код 2: File exists"
+        );
+        assert_eq!(of("2001:db8::1: маршрут до сервера уже ведёт в nwg2".into()), "ядро: <адрес>: маршрут до сервера уже ведёт в nwg2");
+        assert_eq!(of(format!("awg set opkgtun3 peer {key} endpoint [2001:db8::1]:51820")), "ядро: awg set opkgtun3 peer <ключ> endpoint [<адрес>]:51820");
+        assert_eq!(of("endpoint 192.0.2.1:51820.".into()), "ядро: endpoint <адрес>.");
+        assert_eq!(Reason::AddressConflict("Wireguard1".into()).for_log(), "адрес занят: Wireguard1");
+        assert!(!Reason::Dns("vpn.example: нет ответа".into()).for_log().contains("vpn.example"));
     }
 }

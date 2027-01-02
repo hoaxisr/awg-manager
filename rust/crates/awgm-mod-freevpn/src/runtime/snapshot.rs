@@ -373,16 +373,14 @@ pub async fn snapshot_with_routes(
             Vec::new()
         }
     };
-    let default_route_ndms = match core.ndms_rci("show/ip/route").await {
-        Ok(val) => parse_default_route_iface(&val),
-        Err(CoreError::Api { status: 404, .. }) => None,
-        Err(e) => {
-            log::warn(format_args!(
-                "маршрут по умолчанию NDMS недоступен: {e}"
-            ));
-            None
-        }
+    let default_route = match core.ndms_rci("show/ip/route").await {
+        Err(CoreError::Api { status: 404, .. }) => Ok(None),
+        answer => answer.map_err(|e| e.to_string()).and_then(|routes| parse_default_route_iface(&routes)),
     };
+    let default_route_ndms = default_route.unwrap_or_else(|why| {
+        log::warn(format_args!("маршрут по умолчанию NDMS недоступен: {why}"));
+        None
+    });
     Ok(SnapshotDir::from_core_with_ndms(
         raw,
         data,

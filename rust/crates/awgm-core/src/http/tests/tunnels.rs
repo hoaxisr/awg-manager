@@ -357,7 +357,7 @@ async fn http_tunnel_convert() {
     let id = x.create("tun", json!("auto")).await;
     let path = format!("/api/tunnels/{id}/convert");
     let (s, v) = x.call("GET", &path, None).await;
-    assert_eq!((s, v), (StatusCode::OK, json!({"possible": true, "policies": [], "hiddenFromExits": true, "children": [], "manual": []})));
+    assert_eq!((s, v), (StatusCode::OK, json!({"possible": true, "policies": [], "hiddenFromExits": true, "children": [], "moved": []})));
     assert_eq!(x.call("POST", &path, None).await, (StatusCode::NO_CONTENT, Value::Null));
     assert_eq!(x.call("GET", &format!("/api/tunnels/{id}"), None).await.1["backend"], "nativewg");
     let already = "туннель уже работает средствами Keenetic";

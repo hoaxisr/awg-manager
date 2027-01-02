@@ -15,6 +15,8 @@ pub mod data;
 mod dnsproxy;
 mod dnsredirect;
 mod engine;
+#[cfg(test)]
+mod engine_lines;
 mod exits;
 mod firc;
 mod http;

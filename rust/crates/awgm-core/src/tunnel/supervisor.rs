@@ -12,6 +12,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::{AbortHandle, JoinHandle};
 use tokio::time::Instant;
 
+use super::carry;
 use super::checks::{LogEntry, shown};
 use super::conf;
 use super::kernel;

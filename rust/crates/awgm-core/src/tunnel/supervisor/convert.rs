@@ -25,8 +25,8 @@ pub struct ConvertPlan {
     /// Диапазон, от которого останется нижняя граница.
     #[serde(skip_serializing_if = "Option::is_none")]
     keepalive: Option<Keepalive>,
-    /// Заведённое на прежнем интерфейсе не туннелем: пропадёт вместе с ним.
-    manual: Vec<Bound>,
+    /// Заведённое на прежнем интерфейсе не туннелем: перейдёт на новый.
+    moved: Vec<Bound>,
 }
 
 #[derive(Debug, Serialize)]
@@ -60,18 +60,11 @@ impl Tunnels {
             ..ConvertPlan::default()
         };
         let Some(l) = t.link() else { return Ok(plan) };
-        let silent = |e: crate::ndms::transport::RciError| TunnelError::Failed(Reason::Ndms(e.to_string()));
         let held = |p: &str| t.holds().iter().any(|h| h.policy == p);
-        let policies = self.x.w.ndms.policies().await.map_err(silent)?;
+        let policies = self.x.w.ndms.policies().await.map_err(|e| TunnelError::Failed(Reason::Ndms(e.to_string())))?;
         let here = policies.iter().filter(|p| p.allows(l.ndms()) || held(&p.name));
         plan.policies = here.map(|p| p.title().to_owned()).collect();
-        plan.manual = self.x.w.ndms.bound(l.ndms()).await.map_err(silent)?;
-        // Поставленное самим туннелем он поставит и на новый интерфейс, а маршрут по умолчанию ему там не нужен.
-        plan.manual.retain(|b| match b {
-            Bound::Route(r) => r != Bound::DEFAULT || !t.default_route(),
-            Bound::NameServer(a) => a.parse().map_or(true, |a| !t.dns_set().contains(&a)),
-            Bound::DnsRoute(_) => true,
-        });
+        plan.moved = carry::theirs(&self.x.w.ndms, &t, l.ndms()).await.map_err(TunnelError::Failed)?;
         plan.interface = Some(awgm_proto::tunnel::TunnelLink { ndms: l.ndms().to_owned(), kernel: l.kernel().to_owned() });
         Ok(plan)
     }

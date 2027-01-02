@@ -4,7 +4,9 @@ use std::collections::HashMap;
 use std::net::IpAddr;
 
 use awgm_proto::core::{Core, CoreError};
+use awgm_proto::ndms::answer::accepted;
 use serde::Deserialize;
+use serde::de::Error as _;
 use serde_json::Value;
 
 use crate::proc::{Mac, mac};
@@ -29,8 +31,9 @@ struct Host {
     hostname: String,
 }
 
-/// Имя, данное человеком, главнее того, которым устройство назвалось само.
+/// Имя, данное человеком, главнее того, которым устройство назвалось само. Отказ внутри ответа 200 — не прочитано.
 pub fn devices(answer: Value) -> Result<HashMap<Mac, String>, serde_json::Error> {
+    accepted(&answer).map_err(serde_json::Error::custom)?;
     let hosts = Hotspot::deserialize(answer)?.host.into_iter();
     Ok(hosts.filter_map(|h| Some((mac(&h.mac)?, [h.name, h.hostname].into_iter().find(|n| !n.is_empty())?))).collect())
 }
@@ -56,7 +59,8 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    // Мутации: `hostname` вместо `name`; MAC с учётом регистра; запись без имени — с пустым именем → красный.
+    // Мутации: `hostname` вместо `name`; MAC с учётом регистра; запись без имени — с пустым именем;
+    // отказ внутри ответа — «устройств нет» → красный.
     #[test]
     fn device_is_named_by_hand_or_by_itself() {
         let got = devices(json!({"host": [
@@ -71,6 +75,6 @@ mod tests {
         let want = [("b0:4a:b4:74:80:f8", "Ноутбук"), ("00:00:5e:00:53:01", "android")];
         assert_eq!(got, want.map(|(m, n)| (mac(m).unwrap(), n.to_owned())).into());
         assert_eq!(devices(json!({})).unwrap(), HashMap::new());
-        assert!(devices(json!("ошибка")).is_err());
+        assert!(devices(json!("ошибка")).is_err() && devices(awgm_devkit::unread()).is_err());
     }
 }

@@ -13,6 +13,9 @@ impl Task {
         loop {
             // Наступившая проба — раньше очереди: поток событий не отодвигает её (ревью M5).
             let due = self.settle_at.filter(|(at, _)| *at <= Instant::now());
+            if due.is_none() && next.is_none() {
+                next = self.released();
+            }
             let ev = match (due, next.take()) {
                 (Some((_, g)), next_ev) => {
                     self.settle_at = None;
@@ -52,6 +55,7 @@ impl Task {
                         // Очередь пуста: итог пробы разбирается после всего, что случилось до него.
                         Some((g, o)) = self.probed.1.recv() => {
                             self.probe_done(g, o).await;
+                            self.tell_error();
                             continue;
                         }
                         () = probe => {
@@ -78,6 +82,13 @@ impl Task {
                 }
             }
             let Some(t) = self.w.store.get().tunnels.get(&self.id).cloned() else { return };
+            if self.waits_decision(&ev, &t) {
+                self.held.push_back(ev);
+                if self.load.leave() {
+                    self.load.changed();
+                }
+                continue;
+            }
             let counted = counted(&ev);
             let risen = Self::rises(&ev, &t);
             let flow = self.handle(ev, &t).await;
@@ -92,6 +103,7 @@ impl Task {
             if flow.is_break() {
                 return;
             }
+            self.tell_error();
             self.sync_check().await;
             self.sync_holds().await;
             // П2: очередь опустела — `busy` снят, состояние могло смениться. Кончившаяся
@@ -185,6 +197,13 @@ impl Task {
                 if let Event::Hook(h) = &ev {
                     self.conf_hook(h, t);
                 }
+                if matches!(ev, Event::Hook(_) | Event::World) && self.undecided(t) {
+                    // Есть ли у включённого запись родителя, скажет свежий список, а не проба (B18).
+                    if Self::rises(&ev, t) {
+                        self.orphaned(t).await;
+                    }
+                    return ControlFlow::Continue(());
+                }
                 if matches!(ev, Event::Boot) {
                     self.sweep(t).await;
                     match t.backend() {
@@ -194,7 +213,7 @@ impl Task {
                 }
                 // NDMS промолчал — шаг по старой карте сменил бы `Ndms` причиной без повтора по хукам; привязка не
                 // встала — «Включить» не пробует её второй раз. Правку не пропускаем.
-                if self.asks_parent(&ev, t)
+                if self.asks_parent(&ev)
                     && self.orphaned(t).await
                     && (matches!(ev, Event::Boot | Event::World | Event::Hook(_)) || !(self.mem.borrow().reason == Some(Reason::ParentGone) || matches!(ev, Event::Edited(_))))
                 {

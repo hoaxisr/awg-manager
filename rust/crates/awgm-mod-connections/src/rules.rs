@@ -3,6 +3,8 @@
 use std::collections::HashMap;
 use std::net::IpAddr;
 
+use awgm_proto::ndms::answer::accepted;
+use serde::de::Error as _;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -52,8 +54,9 @@ struct Address {
 }
 
 /// Группа у адреса — один раз. Роутер повторяет адрес и под найденным именем, и под тем, что записано в группе:
-/// остаётся найденное, оно точнее.
+/// остаётся найденное, оно точнее. Отказ внутри ответа 200 — не прочитано.
 pub fn by_address(answer: Value) -> Result<HashMap<IpAddr, Vec<Hit>>, serde_json::Error> {
+    accepted(&answer).map_err(serde_json::Error::custom)?;
     let mut out: HashMap<IpAddr, Vec<Hit>> = HashMap::new();
     for g in Answer::deserialize(answer)?.group {
         for e in &g.entry {
@@ -109,12 +112,12 @@ mod tests {
         }
     }
 
-    // Мутация: нет групп — отказ → красный.
+    // Мутации: нет групп — отказ; отказ внутри ответа — «групп нет» → красный.
     #[test]
     fn no_groups_is_not_a_refusal() {
         for none in [json!({}), json!({"group": []}), json!([]), json!({"group": [{"group-name": "пустая"}]})] {
             assert_eq!(by_address(none).unwrap(), HashMap::new());
         }
-        assert!(by_address(json!("ошибка")).is_err());
+        assert!(by_address(json!("ошибка")).is_err() && by_address(awgm_devkit::unread()).is_err());
     }
 }

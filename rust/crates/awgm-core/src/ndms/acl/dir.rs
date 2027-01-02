@@ -51,7 +51,7 @@ type Read = (Vec<(String, Line)>, BTreeMap<String, bool>);
 
 impl Ndms {
     pub(super) async fn acl_read(&self) -> Result<Read, RciError> {
-        self.rc("show/rc/access-list", |v| Ok((parse(v)?, heads(v)))).await
+        self.rc("show/rc/access-list", |v| Ok((parse(&v)?, heads(&v)))).await
     }
 
     /// Только привязанному: непривязанному прошивка откажет.

@@ -3,10 +3,13 @@
 use std::collections::BTreeMap;
 
 use awgm_proto::core::{Core, CoreError};
+use awgm_proto::error::{Code, ErrorBody};
 use awgm_proto::fail::Fail;
+use awgm_proto::ndms::answer::accepted;
 use awgm_proto::ndms::unlabeled;
 use awgm_proto::policies::{Policies, Policy};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use crate::devices::{Device, devices};
 
@@ -16,6 +19,9 @@ pub struct State {
     #[serde(flatten)]
     core: Policies,
     devices: Vec<Device>,
+    /// Почему в `devices` только назначенные политикам и без имён: список роутера не прочитан.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    devices_reason: Option<ErrorBody>,
     /// Имена интерфейсов из `segments` политик.
     segments: BTreeMap<String, String>,
     /// Политика → компоненты, чьи правила её называют.
@@ -33,7 +39,10 @@ const ENGINES: [&str; 1] = ["firc"];
 
 pub async fn state(core: &Core) -> Result<State, Fail> {
     let all = core.policies().await?;
-    let hosts = core.ndms_rci("show/ip/hotspot").await?;
+    let (hosts, devices_reason) = match hosts(core).await {
+        Ok(hosts) => (hosts, None),
+        Err(e) => (Value::Null, Some(e.1)),
+    };
     let segments = segments(core, &all.policies).await?;
     let mut in_rules: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for engine in ENGINES {
@@ -41,7 +50,14 @@ pub async fn state(core: &Core) -> Result<State, Fail> {
             in_rules.entry(name.to_owned()).or_default().push(engine.to_owned());
         }
     }
-    Ok(State { devices: devices(&hosts, &all.policies), segments, in_rules, core: all })
+    Ok(State { devices: devices(&hosts, &all.policies), devices_reason, segments, in_rules, core: all })
+}
+
+/// Отказ роутера внутри ответа 200 — не прочитано, а не «устройств нет».
+async fn hosts(core: &Core) -> Result<Value, Fail> {
+    let answer = core.ndms_rci("show/ip/hotspot").await?;
+    accepted(&answer).map_err(|why| Fail::common(Code::Unavailable, format!("роутер отказал: {why}")))?;
+    Ok(answer)
 }
 
 /// Список ядра свежий: его только что перечитал `GET /policies`.

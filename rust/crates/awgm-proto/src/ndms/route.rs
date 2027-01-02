@@ -4,20 +4,13 @@ use std::net::IpAddr;
 
 use serde_json::{Value, json};
 
+use super::answer::{accepted, strange};
 use crate::net::{Net, mask4};
 
-/// Записи ответа `show/ip/route`: массив, у части прошивок — под `route`. `None` — другая форма.
-pub fn entries(routes: &Value) -> Option<&Vec<Value>> {
-    routes.as_array().or_else(|| routes.get("route").and_then(Value::as_array))
-}
-
-/// Записи настроек (`ip/route`, `ipv6/route`): список или одна запись объектом; `{}` — ни одной.
-pub fn configured(routes: &Value) -> &[Value] {
-    match routes {
-        Value::Array(list) => list,
-        Value::Object(one) if one.is_empty() => &[],
-        one => std::slice::from_ref(one),
-    }
+/// Записи ответа `show/ip/route`: массив, у части прошивок — под `route`. `Err` — не прочитано: отказ или другая форма.
+pub fn entries(routes: &Value) -> Result<&[Value], String> {
+    let list = accepted(routes)?.get("route").unwrap_or(routes);
+    list.as_array().map(Vec::as_slice).ok_or_else(strange)
 }
 
 /// Сеть записи настроек: `prefix`, `host` или `network` с `mask`. `None` — маршрут по умолчанию
@@ -31,11 +24,11 @@ pub fn destination(entry: &Value) -> Option<Net> {
 }
 
 /// Интерфейс действующего маршрута по умолчанию из `show/ip/route`. Отвергающий там — `rejecting`
-/// (`reject` — поле команды и настроек).
-pub fn default_iface(routes: &Value) -> Option<String> {
+/// (`reject` — поле команды и настроек). `Err` — ответ не прочитан.
+pub fn default_iface(routes: &Value) -> Result<Option<String>, String> {
     let text = |e: &Value, key: &str| e[key].as_str().map(str::trim).unwrap_or_default().to_owned();
     let default = entries(routes)?.iter().filter(|e| matches!(text(e, "destination").as_str(), "0.0.0.0/0" | "default") && e["rejecting"] != true);
-    default.map(|e| text(e, "interface")).find(|i| !i.is_empty())
+    Ok(default.map(|e| text(e, "interface")).find(|i| !i.is_empty()))
 }
 
 /// Постановка маршрута. Повтор с другим `comment` заменяет комментарий имеющегося.
@@ -125,21 +118,17 @@ mod tests {
         assert_eq!(default_no("OpkgTun9"), json!({"ip": {"route": {"default": true, "interface": "OpkgTun9", "no": true}}}));
     }
 
-    // Формы настроек — стенд 29.12 и 2.x. Мутации: `{}` — запись; одна запись не список; `host` или
-    // `prefix` не читаются: красный.
+    // Формы настроек — стенд 29.12 и 2.x. Мутации: `host` или `prefix` не читаются: красный.
     #[test]
-    fn configured_b9_forms() {
-        let read = |v: Value| configured(&v).iter().map(|e| destination(e).map(|n| n.to_string())).collect::<Vec<_>>();
-        let net = |s: &str| Some(s.to_owned());
-        assert_eq!(
-            read(json!([{"network": "192.168.77.0", "mask": "255.255.255.0"}, {"host": "192.0.2.7"}, {"default": true}])),
-            [net("192.168.77.0/24"), net("192.0.2.7/32"), None]
-        );
-        assert_eq!(read(json!({"prefix": "2001:db8::/32"})), [net("2001:db8::/32")]);
-        assert!(read(json!({})).is_empty() && read(json!([])).is_empty());
+    fn destination_b9_forms() {
+        let read = |v: Value| destination(&v).map(|n| n.to_string());
+        assert_eq!(read(json!({"network": "192.168.77.0", "mask": "255.255.255.0"})).as_deref(), Some("192.168.77.0/24"));
+        assert_eq!(read(json!({"host": "192.0.2.7"})).as_deref(), Some("192.0.2.7/32"));
+        assert_eq!(read(json!({"prefix": "2001:db8::/32"})).as_deref(), Some("2001:db8::/32"));
+        assert_eq!(read(json!({"default": true})), None);
     }
 
-    // Мутации: `rejecting` не пропускается; запись без интерфейса принята; форма `route` не читается: красный.
+    // Мутации: `rejecting` не пропускается; запись без интерфейса принята; форма `route` не читается; отказ — «маршрута нет»: красный.
     #[test]
     fn default_iface_b21_skips_rejecting_and_unnamed() {
         let routes = json!([
@@ -148,8 +137,10 @@ mod tests {
             {"destination": "10.0.0.0/8", "interface": "Wireguard0"},
             {"destination": "default", "interface": "PPPoE0"},
         ]);
-        assert_eq!(default_iface(&routes).as_deref(), Some("PPPoE0"));
-        assert_eq!(default_iface(&json!({"route": routes})).as_deref(), Some("PPPoE0"));
-        assert_eq!(default_iface(&json!({})), None);
+        let found = || Ok(Some("PPPoE0".to_owned()));
+        assert_eq!((default_iface(&routes), default_iface(&json!({"route": routes}))), (found(), found()));
+        assert_eq!(default_iface(&json!([])), Ok(None));
+        assert_eq!(default_iface(&awgm_devkit::unread()), Err("unable to resolve interface names.".into()));
+        assert_eq!(default_iface(&json!({})), Err(strange()));
     }
 }

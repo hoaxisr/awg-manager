@@ -70,10 +70,10 @@
 				{#if plan.hiddenFromExits}<li>{m.tunnel_convert_exits()}</li>{/if}
 				{#if plan.keepalive}<li>{m.tunnel_convert_keepalive(plan.keepalive)}</li>{/if}
 			</ul>
-			{#if plan.manual.length}
-				<h4>{m.tunnel_convert_manual()}</h4>
+			{#if plan.moved.length}
+				<h4>{m.tunnel_convert_moved()}</h4>
 				<ul>
-					{#each plan.manual as item}<li>{bound(item)}</li>{/each}
+					{#each plan.moved as item}<li>{bound(item)}</li>{/each}
 				</ul>
 			{/if}
 			<p class="kv-desc">{m.tunnel_convert_one_way()}</p>

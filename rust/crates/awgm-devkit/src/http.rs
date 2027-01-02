@@ -94,7 +94,7 @@ pub(super) async fn serve_conn(mut s: TcpStream, st: Arc<Mutex<FakeState>>, seen
                     (Duration::ZERO, Some(resp("200 OK", "", &v.to_string())))
                 } else if path == "/rci/show/rc/ip/policy" {
                     (Duration::ZERO, Some(resp("200 OK", "", &g.rc_policies().to_string())))
-                } else if let Some(v) = g.hotspot_at(&path) {
+                } else if let Some(v) = g.hotspot_at(&path).or_else(|| g.bound_at(&path)) {
                     (Duration::ZERO, Some(resp("200 OK", "", &v.to_string())))
                 } else if path == "/rci/show/ndns" {
                     let v = g.ndns.as_ref().map_or_else(|| json!({}), |(b, d)| json!({"booked": b, "domain": d}));
@@ -125,7 +125,7 @@ pub(super) async fn serve_conn(mut s: TcpStream, st: Arc<Mutex<FakeState>>, seen
                         continue;
                     }
                     if matches!(r, Reply::Ok)
-                        && let Some(j) = g.acl_cmd(c).or_else(|| g.proxy_cmd(c)).or_else(|| g.policy_cmd(c)).or_else(|| g.hotspot_cmd(c))
+                        && let Some(j) = g.acl_cmd(c).or_else(|| g.proxy_cmd(c)).or_else(|| g.policy_cmd(c)).or_else(|| g.hotspot_cmd(c)).or_else(|| g.bound_cmd(c))
                     {
                         out.push(j);
                         continue;

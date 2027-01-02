@@ -17,12 +17,13 @@ use std::net::Ipv4Addr;
 use std::num::NonZeroU16;
 
 use awgm_proto::name::ModuleName;
+use awgm_proto::ndms::answer::{accepted, status_errors};
 use awgm_proto::ndms::owner_of;
 use serde_json::{Map, Value, json};
 
 use super::facade::Ndms;
 use super::transport::RciError;
-use super::write::{self, WriteError, tolerate_none};
+use super::write::{WriteError, tolerate_none};
 
 /// У tcp и udp — один порт назначения.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -232,7 +233,8 @@ fn default_list(iface: &str) -> String {
 
 /// Привязки интерфейса `iface` по его настройкам `i`: (список, на вход ли).
 fn bound_groups(iface: &str, i: &Value) -> Result<Vec<(String, bool)>, String> {
-    let groups = match i.pointer("/ip/access-group") {
+    let read = accepted(i).map_err(|why| format!("{iface}: {why}"))?;
+    let groups = match read.pointer("/ip/access-group") {
         None => return Ok(Vec::new()),
         Some(Value::Array(a)) => a,
         Some(_) => return Err(format!("{iface}: ip.access-group — не массив")),
@@ -284,7 +286,7 @@ impl Lists {
 impl Ndms {
     /// Строки всех списков доступа, свежим чтением.
     pub async fn acl_lines(&self) -> Result<Vec<(String, Line)>, RciError> {
-        self.rc("show/rc/access-list", parse).await
+        self.rc("show/rc/access-list", |v| parse(&v)).await
     }
 
     /// Настройки интерфейсов — всем деревом: имя вроде `GigabitEthernet0/Vlan2` в путь не
@@ -297,11 +299,6 @@ impl Ndms {
         let bound = bound.await?;
         let (lines, heads) = self.acl_read().await?;
         Ok(Lists { bound, lines, heads })
-    }
-
-    async fn rc<T>(&self, path: &str, f: impl FnOnce(&Value) -> Result<T, String>) -> Result<T, RciError> {
-        let v = self.rci.get(path).await?;
-        f(&v).map_err(|msg| RciError::Body { op: format!("GET /rci/{path}"), msg })
     }
 
     /// Строка в списке, привязанном к `iface` на вход; такого нет — `_WEBADMIN_<iface>`, и он
@@ -331,7 +328,7 @@ impl Ndms {
         let mut own = standing(&seen.lines, &acl, r);
         if own.is_none() {
             // Терпимый отказ — единственный `status: error`, доходящий сюда как `Ok`.
-            own = if write::status_errors(&self.write(&permit(&acl, r), duplicate).await?).is_empty() {
+            own = if status_errors(&self.write(&permit(&acl, r), duplicate).await?).is_empty() {
                 seen.lines.push((acl.clone(), Line::Known(r.clone())));
                 Some(true)
             } else {
@@ -367,7 +364,7 @@ impl Ndms {
         let mut out = Taken::AlreadyAbsent;
         if ours().any(is_same) {
             let v = self.write(&remove(acl, r), no_rule).await?;
-            if write::status_errors(&v).is_empty() {
+            if status_errors(&v).is_empty() {
                 out = Taken::Gone;
             }
         }

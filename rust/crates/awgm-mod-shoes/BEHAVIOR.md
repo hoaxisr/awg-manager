@@ -92,6 +92,17 @@ tunnel interfaces that already exist, and never passes through the module itself
   the secret replaced. After the last line the host is told once that the run
   ended.
 
+  What shoes prints through its log is an error, or a warning of its rule lists:
+  the module starts it with `RUST_LOG=error,shoes::rule_updater=warn`. By itself
+  it logs errors only, and the line B56 waits for is a warning. Beside that line
+  these come: no copy of a list on disk yet, once for a list at a start or a
+  reload that needs it, and a refresh that failed, about ten in the first hour
+  without the network and then one an hour for each list. They name a list by
+  its tag, not by its URL. `warn` for all of shoes is not used: it is a line with
+  the address for each connection that fails. `src/engine_lines.txt` has what
+  the pinned shoes prints at these levels, and the tests read the lines from it;
+  a new release or other levels need `scripts/record-shoes-lines.sh`.
+
 - **B10 - A new configuration is applied with the least disturbance.** Source:
   shoes `src/process.rs`, `src/control/runtime.rs`, `src/dns/fake_ip`. Equal:
   nothing happens. The controller, the Fake DNS pools, the TUN device or the

@@ -215,6 +215,18 @@ describe('устройства и удаление', () => {
 		expect(body()).toContain('Телевизор — сначала зарегистрируйте');
 	});
 
+	it('список не прочитан: причина одной строкой, о сети ни слова, устройство можно вернуть', async () => {
+		const server = await open();
+		expect(body()).not.toContain('Не удалось прочитать устройства роутера');
+		const bound = { mac: PHONE, name: '', address: '', online: false, registered: true, policy: 'Policy0' };
+		server.gets['/state'] = { ...state(policy()), devices: [bound], devicesReason: { code: 'unavailable', message: 'роутер отказал: no' } };
+		invalidateResource('policies.state');
+		await vi.advanceTimersByTimeAsync(1000);
+		expect(body()).toContain('Не удалось прочитать устройства роутера: роутер отказал: no');
+		expect(body()).not.toContain('не в сети');
+		expect(screen.getByRole('button', { name: `Вернуть в «по умолчанию»: ${PHONE}` })).toBeEnabled();
+	});
+
 	it('вернуть в «по умолчанию»', async () => {
 		const server = await open();
 		server.replies['PUT /devices'] = [[200, { failed: [] }]];

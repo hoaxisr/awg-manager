@@ -3,6 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use awgm_proto::ndms::answer::{status_errors, walk};
 use serde_json::Value;
 
 use super::transport::{Rci, RciError};
@@ -27,35 +28,6 @@ pub enum WriteError {
     /// Канал останавливается (`Running::shutdown`): запись не отправлена.
     #[error("ndms: ядро останавливается")]
     Closed,
-}
-
-/// Все объекты, у которых `status` — `"error"` (без учёта регистра), скаляром или
-/// элементом массива `status[]`, на любой глубине; значение — их `message`.
-pub fn status_errors(resp: &Value) -> Vec<String> {
-    let mut out = Vec::new();
-    walk(resp, &mut |o| {
-        let is_err = match o.get("status") {
-            Some(Value::String(s)) => s.eq_ignore_ascii_case("error"),
-            Some(Value::Array(a)) => a.iter().any(|e| e.as_str().is_some_and(|s| s.eq_ignore_ascii_case("error"))),
-            _ => false,
-        };
-        if is_err {
-            out.push(o.get("message").and_then(Value::as_str).unwrap_or_default().to_owned());
-        }
-    });
-    out
-}
-
-/// Обход всех объектов дерева на любой глубине.
-pub(super) fn walk(v: &Value, f: &mut impl FnMut(&serde_json::Map<String, Value>)) {
-    match v {
-        Value::Object(o) => {
-            f(o);
-            o.values().for_each(|c| walk(c, f));
-        }
-        Value::Array(a) => a.iter().for_each(|c| walk(c, f)),
-        _ => {}
-    }
 }
 
 /// Нетерпимые отказы; ответ терпим, только если терпим каждый (B1). Текст идёт в причину
@@ -268,19 +240,11 @@ mod tests {
     }
 
     // Дословно: batcher_nested_error_test.go, client_test.go (F532).
-    const SSTP: &str = r#"{"show":{"rc":{"status":[{"status":"error","code":"1179781","message":"not found: \"show/rc/sstp-server\""}]}}}"#;
     const DEEP: &str = r#"{"show":{"rc":{"nosuch":{"status":[{"status":"error","message":"not found: \"show/rc/nosuch/deeper\""}]}}}}"#;
     const OK: &str = r#"{"show":{"version":{"release":"5.02"}}}"#;
 
     fn v(s: &str) -> Value {
         serde_json::from_str(s).unwrap()
-    }
-
-    #[test]
-    fn rci_b1_nested_status_error_fails() {
-        assert_eq!(status_errors(&v(SSTP)), vec![r#"not found: "show/rc/sstp-server""#]);
-        assert_eq!(status_errors(&v(DEEP)), vec![r#"not found: "show/rc/nosuch/deeper""#]);
-        assert!(status_errors(&v(OK)).is_empty());
     }
 
     #[tokio::test]
@@ -294,26 +258,6 @@ mod tests {
             }
             other => panic!("{other:?}"),
         }
-    }
-
-    #[test]
-    fn rci_b1_status_array_error_fails() {
-        let r = json!({"a":{"status":["message","ERROR"],"message":"boom"}});
-        assert_eq!(status_errors(&r), vec!["boom"]);
-        let r = json!([{"status":[{"status":"error","message":"one"},{"status":"message","message":"x"}]}]);
-        assert_eq!(status_errors(&r), vec!["one"]);
-    }
-
-    #[test]
-    fn rci_b1_status_case_insensitive() {
-        assert_eq!(status_errors(&json!({"status":"Error","message":"m"})), vec!["m"]);
-        assert_eq!(status_errors(&json!({"status":"ERROR","message":"n"})), vec!["n"]);
-    }
-
-    #[test]
-    fn rci_b1_message_status_is_not_error() {
-        let r = json!({"interface":{"status":[{"status":"message","code":"6553601","message":"\"Wireguard1\" interface created."}]}});
-        assert!(status_errors(&r).is_empty());
     }
 
     fn tol_a(m: &str) -> bool {

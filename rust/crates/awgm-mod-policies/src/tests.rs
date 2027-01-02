@@ -86,6 +86,24 @@ async fn state_without_engine_and_without_core() {
     m.stop().await;
 }
 
+// Список устройств не прочитан — политики на месте, причина названа, назначенное устройство можно вернуть. Мутации:
+// отказ внутри ответа 200 — «устройств нет»; отказ закрывает страницу; причина потеряна → красный.
+#[tokio::test]
+async fn state_says_why_devices_are_not_read() {
+    let h = rig("nodevices").await;
+    router(&h, json!([policy("Policy0", "VPN", &[])]));
+    let m = h.started(run).await;
+    let refusal = json!({"code": "ndms_timeout", "message": "роутер молчит"});
+    let unread = json!({"code": "unavailable", "message": "роутер отказал: unable to resolve interface names."});
+    for (status, answer, reason) in [(200, awgm_devkit::unread(), unread), (504, refusal.clone(), refusal)] {
+        h.fake.rule("GET", "/ndms/rci/show/ip/hotspot", status, answer);
+        let (status, v) = h.call("GET", api::STATE_PATH, "").await;
+        assert_eq!((status, &v["devicesReason"]), (200, &reason));
+        assert_eq!(v["devices"], json!([{"mac": MAC, "name": "", "address": "", "online": false, "registered": true, "policy": "Policy0"}]));
+    }
+    m.stop().await;
+}
+
 // Тело уходит ядру как пришло, ответ и отказ — как ответило оно; страницу зовут перечитать и тогда, когда часть могла
 // примениться, но не когда ядро отказало до команд. Мутации: событие на 409; без события на 502; `details` потеряны;
 // статус создания 200 → красный.

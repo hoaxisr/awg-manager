@@ -200,7 +200,7 @@ async fn rci_write_logs_paths_bools_no_secrets() {
 }
 
 // R092: пиры записи — из настроек роутера. Незнакомая форма или нет самой записи — ошибка, а не «пиров нет»:
-// лишний пир остался бы навсегда. Мутация: незнакомое — пустой список → красный.
+// лишний пир остался бы навсегда. Мутации: незнакомое — пустой список; отказ у самой записи не смотрят → красный.
 #[tokio::test]
 async fn peer_keys_refuse_unknown_form() {
     for (rc, want) in [
@@ -209,6 +209,7 @@ async fn peer_keys_refuse_unknown_form() {
         (r#"{"Wireguard2":{"wireguard":{"peer":{"A":{}}}}}"#, None),
         (r#"{"Wireguard2":{"wireguard":{"peer":[{"public-key":"A"}]}}}"#, None),
         (r#"{"Wireguard3":{}}"#, None),
+        (r#"{"Wireguard2":{"status":[{"status":"error","message":"no"}]}}"#, None),
     ] {
         let c = chan_wg2().await;
         c.f.get_rule("/rci/show/rc/interface/", Reply::Raw(rc));

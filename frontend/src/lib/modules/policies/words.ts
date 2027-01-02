@@ -5,9 +5,10 @@ import type { Connection, Device, Exit, Policy, State } from './types';
 
 export const deviceTitle = (state: State, mac: string) => state.devices.find((d) => d.mac === mac)?.name || mac;
 
-/** Что под именем устройства: адрес или «не в сети», затем уточнения. */
-export function deviceNote(d: Device, ...more: string[]): string {
-	return [d.online ? d.address : m.m_policies_offline(), ...more].filter(Boolean).join(' · ');
+/** Что под именем устройства: адрес или «не в сети» (список не прочитан — неизвестно), затем уточнения. */
+export function deviceNote(state: State, d: Device, ...more: string[]): string {
+	const offline = state.devicesReason ? '' : m.m_policies_offline();
+	return [d.online ? d.address : offline, ...more].filter(Boolean).join(' · ');
 }
 
 export const policyTitle = (state: State, name: string) => state.policies.find((p) => p.name === name)?.title ?? name;

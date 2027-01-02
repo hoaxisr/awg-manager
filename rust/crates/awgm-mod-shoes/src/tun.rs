@@ -6,7 +6,9 @@
 use std::collections::BTreeSet;
 
 use awgm_proto::core::{Core, CoreError};
-use awgm_proto::ndms::route::{GONE, configured, destination, route_add, route_no};
+use awgm_proto::error::{Code, ErrorBody};
+use awgm_proto::ndms::answer::{accepted, listed};
+use awgm_proto::ndms::route::{GONE, destination, route_add, route_no};
 use awgm_proto::ndms::{CreateIface, IfaceClass, IfaceOut, WriteReq, owner_of};
 use serde_json::{Value, json};
 
@@ -132,9 +134,28 @@ pub async fn configure(core: &Core, id: &str) -> Result<(), CoreError> {
     write(core, rest, &[]).await
 }
 
-/// The router's configuration of the interface.
+/// What the core says of an answer that it cannot read, said of one that the module cannot.
+pub fn unread(message: String) -> CoreError {
+    CoreError::Api {
+        status: Code::Internal.status(),
+        body: ErrorBody::new(Code::Internal, message),
+    }
+}
+
+/// A list of the router's configuration. A refusal inside an answer of 200 and a
+/// form that is not known are errors: taken for an empty list they would hide what
+/// the router has.
+pub fn list<'a>(path: &str, answer: &'a Value) -> Result<&'a [Value], CoreError> {
+    listed(answer).map_err(|why| unread(format!("{path} was not read: {why}")))
+}
+
+/// The router's configuration of the interface; a refusal inside the answer is an
+/// error, not an interface without settings.
 pub async fn settings_of(core: &Core, id: &str) -> Result<Value, CoreError> {
-    core.ndms_rci(&format!("show/rc/interface/{id}")).await
+    let path = format!("show/rc/interface/{id}");
+    let settings = core.ndms_rci(&path).await?;
+    accepted(&settings).map_err(|why| unread(format!("{path} was not read: {why}")))?;
+    Ok(settings)
 }
 
 /// Whether the router's configuration of the interface has `acl` bound for
@@ -144,13 +165,7 @@ async fn bound(core: &Core, id: &str, acl: &str) -> (bool, bool) {
         return (false, false);
     };
     let has = |family: &str| {
-        let group = &config[family]["access-group"];
-        // A list, or a single entry as an object.
-        let entries = match group.as_array() {
-            Some(list) => list.as_slice(),
-            None => std::slice::from_ref(group),
-        };
-        entries.iter().any(|e| e["acl"] == acl)
+        listed(&config[family]["access-group"]).is_ok_and(|all| all.iter().any(|e| e["acl"] == acl))
     };
     (has("ip"), has("ipv6"))
 }
@@ -182,7 +197,7 @@ pub async fn routes_of(core: &Core, id: &str) -> Result<Vec<String>, CoreError> 
             }
             answer => answer?,
         };
-        let ours = configured(&answer)
+        let ours = list(tree, &answer)?
             .iter()
             .filter(|e| e["interface"] == id && e["comment"] == COMMENT);
         found.extend(ours.filter_map(destination).map(|n| n.to_string()));
@@ -243,12 +258,12 @@ pub fn refused(error: &CoreError) -> Option<BTreeSet<usize>> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use awgm_devkit::TmpDir;
     use awgm_proto::testkit::FakeCore;
 
-    async fn core() -> (TmpDir, FakeCore, Core) {
+    pub(crate) async fn core() -> (TmpDir, FakeCore, Core) {
         let dir = TmpDir::new("tun");
         let socket = dir.join("c.sock");
         let fake = FakeCore::start(&socket).await;

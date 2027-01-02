@@ -85,9 +85,7 @@ fn policies(v: &Value) -> Result<Vec<Policy>, String> {
 
 impl Ndms {
     pub async fn policies(&self) -> Result<Vec<Policy>, RciError> {
-        const PATH: &str = "show/rc/ip/policy";
-        let v = self.rci.get(PATH).await?;
-        policies(&v).map_err(|msg| RciError::Body { op: format!("GET /rci/{PATH}"), msg })
+        self.rc("show/rc/ip/policy", |v| policies(&v)).await
     }
 }
 
